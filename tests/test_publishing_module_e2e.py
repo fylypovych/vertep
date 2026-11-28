@@ -90,7 +90,7 @@ def test_a_channel_without_credentials_is_blocked_and_its_own_secret_is_the_only
     assert client.get("/api/channels/ch-a1/credentials").json()["mode"] == "missing"
     saved = client.put("/api/channels/ch-a1/credentials", json={"secrets": {"telegram_publisher_bot_token": "A-TOKEN"}})
     assert saved.status_code == 200 and saved.json() == {"channel_id": "ch-a1", "mode": "own",
-        "configured": ["telegram_publisher_bot_token"], "use_global_credentials": False}
+        "configured": ["telegram_publisher_bot_token"]}
     assert "A-TOKEN" not in saved.text
     assert client.put("/api/channels/ch-a1/credentials", json={"secrets": {"youtube_access_token": "x"}}).status_code == 422
     assert client.post(f"/api/jobs/{job.job_id}/publish", json=["telegram"]).status_code == 200
@@ -107,20 +107,18 @@ def test_a_channel_without_credentials_is_blocked_and_its_own_secret_is_the_only
     store.repository.delete_channel("ch-a1")
 
 
-def test_global_credentials_only_by_explicit_audited_administrator_choice(env):
-    from core.module.gateway import read_audit
-    from core.state import store, task_queue
+def test_there_are_no_global_publishing_credentials(env):
+    """Channels belong to brands only (owner decision 28.11.2026): installation-wide
+    platform tokens never reach a channel without its own secrets."""
+    from core.state import store
     client = env["client"]
     _channel("ch-legacy", "brand-a")
     job = _ready_job("brand-a")
-    allowed = client.put("/api/channels/ch-legacy/credentials", json={"use_global_credentials": True})
-    assert allowed.status_code == 200 and allowed.json()["mode"] == "global" and "warning" in allowed.json()
-    assert client.post(f"/api/jobs/{job.job_id}/publish", json=["telegram"]).status_code == 200
-    task = _claim(client, job.job_id)
-    assert _secrets(client, task)["secrets"] == {"telegram_publisher_bot_token": "GLOBAL-TOKEN"}
-    events = [(e["action"], e["outcome"]) for e in read_audit()]
-    assert ("channel.credentials", "global_allowed") in events and ("publish.credentials", "global") in events
-    task_queue.ack(task["task_id"])
+    ignored = client.put("/api/channels/ch-legacy/credentials", json={"use_global_credentials": True})
+    assert ignored.status_code == 200 and ignored.json()["mode"] == "missing"
+    assert "use_global_credentials" not in ignored.json()
+    blocked = client.post(f"/api/jobs/{job.job_id}/publish", json=["telegram"])
+    assert blocked.status_code == 409 and "credentials are not configured" in blocked.json()["detail"]
     store.repository.delete_channel("ch-legacy")
 
 

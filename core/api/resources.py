@@ -317,9 +317,8 @@ def channel_credentials(channel_id: str):
 
 @router.put("/api/channels/{channel_id}/credentials", dependencies=[require_module("brands")])
 def put_channel_credentials(channel_id: str, payload: dict, request: Request):
-    """Administrator: the channel's own secrets, or the explicit, audited permission to
-    use the installation-wide platform credentials for this existing channel."""
-    from ..brand_store import get_channel as store_get, update_channel as store_update
+    """Administrator: the channel's own secrets (channels belong to brands only)."""
+    from ..brand_store import get_channel as store_get
     from ..channel_secrets import describe, save
     from ..module.gateway import audit
     identity = getattr(request.state, "vertep_identity", None)
@@ -334,10 +333,4 @@ def put_channel_credentials(channel_id: str, payload: dict, request: Request):
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
         audit("channel.credentials", "stored", channel=channel_id, names=names, actor=identity[0])
-    if "use_global_credentials" in payload:
-        allowed = payload["use_global_credentials"] is True
-        channel.metadata = {**(channel.metadata or {}), "use_global_credentials": allowed}
-        _brand_call(store_update, channel)
-        audit("channel.credentials", "global_allowed" if allowed else "global_revoked", channel=channel_id,
-              actor=identity[0])
     return describe(channel)

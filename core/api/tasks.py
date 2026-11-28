@@ -576,26 +576,24 @@ def _publish_secret_scope(task_id: str, request: Request) -> tuple[set[str], str
 
 @router.get("/api/tasks/{task_id}/secrets")
 def task_secrets(task_id: str, request: Request):
-    """Only the secrets of this task's own channel (#502): never another channel's,
-    the installation-wide ones only when the administrator allowed it on the channel."""
-    from ..channel_secrets import mode, task_secrets as channel_task_secrets
+    """Only the secrets of this task's own channel (#502): never another channel's."""
+    from ..channel_secrets import key as channel_key, mode, task_secrets as channel_task_secrets
     from ..first_run import ensure_secret_store
     names, record = _publish_channel(task_id, request)
     stored = ensure_secret_store()
     oauth = stored.get("publisher_oauth", {})
-    current = mode(record, stored)
-    oauth_key = (lambda name: f"channel:{record.channel_id}:{name}") if current == "own" else (lambda name: name)
+    own = mode(record, stored) == "own"
     return {"secrets": channel_task_secrets(record, names, stored),
             "oauth": {key.split(":")[-1]: value for key, value in oauth.items()
-                      if current != "missing" and key.split(":")[-1].lower() in names
-                      and key == oauth_key(key.split(":")[-1])}}
+                      if own and key.split(":")[-1].lower() in names
+                      and key == channel_key(record.channel_id, key.split(":")[-1])}}
 
 
 @router.put("/api/tasks/{task_id}/secrets")
 def save_task_secrets(task_id: str, payload: dict, request: Request):
     """Keep tokens a node refreshed during publication in the one store."""
     from ..first_run import _secret_lock, _write_encrypted_secrets, ensure_secret_store
-    from ..channel_secrets import mode, store_names
+    from ..channel_secrets import key as channel_key, mode, store_names
     names, record = _publish_channel(task_id, request)
     secrets, oauth = payload.get("secrets") or {}, payload.get("oauth") or {}
     if not set(secrets) <= names or not {key.lower() for key in oauth} <= names:
@@ -607,9 +605,8 @@ def save_task_secrets(task_id: str, payload: dict, request: Request):
         targets = store_names(record, names, stored)
         for name, value in secrets.items():
             stored[targets[name]] = value
-        own = mode(record, stored) == "own"
         for name, value in oauth.items():
-            stored.setdefault("publisher_oauth", {})[f"channel:{record.channel_id}:{name}" if own else name] = value
+            stored.setdefault("publisher_oauth", {})[channel_key(record.channel_id, name)] = value
         _write_encrypted_secrets(stored)
     return {"saved": True}
 

@@ -2,9 +2,9 @@ import { activeModules } from './module-menu';
 import { test, expect } from '@playwright/test';
 
 // #502: the administrator sees which credentials a channel publishes with, stores
-// the channel's own token (never shown back) or explicitly allows the global ones.
-test('адміністратор задає токен каналу або явно дозволяє глобальні облікові дані', async ({ page }) => {
-  let state: any = { channel_id: 'ch-1', mode: 'missing', configured: [], use_global_credentials: false,
+// the channel's own token (never shown back); there are no global credentials.
+test('адміністратор задає токен каналу, глобальних облікових даних немає', async ({ page }) => {
+  let state: any = { channel_id: 'ch-1', mode: 'missing', configured: [],
                      warning: 'Для каналу не задано облікових даних: публікація в нього заблокована.' };
   const puts: any[] = [];
   await page.route('**/api/**', async (route: any) => {
@@ -17,8 +17,7 @@ test('адміністратор задає токен каналу або яв�
     if (path.endsWith('/channels/ch-1/credentials')) {
       if (request.method() === 'PUT') {
         const body = request.postDataJSON(); puts.push(body);
-        state = body.secrets ? { ...state, mode: 'own', configured: ['telegram_publisher_bot_token'], warning: undefined }
-                             : { ...state, mode: body.use_global_credentials ? 'global' : 'missing', use_global_credentials: body.use_global_credentials };
+        state = { ...state, mode: 'own', configured: ['telegram_publisher_bot_token'], warning: undefined };
       }
       return route.fulfill({ json: state });
     }
@@ -28,11 +27,10 @@ test('адміністратор задає токен каналу або яв�
   await page.goto('/brands');
   await page.getByTestId('channel-credentials-ch-1').click({ timeout: 20000 });
   await expect(page.getByTestId('channel-credentials-state-ch-1')).toContainText('публікацію заблоковано');
-  await page.getByTestId('channel-global-ch-1').check();
-  await expect(page.getByTestId('channel-credentials-state-ch-1')).toContainText('глобальні облікові дані');
+  await expect(page.getByTestId('channel-global-ch-1')).toHaveCount(0);
   await page.getByTestId('channel-token-ch-1').fill('SECRET-TOKEN');
   await page.getByTestId('channel-token-save-ch-1').click();
   await expect(page.getByTestId('channel-credentials-state-ch-1')).toContainText('Власний токен каналу задано');
-  expect(puts).toEqual([{ use_global_credentials: true }, { secrets: { telegram_publisher_bot_token: 'SECRET-TOKEN' } }]);
+  expect(puts).toEqual([{ secrets: { telegram_publisher_bot_token: 'SECRET-TOKEN' } }]);
   await expect(page.getByTestId('channel-token-ch-1')).toHaveValue('');
 });

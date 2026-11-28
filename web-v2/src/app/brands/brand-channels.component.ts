@@ -12,7 +12,7 @@ import { Channel } from '../core/models';
 import { LoadingStateComponent } from '../shared/loading-state.component';
 import { ErrorStateComponent } from '../shared/error-state.component';
 
-interface ChannelCredentials { channel_id: string; mode: 'own' | 'global' | 'missing'; configured: string[]; use_global_credentials: boolean; warning?: string; }
+interface ChannelCredentials { channel_id: string; mode: 'own' | 'missing'; configured: string[]; warning?: string; }
 
 @Component({
   selector: 'app-brand-channels',
@@ -53,10 +53,6 @@ interface ChannelCredentials { channel_id: string; mode: 'own' | 'global' | 'mis
                   <input type="password" class="border rounded px-2 py-1 grow" placeholder="{{ 'Токен каналу' | t }}" [(ngModel)]="channelToken" [attr.data-testid]="'channel-token-' + ch.channel_id">
                   <button class="px-2 py-1 bg-emerald-600 text-white rounded" (click)="saveToken(ch)" [attr.data-testid]="'channel-token-save-' + ch.channel_id">{{ 'Зберегти токен' | t }}</button>
                 </div>
-                <label class="inline-flex items-center gap-1">
-                  <input type="checkbox" [checked]="credentials()?.use_global_credentials" (change)="toggleGlobal(ch, $any($event.target).checked)" [attr.data-testid]="'channel-global-' + ch.channel_id">
-                  {{ 'Дозволити глобальні облікові дані платформи (тимчасово)' | t }}
-                </label>
               </div>
             }
           }
@@ -102,7 +98,7 @@ export class BrandChannelsComponent implements OnInit {
 
   credentialsText(): string {
     const mode = this.credentials()?.mode;
-    return mode === 'own' ? 'Власний токен каналу задано' : mode === 'global' ? 'Використовуються глобальні облікові дані платформи' : 'Облікових даних немає — публікацію заблоковано';
+    return mode === 'own' ? 'Власний токен каналу задано' : 'Облікових даних немає — публікацію заблоковано';
   }
 
   openCredentials(ch: Channel): void {
@@ -121,10 +117,6 @@ export class BrandChannelsComponent implements OnInit {
   saveToken(ch: Channel): void {
     if (!this.channelToken.trim()) return;
     this.putCredentials(ch, { secrets: { [this.credentialName(ch.channel_type)]: this.channelToken.trim() } });
-  }
-
-  toggleGlobal(ch: Channel, allowed: boolean): void {
-    this.putCredentials(ch, { use_global_credentials: allowed });
   }
 
   @Input() brandId = '';

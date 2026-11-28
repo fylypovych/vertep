@@ -682,24 +682,30 @@ def module_pages_active(request, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def legacy_channel_allowance(request, monkeypatch):
-    """#502: a brand publishing without a configured channel record is, for the
-    pre-#502 suite, an existing installation whose administrator explicitly
-    allowed the installation-wide platform credentials on that channel. Tests of
-    the strict rule opt out with ``@pytest.mark.strict_channel_credentials``.
-    Production never synthesises this channel (core.publishing_targets)."""
+    """#502: for the pre-#502 suite a brand publishing without a configured channel
+    record gets a test-only ``legacy-<type>`` channel that counts as configured and
+    whose own secrets are the platform names stored by those tests. Tests of the strict rule opt out with
+    ``@pytest.mark.strict_channel_credentials``. Production never synthesises this
+    channel (core.publishing_targets) and has no installation-wide credentials."""
     if request.node.get_closest_marker("strict_channel_credentials"):
         yield
         return
-    from core import publishing_targets
+    from core import channel_secrets, publishing_targets
     from core.models import Channel
     original = publishing_targets.brand_channel
+    original_key, original_mode = channel_secrets.key, channel_secrets.mode
 
     def with_allowance(brand_id, channel_type, target=None, channel_id=None):
         found = original(brand_id, channel_type, target, channel_id)
         if found is not None or not brand_id:
             return found
         return Channel(channel_id=f"legacy-{channel_type}", brand_id=brand_id, channel_type=channel_type,
-                       target=target or "legacy", metadata={"use_global_credentials": True})
+                       target=target or "legacy")
 
     monkeypatch.setattr(publishing_targets, "brand_channel", with_allowance)
+    monkeypatch.setattr(channel_secrets, "key", lambda channel_id, name: name
+                        if channel_id.startswith("legacy-") else original_key(channel_id, name))
+    monkeypatch.setattr(channel_secrets, "mode", lambda channel, stored=None: "own"
+                        if channel is not None and channel.channel_id.startswith("legacy-")
+                        else original_mode(channel, stored))
     yield
