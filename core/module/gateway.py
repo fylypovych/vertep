@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -469,7 +470,7 @@ async def module_publish(job_id: str, request: Request):
         raise HTTPException(422, "channels must be a non-empty list")
     from core.api.jobs import publish_job
     try:
-        result = publish_job(job_id, channels)
+        result = await asyncio.to_thread(publish_job, job_id, channels)
     except HTTPException as error:
         audit("module.publications.publish", "refused", module=caller.module_id, job=job_id, actor=user,
               channels=channels, status=error.status_code)
@@ -700,8 +701,7 @@ def ui_asset(module_id: str, version: str, path: str):
 
 # -- API gateway -------------------------------------------------------------------
 
-@router.api_route("/api/modules/{namespace}/v{major}/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
-async def module_api(namespace: str, major: int, path: str, request: Request):
+async def _handle_module_api(namespace: str, major: int, path: str, request: Request):
     registry = _registry()
     caller = _caller_module(request, registry)
     actor = getattr(request.state, "vertep_identity", None)
@@ -752,3 +752,28 @@ async def module_api(namespace: str, major: int, path: str, request: Request):
     audit("module.api", "allowed", namespace=namespace, path=route, method=request.method, status=upstream.status_code, **who)
     return Response(upstream.content, status_code=upstream.status_code,
                     media_type=upstream.headers.get("content-type", "application/json"))
+
+
+@router.get("/api/modules/{namespace}/v{major}/{path:path}", operation_id="module_api_get")
+async def module_api_get(namespace: str, major: int, path: str, request: Request):
+    return await _handle_module_api(namespace, major, path, request)
+
+
+@router.post("/api/modules/{namespace}/v{major}/{path:path}", operation_id="module_api_post")
+async def module_api_post(namespace: str, major: int, path: str, request: Request):
+    return await _handle_module_api(namespace, major, path, request)
+
+
+@router.put("/api/modules/{namespace}/v{major}/{path:path}", operation_id="module_api_put")
+async def module_api_put(namespace: str, major: int, path: str, request: Request):
+    return await _handle_module_api(namespace, major, path, request)
+
+
+@router.patch("/api/modules/{namespace}/v{major}/{path:path}", operation_id="module_api_patch")
+async def module_api_patch(namespace: str, major: int, path: str, request: Request):
+    return await _handle_module_api(namespace, major, path, request)
+
+
+@router.delete("/api/modules/{namespace}/v{major}/{path:path}", operation_id="module_api_delete")
+async def module_api_delete(namespace: str, major: int, path: str, request: Request):
+    return await _handle_module_api(namespace, major, path, request)

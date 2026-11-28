@@ -63,6 +63,7 @@ FILES = {
     "worker/__init__.py": "worker/__init__.py",
     "worker/application_container.py": "worker/application_container.py",
     "VERSION": "VERSION",
+    "bootstrap-lab.sh": "bootstrap-lab.sh",
     "docs/runtime-readiness.md": "docs/runtime-readiness.md",
 }
 

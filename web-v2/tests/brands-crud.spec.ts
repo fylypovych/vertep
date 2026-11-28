@@ -10,7 +10,7 @@ test.describe('Brands CRUD', () => {
   let brandsState = [...mockBrands];
 
   async function setupRoutes(page: any) {
-    await page.route('**/api/**', async route => {
+    await page.route('**/api/**', async (route: any) => {
       const request = route.request();
       const path = new URL(request.url()).pathname;
       const method = request.method();

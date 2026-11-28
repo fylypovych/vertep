@@ -76,34 +76,17 @@ def _media_artifact(filename: str, kind: str, data: bytes, *, workflow: str | No
 
 
 def execute_text(task: dict) -> list[dict]:
-    endpoint = f"{os.getenv('OLLAMA_URL', 'http://ollama:11434')}/api/generate"
-    model = os.getenv("OLLAMA_MODEL", "llama3.2")
-    requested_model = task.get("model") or model
-    payload = {"model": requested_model, "prompt": task["topic"], "stream": False}
-    stream = task.get("stream", False)
-    if stream:
-        payload["stream"] = True
+    stream = bool(task.get("stream", False))
     timeout = task.get("timeout", 120)
-    if stream:
-        with migration_stream(httpx, "POST", endpoint, json=payload, timeout=timeout) as response:
-            response.raise_for_status()
-            text_parts = []
-            for line in response.iter_lines():
-                if not line:
-                    continue
-                try:
-                    data = json.loads(line)
-                except ValueError:
-                    continue
-                if "response" in data:
-                    text_parts.append(data["response"])
-                if data.get("done"):
-                    break
-            text = "".join(text_parts)
-    else:
-        response = migration_post(httpx, endpoint, json=payload, timeout=timeout)
-        response.raise_for_status()
-        text = response.json().get("response", "")
+    text = providers.llm().complete(
+        task["topic"],
+        model=task.get("model"),
+        stream=stream,
+        purpose="text",
+        timeout=timeout,
+        post=lambda url, **kwargs: migration_post(httpx, url, **kwargs),
+        stream_fn=lambda method, url, **kwargs: migration_stream(httpx, method, url, **kwargs),
+    )
     if not isinstance(text, str) or not text.strip():
         raise RuntimeError("Ollama returned no generated text")
     return [_artifact("response.txt", "text", text.encode("utf-8"))]
@@ -163,13 +146,16 @@ def execute_storyboard(task: dict) -> list[dict]:
     from pathlib import Path
     import json as _json
 
-    endpoint = f"{os.getenv('OLLAMA_URL', 'http://ollama:11434')}/api/generate"
-    model = os.getenv("OLLAMA_STORYBOARD_MODEL") or os.getenv("OLLAMA_MODEL", "llama3.2")
-    payload = {"model": model, "prompt": task["prompt"], "stream": False, "format": "json"}
+    model = task.get("model") or os.getenv("OLLAMA_STORYBOARD_MODEL") or os.getenv("OLLAMA_MODEL", "llama3.2")
     timeout = task.get("timeout", 300)
-    response = migration_post(httpx, endpoint, json=payload, timeout=timeout)
-    response.raise_for_status()
-    raw = response.json().get("response", "")
+    raw = providers.llm().complete(
+        task["prompt"],
+        model=task.get("model"),
+        format_json=True,
+        purpose="storyboard",
+        timeout=timeout,
+        post=lambda url, **kwargs: migration_post(httpx, url, **kwargs),
+    )
     if not raw:
         raise RuntimeError("Ollama returned empty response for storyboard")
     data = _json.loads(raw)
@@ -296,44 +282,27 @@ def execute_voice(task: dict) -> list[dict]:
     validate the artifact end-to-end.
     """
     config = _resolve_voice_config(task)
-    endpoint = os.getenv("TTS_URL", "http://tts:8090").rstrip("/") + "/synthesize"
-    payload = {
-        "text": task["topic"],
-        "voice": config["voice"],
-        "speed": config["speed"],
-    }
     preview = task.get("kind") == "voice_preview"
-    if preview:
-        # Issue i.0.0.4.70: a Web UI preview dispatched by CORE sends only the
-        # parameters the operator chose, exactly as the former CORE request did.
-        for key in ("language", "model"):
-            if task.get(key):
-                payload[key] = str(task[key])
-    else:
-        # The character voice config parameterizes the synthesis request; the
-        # runtime may ignore fields it does not support (e.g. model/language).
-        if config["language"]:
-            payload["language"] = config["language"]
-        if config["model"]:
-            payload["model"] = config["model"]
-        payload["provider"] = config["provider"]
-    response = migration_post(httpx, endpoint, json=payload, timeout=180)
-    response.raise_for_status()
-    content_type = response.headers.get("content-type", "")
-    if "json" in content_type:
-        body = response.json()
-        encoded = body.get("audio_base64")
-        if not encoded:
-            raise RuntimeError("TTS runtime returned no audio")
-        data = base64.b64decode(encoded, validate=True)
-        mime_type = body.get("mime_type", "audio/wav")
-        engine = body.get("engine", "")
-        duration = body.get("duration")
-    else:
-        data = response.content
-        mime_type = content_type or "audio/wav"
-        engine = ""
-        duration = None
+    req_language = str(task["language"]) if preview and task.get("language") else (None if preview else config["language"])
+    req_model = str(task["model"]) if preview and task.get("model") else (None if preview else config["model"])
+    tts_provider = providers.tts(
+        config["provider"],
+        runtime_url=os.getenv("TTS_URL", "http://tts:8090"),
+        post=lambda url, **kwargs: migration_post(httpx, url, **kwargs),
+    )
+    data, meta = tts_provider.synthesize_bytes(
+        task["topic"],
+        voice=config["voice"],
+        speed=config["speed"],
+        language=req_language,
+        model=req_model,
+        provider=config["provider"],
+        preview=preview,
+        timeout=180,
+    )
+    mime_type = meta.get("mime_type") or "audio/wav"
+    engine = meta.get("engine") or ""
+    duration = meta.get("duration")
     if not data:
         raise RuntimeError("TTS runtime returned empty audio")
     name = f"speech-{config['scene_id'] or 'voice'}.wav"
@@ -341,8 +310,8 @@ def execute_voice(task: dict) -> list[dict]:
         "format": "audio_contract/v1",
         "provider": config["provider"],
         "voice": config["voice"],
-        "language": payload.get("language") if preview else config["language"],
-        "model": (payload.get("model") if preview else config["model"]) or None,
+        "language": req_language if preview else config["language"],
+        "model": (req_model if preview else config["model"]) or None,
         "engine": engine or None,
         "mime_type": mime_type,
         "size": len(data),
@@ -361,12 +330,17 @@ def execute_voice(task: dict) -> list[dict]:
 def _task_secret_source(task: dict):
     """A node without the database receives credentials from CORE for this task only."""
     from publishers.task_secrets import TaskSecrets
+    from worker.enrollment import core_client_tls_options
     base = _core_base_url()
     node_name = str(os.getenv("NODE_NAME") or os.getenv("WORKER_NAME") or "")
     task_id = task.get("task_id")
     if os.getenv("DATABASE_URL") or not base or not node_name or not task_id:
         return None
-    return TaskSecrets(f"{base}/api/tasks/{task_id}/secrets", _worker_auth_headers(node_name))
+    return TaskSecrets(
+        f"{base}/api/tasks/{task_id}/secrets",
+        _worker_auth_headers(node_name),
+        tls_options=core_client_tls_options(base),
+    )
 
 
 def execute_publisher(task: dict) -> list[dict]:
@@ -414,12 +388,12 @@ def _upload_publication(publisher, channel: str, video_path: str, metadata: dict
         body = response.json()
     except ValueError:
         body = {}
-    if response.status_code != 200:
-        # Same classification as a local adapter error: the runner decides retry or failure.
-        raise RuntimeError(body.get("error") or f"Publisher module answered {response.status_code}")
     updates = body.get("credential_updates") or {}
     if updates.get("secrets") or updates.get("oauth"):
         source.save(updates.get("secrets") or {}, updates.get("oauth") or {})
+    if response.status_code != 200:
+        # Same classification as a local adapter error: the runner decides retry or failure.
+        raise RuntimeError(body.get("error") or f"Publisher module answered {response.status_code}")
     return body.get("result") or {"channel": channel, "status": "FAILED", "error": "empty module answer"}
 
 
@@ -436,11 +410,18 @@ def execute_backup(task: dict) -> list[dict]:
 
 def _fetch_character_references(task: dict) -> list[tuple[str, bytes]]:
     """Pull the character's references from CORE and verify them before use."""
+    from worker.enrollment import core_client_tls_options
     fetched = []
     node_name = str(os.getenv("NODE_NAME") or os.getenv("WORKER_NAME") or "")
+    base = _core_base_url()
+    tls_options = core_client_tls_options(base)
     for entry in task.get("character_references") or []:
-        url = f"{_core_base_url()}/api/tasks/{task['task_id']}/character-references/{entry['filename']}"
-        response = httpx.get(url, headers=_worker_auth_headers(node_name), timeout=60)
+        url = f"{base}/api/tasks/{task['task_id']}/character-references/{entry['filename']}"
+        if tls_options:
+            with httpx.Client(timeout=60, **tls_options) as client:
+                response = client.get(url, headers=_worker_auth_headers(node_name))
+        else:
+            response = httpx.get(url, headers=_worker_auth_headers(node_name), timeout=60)
         if response.status_code != 200:
             raise RuntimeError(f"CORE refused character reference {entry['filename']}: HTTP {response.status_code}")
         if hashlib.sha256(response.content).hexdigest() != entry["sha256"]:
@@ -672,14 +653,19 @@ def _core_base_url() -> str:
     configuration, so approved inputs would never reach a node with a different
     ``JOB_ROOT``.
     """
-    return (os.getenv("CORE_ADDRESS") or os.getenv("CORE_URL")
-            or os.getenv("CORE_API_URL")
-            or os.getenv("VERTEP_CORE_URL") or "").rstrip("/")
+    raw = (os.getenv("CORE_ADDRESS") or os.getenv("CORE_URL")
+           or os.getenv("CORE_API_URL")
+           or os.getenv("VERTEP_CORE_URL") or "").rstrip("/")
+    if not raw:
+        return ""
+    from worker.enrollment import local_core_connection
+    return local_core_connection(raw).rstrip("/")
 
 
 def _worker_auth_headers(node_name: str) -> dict[str, str]:
     """The same worker authentication CORE accepts for claim/renew/result."""
-    token = os.getenv("WORKER_TOKEN") or os.getenv("NODE_API_TOKEN") or ""
+    from worker.enrollment import core_auth_token
+    token = core_auth_token()
     headers = {"x-vertep-node": node_name}
     if token:
         headers["x-vertep-token"] = token
@@ -695,6 +681,7 @@ def _fetch_approved_input(task: dict, relative: str, destination: Path,
     every other worker route and the digest from the approved snapshot is verified before
     the file is used, so a node renders exactly the approved input or refuses the attempt.
     """
+    from worker.enrollment import core_client_tls_options
     base = _core_base_url()
     node_name = str(os.getenv("NODE_NAME") or os.getenv("WORKER_NAME") or "")
     if not base or not node_name:
@@ -704,7 +691,8 @@ def _fetch_approved_input(task: dict, relative: str, destination: Path,
         )
     task_id = str(task.get("task_id") or "")
     url = f"{base}/api/tasks/{task_id}/inputs/{relative.lstrip('/')}"
-    with httpx.Client(timeout=httpx.Timeout(60.0, read=600.0)) as client:
+    tls_options = core_client_tls_options(base)
+    with httpx.Client(timeout=httpx.Timeout(60.0, read=600.0), **tls_options) as client:
         response = client.get(url, headers=_worker_auth_headers(node_name))
     if response.status_code != 200:
         raise RuntimeError(
@@ -1094,6 +1082,9 @@ def execute_role_task(role: str, task: dict, *, _routing: bool = False, _migrati
     if role == "core":
         local_roles = {item.strip() for item in os.getenv("NODE_ADDITIONAL_ROLES", "").split(",")}
         allowed = {task for local_role in local_roles for task in ROLE_TASKS.get(local_role, set())}
+        runtimes = {item.strip().lower() for item in os.getenv("NODE_ENGINE_RUNTIMES", "").split(",") if item.strip()}
+        if "moneyprinter" in runtimes:
+            allowed.add("assembly")
     if task_type not in allowed:
         raise PermissionError(f"Role {role} is not authorized to execute {task_type}")
     if not _migration and not _routing and role in {"text", "gpu", "voice", "publisher", "backup"}:

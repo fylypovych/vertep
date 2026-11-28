@@ -285,3 +285,28 @@ def local_core_connection(core: str, config_path: Path | None = None) -> str:
     if not enrolled and offer.get("token") and not os.getenv("REGISTRATION_TOKEN"):
         os.environ["REGISTRATION_TOKEN"] = str(offer["token"])
     return url.rstrip("/")
+
+
+def core_auth_token(config_path: Path | None = None) -> str:
+    """Return the active node auth token: enrolled/refreshed JWT first, then env fallback."""
+    cfg = Path(config_path or os.getenv("NODE_CONFIG_PATH", "/data/config/node-credentials.json"))
+    try:
+        stored = json.loads(cfg.read_text(encoding="utf-8"))
+        if isinstance(stored, dict) and stored.get("jwt"):
+            return str(stored["jwt"])
+    except (OSError, ValueError):
+        pass
+    return os.getenv("WORKER_TOKEN") or os.getenv("NODE_API_TOKEN") or ""
+
+
+def core_client_tls_options(core_url: str, config_path: Path | None = None) -> dict:
+    """Return TLS/mTLS httpx client options for secondary requests to an ``https://`` CORE."""
+    if not core_url.startswith("https://"):
+        return {}
+    cfg = Path(config_path or os.getenv("NODE_CONFIG_PATH", "/data/config/node-credentials.json"))
+    pki = cfg.parent / "pki"
+    core_server_crt = pki / "core-server.crt"
+    verify: str | bool = os.getenv("CORE_CA_PATH", "") or (str(core_server_crt) if core_server_crt.is_file() else True)
+    node_crt, node_key = pki / "node.crt", pki / "node.key"
+    cert = (str(node_crt), str(node_key)) if (node_crt.is_file() and node_key.is_file()) else None
+    return core_tls(verify, cert)

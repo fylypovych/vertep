@@ -6,8 +6,10 @@ services:
     environment: {WEB_DOMAIN: "${WEB_DOMAIN}"}
     ports: ["8443:8443"]
     volumes:
-      - ./tls:/etc/vertep/tls:ro
-      - ./config:/etc/vertep/revocation:ro
+      - ./tls/vertep.crt:/etc/vertep/tls/vertep.crt:ro
+      - ./tls/vertep.key:/etc/vertep/tls/vertep.key:ro
+      - ./tls/node-ca.crt:/etc/vertep/tls/node-ca.crt:ro
+      - ./config/node-ca.crl:/etc/vertep/revocation/node-ca.crl:ro
     depends_on:
       core: {condition: service_healthy}
     healthcheck:
@@ -16,6 +18,9 @@ services:
       timeout: 5s
       retries: 30
     restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    cap_add: ["CHOWN", "SETGID", "SETUID"]
   web-ui:
     image: ${VERTEP_WEB_UI_IMAGE:-${VERTEP_IMAGE_REPOSITORY}/web-ui:${VERTEP_VERSION}}
     healthcheck:
@@ -25,8 +30,9 @@ services:
       retries: 30
     restart: unless-stopped
     read_only: true
-    tmpfs: ["/var/cache/nginx:rw,size=16m", "/var/run:rw,size=1m", "/tmp:rw,noexec,nosuid,size=16m"]
+    tmpfs: ["/var/cache/nginx:rw,size=16m,uid=101,gid=101", "/var/run:rw,size=1m,uid=101,gid=101", "/tmp:rw,noexec,nosuid,size=16m,uid=101,gid=101"]
     security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
   license-manager:
     image: ${VERTEP_LICENSE_MANAGER_IMAGE:-${VERTEP_CORE_IMAGE:-${VERTEP_IMAGE_REPOSITORY}/core:${VERTEP_VERSION}}}
     command: ["uvicorn", "services.license_service:app", "--host", "0.0.0.0", "--port", "8093"]
@@ -137,6 +143,8 @@ services:
       timeout: 5s
       retries: 30
     restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
   migrate:
     image: ${VERTEP_CORE_IMAGE:-${VERTEP_IMAGE_REPOSITORY}/core:${VERTEP_VERSION}}
     command: ["python", "/app/scripts/migrate.py"]
@@ -151,6 +159,8 @@ services:
     depends_on:
       postgres: {condition: service_healthy}
     restart: "no"
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
   worker:
     image: ${VERTEP_WORKER_IMAGE:-${VERTEP_IMAGE_REPOSITORY}/worker:${VERTEP_VERSION}}
     command: ["python", "-m", "worker.service"]
@@ -219,6 +229,8 @@ services:
       timeout: 10s
       retries: 10
     restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
   comfyui:
     image: ${VERTEP_COMFYUI_IMAGE:-${VERTEP_IMAGE_REPOSITORY}/comfyui:${VERTEP_VERSION}}
     # The pinned runtime inventory is mounted so the node can verify the ComfyUI
@@ -227,13 +239,15 @@ services:
     # entrypoint writes and the Worker observes (COMFYUI_ROOT).
     volumes: ["./models:/data/models", "./models/loras:/opt/comfyui/models/loras:ro",
               "./storage:/data/output", "./storage:/data/workflows:ro",
-              "./config:/data/config:ro", "./config/comfyui-runtime:/data/runtime-report"]
+              "./config/comfyui-runtime:/data/runtime-report"]
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8188/system_stats"]
       interval: 20s
       timeout: 10s
       retries: 30
     restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
   tts:
     image: ${VERTEP_TTS_IMAGE:-${VERTEP_IMAGE_REPOSITORY}/tts:${VERTEP_VERSION}}
     volumes: ["./models:/data/models", "./storage:/data/output"]
@@ -402,6 +416,9 @@ services:
       timeout: 3s
       retries: 40
     restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    cap_add: ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID"]
   redis:
     image: ${VERTEP_REDIS_IMAGE:-redis:7-alpine}
     command: ["/bin/sh", "-c", "printf 'appendonly yes\\nrequirepass %s\\n' \"$$(cat /run/secrets/redis_password)\" > /tmp/redis.conf && exec redis-server /tmp/redis.conf"]
@@ -414,6 +431,9 @@ services:
       timeout: 3s
       retries: 40
     restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    cap_add: ["CHOWN", "SETGID", "SETUID"]
   ollama:
     image: ${VERTEP_OLLAMA_IMAGE:-ollama/ollama:0.11.4}
     volumes: ["models:/root/.ollama"]
@@ -423,6 +443,8 @@ services:
       timeout: 10s
       retries: 20
     restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
   node-exporter:
     image: ${VERTEP_NODE_EXPORTER_IMAGE:-prom/node-exporter:v1.8.2}
     command: ["--path.rootfs=/host"]
@@ -513,6 +535,8 @@ services:
       timeout: 10s
       retries: 20
     restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
   update-agent:
     image: ${VERTEP_UPDATE_AGENT_IMAGE:-${VERTEP_IMAGE_REPOSITORY}/update-agent:${VERTEP_VERSION}}
     command: ["uvicorn", "services.update_agent_service:app", "--host", "0.0.0.0", "--port", "8097"]

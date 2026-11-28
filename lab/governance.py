@@ -233,18 +233,21 @@ class GitHubApiTransport(IssueTransport):
         needle = str(title or "").strip().lower()
         if not needle:
             return []
-        data = self._request("GET", "/issues?state=all&per_page=100")
-        items = data if isinstance(data, list) else (data.get("data") or [])
         found: list[dict] = []
-        for item in items:
-            if not isinstance(item, dict) or item.get("pull_request"):
-                continue
-            candidate = str(item.get("title", "")).strip().lower()
-            if candidate and (candidate == needle or needle in candidate
-                              or candidate in needle):
-                found.append({"number": item.get("number"),
-                              "body": item.get("body", ""), "state": item.get("state", ""),
-                              "title": item.get("title")})
+        for page in range(1, 51):
+            data = self._request("GET", f"/issues?state=all&per_page=100&page={page}")
+            items = data if isinstance(data, list) else (data.get("data") or [])
+            for item in items:
+                if not isinstance(item, dict) or item.get("pull_request"):
+                    continue
+                candidate = str(item.get("title", "")).strip().lower()
+                if candidate and (candidate == needle or needle in candidate
+                                  or candidate in needle):
+                    found.append({"number": item.get("number"),
+                                  "body": item.get("body", ""), "state": item.get("state", ""),
+                                  "title": item.get("title")})
+            if len(items) < 100:
+                break
         return found
 
     def get_issue(self, number):
@@ -279,11 +282,14 @@ class GitHubApiTransport(IssueTransport):
         if not isinstance(remote, dict) or remote.get("number") != number:
             raise GovernanceError("Remote comment target is unconfirmed")
         marker = f"<!-- vertep-lab-summary:{hashlib.sha256((str(number) + comment).encode()).hexdigest()} -->"
-        comments = self._request("GET", f"/issues/{number}/comments?per_page=100")
-        if not isinstance(comments, list):
-            raise GovernanceError("Remote comment history is unconfirmed")
-        if any(marker in str(item.get("body", "")) for item in comments):
-            return {"number": number, "commented": True, "already": True, "dry_run": False}
+        for page in range(1, 51):
+            comments = self._request("GET", f"/issues/{number}/comments?per_page=100&page={page}")
+            if not isinstance(comments, list):
+                raise GovernanceError("Remote comment history is unconfirmed")
+            if any(marker in str(item.get("body", "")) for item in comments):
+                return {"number": number, "commented": True, "already": True, "dry_run": False}
+            if len(comments) < 100:
+                break
         self._request("POST", f"/issues/{number}/comments", {"body": comment + "\n\n" + marker})
         return {"number": number, "commented": True, "dry_run": False}
 

@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import secrets
 import shutil
 import threading
@@ -458,9 +459,28 @@ def _runtime_inventory() -> dict:
 from .deployment_plan import create_plan
 
 
-def setup_status() -> dict:
+def public_installation() -> dict:
+    """Return ``installation.json`` without any password hashes (#553 A1)."""
+    raw = installation()
+    if not isinstance(raw, dict) or not raw:
+        return {}
+    clean = dict(raw)
+    admin = clean.get("administrator")
+    if isinstance(admin, dict):
+        clean["administrator"] = {k: v for k, v in admin.items() if k != "password_hash"}
+    return clean
+
+
+def setup_status(*, authenticated_admin: bool = True) -> dict:
     ensure_secret_store()
-    return {"configured": is_configured(), "installation": installation() if is_configured() else None,
+    configured = is_configured()
+    if configured and not authenticated_admin:
+        selected = os.getenv("NODE_ROLE")
+        return {
+            "configured": True,
+            "selected_role": selected if selected not in {None, "unassigned"} else None,
+        }
+    return {"configured": configured, "installation": public_installation() if configured else None,
             "hardware": runtime_hardware(),
             "backends": ["ollama", "openai", "external", "skip"],
             "selected_role": os.getenv("NODE_ROLE") if os.getenv("NODE_ROLE") not in {None, "unassigned"} else None}
@@ -484,6 +504,12 @@ def complete_setup(name: str, username: str, password: str, confirmation: str,
     violations = password_policy_violations(password)
     if violations:
         raise ValueError(violations[0])
+    domain_value = web_domain.strip() if web_domain and web_domain.strip() else None
+    if domain_value is not None:
+        if (len(domain_value) > 253 or any(ch.isspace() for ch in domain_value)
+                or any(ch in domain_value for ch in ";{}'\"$`\\/")
+                or not re.fullmatch(r"[A-Za-z0-9.\-:]+", domain_value)):
+            raise ValueError("Invalid web_domain")
     if backend not in {"ollama", "openai", "external", "skip"}:
         raise ValueError("Unsupported AI backend")
     from .node_registry import node_roles
@@ -516,9 +542,9 @@ def complete_setup(name: str, username: str, password: str, confirmation: str,
              "ai_backend": {"type": backend, "url": backend_url, "model": backend_model},
              "administrator": {"username": username, "password_hash": password_hash(password), "role": "admin"}}
     _write("installation.json", value)
-    if web_domain and web_domain.strip():
+    if domain_value is not None:
         env_path = config_root() / ".env"
-        row = f"WEB_DOMAIN={web_domain.strip()}\n"
+        row = f"WEB_DOMAIN={domain_value}\n"
         if env_path.exists():
             text = env_path.read_text(encoding="utf-8")
             if "WEB_DOMAIN=" in text:

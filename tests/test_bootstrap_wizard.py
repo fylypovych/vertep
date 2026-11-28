@@ -224,7 +224,7 @@ class TestSetupAPI:
         monkeypatch.setenv("CONFIG_ROOT", str(tmp_path))
         monkeypatch.delenv("NODE_ROLE", raising=False)
         from core.api.setup import first_run_status
-        result = first_run_status()
+        result = first_run_status(type("Req", (), {"state": None})())  # unconfigured: no identity needed
         assert result["configured"] is False
         assert "roles" in result
 

@@ -75,3 +75,12 @@ audit-0311-closed-issues.md
 /.vertep_code_agents
 config/module-images.json
 /reports
+docs/test-environments.md
+docs/test-environments.md
+
+# Playwright
+node_modules/
+/playwright-report/
+/blob-report/
+/playwright/.cache/
+/playwright/.auth/

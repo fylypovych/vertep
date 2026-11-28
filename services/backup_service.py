@@ -7,6 +7,7 @@ import os
 import re
 import secrets
 import shutil
+import sys
 import tarfile
 import tempfile
 import threading
@@ -696,19 +697,25 @@ def _create_snapshot(job_id: str, apply_retention: bool = True, scope: str = "fu
         # outcome in the receipt. A configured remote copy that fails raises and the
         # snapshot is not reported as successful.
         files = _snapshot_files(destination)
-        remote_copied = any([_remote_copy(path) for path in files])
-        receipt = {"snapshot_id": snapshot_id, "job_id": job_id,
-                   "created_at": datetime.now(timezone.utc).isoformat(),
-                   "format": "VERTEP-BACKUP-v1", "encryption": "AES-256-GCM", "scope": scope,
-                   "sha256": digest, "size": total_size,
-                   "size_bytes": total_size,
-                   "file": destination.name,
-                   "parts": [path.name for path in files],
-                   "inventory": inventory,
-                   "retention_days": _retention_days(),
-                   "max_snapshots": _max_snapshots(),
-                   "remote_copy": remote_copied}
-        receipt_path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2), encoding="utf-8")
+        try:
+            remote_copied = any([_remote_copy(path) for path in files])
+            receipt = {"snapshot_id": snapshot_id, "job_id": job_id,
+                       "created_at": datetime.now(timezone.utc).isoformat(),
+                       "format": "VERTEP-BACKUP-v1", "encryption": "AES-256-GCM", "scope": scope,
+                       "sha256": digest, "size": total_size,
+                       "size_bytes": total_size,
+                       "file": destination.name,
+                       "parts": [path.name for path in files],
+                       "inventory": inventory,
+                       "retention_days": _retention_days(),
+                       "max_snapshots": _max_snapshots(),
+                       "remote_copy": remote_copied}
+            receipt_path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception:
+            for path in files:
+                path.unlink(missing_ok=True)
+            receipt_path.unlink(missing_ok=True)
+            raise
     if apply_retention:
         _apply_retention(root)
     return receipt
@@ -1216,7 +1223,10 @@ def _safe_extract(archive: tarfile.TarFile, destination: Path) -> None:
         if (name.is_absolute() or ".." in name.parts or target != root and root not in target.parents
                 or member.issym() or member.islnk() or member.isdev()):
             raise RuntimeError(f"Unsafe backup member: {member.name}")
-    archive.extractall(destination)
+    if sys.version_info >= (3, 12):
+        archive.extractall(destination, filter="data")
+    else:
+        archive.extractall(destination)
 
 
 def _decrypt(source: Path, destination: Path, key: bytes) -> str:

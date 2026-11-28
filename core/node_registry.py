@@ -283,10 +283,34 @@ def enroll_node(token: str, requested_id: str, capabilities: list[str], hardware
             "configuration": {"capabilities": effective, "heartbeat_seconds": 15}}
 
 
+def _reissue_window_seconds() -> int:
+    try:
+        return max(0, int(os.getenv("NODE_ENROLLMENT_REISSUE_WINDOW_SECONDS", "900")))
+    except ValueError:
+        return 900
+
+
+def _within_reissue_window(registered_at) -> bool:
+    window = _reissue_window_seconds()
+    if window <= 0 or not registered_at:
+        return False
+    try:
+        if isinstance(registered_at, str):
+            ts = datetime.fromisoformat(registered_at.replace("Z", "+00:00"))
+        else:
+            ts = registered_at
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=timezone.utc)
+        return (datetime.now(timezone.utc) - ts.astimezone(timezone.utc)).total_seconds() <= window
+    except (TypeError, ValueError):
+        return False
+
+
 def _reissue_for_lost_response(registry: dict, node_id: str, enrollment_hash: str, csr: str) -> bool:
     """Prepare a fresh credential set for a retried enrollment of the same node."""
     node = registry.get("nodes", {}).get(node_id)
-    if not node or node.get("status") == "REVOKED" or node.get("enrollment_hash") != enrollment_hash:
+    if (not node or node.get("status") == "REVOKED" or node.get("enrollment_hash") != enrollment_hash
+            or not _within_reissue_window(node.get("registered_at"))):
         return False
     node_secret = secrets.token_urlsafe(48)
     certificate, _core_certificate, serial, expires = _issue_certificate(node_id, csr)
@@ -352,6 +376,7 @@ def rotate_node_credentials(node_id: str) -> dict:
                 raise KeyError(node_id)
             with connection.cursor(row_factory=dict_row) as cursor:
                 row = cursor.execute("""UPDATE registered_nodes SET secret_hash='',
+                    enrollment_hash=NULL,
                     credential_generation=credential_generation+1,status='READY',
                     runtime_status='PENDING_SELF_TEST',self_test_capabilities='[]'::jsonb,
                     last_self_test_at=NULL,certificate_serial=NULL,certificate_expires_at=NULL
@@ -373,6 +398,7 @@ def rotate_node_credentials(node_id: str) -> dict:
                 raise KeyError(node_id)
             previous_serial = node.get("certificate_serial")
             node["secret_hash"] = ""
+            node["enrollment_hash"] = None
             node["credential_generation"] = int(node.get("credential_generation", 1)) + 1
             node["status"] = "READY"
             node["runtime_status"] = "PENDING_SELF_TEST"
@@ -498,12 +524,19 @@ def record_self_test(node_id: str, status: str, capabilities: list[str] | None =
     if _postgres_enabled():
         import json as json_module
         with _connect() as connection:
-            row = connection.execute("""UPDATE registered_nodes
-                SET runtime_status=%s, self_test_capabilities=%s, last_self_test_at=now()
-                WHERE node_id=%s AND status<>'REVOKED'
-                RETURNING node_id, runtime_status""",
-                ("ONLINE" if status == "passed" else "OFFLINE",
-                 json_module.dumps(clean), node_id)).fetchone()
+            if status == "passed":
+                row = connection.execute("""UPDATE registered_nodes
+                    SET runtime_status=%s, self_test_capabilities=%s, last_self_test_at=now(),
+                    enrollment_hash=NULL
+                    WHERE node_id=%s AND status<>'REVOKED'
+                    RETURNING node_id, runtime_status""",
+                    ("ONLINE", json_module.dumps(clean), node_id)).fetchone()
+            else:
+                row = connection.execute("""UPDATE registered_nodes
+                    SET runtime_status=%s, self_test_capabilities=%s, last_self_test_at=now()
+                    WHERE node_id=%s AND status<>'REVOKED'
+                    RETURNING node_id, runtime_status""",
+                    ("OFFLINE", json_module.dumps(clean), node_id)).fetchone()
         if not row:
             raise KeyError(node_id)
         record = {"node_id": node_id, "runtime_status": row[1], "self_test_capabilities": clean,
@@ -517,6 +550,8 @@ def record_self_test(node_id: str, status: str, capabilities: list[str] | None =
             node["runtime_status"] = "ONLINE" if status == "passed" else "OFFLINE"
             node["self_test_capabilities"] = clean
             node["last_self_test_at"] = now
+            if status == "passed":
+                node["enrollment_hash"] = None
             _save(registry)
             record = {"node_id": node_id, "runtime_status": node["runtime_status"],
                       "self_test_capabilities": clean, "last_self_test_at": now}
@@ -548,6 +583,8 @@ def _node_record(node_id: str) -> dict:
 def _enroll_postgres(token: str, node_id: str, clean_capabilities: list[str], hardware: dict,
                      version: str, csr: str, enrollment_hash: str | None = None) -> dict:
     import json as json_module
+    reissued_response = None
+    revoked_previous = False
     with _connect() as connection:
         token_record = connection.execute("""DELETE FROM node_registration_tokens
             WHERE token_hash=%s AND expires_at>now() RETURNING role""", (_token_hash(token),)).fetchone()
@@ -555,10 +592,10 @@ def _enroll_postgres(token: str, node_id: str, clean_capabilities: list[str], ha
             # Lost-response retry: token already burned by a committed enrollment.
             row = None
             if enrollment_hash:
-                row = connection.execute("""SELECT node_id,role,capabilities FROM registered_nodes
+                row = connection.execute("""SELECT node_id,role,capabilities,registered_at FROM registered_nodes
                     WHERE node_id=%s AND enrollment_hash=%s AND status<>'REVOKED'""",
                     (node_id, enrollment_hash)).fetchone()
-            if not row:
+            if not row or not _within_reissue_window(row[3]):
                 raise PermissionError("Registration token is invalid, expired, or already used")
             previous = connection.execute(
                 "SELECT certificate_serial FROM registered_nodes WHERE node_id=%s", (node_id,)).fetchone()
@@ -576,8 +613,9 @@ def _enroll_postgres(token: str, node_id: str, clean_capabilities: list[str], ha
                 raise PermissionError("Registration token is invalid, expired, or already used")
             if previous and previous[0]:
                 _record_revoked_serial(previous[0], datetime.now(timezone.utc), connection)
+                revoked_previous = True
             generation = row[0]
-            return {"worker_id": node_id, "role": role, "status": "READY",
+            reissued_response = {"worker_id": node_id, "role": role, "status": "READY",
                     "runtime_status": "PENDING_SELF_TEST",
                     "self_test_capabilities": [], "last_self_test_at": None,
                     "jwt": issue_node_token(node_id, role, generation),
@@ -585,35 +623,41 @@ def _enroll_postgres(token: str, node_id: str, clean_capabilities: list[str], ha
                     "certificate": certificate, "core_certificate": _core_certificate_pem(),
                     "certificate_serial": serial, "certificate_expires_at": expires,
                     "configuration": {"capabilities": capabilities, "heartbeat_seconds": 15}}
-        role = token_record[0]
-        allowed = registration_capabilities(role)
-        effective = sorted(set(clean_capabilities) & allowed) if clean_capabilities else sorted(allowed)
-        if not effective:
-            raise ValueError("Node did not report any capability allowed for its registration role")
-        node_secret = secrets.token_urlsafe(48)
-        certificate, core_certificate, serial, expires = _issue_certificate(node_id, csr)
-        # Read the outgoing serial before it is replaced, so re-enrolling a known
-        # node cannot leave its previous certificate trusted.
-        previous = connection.execute("SELECT certificate_serial FROM registered_nodes WHERE node_id=%s",
-                                      (node_id,)).fetchone()
-        connection.execute("""INSERT INTO registered_nodes(node_id,role,capabilities,hardware,version,
-             secret_hash,status,runtime_status,self_test_capabilities,last_self_test_at,
-             enrollment_hash,credential_generation,certificate_serial,certificate_expires_at)
-             VALUES(%s,%s,%s::jsonb,%s::jsonb,%s,%s,'READY','PENDING_SELF_TEST','[]'::jsonb,NULL,
-             %s,1,%s,%s)
-             ON CONFLICT(node_id) DO UPDATE SET role=excluded.role,capabilities=excluded.capabilities,
-             hardware=excluded.hardware,version=excluded.version,secret_hash=excluded.secret_hash,status='READY',
-             runtime_status='PENDING_SELF_TEST',self_test_capabilities='[]'::jsonb,
-             last_self_test_at=NULL,enrollment_hash=excluded.enrollment_hash,
-             credential_generation=registered_nodes.credential_generation+1,
-             certificate_serial=excluded.certificate_serial,certificate_expires_at=excluded.certificate_expires_at,
-             registered_at=now(),revoked_at=NULL""",
-              (node_id, role, json_module.dumps(effective), json_module.dumps(hardware), version,
-               _token_hash(node_secret), enrollment_hash, serial, expires))
-        generation = connection.execute("SELECT credential_generation FROM registered_nodes WHERE node_id=%s",
-                                        (node_id,)).fetchone()[0]
-        if previous and previous[0]:
-            _record_revoked_serial(previous[0], datetime.now(timezone.utc), connection)
+        else:
+            role = token_record[0]
+            allowed = registration_capabilities(role)
+            effective = sorted(set(clean_capabilities) & allowed) if clean_capabilities else sorted(allowed)
+            if not effective:
+                raise ValueError("Node did not report any capability allowed for its registration role")
+            node_secret = secrets.token_urlsafe(48)
+            certificate, core_certificate, serial, expires = _issue_certificate(node_id, csr)
+            # Read the outgoing serial before it is replaced, so re-enrolling a known
+            # node cannot leave its previous certificate trusted.
+            previous = connection.execute("SELECT certificate_serial FROM registered_nodes WHERE node_id=%s",
+                                          (node_id,)).fetchone()
+            connection.execute("""INSERT INTO registered_nodes(node_id,role,capabilities,hardware,version,
+                 secret_hash,status,runtime_status,self_test_capabilities,last_self_test_at,
+                 enrollment_hash,credential_generation,certificate_serial,certificate_expires_at)
+                 VALUES(%s,%s,%s::jsonb,%s::jsonb,%s,%s,'READY','PENDING_SELF_TEST','[]'::jsonb,NULL,
+                 %s,1,%s,%s)
+                 ON CONFLICT(node_id) DO UPDATE SET role=excluded.role,capabilities=excluded.capabilities,
+                 hardware=excluded.hardware,version=excluded.version,secret_hash=excluded.secret_hash,status='READY',
+                 runtime_status='PENDING_SELF_TEST',self_test_capabilities='[]'::jsonb,
+                 last_self_test_at=NULL,enrollment_hash=excluded.enrollment_hash,
+                 credential_generation=registered_nodes.credential_generation+1,
+                 certificate_serial=excluded.certificate_serial,certificate_expires_at=excluded.certificate_expires_at,
+                 registered_at=now(),revoked_at=NULL""",
+                  (node_id, role, json_module.dumps(effective), json_module.dumps(hardware), version,
+                   _token_hash(node_secret), enrollment_hash, serial, expires))
+            generation = connection.execute("SELECT credential_generation FROM registered_nodes WHERE node_id=%s",
+                                            (node_id,)).fetchone()[0]
+            if previous and previous[0]:
+                _record_revoked_serial(previous[0], datetime.now(timezone.utc), connection)
+                revoked_previous = True
+    if revoked_previous:
+        write_node_crl()
+    if reissued_response is not None:
+        return reissued_response
     return {"worker_id": node_id, "role": role, "status": "READY",
             "runtime_status": "PENDING_SELF_TEST",
             "self_test_capabilities": [], "last_self_test_at": None,
@@ -742,28 +786,32 @@ def _revoked_certificates() -> list[dict]:
 
 def write_node_crl() -> Path:
     """Atomically publish a CA-signed CRL consumed by the TLS proxy."""
-    ca_key_path = Path(os.getenv("NODE_CA_KEY_PATH", str(config_root() / "pki/ca.key")))
-    ca_cert_path = Path(os.getenv("NODE_CA_CERT_PATH", str(config_root() / "pki/ca.crt")))
-    output_path = Path(os.getenv("NODE_CRL_PATH", str(config_root() / "node-ca.crl")))
-    certificate = x509.load_pem_x509_certificate(ca_cert_path.read_bytes())
-    private_key = serialization.load_pem_private_key(ca_key_path.read_bytes(), password=None)
-    now = datetime.now(timezone.utc)
-    builder = x509.CertificateRevocationListBuilder().issuer_name(certificate.subject)
-    builder = builder.last_update(now).next_update(now + timedelta(days=1))
-    for item in _revoked_certificates():
+    with _lock:
+        ca_key_path = Path(os.getenv("NODE_CA_KEY_PATH", str(config_root() / "pki/ca.key")))
+        ca_cert_path = Path(os.getenv("NODE_CA_CERT_PATH", str(config_root() / "pki/ca.crt")))
+        output_path = Path(os.getenv("NODE_CRL_PATH", str(config_root() / "node-ca.crl")))
+        certificate = x509.load_pem_x509_certificate(ca_cert_path.read_bytes())
+        private_key = serialization.load_pem_private_key(ca_key_path.read_bytes(), password=None)
+        now = datetime.now(timezone.utc)
+        builder = x509.CertificateRevocationListBuilder().issuer_name(certificate.subject)
+        builder = builder.last_update(now).next_update(now + timedelta(days=1))
+        for item in _revoked_certificates():
+            try:
+                revoked_at = item["revoked_at"]
+                if isinstance(revoked_at, str):
+                    revoked_at = datetime.fromisoformat(revoked_at.replace("Z", "+00:00"))
+                revoked = x509.RevokedCertificateBuilder().serial_number(
+                    int(str(item["serial"]), 16)).revocation_date(revoked_at).build()
+                builder = builder.add_revoked_certificate(revoked)
+            except (KeyError, TypeError, ValueError):
+                continue
+        encoded = builder.sign(private_key, hashes.SHA256()).public_bytes(serialization.Encoding.PEM)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = output_path.with_name(f".{output_path.name}.{os.getpid()}.{secrets.token_hex(8)}.tmp")
         try:
-            revoked_at = item["revoked_at"]
-            if isinstance(revoked_at, str):
-                revoked_at = datetime.fromisoformat(revoked_at.replace("Z", "+00:00"))
-            revoked = x509.RevokedCertificateBuilder().serial_number(
-                int(str(item["serial"]), 16)).revocation_date(revoked_at).build()
-            builder = builder.add_revoked_certificate(revoked)
-        except (KeyError, TypeError, ValueError):
-            continue
-    encoded = builder.sign(private_key, hashes.SHA256()).public_bytes(serialization.Encoding.PEM)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = output_path.with_name(f".{output_path.name}.{os.getpid()}.tmp")
-    temporary.write_bytes(encoded)
-    os.chmod(temporary, 0o644)
-    temporary.replace(output_path)
-    return output_path
+            temporary.write_bytes(encoded)
+            os.chmod(temporary, 0o644)
+            os.replace(temporary, output_path)
+        finally:
+            temporary.unlink(missing_ok=True)
+        return output_path

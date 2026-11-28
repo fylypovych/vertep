@@ -1,0 +1,28 @@
+{
+  "name": "vertep",
+  "version": "1.0.0",
+  "description": "Vertep — система створення й публікації медіаконтенту з Web UI, Telegram-керуванням і розподіленим виконанням задач. Встановлення підтримує Ubuntu Server 24.04 та 26.04 із systemd і Docker; сумісність GPU-драйверів перевіряється окремо. Production Vertep використовує підписані runtime-пакети GitHub Release.",
+  "main": "index.js",
+  "directories": {
+    "doc": "docs",
+    "example": "examples",
+    "test": "tests"
+  },
+  "scripts": {},
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fylypovych/vertep.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/fylypovych/vertep/issues"
+  },
+  "homepage": "https://github.com/fylypovych/vertep#readme",
+  "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "@types/node": "^26.6.11"
+  }
+}

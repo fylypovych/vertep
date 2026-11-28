@@ -15,13 +15,18 @@ _current: ContextVar["TaskSecrets | None"] = ContextVar("task_secrets", default=
 
 
 class TaskSecrets:
-    def __init__(self, url: str, headers: dict) -> None:
+    def __init__(self, url: str, headers: dict, tls_options: dict | None = None) -> None:
         self._url, self._headers = url, headers
+        self._tls_options = dict(tls_options or {})
         self._loaded: dict | None = None
 
     def _load(self) -> dict:
         if self._loaded is None:
-            response = httpx.get(self._url, headers=self._headers, timeout=30)
+            if self._tls_options:
+                with httpx.Client(timeout=30, **self._tls_options) as client:
+                    response = client.get(self._url, headers=self._headers)
+            else:
+                response = httpx.get(self._url, headers=self._headers, timeout=30)
             response.raise_for_status()
             self._loaded = response.json()
         return self._loaded
@@ -33,7 +38,11 @@ class TaskSecrets:
         return self._load().get("oauth", {}).get(credential_env, {})
 
     def save(self, secrets: dict, oauth: dict) -> None:
-        response = httpx.put(self._url, headers=self._headers, json={"secrets": secrets, "oauth": oauth}, timeout=30)
+        if self._tls_options:
+            with httpx.Client(timeout=30, **self._tls_options) as client:
+                response = client.put(self._url, headers=self._headers, json={"secrets": secrets, "oauth": oauth})
+        else:
+            response = httpx.put(self._url, headers=self._headers, json={"secrets": secrets, "oauth": oauth}, timeout=30)
         response.raise_for_status()
         current = self._load()
         current.setdefault("secrets", {}).update(secrets)

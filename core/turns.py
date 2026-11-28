@@ -49,8 +49,14 @@ def _identity(worker: dict) -> tuple:
             worker.get("gpu_name"), worker.get("vram_mb"))
 
 
+_UNAVAILABLE_STATUSES = {
+    "BUSY", "OFFLINE", "ERROR", "QUARANTINED", "DISABLED",
+    "REVOKED", "RESTARTING", "UPDATING", "DRAINING",
+}
+
+
 def _idle_and_alive(worker: dict, now: float) -> bool:
-    if worker.get("current_task") or worker.get("desired_state") or worker.get("status") in {"BUSY", "OFFLINE"}:
+    if worker.get("current_task") or worker.get("desired_state") or worker.get("status") in _UNAVAILABLE_STATUSES:
         return False
     try:
         seen = datetime.fromisoformat(str(worker["last_seen"]).replace("Z", "+00:00"))

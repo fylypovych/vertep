@@ -119,13 +119,15 @@ def role_self_test(role: str, metrics: dict, adapter: ComputeProvider | None = N
                 raise RuntimeError("GPU workflow returned no image")
             evidence = {"kind": kind, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
         elif role == "text":
-            response = httpx.post(f"{os.getenv('OLLAMA_URL', 'http://ollama:11434')}/api/generate",
-                                  json={"model": os.getenv("OLLAMA_MODEL", "llama3.2"),
-                                        "prompt": "Reply OK", "stream": False}, timeout=60)
-            response.raise_for_status()
-            if not response.json().get("response"):
+            text = providers.llm().complete(
+                "Reply OK",
+                purpose="self_test",
+                timeout=60,
+                post=lambda url, **kwargs: httpx.post(url, **kwargs),
+            )
+            if not text:
                 raise RuntimeError("Ollama returned no text")
-            evidence = {"text_sha256": hashlib.sha256(response.json()["response"].encode()).hexdigest()}
+            evidence = {"text_sha256": hashlib.sha256(text.encode()).hexdigest()}
         elif role == "voice":
             tts_backend = os.getenv("TTS_PROVIDER", "").strip().lower()
             if tts_backend in {"none", "disabled", "off"}:
@@ -336,8 +338,9 @@ def _restore_provider_env(previous: dict[str, str | None]) -> None:
         else:
             os.environ[key] = value
     try:
-        from adapters import providers as providers_module
+        import importlib
 
+        providers_module = importlib.import_module("adapters.providers")
         providers_module._providers = None
     except Exception:  # noqa: BLE001 - a stale cache must not break the loop
         pass
@@ -381,8 +384,9 @@ def apply_provider_config(config: dict | None, revision: str = "") -> dict[str, 
         applied[key] = value
     if applied:
         try:
-            from adapters import providers as providers_module
+            import importlib
 
+            providers_module = importlib.import_module("adapters.providers")
             providers_module._providers = None
         except Exception:  # noqa: BLE001 - a stale cache must not break the loop
             pass
@@ -487,9 +491,16 @@ def publisher_readiness() -> dict:
     node_name = os.getenv("NODE_NAME") or os.getenv("WORKER_NAME") or ""
     channels, targets, core_error = {}, {}, None
     if base and node_name:
+        from worker.enrollment import core_client_tls_options
+        tls_options = core_client_tls_options(base)
         try:
-            response = httpx.get(f"{base}/api/tasks/publisher-readiness",
-                                 headers=_worker_auth_headers(node_name), timeout=15)
+            if tls_options:
+                with httpx.Client(timeout=15, **tls_options) as client:
+                    response = client.get(f"{base}/api/tasks/publisher-readiness",
+                                          headers=_worker_auth_headers(node_name))
+            else:
+                response = httpx.get(f"{base}/api/tasks/publisher-readiness",
+                                     headers=_worker_auth_headers(node_name), timeout=15)
             response.raise_for_status()
             answer = response.json()
             channels, targets = answer["channels"], answer.get("targets") or {}
@@ -758,6 +769,8 @@ def main() -> None:
     client_options = {"timeout": 5, "headers": {"X-Vertep-Token": credential} if credential else {}}
     if core.startswith("https://") and (pki / "node.crt").is_file():
         client_options.update(core_tls(enrollment_verify or True, (str(pki / "node.crt"), str(pki / "node.key"))))
+    elif core.startswith("https://"):
+        client_options.update(core_tls(enrollment_verify or True))
     with httpx.Client(**client_options) as client:
         desired_state = None
         workflow_execution_enabled = False
@@ -802,6 +815,7 @@ def main() -> None:
                     response.raise_for_status()
                     control = response.json()
                     apply_provider_config(control.get("provider_config"), control.get("provider_config_revision", ""))
+                    adapter = providers.compute()
                     time.sleep(15)
                     continue
                 if future is None and worker_status(metrics, require_gpu) == "ERROR":
@@ -894,6 +908,7 @@ def main() -> None:
                     # that actually runs the task through the stock heartbeat
                     # channel — no new provider integration, no secret travels.
                     apply_provider_config(control.get("provider_config"), control.get("provider_config_revision", ""))
+                    adapter = providers.compute()
                     payload["provider_config"] = executor_provider_config()
                 if control.get("model_command"):
                     handle_model_command(control.get("model_command"), core,

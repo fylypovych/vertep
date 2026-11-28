@@ -35,6 +35,20 @@ class LLMProvider(ABC):
     ) -> dict:
         ...
 
+    def complete(
+        self,
+        prompt: str,
+        *,
+        model: str | None = None,
+        format_json: bool = False,
+        stream: bool = False,
+        purpose: str | None = None,
+        timeout: float | None = None,
+        post=None,
+        stream_fn=None,
+    ) -> str:
+        raise NotImplementedError("complete() is not implemented by this LLMProvider")
+
 
 class ImageProvider(ABC):
     """AI image generation (e.g. Stable Diffusion via ComfyUI)."""
@@ -73,6 +87,32 @@ class TTSProvider(ABC):
         voice: dict | None = None,
     ) -> dict:
         ...
+
+    def synthesize_bytes(
+        self,
+        text: str,
+        *,
+        voice: str = "default",
+        speed: int = 150,
+        language: str | None = None,
+        model: str | None = None,
+        provider: str | None = None,
+        preview: bool = False,
+        timeout: float = 180,
+    ) -> tuple[bytes, dict]:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "speech.wav"
+            manifest = self.synthesize(
+                text, output, voice={"voice": voice, "speed": speed, "language": language, "model": model}
+            )
+            data = output.read_bytes() if output.is_file() else b""
+            return data, {
+                "mime_type": "audio/wav",
+                "engine": manifest.get("engine", ""),
+                "duration": manifest.get("duration"),
+            }
 
 
 class STTProvider(ABC):
@@ -202,7 +242,11 @@ class ComputeProvider(ABC):
 
     @abstractmethod
     def generate_output(
-        self, workflow_path: str, topic: str, task_type: str = "image"
+        self,
+        workflow_path: str,
+        topic: str,
+        task_type: str = "image",
+        references: list[tuple[str, bytes]] | None = None,
     ) -> tuple[bytes, str, str]:
         ...
 

@@ -130,9 +130,9 @@ def _workspace_context(root: str, paths: list) -> str:
 
 
 def _call_model(model: str, prompt: str, lease_id: str, limits: dict) -> dict:
-    from .settings import apply_environment
-    apply_environment(os.getenv("LAB_STATE_DIR", "/var/lib/vertep-lab"))  # LAB settings over lab.env (#491 L4)
-    url = os.getenv("LAB_RESOURCE_URL", "").rstrip("/")
+    from .settings import effective_environment
+    env = effective_environment(os.getenv("LAB_STATE_DIR", "/var/lib/vertep-lab"))  # LAB settings over lab.env (#491 L4)
+    url = env.get("LAB_RESOURCE_URL", "").rstrip("/")
     if not url:
         raise RuntimeError("LAB_RESOURCE_URL is not configured")
     body = {"model": model.removeprefix("ollama:"), "prompt": prompt}
@@ -141,10 +141,10 @@ def _call_model(model: str, prompt: str, lease_id: str, limits: dict) -> dict:
     request = urllib.request.Request(
         f"{url}/inference/api/generate", data=json.dumps(body).encode("utf-8"),
         headers={"Content-Type": "application/json", "X-Vertep-Contract-Version": "1",
-                 "X-Vertep-Lab-Token": os.getenv("LAB_RESOURCE_TOKEN", ""),
+                 "X-Vertep-Lab-Token": env.get("LAB_RESOURCE_TOKEN", ""),
                  "X-Vertep-Lab-Lease": lease_id}, method="POST")
     from .tls import resource_context
-    context = resource_context()
+    context = resource_context(ca_file=env.get("LAB_RESOURCE_CA_FILE", ""))
     with urllib.request.urlopen(request, timeout=float(limits.get("timeout_seconds") or 600),
                                 context=context if url.startswith("https") else None) as response:
         return json.loads(response.read().decode("utf-8"))

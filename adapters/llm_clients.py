@@ -50,14 +50,18 @@ class LLMClient(ABC):
 
     name: str = "llm"
     _post_fn: Callable[..., Any] | None = None
+    _stream_fn: Callable[..., Any] | None = None
 
     def _post(self, url: str, **kwargs: Any) -> Any:
         # ``httpx.post`` is resolved per call so a controlled transport (tests,
         # Worker provider-trace replay) observes every request.
         return (self._post_fn or httpx.post)(url, **kwargs)
 
+    def _stream(self, method: str, url: str, **kwargs: Any) -> Any:
+        return (self._stream_fn or httpx.stream)(method, url, **kwargs)
+
     @abstractmethod
-    def complete(self, prompt: str, *, format_json: bool = False) -> str:
+    def complete(self, prompt: str, *, format_json: bool = False, stream: bool = False) -> str:
         ...
 
 
@@ -72,20 +76,42 @@ class OllamaClient(LLMClient):
         model: str | None = None,
         timeout: float = 300,
         post: Callable[..., Any] | None = None,
+        stream_fn: Callable[..., Any] | None = None,
     ) -> None:
         self.url = (url or os.getenv("OLLAMA_URL", "http://localhost:11434")).rstrip("/")
         self.model = model or os.getenv("OLLAMA_MODEL", "llama3.2")
         self.timeout = timeout
         self._post_fn = post
+        self._stream_fn = stream_fn
 
-    def complete(self, prompt: str, *, format_json: bool = False) -> str:
+    def complete(self, prompt: str, *, format_json: bool = False, stream: bool = False) -> str:
+        import json as _json
+
         payload: dict[str, Any] = {
             "model": self.model,
             "prompt": prompt,
-            "stream": False,
+            "stream": stream,
         }
         if format_json:
             payload["format"] = "json"
+        if stream:
+            with self._stream(
+                "POST", f"{self.url}/api/generate", json=payload, timeout=self.timeout
+            ) as response:
+                response.raise_for_status()
+                text_parts: list[str] = []
+                for line in response.iter_lines():
+                    if not line:
+                        continue
+                    try:
+                        data = _json.loads(line)
+                    except ValueError:
+                        continue
+                    if "response" in data:
+                        text_parts.append(data["response"])
+                    if data.get("done"):
+                        break
+                return "".join(text_parts)
         response = self._post(
             f"{self.url}/api/generate", json=payload, timeout=self.timeout
         )
@@ -115,7 +141,7 @@ class OpenAICompatClient(LLMClient):
         self.timeout = timeout
         self._post_fn = post
 
-    def complete(self, prompt: str, *, format_json: bool = False) -> str:
+    def complete(self, prompt: str, *, format_json: bool = False, stream: bool = False) -> str:
         if not self.api_key:
             raise LLMBackendError(
                 "OpenAI-compatible LLM backend has no API key configured"
@@ -154,8 +180,10 @@ class OpenAICompatClient(LLMClient):
 def get_llm_client(
     *,
     purpose: str | None = None,
+    model: str | None = None,
     timeout: float | None = None,
     post: Callable[..., Any] | None = None,
+    stream_fn: Callable[..., Any] | None = None,
 ) -> LLMClient:
     """Resolve the configured LLM backend via ``VERTEP_LLM_PROVIDER``.
 
@@ -168,11 +196,24 @@ def get_llm_client(
     if timeout is not None:
         options["timeout"] = timeout
     if provider == "openai":
+        if model:
+            options["model"] = model
         return OpenAICompatClient(**options)
     if provider == "ollama":
-        if purpose == "script":
+        if stream_fn is not None:
+            options["stream_fn"] = stream_fn
+        if purpose in {"script", "text", "storyboard", "self_test"}:
             options["url"] = os.getenv("OLLAMA_URL", "http://ollama:11434")
-            options["model"] = os.getenv("OLLAMA_SCRIPT_MODEL") or os.getenv("OLLAMA_MODEL", "llama3.2")
+            if model:
+                options["model"] = model
+            elif purpose == "script":
+                options["model"] = os.getenv("OLLAMA_SCRIPT_MODEL") or os.getenv("OLLAMA_MODEL", "llama3.2")
+            elif purpose == "storyboard":
+                options["model"] = os.getenv("OLLAMA_STORYBOARD_MODEL") or os.getenv("OLLAMA_MODEL", "llama3.2")
+            else:
+                options["model"] = os.getenv("OLLAMA_MODEL", "llama3.2")
+        elif model:
+            options["model"] = model
         return OllamaClient(**options)
     raise LLMBackendError(
         f"Unsupported LLM backend {provider!r}; supported: {', '.join(SUPPORTED_BACKENDS)}"

@@ -214,7 +214,7 @@ class AdminAuthMiddleware(BaseHTTPMiddleware):
                 if operation == "create_job":
                     return JSONResponse({"detail": "Створення завдань тимчасово вимкнено поточним станом системи. Спробуйте пізніше.", "operation": operation}, 423)
                 return Response(f"Operation {operation} is blocked by system state", 423)
-        client = request.client.host if request.client else "unknown"
+        client = _setup_client_identity(request)
         window = request_windows[client]
         now = time.time()
         while window and window[0] < now - 60:
@@ -222,13 +222,25 @@ class AdminAuthMiddleware(BaseHTTPMiddleware):
         if len(window) >= int(os.getenv("RATE_LIMIT_PER_MINUTE", "300")):
             return Response("Rate limit exceeded", 429)
         window.append(now)
-        if int(request.headers.get("content-length", "0") or 0) > int(os.getenv("MAX_REQUEST_BYTES", "30000000")):
-            return Response("Request too large", 413)
+        raw_content_length = request.headers.get("content-length")
+        if raw_content_length is not None and raw_content_length.strip() != "":
+            try:
+                content_length = int(raw_content_length)
+            except ValueError:
+                return Response("Invalid Content-Length", 400)
+            if content_length < 0:
+                return Response("Invalid Content-Length", 400)
+            if content_length > int(os.getenv("MAX_REQUEST_BYTES", "30000000")):
+                return Response("Request too large", 413)
         password = os.getenv("ADMIN_PASSWORD", "")
         machine = ("/api/workers/heartbeat", "/api/tasks/claim", "/api/tasks/renew",
                    "/api/tasks/cancellations", "/api/tasks/result", "/api/logs/ingest",
                    "/api/node/status", "/lab-lease/v1/")
         worker_input = request.method == "GET" and re.fullmatch(r"/api/tasks/[^/]+/(inputs|character-references)/.+", request.url.path)
+        worker_secrets = (
+            request.method in {"GET", "PUT"}
+            and bool(re.fullmatch(r"/api/tasks/[^/]+/secrets", request.url.path))
+        )
         # Worker-only routes that check the node token themselves; exact paths and
         # methods, so no sibling admin route is opened (audit-1511 В1).
         worker_exact = ((request.method, request.url.path) in {
@@ -245,7 +257,7 @@ class AdminAuthMiddleware(BaseHTTPMiddleware):
         module_machine = ((request.url.path.startswith("/api/modules/") and request.headers.get("x-vertep-module-token"))
                           or (request.method == "POST" and request.url.path in {"/api/modules/token", "/api/modules/node-assignments"})
                           or (request.method == "GET" and request.url.path.startswith("/api/modules/ui/")))
-        if (module_machine or worker_input or worker_exact or request.url.path.startswith(machine)
+        if (module_machine or worker_input or worker_secrets or worker_exact or request.url.path.startswith(machine)
                 or re.fullmatch(r"/api/nodes/[a-z0-9-]+/(renew|token)", request.url.path)):
             # Machine routes validate and bind the token to node_name themselves.
             # Keeping that check in one place also supports hashed per-worker tokens.
@@ -272,8 +284,16 @@ class AdminAuthMiddleware(BaseHTTPMiddleware):
             response = await call_next(request)
             return self._secure(response)
         public = ("/api/health", "/api/telegram/webhook", "/api/nodes/register", "/api/public/videos/")
-        setup_routes = ("/api/setup",)
-        if request.url.path.startswith(public) or request.url.path.startswith(setup_routes) or request.url.path == "/api/nodes/register":
+        if request.url.path.startswith(public) or request.url.path == "/api/nodes/register":
+            response = await call_next(request)
+            return self._secure(response)
+        if (request.method == "GET"
+                and (request.url.path == "/api/setup/status"
+                     or (request.url.path == "/api/setup"
+                         and not request.cookies.get("vertep_session")
+                         and not request.headers.get("authorization")))):
+            # #553 A1: unauthenticated GET /api/setup returns minimal {configured, selected_role} only;
+            # authenticated requests fall through so admin receives full sanitized status.
             response = await call_next(request)
             return self._secure(response)
         demo_mode = os.getenv("DEMO_MODE", "false").lower() == "true"
@@ -294,11 +314,11 @@ class AdminAuthMiddleware(BaseHTTPMiddleware):
                 response = await call_next(request)
                 return self._secure(response)
             return self._secure(Response("Authentication required", 401))
-        if request.method in {"GET", "HEAD"} and not request.url.path.startswith("/api/"):
+        if request.method in {"GET", "HEAD"} and not request.url.path.startswith(("/api/", "/jobs/")):
             # Issue #75 S1: the Web UI is a static bundle. An unauthenticated
             # visitor must be able to load /login, otherwise the guard redirect
-            # has nothing to render. No Vertep data is served outside /api,
-            # which stays behind the authentication checks below.
+            # has nothing to render. No Vertep data is served outside /api (and
+            # legacy /jobs/{id}/files/ asset downloads stay authenticated, #553 A2).
             response = await call_next(request)
             return self._secure(response)
         expected_user = os.getenv("ADMIN_USER", "admin")
@@ -329,6 +349,10 @@ class AdminAuthMiddleware(BaseHTTPMiddleware):
                 and (request.method != "GET" or request.url.path.endswith("/download"))):
             return Response("Administrator role required", 403)
         if request.method != "GET" and request.url.path.startswith("/api/settings") and role != "admin":
+            return Response("Administrator role required", 403)
+        if request.method == "GET" and request.url.path.startswith(("/api/logs", "/api/security/check", "/api/settings/secrets")) and role != "admin":
+            return Response("Administrator role required", 403)
+        if request.url.path.startswith("/api/setup") and request.url.path not in {"/api/setup", "/api/setup/status"} and role != "admin":
             return Response("Administrator role required", 403)
         if (request.method != "GET" and request.url.path.startswith("/api/nodes")
                 and request.url.path != "/api/nodes/register" and role != "admin"):

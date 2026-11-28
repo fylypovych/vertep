@@ -207,8 +207,82 @@ def _offer_local_worker_enrollment() -> None:
         logging.getLogger("vertep").warning("Local Worker enrollment offer failed", exc_info=True)
 
 
-async def _watchdog() -> None:
+def _process_expired_leases() -> None:
+    for task in task_queue.requeue_expired():
+        if task.get("kind") == "voice_preview":
+            # Issue i.0.0.4.70: a preview is interactive — an expired lease
+            # fails the waiting request explicitly instead of re-running.
+            from . import voice_dispatch
+            task_queue.discard(task["task_id"])
+            node_name = voice_dispatch.owner(task["task_id"])
+            voice_dispatch.fail(task["task_id"], "voice task lease expired")
+            if node_name:
+                voice_dispatch.release_worker(node_name, task["task_id"])
+            continue
+        voice_job = store.jobs.get(task.get("job_id"))
+        if voice_job and task["task_id"] in voice_job.media_operations:
+            operation = voice_job.media_operations[task["task_id"]]
+            if voice_job.status == JobStatus.CANCELLED or operation["status"] in {
+                    "COMPLETED", "FAILED", "CANCELLED"}:
+                task_queue.discard(task["task_id"])
+                if voice_job.status == JobStatus.CANCELLED and operation["status"] == "CLAIMED":
+                    operation["status"] = "CANCELLED"
+            elif operation["kind"] == "lora_train":
+                task_queue.discard(task["task_id"])
+                operation.update(status="FAILED", error="Training task lease expired")
+                store.repository.record_task(task, "FAILED", error=operation["error"])
+            else:
+                operation["status"] = "QUEUED"
+            for worker in store.workers.values():
+                if worker.get("current_task") == task["task_id"]:
+                    worker.update(current_task=None, current_job=None,
+                                  status=worker.get("desired_state") or "READY")
+                    store.save_worker(worker)
+            store.event(voice_job, f"MEDIA OPERATION {task['task_id']} LEASE EXPIRED")
+            continue
+        if task.get("task") == "publish" and voice_job and task["task_id"] in voice_job.publish_task_ids:
+            from .api.job_helpers import _handle_publish_result
+            task_queue.discard(task["task_id"])
+            channel = voice_job.publish_task_ids[task["task_id"]]
+            for worker in store.workers.values():
+                if worker.get("current_task") == task["task_id"]:
+                    worker.update(current_task=None, current_job=None,
+                                  status=worker.get("desired_state") or "READY")
+                    store.save_worker(worker)
+            _handle_publish_result(store, voice_job, {"success": False, "task_id": task["task_id"],
+                                   "error": "publish task lease expired"}, [], channel)
+            store.repository.record_task(task, "RELEASED", error="publish task lease expired")
+            continue
+        if task.get("task") == "voice" and voice_job and task["task_id"] in voice_job.tts_active_task_ids:
+            from .api.job_helpers import _handle_tts_failure
+            scene = _scene_for_task(voice_job, task["task_id"])
+            if scene:
+                _handle_tts_failure(voice_job, scene, task["task_id"], scene.assigned_worker, "voice task lease expired")
+                continue
+        if handle_expired_script_lease(task):
+            continue
+        if handle_expired_storyboard_lease(store, task):
+            continue
+        job = store.jobs.get(task.get("job_id"))
+        if not job:
+            continue
+        if job.status == JobStatus.ASSET_GENERATION:
+            scene = _scene_for_task(job, task["task_id"])
+            if scene:
+                interrupt_scene(scene, "Task lease expired")
+            job.assigned_worker = None
+            store.event(job, f"TASK {task['task_id']} LEASE EXPIRED; REQUEUED")
+
+
+def _run_maintenance_cleanup() -> None:
     global last_maintenance
+    if os.getenv("AUTO_CLEANUP", "false").lower() == "true" and time.time() - last_maintenance > 3600:
+        cleanup_jobs(store, dry_run=False)
+        cleanup_temporary_files(store.root, dry_run=False)
+        last_maintenance = time.time()
+
+
+async def _watchdog() -> None:
     while True:
         await asyncio.sleep(float(os.getenv("WATCHDOG_INTERVAL", "5")))
         from core.workflow.runtime import workflow_runtime
@@ -219,87 +293,22 @@ async def _watchdog() -> None:
         await asyncio.to_thread(_offer_local_worker_enrollment)
         if not dispatch_allowed():
             continue
-        if not task_queue.acquire_watchdog_lock(max(2, int(float(os.getenv("WATCHDOG_INTERVAL", "5")) * 2))):
+        lock_ttl = max(2, int(float(os.getenv("WATCHDOG_INTERVAL", "5")) * 2))
+        if not await asyncio.to_thread(task_queue.acquire_watchdog_lock, lock_ttl):
             continue
-        _recover_stale_workers()
-        advance_rollout()
+        await asyncio.to_thread(_recover_stale_workers)
+        await asyncio.to_thread(advance_rollout)
         for job in list(store.jobs.values()):
             if job.status == JobStatus.WAITING_FOR_SYSTEM:
-                store.update(job, JobStatus.NEW, "SYSTEM RETURNED TO NORMAL")
+                await asyncio.to_thread(store.update, job, JobStatus.NEW, "SYSTEM RETURNED TO NORMAL")
             if (job.status == JobStatus.NEW and job.job_id not in _preparing
                     and await asyncio.to_thread(_job_is_due, job)):
                 # The scheduler call yields the loop, so the Job may have changed.
                 if job.status != JobStatus.NEW or job.job_id not in store.jobs:
                     continue
-                store.update(job, JobStatus.SCRIPTING, "SCHEDULED JOB STARTED")
+                await asyncio.to_thread(store.update, job, JobStatus.SCRIPTING, "SCHEDULED JOB STARTED")
                 job.status = JobStatus.NEW
                 _submit_prepare(job)
-        for task in task_queue.requeue_expired():
-            if task.get("kind") == "voice_preview":
-                # Issue i.0.0.4.70: a preview is interactive — an expired lease
-                # fails the waiting request explicitly instead of re-running.
-                from . import voice_dispatch
-                task_queue.discard(task["task_id"])
-                node_name = voice_dispatch.owner(task["task_id"])
-                voice_dispatch.fail(task["task_id"], "voice task lease expired")
-                if node_name:
-                    voice_dispatch.release_worker(node_name, task["task_id"])
-                continue
-            voice_job = store.jobs.get(task.get("job_id"))
-            if voice_job and task["task_id"] in voice_job.media_operations:
-                operation = voice_job.media_operations[task["task_id"]]
-                if voice_job.status == JobStatus.CANCELLED or operation["status"] in {
-                        "COMPLETED", "FAILED", "CANCELLED"}:
-                    task_queue.discard(task["task_id"])
-                    if voice_job.status == JobStatus.CANCELLED and operation["status"] == "CLAIMED":
-                        operation["status"] = "CANCELLED"
-                elif operation["kind"] == "lora_train":
-                    task_queue.discard(task["task_id"])
-                    operation.update(status="FAILED", error="Training task lease expired")
-                    store.repository.record_task(task, "FAILED", error=operation["error"])
-                else:
-                    operation["status"] = "QUEUED"
-                for worker in store.workers.values():
-                    if worker.get("current_task") == task["task_id"]:
-                        worker.update(current_task=None, current_job=None,
-                                      status=worker.get("desired_state") or "READY")
-                        store.save_worker(worker)
-                store.event(voice_job, f"MEDIA OPERATION {task['task_id']} LEASE EXPIRED")
-                continue
-            if task.get("task") == "publish" and voice_job and task["task_id"] in voice_job.publish_task_ids:
-                from .api.job_helpers import _handle_publish_result
-                task_queue.discard(task["task_id"])
-                channel = voice_job.publish_task_ids[task["task_id"]]
-                for worker in store.workers.values():
-                    if worker.get("current_task") == task["task_id"]:
-                        worker.update(current_task=None, current_job=None,
-                                      status=worker.get("desired_state") or "READY")
-                        store.save_worker(worker)
-                _handle_publish_result(store, voice_job, {"success": False, "task_id": task["task_id"],
-                                       "error": "publish task lease expired"}, [], channel)
-                store.repository.record_task(task, "RELEASED", error="publish task lease expired")
-                continue
-            if task.get("task") == "voice" and voice_job and task["task_id"] in voice_job.tts_active_task_ids:
-                from .api.job_helpers import _handle_tts_failure
-                scene = _scene_for_task(voice_job, task["task_id"])
-                if scene:
-                    _handle_tts_failure(voice_job, scene, task["task_id"], scene.assigned_worker, "voice task lease expired")
-                    continue
-            if handle_expired_script_lease(task):
-                continue
-            if handle_expired_storyboard_lease(store, task):
-                continue
-            job = store.jobs.get(task.get("job_id"))
-            if not job:
-                continue
-            if job.status == JobStatus.ASSET_GENERATION:
-                scene = _scene_for_task(job, task["task_id"])
-                if scene:
-                    interrupt_scene(scene, "Task lease expired")
-                job.assigned_worker = None
-                store.event(job, f"TASK {task['task_id']} LEASE EXPIRED; REQUEUED")
-        if os.getenv("AUTO_CLEANUP", "false").lower() == "true" and time.time() - last_maintenance > 3600:
-            cleanup_jobs(store, dry_run=False)
-            cleanup_temporary_files(store.root, dry_run=False)
-            last_maintenance = time.time()
+        await asyncio.to_thread(_process_expired_leases)
+        await asyncio.to_thread(_run_maintenance_cleanup)
 

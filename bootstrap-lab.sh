@@ -18,7 +18,7 @@ DOWNLOAD_BASE=${VERTEP_LAB_DOWNLOAD_BASE:-https://github.com/$GITHUB_REPO/releas
 LAB_ROOT=${VERTEP_LAB_ROOT:-/opt/vertep-lab}
 REF=${VERTEP_LAB_REF:-}
 LAB_TAG=${VERTEP_LAB_TAG:-}
-TRUST_URL=${VERTEP_LAB_TRUST_URL:-https://raw.githubusercontent.com/$GITHUB_REPO/${REF:-main}/config/module-trust/publishers.json}
+TRUST_FILE=${VERTEP_LAB_TRUST_FILE:-}
 BUILD_FROM_SOURCE=${VERTEP_LAB_BUILD_FROM_SOURCE:-0}
 [[ ${1:-} == --build-from-source ]] && BUILD_FROM_SOURCE=1
 MIN_RAM_MB=${VERTEP_LAB_MIN_RAM_MB:-4096}  # owner decision 16.11.2026 (was 8192)
@@ -64,13 +64,27 @@ print(max(tags, key=lambda t: tuple(map(int, t.split(".")[1:]))) if tags else ""
   curl -fsSL "$DOWNLOAD_BASE/$LAB_TAG/package.json" -o "$package/package.json"
   curl -fsSL "$DOWNLOAD_BASE/$LAB_TAG/package.json.sha256" -o "$package/package.json.sha256"
   (cd "$package" && sha256sum -c --status package.json.sha256) || fail "package.json does not match its sha256"
-  # A checkout run (./bootstrap-lab.sh) uses its own trust file; `curl | bash` fetches it
-  # from the same repository and release as this script.
+  # A checkout run (./bootstrap-lab.sh) or explicit trust file uses that copy;
+  # standalone runs use the pinned Vertep publisher trust anchor embedded here.
   trust=
-  [[ -f ${BASH_SOURCE[0]:-} ]] && trust=$(dirname "${BASH_SOURCE[0]}")/config/module-trust/publishers.json
-  if [[ ! -f $trust ]]; then
+  if [[ -n $TRUST_FILE && -f $TRUST_FILE ]]; then
+    trust=$TRUST_FILE
+  elif [[ -f ${BASH_SOURCE[0]:-} && -f $(dirname "${BASH_SOURCE[0]}")/config/module-trust/publishers.json ]]; then
+    trust=$(dirname "${BASH_SOURCE[0]}")/config/module-trust/publishers.json
+  else
     trust=$package/publishers.json
-    curl -fsSL "$TRUST_URL" -o "$trust"
+    cat > "$trust" <<'VERTEP_MODULE_TRUST'
+  {
+    "vertep": {
+      "keys": {
+        "vertep-modules-1": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAdrHSMZkcO29DMRYRKSuq2VjMQPq0aZ26qsFDOjGod6c=\n-----END PUBLIC KEY-----\n"
+      },
+      "repositories": [
+        "github.com/fylypovych/vertep"
+      ]
+    }
+  }
+VERTEP_MODULE_TRUST
   fi
   python3 -I - "$package/package.json" "$trust" "$LAB_ROOT" > "$package/images.env" <<'PY' \
     || fail "the LAB package signature or content is not valid"

@@ -88,6 +88,43 @@ except (OSError, ValueError):
     pass
 PY
 }
+rollback_runtime_services(){
+  python3 - "$ROOT/config/deployment-plan.json" "$ROOT/config/node_roles.json" "${1:-}" <<'PY'
+import json, sys
+from pathlib import Path
+
+plan_path, roles_path, role = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+defaults = {
+    "worker": ["worker"],
+    "core": ["proxy", "web-ui", "core", "license-manager", "dispatcher", "scheduler", "certificate-manager", "postgres", "redis", "update-agent"],
+    "gpu": ["worker", "comfyui", "update-agent"],
+    "text": ["worker", "ollama", "update-agent"],
+    "voice": ["worker", "tts", "update-agent"],
+    "publisher": ["worker", "publisher-worker", "update-agent"],
+    "backup": ["worker", "backup-service", "update-agent"],
+    "monitoring": ["worker", "monitoring", "node-exporter", "log-store", "log-collector", "grafana", "update-agent"],
+    }
+services = []
+try:
+    plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    if isinstance(plan, dict) and isinstance(plan.get("services"), list):
+        services = [s for s in plan["services"] if s != "migrate"]
+except (OSError, ValueError):
+    pass
+if not services and role:
+    try:
+        roles = json.loads(roles_path.read_text(encoding="utf-8"))
+        role_entry = roles.get(role) if isinstance(roles, dict) else None
+        if isinstance(role_entry, dict) and isinstance(role_entry.get("services"), list):
+            services = [s for s in role_entry["services"] if s != "migrate"]
+    except (OSError, ValueError):
+        pass
+if not services and role in defaults:
+    services = list(defaults[role])
+for service in services:
+    print(service)
+PY
+}
 # i.0.0.4.16: the pre-update copy holds .env, config and a database dump. openssl enc has
 # no authentication tag; SHA256SUMS sealed inside is checked again before any rollback.
 update_backup_key(){
@@ -467,9 +504,9 @@ print("\x1f".join(str(s.get(k, "")) for k in ("request_id", "state", "progress",
     fi
     update_progress 90 VERIFYING "Server restarted; waiting for health checks"
     for attempt in {1..120}; do
-      if [[ "$role" == "worker" ]]; then
+      if [[ "$role" != "core" && "$role" != "core-worker" ]]; then
         "${compose[@]}" ps --status running --services | grep -qx worker && { prune_old_images "$target_version"; exit 0; }
-      elif curl -fsS "${core_tls[@]}" -u "${ADMIN_USER:-admin}:${ADMIN_PASSWORD:-}" "$core_url/api/health" \
+      elif curl -fsS "${core_tls[@]}" -u "${ADMIN_USER:-admin}:${ADMIN_PASSWORD:-}" "$core_url/api/health/ready" \
           && data_services_ready; then
         prune_old_images "$target_version"
         exit 0
@@ -497,9 +534,9 @@ print("\x1f".join(str(s.get(k, "")) for k in ("request_id", "state", "progress",
     "${compose[@]}" up -d --force-recreate --no-deps --remove-orphans "${restart_services[@]}"
     update_progress 90 VERIFYING "Server restarted; waiting for health checks"
     for attempt in {1..120}; do
-      if [[ "$role" == worker ]]; then
+      if [[ "$role" != "core" && "$role" != "core-worker" ]]; then
         "${compose[@]}" ps --status running --services | grep -qx worker && exit 0
-      elif curl -fsS "${core_tls[@]}" "$core_url/api/health" >/dev/null; then
+      elif curl -fsS "${core_tls[@]}" "$core_url/api/health/ready" >/dev/null; then
         exit 0
       fi
       sleep 5
@@ -566,12 +603,46 @@ print("\x1f".join(str(s.get(k, "")) for k in ("request_id", "state", "progress",
         "${compose[@]}" start redis
       fi
     fi
-    case "$role" in
-      worker) "${compose[@]}" up -d worker ;;
-      core) "${compose[@]}" up -d core redis postgres ;;
-      core-worker) "${compose[@]}" up -d ;;
-      *) echo "Unknown node role in /etc/vertep/node.conf" >&2; exit 1 ;;
-    esac
+    rollback_services=()
+    if [[ "$role" == "core-worker" ]]; then
+      "${compose[@]}" up -d
+    else
+      mapfile -t planned_services < <(rollback_runtime_services "$role")
+      mapfile -t defined_services < <("${compose[@]}" config --services)
+      # Only services the restored release defines: an older bundle may lack newer ones.
+      for service in "${planned_services[@]}"; do
+        printf '%s\n' "${defined_services[@]}" | grep -qx "$service" && rollback_services+=("$service")
+      done
+      [[ ${#rollback_services[@]} -gt 0 ]] || { echo "Unknown node role in /etc/vertep/node.conf" >&2; exit 1; }
+      "${compose[@]}" up -d "${rollback_services[@]}"
+    fi
+    check_core_ready=false
+    if [[ "$role" == "core" || "$role" == "core-worker" ]]; then
+      check_core_ready=true
+    else
+      for service in "${rollback_services[@]}"; do
+        if [[ "$service" == "core" ]]; then
+          check_core_ready=true
+          break
+        fi
+      done
+    fi
+    rollback_ready=false
+    rollback_attempts=${VERTEP_ROLLBACK_WAIT_ATTEMPTS:-60}
+    rollback_delay=${VERTEP_ROLLBACK_WAIT_SLEEP:-2}
+    for ((attempt = 1; attempt <= rollback_attempts; attempt++)); do
+      if [[ "$check_core_ready" == true ]]; then
+        if curl -fsS "${core_tls[@]}" "$core_url/api/health/ready" >/dev/null; then
+          rollback_ready=true
+          break
+        fi
+      elif "${compose[@]}" ps --status running --services | grep -qx worker; then
+        rollback_ready=true
+        break
+      fi
+      sleep "$rollback_delay"
+    done
+    [[ "$rollback_ready" == true ]] || { echo "Rollback health check failed" >&2; exit 1; }
     ;;
   backup)
     python3 "$ROOT/scripts/vertep-cli.py" backup "${@:2}"

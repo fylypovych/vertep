@@ -164,6 +164,14 @@ class Impact:
                 "reasons": self.reasons}
 
 
+def normalize_changed_path(path: str) -> str:
+    """Normalize a repository-relative path without stripping leading dots (e.g. .github/)."""
+    value = path.strip().replace("\\", "/")
+    while value.startswith("./"):
+        value = value[2:]
+    return value.lstrip("/")
+
+
 def impact(changed: list[str], registry: dict | None = None) -> Impact:
     """Which components a change touches and which tests it must run (#509 CI rule).
 
@@ -180,7 +188,7 @@ def impact(changed: list[str], registry: dict | None = None) -> Impact:
     def note(component: str, path: str) -> None:
         touched.setdefault(component, []).append(path)
 
-    for path in sorted({p.strip().lstrip("./") for p in changed if p.strip()}):
+    for path in sorted({n for p in changed if p.strip() and (n := normalize_changed_path(p))}):
         if _matches(path, registry.get("no_test_impact", [])):
             result.ignored.append(path)
             continue

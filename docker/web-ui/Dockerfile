@@ -15,5 +15,8 @@ COPY docker/web-ui/nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/web-v2/dist/vertep-admin-v2/browser /usr/share/nginx/html
 # The panel reports which build it is (shown next to the CORE version, #504 AC3).
 RUN printf '{"version":"%s","commit_sha":"%s","api_major":1}\n' "$VERTEP_VERSION" "$VERTEP_RELEASE_SHA" \
-      > /usr/share/nginx/html/ui-version.json
+      > /usr/share/nginx/html/ui-version.json \
+ && sed -i '/^user\s/d; s|/var/run/nginx.pid|/tmp/nginx.pid|' /etc/nginx/nginx.conf \
+ && chown -R nginx:nginx /var/cache/nginx /usr/share/nginx/html /etc/nginx/conf.d
+USER nginx
 EXPOSE 8080

@@ -115,9 +115,18 @@ class SourceResolver:
                                "unsupported": bool(entry.get("unsupported"))})
             return result
         owner_repo = source.location
-        releases = json.loads(
-            self._fetch_cached(f"https://api.github.com/repos/{owner_repo}/releases?per_page=100", _url_cache)
-        )
+        releases = []
+        max_pages = 50
+        for page in range(1, max_pages + 1):
+            url = f"https://api.github.com/repos/{owner_repo}/releases?per_page=100"
+            if page > 1:
+                url = f"{url}&page={page}"
+            batch = json.loads(self._fetch_cached(url, _url_cache))
+            if not isinstance(batch, list):
+                raise SourceError(f"Invalid GitHub releases payload for {owner_repo}")
+            releases.extend(batch)
+            if len(batch) < 100:
+                break
         pattern = re.compile(TAG_RE.format(module=re.escape(module_id)))
         result = []
         for release in releases:

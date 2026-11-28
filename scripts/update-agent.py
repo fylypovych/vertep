@@ -499,7 +499,7 @@ def verify_restored_release() -> None:
     deadline = time.monotonic() + float(os.getenv("UPDATE_ROLLBACK_HEALTH_TIMEOUT_SECONDS", "300"))
     while True:
         try:
-            core_json("/api/health")
+            core_json("/api/health/ready")
             return
         except (OSError, ValueError) as error:  # URLError and HTTPError are OSError
             if time.monotonic() >= deadline:

@@ -173,7 +173,7 @@ test('admin: бачить Settings та header показує «Адмін»', a
     await page.getByRole('button', { name: /Увійти/i }).click();
 
     await expect.poll(() => capturedAuth).not.toBeNull();
-    const encoded = (capturedAuth as string).replace(/^Basic /, '');
+    const encoded = String(capturedAuth).replace(/^Basic /, '');
     expect(Buffer.from(encoded, 'base64').toString('utf8')).toBe(`${login}:${password}`);
   });
 

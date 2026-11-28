@@ -440,12 +440,26 @@ def create_job_from_scenario(request: ScenarioJobCreate, http_request: Request =
 
 
 
+def _require_job_brand(http_request: Request | None, job, *, character_owner: bool = False) -> None:
+    """Enforce moderator brand scope on job reads and asset downloads (#553 A2/A25).
+
+    ``character_owner`` also admits the brand owning the job's character: it reviews
+    the exact shared version before approving it (shared content).
+    """
+    brands = getattr(getattr(http_request, "state", None), "vertep_brands", None)
+    owners = {job.character_owner_brand, *job.character_owner_brands} if character_owner else set()
+    allowed = {job.brand_id} | owners
+    if brands is not None and not allowed & set(brands):
+        raise HTTPException(403, "Brand access required")
+
+
 @router.get("/api/jobs")
 def list_jobs(status: str | None = Query(default=None),
               status_group: str | None = Query(default=None),
               search: str | None = Query(default=None),
               page: int | None = Query(default=None, ge=1),
-              per_page: int | None = Query(default=None, ge=1, le=200)):
+              per_page: int | None = Query(default=None, ge=1, le=200),
+              http_request: Request = None):
     """List jobs with optional server-side filters and pagination.
 
     Filters mirror the Web UI local groups (``active``/``queued``/``waiting``/
@@ -456,6 +470,9 @@ def list_jobs(status: str | None = Query(default=None),
     consumers (SSE feed, scheduler polling, legacy UI) are unaffected.
     """
     jobs = list(store.jobs.values())
+    brands = getattr(getattr(http_request, "state", None), "vertep_brands", None)
+    if brands is not None:
+        jobs = [job for job in jobs if job.brand_id in brands]
     if status:
         jobs = [job for job in jobs if job.status.value == status or job.status.name == status]
     if status_group:
@@ -478,19 +495,21 @@ def list_jobs(status: str | None = Query(default=None),
 
 
 @router.get("/api/jobs/{job_id}/events")
-def job_structured_events(job_id: str):
+def job_structured_events(job_id: str, http_request: Request = None):
     """Return the structured timeline for a job (real backend events, no parsing)."""
     job = store.jobs.get(job_id)
     if not job:
         raise HTTPException(404, "Job not found")
+    _require_job_brand(http_request, job)
     return [event.model_dump(mode="json") for event in job.event_log]
 
 
 @router.get("/api/jobs/{job_id}")
-def get_job(job_id: str):
+def get_job(job_id: str, http_request: Request = None):
     if job_id not in store.jobs:
         raise HTTPException(404, "Job not found")
     job = store.jobs[job_id]
+    _require_job_brand(http_request, job)
     # Issue #190: publication receipts/metadata served by CORE/UI may contain
     # secrets injected by a publisher/transport; redact before serialization.
     try:
@@ -505,10 +524,11 @@ def get_job(job_id: str):
 
 
 @router.get("/api/jobs/{job_id}/assets")
-def job_assets(job_id: str):
+def job_assets(job_id: str, http_request: Request = None):
     job = store.jobs.get(job_id)
     if not job:
         raise HTTPException(404, "Job not found")
+    _require_job_brand(http_request, job)
     integrity = {item["artifact_id"]: item["valid"] for item in verify_artifacts(job, store.root)}
     return [{"artifact_id": item.artifact_id, "name": item.filename, "kind": item.kind,
              "size": item.size, "mime_type": item.mime_type, "valid": integrity[item.artifact_id],
@@ -992,12 +1012,13 @@ def publish_job(job_id: str, channels: list[str] | None = None):
 
 
 @router.get("/api/jobs/{job_id}/videos/{version}")
-def video_version(job_id: str, version: int, sha256: str | None = None):
+def video_version(job_id: str, version: int, sha256: str | None = None, http_request: Request = None):
     """Exactly one immutable video version; with ``sha256`` it must be that file (#500)."""
     from ..pipeline import _digest
     job = store.jobs.get(job_id)
     if not job:
         raise HTTPException(404, "Job not found")
+    _require_job_brand(http_request, job, character_owner=True)
     record = next((item for item in job.video_versions if item.version == version), None)
     if record is None:
         raise HTTPException(404, "Video not ready")
@@ -1008,20 +1029,21 @@ def video_version(job_id: str, version: int, sha256: str | None = None):
 
 
 @router.get("/api/jobs/{job_id}/final/video.mp4")
-def video(job_id: str):
+def video(job_id: str, http_request: Request = None):
     job = store.jobs.get(job_id)
     if not job:
         raise HTTPException(404, "Job not found")
+    _require_job_brand(http_request, job)
     if job.active_video_version is not None and any(v.version == job.active_video_version for v in job.video_versions):
         # The active version, never just the first video artifact in the list.
-        return video_version(job_id, job.active_video_version)
+        return video_version(job_id, job.active_video_version, http_request=http_request)
     artifact = next((item for item in job.artifacts
                       if item.kind == "video" and
                       (item.path == "final/video.mp4" or
                        item.path.startswith("final/video-v"))), None)
     if not artifact:
         raise HTTPException(404, "Video not ready")
-    return download_artifact(job_id, artifact.artifact_id)
+    return download_artifact(job_id, artifact.artifact_id, http_request=http_request)
 
 
 @router.get("/api/jobs/{job_id}/artifacts")
@@ -1042,10 +1064,11 @@ def verify_job_artifacts(job_id: str):
 
 
 @router.get("/api/jobs/{job_id}/artifacts/{artifact_id}/download")
-def download_artifact(job_id: str, artifact_id: str):
+def download_artifact(job_id: str, artifact_id: str, http_request: Request = None):
     job = store.jobs.get(job_id)
     if not job:
         raise HTTPException(404, "Job not found")
+    _require_job_brand(http_request, job)
     artifact = next((item for item in job.artifacts if item.artifact_id == artifact_id), None)
     if not artifact:
         raise HTTPException(404, "Artifact not found")
@@ -1098,10 +1121,11 @@ async def upload_job_file(job_id: str, folder: str, filename: str, request: Requ
 
 
 @router.get("/api/jobs/{job_id}/export")
-def export_job(job_id: str):
+def export_job(job_id: str, http_request: Request = None):
     job = store.jobs.get(job_id)
     if not job:
         raise HTTPException(404, "Job not found")
+    _require_job_brand(http_request, job)
     source = store.root / job_id
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
@@ -1172,15 +1196,17 @@ async def import_project(request: Request):
 
 
 @router.get("/jobs/{job_id}/files/{folder}/{filename}")
-def job_file(job_id: str, folder: str, filename: str):
+def job_file(job_id: str, folder: str, filename: str, http_request: Request = None):
     if folder not in {"images", "audio", "subtitles", "final"}:
         raise HTTPException(400, "Unsupported asset folder")
     safe_name = Path(filename).name
     job = store.jobs.get(job_id)
+    if job:
+        _require_job_brand(http_request, job)
     artifact = next((item for item in job.artifacts if item.path == f"{folder}/{safe_name}"), None) if job else None
     if not artifact:
         raise HTTPException(404, "Asset not found")
-    return download_artifact(job_id, artifact.artifact_id)
+    return download_artifact(job_id, artifact.artifact_id, http_request=http_request)
 
 
 class TranscriptionRequest(BaseModel):

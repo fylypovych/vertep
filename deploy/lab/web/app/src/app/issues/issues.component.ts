@@ -30,20 +30,20 @@ import { LabApiService } from '../lab-api.service';
           }
         </tbody>
       </table>
-      <h2>Закриті (делеговані рішення)</h2>
+      <h2>Готові до закриття власником</h2>
       <table>
         <thead>
-          <tr><th>Issue</th><th>Reviewer</th><th>Закрито</th></tr>
+          <tr><th>Issue</th><th>Reviewer</th><th>Готово з</th></tr>
         </thead>
         <tbody>
           @for (item of closedKeys(); track item) {
             <tr>
               <td><code>{{ item }}</code></td>
               <td>{{ closed()[item]?.['reviewer'] }}</td>
-              <td>{{ closed()[item]?.['closed_at'] }}</td>
+              <td>{{ closed()[item]?.['ready_at'] || closed()[item]?.['closed_at'] }}</td>
             </tr>
           } @empty {
-            <tr><td colspan="3" class="muted">немає закритих</td></tr>
+            <tr><td colspan="3" class="muted">немає готових до закриття</td></tr>
           }
         </tbody>
       </table>
@@ -67,6 +67,7 @@ import { LabApiService } from '../lab-api.service';
         </tbody>
       </table>
       <h2>Чому поверхню відмовлено (probe)</h2>
+      <p><button type="button" data-testid="issues-run-probes" (click)="runProbes()">Перевірити поверхні (probe)</button></p>
       @for (kind of kinds; track kind) {
         <p [attr.data-testid]="'probe-' + kind">
           <code>{{ kind }}</code>:
@@ -111,6 +112,9 @@ export class IssuesComponent {
       next: (data) => this.evidence.set(data.evidence || []),
       error: () => this.evidence.set([]),
     });
+  }
+
+  runProbes(): void {
     for (const kind of this.kinds) {
       this.api.probe(kind).subscribe({
         next: (probe) => this.probes.update((all) => ({ ...all, [kind]: probe })),

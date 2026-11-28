@@ -50,10 +50,8 @@ def heartbeat(payload: WorkerHeartbeat, request: Request):
     evidence = self_test.get("evidence") or {}
     optional_ready = set(evidence.get("media_capabilities") or []) if isinstance(evidence, dict) else set()
     tested = (declared - OPTIONAL_MEDIA_CAPABILITIES) | (declared & optional_ready)
-    tts_backend = str(
-        (data.get("executor_config") or {}).get("TTS_PROVIDER")
-        or os.getenv("TTS_PROVIDER", "")
-    ).strip().lower()
+    # The worker's own backend (its executor config / self-test), never CORE's environment.
+    tts_backend = str((data.get("executor_config") or {}).get("TTS_PROVIDER") or "").strip().lower()
     if tts_backend in {"none", "disabled", "off"} or (
         isinstance(evidence, dict) and evidence.get("voice_disabled")
     ):

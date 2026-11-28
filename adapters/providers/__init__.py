@@ -76,6 +76,25 @@ class DefaultLLMProvider(LLMProvider):
         return agent.generate_script(topic, system_prompt, character,
                                      revision=revision, brief=brief)
 
+    def complete(
+        self,
+        prompt: str,
+        *,
+        model: str | None = None,
+        format_json: bool = False,
+        stream: bool = False,
+        purpose: str | None = None,
+        timeout: float | None = None,
+        post: Any = None,
+        stream_fn: Any = None,
+    ) -> str:
+        from adapters.llm_clients import get_llm_client
+
+        client = get_llm_client(
+            purpose=purpose, model=model, timeout=timeout, post=post, stream_fn=stream_fn
+        )
+        return client.complete(prompt, format_json=format_json, stream=stream)
+
 
 class DefaultImageProvider(ImageProvider):
     """Default image provider backed by ComfyUIAdapter."""
@@ -201,8 +220,16 @@ class DefaultComputeProvider(ComputeProvider):
         self._adapter = adapter
 
     def generate_output(
-        self, workflow_path: str, topic: str, task_type: str = "image"
+        self,
+        workflow_path: str,
+        topic: str,
+        task_type: str = "image",
+        references: list[tuple[str, bytes]] | None = None,
     ) -> tuple[bytes, str, str]:
+        if references:
+            return self._adapter.generate_output(
+                workflow_path, topic, task_type, references=references
+            )
         return self._adapter.generate_output(workflow_path, topic, task_type)
 
     def cancel(self) -> bool:
@@ -419,11 +446,22 @@ def _make_tts(provider_name: str | None = None, **kwargs: Any) -> TTSProvider:
 
     Live open-source engines (Piper / Kokoro) are returned directly; everything
     else falls back to the legacy ``TTSAdapter`` (mock / none / placeholder).
+    When ``runtime_url`` or ``post`` is supplied by the Worker executor, the
+    HTTP TTS runtime provider is returned so all Worker speech requests stay
+    behind ``TTSProvider``.
     """
-    from adapters.providers.tts_backends import KokoroProvider, PiperProvider
+    from adapters.providers.tts_backends import HttpTTSProvider, KokoroProvider, PiperProvider
     from adapters.tts import TTSAdapter
 
     name = (provider_name or os.getenv("TTS_PROVIDER", "none")).lower().strip()
+    if "runtime_url" in kwargs or "post" in kwargs:
+        if name == "kokoro" and KokoroProvider().configured():
+            return KokoroProvider()
+        return HttpTTSProvider(
+            url=kwargs.get("runtime_url"),
+            provider_name=name,
+            post=kwargs.get("post"),
+        )
     if name == "piper":
         return PiperProvider()
     if name == "kokoro":

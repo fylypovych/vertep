@@ -500,7 +500,7 @@ class TestRestartRecovery:
             gate.wait_started(job_id)
             harness.drain_executor()
             assert store.jobs[job_id].assembly_task_id
-            assert store.jobs[job_id].video_regenerating is False
+            assert store.jobs[job_id].video_regenerating is True  # #553 B23: claim held until the assembly result
 
             restarted = harness.restart_store()
             replayed = restarted.jobs[job_id]

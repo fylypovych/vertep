@@ -196,9 +196,10 @@ class JobStore:
             return job
 
     def transition(self, job: Job, status: JobStatus, event: str) -> Job:
-        if not job_transition_allowed(job.status, status):
-            raise ValueError(f"Invalid job transition: {job.status.value} -> {status.value}")
-        return self.update(job, status, event)
+        with self.lock:
+            if not job_transition_allowed(job.status, status):
+                raise ValueError(f"Invalid job transition: {job.status.value} -> {status.value}")
+            return self.update(job, status, event)
 
     def _save(self, job: Job) -> None:
         if job.job_id in self._deleted:
@@ -642,9 +643,13 @@ def _finalize_video_regenerate(job) -> None:
             pass
     finally:
         # Success path included: the claim is a per-attempt lease, not a state.
+        # When assembly was dispatched asynchronously to a Worker, the claim stays
+        # active until assembly_result (or pause/cancel) completes it.
         try:
             current = store.jobs.get(job.job_id)
-            if current is not None:
+            if current is not None and not (
+                current.status == JobStatus.ASSEMBLY and bool(current.assembly_task_ids)
+            ):
                 release_video_regeneration(store, current)
         except Exception:
             pass
@@ -728,10 +733,14 @@ def approved_narration(job: Job) -> str:
     external engine may never generate its own script (LLM) or narration (TTS).
     """
     scenes = (job.script or {}).get("scenes", [])
-    return "\n".join(
-        str(scene.get("text") or "").strip() for scene in scenes
-        if str(scene.get("text") or "").strip()
-    )
+    lines = []
+    for scene in scenes:
+        if not isinstance(scene, dict):
+            continue
+        line = str(scene.get("voiceover") or "").strip() or str(scene.get("text") or "").strip()
+        if line:
+            lines.append(line)
+    return "\n".join(lines)
 
 
 def effective_engine_id(engine) -> str:

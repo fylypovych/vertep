@@ -72,13 +72,18 @@ def update_env(path: Path, values: dict[str, str]) -> None:
     temporary.replace(path)
 
 
-def atomic_json(path: Path, value: dict) -> None:
+def _atomic_write_text(path: Path, content: str, mode: int = 0o600) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.chmod(temporary, 0o600)
+    temporary.write_text(content, encoding="utf-8")
+    os.chmod(temporary, mode)
     with temporary.open("r+b") as stream:
         os.fsync(stream.fileno())
     temporary.replace(path)
+
+
+def atomic_json(path: Path, value: dict) -> None:
+    _atomic_write_text(path, json.dumps(value, ensure_ascii=False, indent=2) + "\n", 0o600)
 
 
 def runtime_inventory(root: Path, compose: list[str], selected: set[str], role: str,
@@ -496,11 +501,11 @@ def _apply(root: Path, runner=subprocess.run) -> dict:
 
     def restore() -> dict:
         if previous_env:
-            env_path.write_text(previous_env, encoding="utf-8")
+            _atomic_write_text(env_path, previous_env, 0o600)
         else:
             env_path.unlink(missing_ok=True)
         if previous_plan:
-            plan_path.write_text(previous_plan, encoding="utf-8")
+            _atomic_write_text(plan_path, previous_plan, 0o600)
         else:
             plan_path.unlink(missing_ok=True)
         # Migrate legacy ephemeral roots from old container filesystem before
@@ -557,11 +562,11 @@ def _apply(root: Path, runner=subprocess.run) -> dict:
         rescue_legacy_ephemeral_roots(compose, selected, rescue_staging, runner)
     except Exception:
         if previous_env:
-            env_path.write_text(previous_env, encoding="utf-8")
+            _atomic_write_text(env_path, previous_env, 0o600)
         else:
             env_path.unlink(missing_ok=True)
         if previous_plan:
-            plan_path.write_text(previous_plan, encoding="utf-8")
+            _atomic_write_text(plan_path, previous_plan, 0o600)
         else:
             plan_path.unlink(missing_ok=True)
         raise

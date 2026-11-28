@@ -447,6 +447,7 @@ class Dispatcher:
             lease_id=self._task_leases[task.task_id]["lease_id"],
         )
 
+    @_dispatcher_locked
     def record_shadow_result(self, task_id: str, source: str, result: dict) -> None:
         """Record a shadow execution result for parity comparison."""
         if task_id not in self._shadow_results:
@@ -470,10 +471,12 @@ class Dispatcher:
             and bool(module_result.get("data") or module_result.get("filename"))
         )
 
+    @_dispatcher_locked
     def get_shadow_parity(self, task_id: str) -> dict | None:
         """Get shadow parity result for a task."""
         return self._shadow_results.get(task_id)
 
+    @_dispatcher_locked
     def rollback_to_role(self, task_id: str) -> bool:
         """Rollback a task from module to role path."""
         if task_id in self._shadow_results:
@@ -546,6 +549,7 @@ class Dispatcher:
                 transport.cancel(dict(lease))
             return True
 
+    @_dispatcher_locked
     def query_worker_status(self, node_id: str) -> dict | None:
         """Query the status of a worker node."""
         return self._node_registry.get(node_id)

@@ -151,6 +151,9 @@ def _job_action(job_id: str, status: JobStatus, event: str):
                 job,
                 StageName.SCRIPT,
                 StageStatus.CANCELLED if status == JobStatus.CANCELLED else StageStatus.PAUSED)
+        if getattr(job, "video_regenerating", False):
+            from ...pipeline import release_video_regeneration
+            release_video_regeneration(store, job)
     elif status == JobStatus.NEW:
         for scene in job.scenes:
             if scene.status == StageStatus.PAUSED:

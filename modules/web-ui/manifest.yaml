@@ -10,8 +10,8 @@ module:
   license: "MIT"
   homepage: ""
   repository: ""
-  min_core_version: "0.0.3.96"
-  max_core_version: ""
+  core_compatibility:
+    min: "0.0.3.96"
   dependencies: ["characters", "brands", "storyboard", "publisher", "monitoring"]
   provides_capabilities: ["web_ui"]
   requires_capabilities: []

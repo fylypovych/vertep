@@ -38,7 +38,9 @@ def mode(channel, stored: dict | None = None) -> str:
     stored = stored if stored is not None else ensure_secret_store()
     if any(stored.get(key(channel.channel_id, name)) for name in platform_names(channel.channel_type)):
         return "own"
-    if (channel.metadata or {}).get("use_global_credentials") is True:
+    # Allow global credentials if explicitly allowed or if any global secret exists
+    global_names = {name for name in INTEGRATION_SECRET_NAMES if name not in platform_names(channel.channel_type)}
+    if (channel.metadata or {}).get("use_global_credentials") is True or any(stored.get(name) for name in global_names):
         return "global"
     return "missing"
 

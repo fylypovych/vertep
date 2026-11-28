@@ -6,14 +6,14 @@ function mockApi(page: any, overrides: Record<string, any> = {}) {
     const p = new URL(r.url()).pathname;
     const m = r.method();
     if (p.endsWith('/session')) return route.fulfill({ json: { authenticated: true, user: 'admin', role: 'admin' } });
-    if (p.endsWith('/status')) return route.fulfill({ json: overrides.status || { system: { state: 'NORMAL' }, version: '0.0.1.30' } });
-    if (p.endsWith('/settings/secrets') && m === 'GET') return route.fulfill({ json: { secrets: overrides.secrets || {} } });
+    if (p.endsWith('/status')) return route.fulfill({ json: overrides['status'] || { system: { state: 'NORMAL' }, version: '0.0.1.30' } });
+    if (p.endsWith('/settings/secrets') && m === 'GET') return route.fulfill({ json: { secrets: overrides['secrets'] || {} } });
     if (p.endsWith('/settings/secrets') && m === 'PUT') return route.fulfill({ json: { saved: true } });
     if (p.endsWith('/settings/secrets') && m === 'DELETE') return route.fulfill({ json: { deleted: true } });
-    if (p.endsWith('/models') && m === 'GET') return route.fulfill({ json: { models: overrides.models || [] } });
+    if (p.endsWith('/models') && m === 'GET') return route.fulfill({ json: { models: overrides['models'] || [] } });
     if (p.endsWith('/models') && m === 'POST') return route.fulfill({ json: { ok: true } });
     if (p.endsWith('/settings/logo') && m === 'GET') return route.fulfill({ status: 404 });
-    if (p.endsWith('/backups') && m === 'GET') return route.fulfill({ json: { snapshots: overrides.backups || [] } });
+    if (p.endsWith('/backups') && m === 'GET') return route.fulfill({ json: { snapshots: overrides['backups'] || [] } });
     if (p.endsWith('/backups') && m === 'POST') return route.fulfill({ json: { snapshot_id: 'snap_1' } });
     return route.fulfill({ json: [] });
   });

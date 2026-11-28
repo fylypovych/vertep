@@ -63,7 +63,12 @@ def publish(channel: str, video_path: str, metadata: dict, credentials: dict) ->
         if publisher is None or not publisher.configured():
             return ({"channel": channel, "status": "NOT_CONFIGURED",
                      "error": f"{publisher.credential_env if publisher else 'unknown'} is missing"}, source.updates)
-        result = publisher.publish(video_path, metadata)
+        try:
+            result = publisher.publish(video_path, metadata)
+        except Exception as error:
+            if source.updates.get("secrets") or source.updates.get("oauth"):
+                setattr(error, "credential_updates", source.updates)
+            raise
     return result, source.updates
 
 
@@ -158,7 +163,11 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as error:  # noqa: BLE001 - the Worker decides transient vs permanent
             from core.logging_config import secret_redact
             logger.warning("Publication failed", extra={"channel": channel})
-            return 502, {"error": secret_redact(str(error))}
+            payload = {"error": secret_redact(str(error))}
+            updates = getattr(error, "credential_updates", None)
+            if updates and (updates.get("secrets") or updates.get("oauth")):
+                payload["credential_updates"] = updates
+            return 502, payload
         return 200, {"result": result, "credential_updates": updates}
 
     def log_message(self, format, *args):  # noqa: A002 - no request lines with secrets in logs

@@ -152,7 +152,10 @@ def contour(tmp_path_factory):
 
         def start_web_ui(image):
             run("docker", "run", "-d", "--name", names["web-ui"], "--network", network, "--network-alias", "web-ui",
-                "--read-only", "--tmpfs", "/var/cache/nginx", "--tmpfs", "/var/run", "--tmpfs", "/tmp", image)
+                "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
+                # Same tmpfs ownership as deploy/docker-compose.yml: the panel runs as nginx (uid 101).
+                "--tmpfs", "/var/cache/nginx:uid=101,gid=101", "--tmpfs", "/var/run:uid=101,gid=101",
+                "--tmpfs", "/tmp:uid=101,gid=101", image)
 
         start_web_ui(images["web-ui"])
         run("docker", "run", "-d", "--name", names["proxy"], "--network", network, "-p", "127.0.0.1::8443",
@@ -209,7 +212,7 @@ def test_panel_and_core_paths_are_routed_to_their_own_containers(contour):
         answer = get(contour, path)
         assert answer.status_code == 401 and "<app-root" not in answer.text, path
     media = get(contour, "/jobs/j1/files/final/video.mp4")  # a CORE path, never the panel shell
-    assert media.status_code == 404 and "<app-root" not in media.text  # CORE: no such job
+    assert media.status_code == 401 and "<app-root" not in media.text  # CORE: job files need auth (#553 A2)
     identity = get(contour, "/ui-version.json").json()
     assert identity["version"] == "1.0.0-test" and identity["api_major"] == 1
     bundle = next(part.split('"')[0] for part in shell.text.split('src="')[1:] if part.split('"')[0].endswith(".js"))

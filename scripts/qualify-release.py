@@ -38,7 +38,7 @@ REQUIRED_PLATFORMS = {"linux/amd64", "linux/arm64"}
 # the pinned upstream commit for that platform and is not qualified for arm64 yet.
 # lora-trainer and musetalk are CUDA/nvidia linux/amd64-only opt-in GPU profiles.
 # These services are opt-in, so an arm64-only install simply leaves the profiles off.
-ARM64_EXEMPT_SERVICES = {"comfyui", "moneyprinter", "lora-trainer", "musetalk"}
+ARM64_EXEMPT_SERVICES = {"comfyui", "comfyui-amd", "moneyprinter", "lora-trainer", "musetalk"}
 
 # Issue #122 P2: the isolated MoneyPrinterTurbo runtime must never become part of
 # a Native install. A role that pulls it in would make the appliance depend on an

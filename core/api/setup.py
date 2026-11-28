@@ -69,11 +69,16 @@ async def _enroll_with_retry(core_url: str, body: dict, verify, attempts: int = 
 
 
 @router.get("/api/setup")
-def first_run_status():
+def first_run_status(request: Request = None):
+    from ..first_run import is_configured
     from ..health_checks import effective_health_role, health_selection
+    identity = getattr(getattr(request, "state", None), "vertep_identity", None)
+    configured = is_configured()
+    if configured and (not identity or identity[1] != "admin"):
+        return setup_status(authenticated_admin=False)
     role = effective_health_role()
     roles, _ = health_selection(role)
-    return {**setup_status(), "roles": node_roles(),
+    return {**setup_status(authenticated_admin=True), "roles": node_roles(),
             "selected_additional_roles": sorted(roles - {role})}
 
 

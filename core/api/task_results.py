@@ -237,6 +237,7 @@ def script_result(job, result: TaskResult):
 
 def assembly_result(job, result: TaskResult):
     """Result of a video assembly attempt."""
+    from ..pipeline import release_video_regeneration
     from .job_helpers import (
         _assembly_retry_task,
         _assembly_worker_owns,
@@ -267,6 +268,7 @@ def assembly_result(job, result: TaskResult):
             "CANCELLED", result.node_name, None)
         store.event(
             job, f"ASSEMBLY RESULT {result.task_id} DISCARDED: attempt cancelled")
+        release_video_regeneration(store, job)
         return job
     _release_worker(store.workers.get(result.node_name))
     if not result.success:
@@ -308,6 +310,7 @@ def assembly_result(job, result: TaskResult):
         # Terminal failure: no retry will reuse the staged copies, so they
         # go.
         _clear_assembly_staging(store.root, job.job_id)
+        release_video_regeneration(store, job)
         return job
     try:
         _handle_assembly_result(job,
@@ -344,6 +347,7 @@ def assembly_result(job, result: TaskResult):
             str(error))
         store.update(job, JobStatus.FAILED, f"ASSEMBLY REJECTED: {error}")
         _clear_assembly_staging(store.root, job.job_id)
+        release_video_regeneration(store, job)
         return job
     _tq2.ack(result.task_id)
     job.assembly_attempt = 0
@@ -357,6 +361,7 @@ def assembly_result(job, result: TaskResult):
     store.update(job, JobStatus.VIDEO_READY, f"VIDEO READY (v{version})")
     store.update(job, JobStatus.VIDEO_PENDING_APPROVAL,
                  f"VIDEO PENDING APPROVAL (v{version})")
+    release_video_regeneration(store, job)
     if job.source.startswith("telegram:"):
         from ..pipeline import _send_video_approval_to_telegram
         _send_video_approval_to_telegram(job)

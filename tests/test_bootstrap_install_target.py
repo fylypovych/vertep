@@ -4,13 +4,20 @@ The selection functions are executed from the real bootstrap.sh in bash, with a 
 ``curl`` and in a new session (no controlling terminal, as in CI and automation).
 """
 
+import hashlib
+import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+
+from core.release_contract import sign_release_contract
 
 ROOT = Path(__file__).resolve().parents[1]
 BOOTSTRAP = (ROOT / "bootstrap.sh").read_text(encoding="utf-8")
@@ -24,6 +31,46 @@ def _functions() -> str:
     return BOOTSTRAP[start:end]
 
 
+def _write_signed_lab_fixture(tmp_path: Path, tag: str = "0.0.3.77", *, tamper_script: bool = False):
+    private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    priv_path = tmp_path / "priv.pem"
+    pub_path = tmp_path / "pub.pem"
+    priv_path.write_bytes(private.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    pub_path.write_bytes(private.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
+    script_body = b'echo "LAB-BOOTSTRAP ref=$VERTEP_LAB_REF"\n'
+    sha = hashlib.sha256(script_body if not tamper_script else b"evil\n").hexdigest()
+    manifest = sign_release_contract({"version": tag, "files": {"bootstrap-lab.sh": {"sha256": sha}}}, priv_path)
+    manifest_path = tmp_path / f"manifest-{tag}.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    return pub_path, manifest_path
+
+
+def _install_mock_tools(bin_dir: Path, calls: Path, manifest_paths: dict[str, Path]) -> None:
+    cases = "\n".join(
+        f'  *manifest-{tag}.json*) cp "{path}" "$out";;' for tag, path in manifest_paths.items()
+    )
+    (bin_dir / "curl").write_text(
+        "#!/bin/sh\n"
+        f'echo "$*" >> "{calls}"\n'
+        'out=""; prev=""\n'
+        'for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done\n'
+        'case "$*" in\n'
+        '  *releases/latest*) echo \'{"tag_name": "0.0.3.77"}\';;\n'
+        f"{cases}\n"
+        '  *bootstrap-lab.sh*) printf \'echo "LAB-BOOTSTRAP ref=$VERTEP_LAB_REF"\\n\' > "$out";;\n'
+        "esac\n")
+    (bin_dir / "curl").chmod(0o755)
+    for tool in ("sed", "head", "mktemp", "bash", "cat", "cp", "rm", "mkdir", "awk", "sha256sum", "openssl", "python3"):
+        resolved = shutil.which(tool)
+        if resolved and not (bin_dir / tool).exists():
+            (bin_dir / tool).symlink_to(resolved)
+    py_exe = Path(sys.executable)
+    if not (bin_dir / "python3").exists() and py_exe.exists():
+        (bin_dir / "python3").symlink_to(py_exe)
+
+
 def _run(tmp_path, *, vertep=False, lab=False, target=None, lab_ref=None):
     install_root, lab_root = tmp_path / "opt-vertep", tmp_path / "opt-lab"
     install_root.mkdir()
@@ -32,30 +79,18 @@ def _run(tmp_path, *, vertep=False, lab=False, target=None, lab_ref=None):
         (install_root / ".env").write_text("VERTEP_VERSION=0.0.3.77\n")
     if lab:
         (lab_root / "lab.env").write_text("LAB_OWNER_TOKEN=x\n")
+    tag = lab_ref or "0.0.3.77"
+    pub_path, manifest_path = _write_signed_lab_fixture(tmp_path, tag=tag)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     calls = tmp_path / "curl-calls.txt"
-    # Fake curl: the release API answers a tag; the raw URL "downloads" a stand-in
-    # bootstrap-lab.sh that reports how it was started.
-    (bin_dir / "curl").write_text(
-        "#!/bin/sh\n"
-        f'echo "$*" >> "{calls}"\n'
-        'out=""; prev=""\n'
-        'for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done\n'
-        'case "$*" in\n'
-        '  *releases/latest*) echo \'{"tag_name": "0.0.3.77"}\';;\n'
-        '  *bootstrap-lab.sh*) printf \'echo "LAB-BOOTSTRAP ref=$VERTEP_LAB_REF"\\n\' > "$out";;\n'
-        "esac\n")
-    (bin_dir / "curl").chmod(0o755)
-    for tool in ("sed", "head", "mktemp", "bash", "cat"):
-        if shutil.which(tool):
-            (bin_dir / tool).symlink_to(shutil.which(tool))
+    _install_mock_tools(bin_dir, calls, {tag: manifest_path})
     script = (
         'fail(){ printf "VERTEP: %s\\n" "$*" >&2; exit 1; }\n'
         'progress(){ printf "==> %s\\n" "$*"; }\n'
         + _functions()
         + "\nselect_install_target\necho CONTINUE-VERTEP\n")
-    env = {"PATH": str(bin_dir), "VERTEP_LAB_ROOT": str(lab_root)}
+    env = {"PATH": str(bin_dir), "VERTEP_LAB_ROOT": str(lab_root), "VERTEP_BOOTSTRAP_PUBLIC_KEY": str(pub_path)}
     if target is not None:
         env["VERTEP_INSTALL_TARGET"] = target
     if lab_ref is not None:
@@ -132,20 +167,10 @@ def _interactive(tmp_path, answer: str) -> str:
     install_root = tmp_path / "opt-vertep"
     lab_root.mkdir()
     install_root.mkdir()
+    pub_path, manifest_path = _write_signed_lab_fixture(tmp_path, tag="0.0.3.77")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    (bin_dir / "curl").write_text(
-        "#!/bin/sh\n"
-        'out=""; prev=""\n'
-        'for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done\n'
-        'case "$*" in\n'
-        '  *releases/latest*) echo \'{"tag_name": "0.0.3.77"}\';;\n'
-        '  *bootstrap-lab.sh*) printf \'echo "LAB-BOOTSTRAP ref=$VERTEP_LAB_REF"\\n\' > "$out";;\n'
-        "esac\n")
-    (bin_dir / "curl").chmod(0o755)
-    for tool in ("sed", "head", "mktemp", "bash", "cat"):
-        if shutil.which(tool):
-            (bin_dir / tool).symlink_to(shutil.which(tool))
+    _install_mock_tools(bin_dir, tmp_path / "curl-calls.txt", {"0.0.3.77": manifest_path})
     script = (f'INSTALL_ROOT="{install_root}"\n'
               'fail(){ printf "VERTEP: %s\\n" "$*" >&2; exit 1; }\n'
               'progress(){ printf "==> %s\\n" "$*"; }\n'
@@ -153,7 +178,8 @@ def _interactive(tmp_path, answer: str) -> str:
     pid, fd = pty.fork()
     if pid == 0:  # child: the pty is its controlling terminal (/dev/tty)
         os.execve(shutil.which("bash"), ["bash", "-c", script],
-                  {"PATH": str(bin_dir), "VERTEP_LAB_ROOT": str(lab_root)})
+                  {"PATH": str(bin_dir), "VERTEP_LAB_ROOT": str(lab_root),
+                   "VERTEP_BOOTSTRAP_PUBLIC_KEY": str(pub_path)})
     output = b""
     deadline = time.monotonic() + 20
     sent = False

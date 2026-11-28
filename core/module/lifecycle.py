@@ -83,6 +83,13 @@ class LifecycleError(RuntimeError):
     pass
 
 
+def _guard_system_component(module_id: str) -> None:
+    """Refuse lifecycle operations on system components managed by the Vertep release."""
+    from .catalog import SYSTEM_COMPONENTS
+    if module_id in SYSTEM_COMPONENTS:
+        raise LifecycleError("System component is deployed and updated with the Vertep release")
+
+
 def _write_json(path: Path, data: dict, mode: int = 0o600) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
@@ -293,6 +300,7 @@ class ModuleLifecycle:
         return self.verify(package)  # signature, trust, provenance, UI digests
 
     def install_bundled(self, name: str) -> dict:
+        _guard_system_component(name)
         import base64
         module_dir = Path(__file__).resolve().parents[2] / "modules" / name
         files = {}
@@ -304,7 +312,10 @@ class ModuleLifecycle:
         return self.install({"bundled": name, "manifest": bundled_manifest(name), "files": files})
 
     def install(self, package: dict) -> dict:
+        if "bundled" in package:
+            _guard_system_component(str(package["bundled"]))
         manifest = self._verify(package)
+        _guard_system_component(manifest.module_id)
         if "bundled" in package:
             bundled_name = package["bundled"]
             files = package.get("files", {})
@@ -339,6 +350,7 @@ class ModuleLifecycle:
             self.fault("after_migrations")
 
     def activate(self, module_id: str) -> dict:
+        _guard_system_component(module_id)
         with self._lock(module_id):
             record = self.record(module_id)
             if record is None:
@@ -375,6 +387,7 @@ class ModuleLifecycle:
 
     def block(self, module_id: str, reason: str) -> dict:
         """Protective block (#511): stop the module now; activation is refused until lifted."""
+        _guard_system_component(module_id)
         with self._lock(module_id):
             record = self.record(module_id)
             if record is None:
@@ -385,6 +398,7 @@ class ModuleLifecycle:
             return {"module_id": module_id, "state": record["state"], "blocked": record["blocked"]}
 
     def unblock(self, module_id: str, *, reason: str) -> dict:
+        _guard_system_component(module_id)
         with self._lock(module_id):
             record = self.record(module_id)
             if record is None:
@@ -394,6 +408,7 @@ class ModuleLifecycle:
             return {"module_id": module_id, "state": record["state"], "unblocked": bool(previous), "reason": reason}
 
     def deactivate(self, module_id: str, *, force: bool = False) -> dict:
+        _guard_system_component(module_id)
         with self._lock(module_id):
             record = self.record(module_id)
             if record is None:
@@ -446,6 +461,7 @@ class ModuleLifecycle:
             return json.loads(stored.read_text(encoding="utf-8"))
         manifest = self.verify(package)
         module_id = manifest.module_id
+        _guard_system_component(module_id)
         with self._lock(module_id):
             if stored.exists():
                 return json.loads(stored.read_text(encoding="utf-8"))
@@ -500,6 +516,7 @@ class ModuleLifecycle:
 
     def rollback(self, module_id: str) -> dict:
         """Return to the version before the last update, with its data snapshot."""
+        _guard_system_component(module_id)
         with self._lock(module_id):
             record = self.record(module_id)
             if not record or not record.get("previous"):
@@ -640,6 +657,7 @@ class ModuleLifecycle:
 
     def rollback_to_point(self, module_id: str, operation: str, *, accept_data_loss: bool = False) -> dict:
         """Manual rollback to a suitable point; later database writes are lost only when confirmed."""
+        _guard_system_component(module_id)
         with self._lock(module_id):
             point = next((item for item in self.rollback_points(module_id) if item["operation"] == operation), None)
             if point is None or not point["package_available"] or not point["compatible"]:
@@ -693,6 +711,7 @@ class ModuleLifecycle:
 
     def purge(self, module_id: str, *, confirmed: bool) -> dict:
         """Full cleanup after uninstall: the archives of the module are deleted (separate action)."""
+        _guard_system_component(module_id)
         if confirmed is not True:
             raise LifecycleError("Purge requires explicit administrator confirmation")
         if self.record(module_id) is not None:
@@ -711,6 +730,7 @@ class ModuleLifecycle:
 
     # -- uninstall + archive ---------------------------------------------------------------
     def uninstall(self, module_id: str, *, confirmed: bool) -> dict:
+        _guard_system_component(module_id)
         if confirmed is not True:
             raise LifecycleError("Uninstall requires explicit administrator confirmation")
         with self._lock(module_id):
@@ -817,6 +837,7 @@ class ModuleLifecycle:
         package = json.loads(members["package.json"])
         manifest = self._verify(package)
         module_id = manifest.module_id
+        _guard_system_component(module_id)
         with self._lock(module_id):
             if self.record(module_id):
                 raise LifecycleError("Module is installed; uninstall before restoring an archive")

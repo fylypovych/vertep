@@ -768,7 +768,7 @@ def run_r5(context: QualificationContext, previous: list) -> dict:
     artifacts = _artifacts(context, ("r5-schedule.json", "r5-notifications.json"))
 
     facts.update({
-        "activation": {"gate_activated": gate.activated, "grants": len(gate.grants),
+        "activation": {"gate_activated": gate.activated, "grants": len(gate.grants()),
                         "actor": context.actor},
         "schedule": schedule,
         "budgets": {"usage": usage, "pauses": pauses},

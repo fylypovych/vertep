@@ -246,7 +246,7 @@ def test_update_succeeds_only_with_core_postgres_and_redis(postgres, redis, core
     bash = _bash()
     script = Path("scripts/vertep").read_text(encoding="utf-8")
     ready = script[script.index("data_services_ready(){"):script.index("build_runtime_compose(){")]
-    start = script.index('    for attempt in {1..120}; do\n      if [[ "$role" == "worker" ]]')
+    start = script.index('    for attempt in {1..120}; do\n      if [[ "$role" != "core" && "$role" != "core-worker" ]]')
     stage = script[start:script.index("    ;;", start)].replace("{1..120}", "{1..2}")
     harness = f"""
 fake(){{ case "$*" in

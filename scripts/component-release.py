@@ -56,7 +56,7 @@ def cmd_impact(args) -> dict:
         except subprocess.CalledProcessError:
             return {"full_suite": True, "components": [], "tests": [], "reasons": {"unknown": ["base not available"]},
                     "changed_count": 0, "ignored": []}
-    normalized = sorted({p.strip().lstrip("./") for p in changed if p.strip()})
+    normalized = sorted({n for p in changed if p.strip() and (n := c.normalize_changed_path(p))})
     result = c.impact(normalized)
     return {**result.to_dict(), "changed_count": len(normalized), "ignored": result.ignored}
 

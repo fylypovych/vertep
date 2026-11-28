@@ -404,6 +404,13 @@ class ModuleManifest:
         extended = {key: data[key] for key in ("module_id", "kind", "core_compatibility", "provides",
                                                 "ui", "permissions", "secret_refs", "services",
                                                 "publisher", "provenance") if key in data}
+        if "core_compatibility" not in extended and (data.get("min_core_version") or data.get("max_core_version")):
+            compatibility = {}
+            if data.get("min_core_version"):
+                compatibility["min"] = str(data["min_core_version"])
+            if data.get("max_core_version"):
+                compatibility["max"] = str(data["max_core_version"])
+            extended["core_compatibility"] = compatibility
         if requires is not None:
             extended["requires"] = requires
         if api is not None:

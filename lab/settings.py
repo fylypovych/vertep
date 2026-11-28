@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import os
 import re
+import threading
+import uuid
 from pathlib import Path
 
 from .state_store import read_json, write_json
@@ -30,6 +32,7 @@ SECRETS = {"github_token": "LAB_GITHUB_TOKEN", "resource_token": "LAB_RESOURCE_T
 CA_FIELD, CA_ENV = "resource_ca_pem", "LAB_RESOURCE_CA_FILE"
 _ENVS = [*FIELDS.values(), *SECRETS.values(), CA_ENV]
 _overlaid: dict = {}  # env -> value before the overlay
+_env_lock = threading.RLock()
 
 
 class SettingsError(ValueError):
@@ -99,26 +102,27 @@ class LabSettings:
         unknown = sorted(set(values) - set(FIELDS) - set(SECRETS) - {CA_FIELD})
         if unknown:
             raise SettingsError(f"unknown setting(s): {', '.join(unknown)}")
-        stored = self.stored()
-        for field, value in values.items():
-            normalised = _validate(field, value)
-            if normalised:
-                stored[field] = normalised
-            else:
-                stored.pop(field, None)  # empty -> fall back to the environment
-        write_json(self.path, stored, mode=0o600)
-        if stored.get(CA_FIELD):
-            write_json_text(self.ca_path, stored[CA_FIELD])
-        # Names only: secret values and the CA never enter the audit trail.
-        self.gate.trail.append(actor=actor, action="lab_settings:update", subject=",".join(sorted(values)),
-                               decision="UPDATED", rule="owner_settings",
-                               reason="changed: " + ", ".join(sorted(values)))
-        apply_environment(self.state_dir)
-        return self.show()
+        with _env_lock:
+            stored = self.stored()
+            for field, value in values.items():
+                normalised = _validate(field, value)
+                if normalised:
+                    stored[field] = normalised
+                else:
+                    stored.pop(field, None)  # empty -> fall back to the environment
+            write_json(self.path, stored, mode=0o600)
+            if stored.get(CA_FIELD):
+                write_json_text(self.ca_path, stored[CA_FIELD])
+            # Names only: secret values and the CA never enter the audit trail.
+            self.gate.trail.append(actor=actor, action="lab_settings:update", subject=",".join(sorted(values)),
+                                   decision="UPDATED", rule="owner_settings",
+                                   reason="changed: " + ", ".join(sorted(values)))
+            apply_environment(self.state_dir)
+            return self.show()
 
 
 def write_json_text(path: Path, text: str) -> None:
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}.tmp")
     descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
         handle.write(text)
@@ -127,24 +131,54 @@ def write_json_text(path: Path, text: str) -> None:
 
 def _original_environment() -> dict:
     """The environment as ``lab.env`` gave it, without the stored overlay."""
-    return {env: _overlaid.get(env, os.environ.get(env, "")) for env in _ENVS}
+    with _env_lock:
+        return {env: _overlaid.get(env, os.environ.get(env, "")) for env in _ENVS}
+
+
+def _stored_overlay(state_dir) -> dict[str, str | None]:
+    state_path = Path(state_dir)
+    stored = read_json(state_path / "settings.json", default={})
+    stored = stored if isinstance(stored, dict) else {}
+    overlay = {env: stored.get(field) for field, env in {**FIELDS, **SECRETS}.items()}
+    overlay[CA_ENV] = str(state_path / "resource-ca.pem") if stored.get(CA_FIELD) else None
+    return overlay
+
+
+def effective_environment(state_dir) -> dict[str, str]:
+    """Return effective settings overlaid on the base environment without mutating os.environ."""
+    with _env_lock:
+        original = _original_environment()
+        overlay = _stored_overlay(state_dir)
+        return {env: str(overlay[env]) if overlay.get(env) else original.get(env, "") for env in _ENVS}
 
 
 def apply_environment(state_dir) -> None:
     """Overlay stored settings on the environment the runtime reads; env is the fallback."""
-    for env, original in _overlaid.items():  # undo the previous overlay first
-        if original:
-            os.environ[env] = original
-        else:
-            os.environ.pop(env, None)
-    _overlaid.clear()
-    stored = read_json(Path(state_dir) / "settings.json", default={})
-    stored = stored if isinstance(stored, dict) else {}
-    overlay = {env: stored.get(field) for field, env in {**FIELDS, **SECRETS}.items()}
-    overlay[CA_ENV] = str(Path(state_dir) / "resource-ca.pem") if stored.get(CA_FIELD) else None
-    for env, value in overlay.items():
-        if value:
-            _overlaid[env] = os.environ.get(env, "")
-            os.environ[env] = value
-    from .identity import reset_cache
-    reset_cache()  # a changed resource address or CA must not keep a stale CORE key
+    with _env_lock:
+        original = _original_environment()
+        overlay = _stored_overlay(state_dir)
+        before_identity = (
+            os.environ.get("LAB_RESOURCE_URL", ""),
+            os.environ.get("LAB_RESOURCE_TOKEN", ""),
+            os.environ.get(CA_ENV, ""),
+        )
+        for env in _ENVS:
+            value = overlay.get(env)
+            if value:
+                _overlaid[env] = original.get(env, "")
+                os.environ[env] = value
+            else:
+                _overlaid.pop(env, None)
+                fallback = original.get(env, "")
+                if fallback:
+                    os.environ[env] = fallback
+                else:
+                    os.environ.pop(env, None)
+        after_identity = (
+            os.environ.get("LAB_RESOURCE_URL", ""),
+            os.environ.get("LAB_RESOURCE_TOKEN", ""),
+            os.environ.get(CA_ENV, ""),
+        )
+        if after_identity != before_identity:
+            from .identity import reset_cache
+            reset_cache()  # a changed resource address or CA must not keep a stale CORE key

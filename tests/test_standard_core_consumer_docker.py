@@ -48,7 +48,10 @@ services:
       UPDATE_STATE_DIR: /tmp/core-update
       SYSTEM_STATE_BACKEND: file
       OLLAMA_URL: http://127.0.0.1:1
-    volumes: ["./config:/data/config", "./storage:/data/storage"]
+    # Readiness (/api/health/ready, #553 C15) needs the host Docker check; production
+    # feeds it from vertep-host-health, these pinned images only run `docker info`.
+    volumes: ["./config:/data/config", "./storage:/data/storage",
+              "./config/ci-docker-info:/usr/local/bin/docker:ro"]
     ports: ["127.0.0.1:${VERTEP_FLEET_CORE_PORT}:8080"]
   postgres:
     image: ${VERTEP_POSTGRES_IMAGE}
@@ -159,6 +162,9 @@ def core_installation(tmp_path, monkeypatch):
     (root / "storage" / "records.json").write_text('{"approved": ["job-1"]}\n', encoding="utf-8")
     (root / "config" / "users.json").write_text("{}", encoding="utf-8")
     (root / "config" / "installation.json").write_text('{"completed_at": "2026-01-01"}', encoding="utf-8")
+    docker_info = root / "config" / "ci-docker-info"  # the runner's Docker is up: `docker info` succeeds
+    docker_info.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    docker_info.chmod(0o755)
     port = _free_port()
     (root / ".env").write_text("\n".join([
         "ROLE=core", f"VERTEP_CONSUMER_PROJECT={project}", "VERTEP_VERSION=0.0.0.1",

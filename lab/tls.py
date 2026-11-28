@@ -54,14 +54,14 @@ class _PinnedNameContext(ssl.SSLContext):
         return super().wrap_bio(incoming, outgoing, server_side, self.pinned_name, session)
 
 
-def resource_context() -> ssl.SSLContext:
+def resource_context(ca_file: str | None = None) -> ssl.SSLContext:
     """Verification context for calls to Vertep; never switches verification off."""
-    ca_file = os.getenv("LAB_RESOURCE_CA_FILE", "").strip()
-    name = _pinned_name(ca_file) if ca_file else None
+    resolved_ca = (os.getenv("LAB_RESOURCE_CA_FILE", "") if ca_file is None else ca_file).strip()
+    name = _pinned_name(resolved_ca) if resolved_ca else None
     if not name:
-        return ssl.create_default_context(cafile=ca_file or None)
+        return ssl.create_default_context(cafile=resolved_ca or None)
     context = _PinnedNameContext(ssl.PROTOCOL_TLS_CLIENT)  # CERT_REQUIRED + check_hostname
     context.verify_flags = ssl.create_default_context().verify_flags
-    context.load_verify_locations(cafile=ca_file)
+    context.load_verify_locations(cafile=resolved_ca)
     context.pinned_name = name
     return context

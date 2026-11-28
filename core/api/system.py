@@ -277,12 +277,36 @@ def post_setup_status():
 
 
 @router.post("/api/system/post-setup/backup-key")
-def post_setup_backup_key():
+async def post_setup_backup_key(request: Request):
     from fastapi.responses import PlainTextResponse
-    from ..post_setup import read_backup_key
+    from ..first_run import is_configured
+    from ..post_setup import _key_acknowledged, read_backup_key
+    from ..security import _authenticate_user
+
+    identity = getattr(getattr(request, "state", None), "vertep_identity", None)
+    if is_configured() and (not identity or identity[1] != "admin"):
+        raise HTTPException(403, "Administrator role required")
+    actor = identity[0] if identity else "setup"
+    if _key_acknowledged():
+        try:
+            payload = await request.json()
+        except ValueError:
+            payload = {}
+        password = payload.get("password") if isinstance(payload, dict) else None
+        if not identity or not isinstance(password, str) or _authenticate_user(identity[0], password) != "admin":
+            _security_audit("backup_key_export_denied", actor)
+            raise HTTPException(403, "Password confirmation failed")
     key = read_backup_key()
     if key is None:
         raise HTTPException(404, "Backup key is not available on this node")
+    _security_audit("backup_key_exported", actor)
+    try:
+        from ..alert_store import get_alert_store
+        get_alert_store().record({"severity": "warning", "type": "BACKUP_KEY_EXPORTED",
+                                  "message": f"Ключ шифрування резервних копій завантажив {actor}",
+                                  "details": {"actor": actor, "at": datetime.now(timezone.utc).isoformat()}})
+    except Exception:  # noqa: BLE001 - the audit line above is the durable record
+        pass
     return PlainTextResponse(key, headers={"Cache-Control": "no-store"})
 
 
@@ -714,11 +738,11 @@ async def system_test(payload: dict | None = None):
     if scope not in {"quick", "full"}:
         raise HTTPException(422, "scope must be 'quick' or 'full'")
     from ..health_checks import health_status, run_checks
-    checks = run_checks(role=os.getenv("NODE_ROLE", "core"))
+    checks = await asyncio.to_thread(run_checks, role=os.getenv("NODE_ROLE", "core"))
     result = {"scope": scope, "result": health_status(checks), "checks": checks}
     if scope == "full":
         try:
-            nodes = registered_nodes()
+            nodes = await asyncio.to_thread(registered_nodes)
             result["nodes"] = [{"node_id": n.get("node_id"), "role": n.get("role"),
                                 "status": n.get("status")} for n in nodes]
         except Exception as error:
@@ -740,14 +764,14 @@ async def system_test(payload: dict | None = None):
 
         try:
             from ..certificates import list_certificates
-            certs = list_certificates()
+            certs = await asyncio.to_thread(list_certificates)
             result["certificates"] = {
                 "total": len(certs),
                 "expiring_soon": sum(1 for c in certs if c.get("expires_in_days", 999) < 30),
                 "expired": sum(1 for c in certs if c.get("expires_in_days", 999) < 0)
             }
             from ..certificates import certificate_execution_probes
-            result["certificates"]["execution_probes"] = certificate_execution_probes()
+            result["certificates"]["execution_probes"] = await asyncio.to_thread(certificate_execution_probes)
         except Exception as error:
             result["certificates_error"] = str(error)
 

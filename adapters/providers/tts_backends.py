@@ -206,3 +206,100 @@ class KokoroProvider(TTSProvider):
         real_duration = actual or max(0.2, duration)
         return _write_manifest("kokoro", output, text, real_duration, voice,
                                {"engine": "kokoro"})
+
+
+class HttpTTSProvider(TTSProvider):
+    """HTTP client provider for the Vertep TTS runtime (``/synthesize``)."""
+
+    def __init__(
+        self,
+        url: str | None = None,
+        provider_name: str | None = None,
+        post=None,
+    ) -> None:
+        self._url = (url or os.getenv("TTS_URL", "http://tts:8090")).rstrip("/")
+        self._provider_name = (provider_name or os.getenv("TTS_PROVIDER", "none")).strip().lower() or "none"
+        self._post = post
+
+    @property
+    def provider(self) -> str:
+        return self._provider_name
+
+    def configured(self) -> bool:
+        return bool(self._url) and self._provider_name not in {"disabled", "off", "false"}
+
+    def synthesize_bytes(
+        self,
+        text: str,
+        *,
+        voice: str = "default",
+        speed: int = 150,
+        language: str | None = None,
+        model: str | None = None,
+        provider: str | None = None,
+        preview: bool = False,
+        timeout: float = 180,
+    ) -> tuple[bytes, dict]:
+        import base64
+
+        endpoint = f"{self._url}/synthesize"
+        payload: dict[str, object] = {
+            "text": text,
+            "voice": voice,
+            "speed": speed,
+        }
+        if preview:
+            if language:
+                payload["language"] = str(language)
+            if model:
+                payload["model"] = str(model)
+        else:
+            if language:
+                payload["language"] = str(language)
+            if model:
+                payload["model"] = str(model)
+            payload["provider"] = (provider or self._provider_name).strip().lower()
+        post_fn = self._post or httpx.post
+        response = post_fn(endpoint, json=payload, timeout=timeout)
+        response.raise_for_status()
+        content_type = response.headers.get("content-type", "")
+        if "json" in content_type:
+            body = response.json()
+            encoded = body.get("audio_base64")
+            if not encoded:
+                raise RuntimeError("TTS runtime returned no audio")
+            data = base64.b64decode(encoded, validate=True)
+            mime_type = body.get("mime_type", "audio/wav")
+            engine = body.get("engine", "")
+            duration = body.get("duration")
+        else:
+            data = response.content
+            mime_type = content_type or "audio/wav"
+            engine = ""
+            duration = None
+        if not data:
+            raise RuntimeError("TTS runtime returned empty audio")
+        return data, {"mime_type": mime_type, "engine": engine, "duration": duration}
+
+    def synthesize(
+        self,
+        text: str,
+        output: Path,
+        duration: float = 3.0,
+        voice: dict | None = None,
+    ) -> dict:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        voice_cfg = voice or {}
+        data, meta = self.synthesize_bytes(
+            text,
+            voice=str(voice_cfg.get("voice") or os.getenv("TTS_VOICE", "default")),
+            speed=int(voice_cfg.get("speed") or os.getenv("TTS_SPEED", "150")),
+            language=voice_cfg.get("language"),
+            model=voice_cfg.get("model"),
+            provider=self._provider_name,
+        )
+        output.write_bytes(data)
+        actual = _wav_duration(output)
+        real_duration = actual or meta.get("duration") or max(0.2, duration)
+        return _write_manifest(self._provider_name, output, text, real_duration, voice,
+                               {"engine": meta.get("engine") or self._provider_name})

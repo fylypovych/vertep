@@ -9,6 +9,7 @@ orchestrator and the policy gate keep working.
 """
 
 import os
+import secrets
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -120,7 +121,7 @@ def _require_owner(raw_request: Request) -> str:
             raise HTTPException(401, str(error)) from error
     owner_token = os.getenv("LAB_OWNER_TOKEN", "")
     supplied = raw_request.headers.get("X-Lab-Owner-Token", "")
-    if not owner_token or supplied != owner_token:
+    if not owner_token or not secrets.compare_digest(supplied, owner_token):
         raise HTTPException(401, "owner authentication required")
     return os.getenv("LAB_OWNER_IDENTITY", "owner")
 

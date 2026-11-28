@@ -115,19 +115,22 @@ def module_registry():
 async def module_placement(module_id: str, request: Request):
     # Non-GET /api/nodes/* is administrator-only in the auth middleware.
     payload = await request.json()
+    from core.module.catalog import SYSTEM_COMPONENTS, check_placement
+    from core.module.gateway import audit
+    if module_id in SYSTEM_COMPONENTS:
+        audit("module.placement", "denied", module=module_id, nodes=payload.get("node_ids"),
+              reason="System component is deployed and updated with the Vertep release")
+        raise HTTPException(409, "System component is deployed and updated with the Vertep release")
     try:
-        from core.module.catalog import check_placement
         node_ids = payload.get("node_ids")
         if isinstance(node_ids, list) and all(isinstance(node, str) for node in node_ids):
             # A node that cannot run the module is refused with the reason (#496).
             check_placement(_module_registry(), module_id, node_ids)
         result = _module_registry().set_placement(module_id, node_ids)
     except ValueError as error:
-        from core.module.gateway import audit
         # A refused placement is audited too (#523), e.g. LAB on a production node.
         audit("module.placement", "denied", module=module_id, nodes=payload.get("node_ids"), reason=str(error))
         raise HTTPException(422, str(error)) from error
-    from core.module.gateway import audit
     audit("module.placement", "allowed", module=module_id, nodes=result["node_ids"])
     return result
 
@@ -272,6 +275,7 @@ def module_source_action(action: str, request: Request, payload: dict = Body(def
 
     ``assess`` installs nothing; install/update need the approved access profile shown by assess.
     """
+    from core.module.catalog import SYSTEM_COMPONENTS
     from core.module.gateway import audit
     from core.module.lifecycle import LifecycleError
     from core.module.sources import SourceError
@@ -289,6 +293,10 @@ def module_source_action(action: str, request: Request, payload: dict = Body(def
         }
         if action not in operations:
             raise HTTPException(404, "Unknown module source action")
+        if action in {"install", "update"} and module_id in SYSTEM_COMPONENTS:
+            audit("module.source", "failed", operation=action, module=module_id, actor=actor,
+                  reason="System component is deployed and updated with the Vertep release")
+            raise HTTPException(409, "System component is deployed and updated with the Vertep release")
         result = operations[action]()
     except (SourceError, LifecycleError, ValueError, KeyError, OSError) as error:
         audit("module.source", "failed", operation=action, module=module_id or None, actor=actor, reason=str(error))
@@ -319,7 +327,9 @@ def _update_manager():
 
     def package_for(module_id: str, version: str) -> dict:
         record = lifecycle.record(module_id) or {}
-        if record.get("version") == version:
+        if (record.get("version") == version
+                and isinstance(record.get("package"), dict)
+                and "bundled" not in record["package"]):
             return record["package"]
         data = sources.cache.get(module_id, version)
         if data is None:

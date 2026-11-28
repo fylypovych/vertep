@@ -71,16 +71,67 @@ select_runtime_health_contract(){
 # terminal; with neither, automation keeps installing Vertep as before.
 run_lab_bootstrap(){
   local releases_api=${VERTEP_LAB_RELEASES_API:-https://api.github.com/repos/fylypovych/vertep/releases/latest}
-  local tag script
+  local release_base=${VERTEP_LAB_RELEASE_BASE:-https://github.com/fylypovych/vertep/releases/download}
+  local tag verify_dir script manifest_file canonical_file sig_file pub_file expected_sha actual_sha status
   tag=${VERTEP_LAB_REF:-$(curl -fsS --connect-timeout 10 --retry 3 --retry-delay 5 "$releases_api" \
     | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n1)}
   [[ -n $tag ]] || fail "could not determine the release for the Vertep laboratory"
-  script=$(mktemp)
+  verify_dir=$(mktemp -d)
+  script="$verify_dir/bootstrap-lab.sh"
+  manifest_file="$verify_dir/manifest-$tag.json"
+  canonical_file="$verify_dir/manifest.canonical"
+  sig_file="$verify_dir/manifest.sig"
+  pub_file="$verify_dir/public.pem"
   curl -fsSL --connect-timeout 10 --retry 3 --retry-delay 5 \
     "${VERTEP_LAB_BOOTSTRAP_BASE:-https://raw.githubusercontent.com/fylypovych/vertep}/$tag/bootstrap-lab.sh" \
-    -o "$script" || fail "could not download bootstrap-lab.sh for release $tag"
+    -o "$script" || { rm -rf "$verify_dir"; fail "could not download bootstrap-lab.sh for release $tag"; }
+  curl -fsSL --connect-timeout 10 --retry 3 --retry-delay 5 \
+    "$release_base/$tag/manifest-$tag.json" \
+    -o "$manifest_file" || { rm -rf "$verify_dir"; fail "could not download signed manifest for release $tag"; }
+  if [[ -n ${VERTEP_BOOTSTRAP_PUBLIC_KEY:-} && -f ${VERTEP_BOOTSTRAP_PUBLIC_KEY:-} ]]; then
+    cat "$VERTEP_BOOTSTRAP_PUBLIC_KEY" > "$pub_file"
+  else
+    cat > "$pub_file" <<'LAB_MANIFEST_PUBLIC_KEY'
+-----BEGIN PUBLIC KEY-----
+MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAuCVLrHiR6yVAY+tTf1oK
+ggwyZO5kuH7HMUxElIPdLlfuLkj5Q9WA1CdyjZLvIvKVxUMIPxYu7om7fnmRk+LF
+o7h926Wq00rSri0elYSqoZ7i8bXYrD7/fH9/TDRVQVKa8qJ7yDI7bYeg7MZGd1Bn
+U0u2/bUT16qaPOSwaCYgthFyMDMUPMLokxypuk0cvhr6g0LLXD2TUGALA1D/btu5
+TozgX3rjAw9Tan990XefC1LT3krScRBG7GMv4ALfq2N1AQbbyfnjkQf5a6TsF61E
+4nMjZmO0RcNky8n/tG7KqmWz+w2WpwHlriuTJPJxEU4unZb1pSmFQB8VGEaxACRe
+AKd7AJOENZ4XbwIjme/zfRhHAvVrxGBHp681he1kwO60+vHu3zIm2GCVvDI/JP7F
+jKMVLW+e77/nGMhEXv6K5X8S8eK8JO1m02oT7GlpH13IMLbsPZbcqPpJKNM68XmQ
+yuC2ZNHe3ikH7JOa+xbEBQe/Q3e0o1fxSBdI8JwnFL7BAgMBAAE=
+-----END PUBLIC KEY-----
+LAB_MANIFEST_PUBLIC_KEY
+  fi
+  expected_sha=$(python3 -I - "$manifest_file" "$canonical_file" "$sig_file" "$tag" <<'PY'
+import base64, json, re, sys
+manifest_path, canonical_path, sig_path, expected_tag = sys.argv[1:]
+manifest = json.load(open(manifest_path, encoding="utf-8"))
+if manifest.get("version") != expected_tag:
+    raise SystemExit(1)
+encoded = manifest.pop("signature", None)
+if not isinstance(encoded, str):
+    raise SystemExit(1)
+sha = ((manifest.get("files") or {}).get("bootstrap-lab.sh") or {}).get("sha256", "")
+if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha):
+    raise SystemExit(1)
+open(canonical_path, "wb").write(json.dumps(manifest, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode())
+open(sig_path, "wb").write(base64.b64decode(encoded, validate=True))
+print(sha)
+PY
+  ) || { rm -rf "$verify_dir"; fail "signed manifest is invalid for release $tag"; }
+  openssl dgst -sha256 -verify "$pub_file" -signature "$sig_file" "$canonical_file" >/dev/null 2>&1 \
+    || { rm -rf "$verify_dir"; fail "runtime manifest signature verification failed for release $tag"; }
+  actual_sha=$(sha256sum "$script" | awk '{print $1}')
+  [[ -n $actual_sha && $actual_sha == "$expected_sha" ]] \
+    || { rm -rf "$verify_dir"; fail "bootstrap-lab.sh checksum verification failed for release $tag"; }
   progress "Vertep laboratory $tag"
-  VERTEP_LAB_REF=$tag exec bash "$script"
+  VERTEP_LAB_REF=$tag bash "$script"
+  status=$?
+  rm -rf "$verify_dir"
+  exit "$status"
 }
 select_install_target(){
   local lab_root=${VERTEP_LAB_ROOT:-/opt/vertep-lab} target=${VERTEP_INSTALL_TARGET:-} answer
@@ -515,7 +566,7 @@ PY
   curl -fsS "$DOWNLOAD_ORIGIN/v1/runtime/$version/release-layout.py" -o "$INSTALL_ROOT/scripts/release-layout.py"
   curl -fsS "$DOWNLOAD_ORIGIN/v1/runtime/$version/apply-deployment.py" -o "$INSTALL_ROOT/scripts/apply-deployment.py"
   curl -fsS "$DOWNLOAD_ORIGIN/v1/runtime/$version/$sbom_file" -o "$INSTALL_ROOT/config/release-sbom.cdx.json"
-  [[ $(sha256sum "$INSTALL_ROOT/config/node_roles.json") == "$roles_sha" ]] || fail "role catalog is inconsistent with the signed runtime contract"
+  [[ $(sha256sum "$INSTALL_ROOT/config/node_roles.json" | awk '{print $1}') == "$roles_sha" ]] || fail "role catalog is inconsistent with the signed runtime contract"
   printf '%s  %s\n' "$compose_sha" "$INSTALL_ROOT/docker-compose.yml" | sha256sum -c - >/dev/null
   printf '%s  %s\n' "$compose_amd_sha" "$INSTALL_ROOT/docker-compose.amd.yml" | sha256sum -c - >/dev/null
   printf '%s  %s\n' "$compose_nvidia_sha" "$INSTALL_ROOT/docker-compose.nvidia.yml" | sha256sum -c - >/dev/null
@@ -1007,6 +1058,28 @@ else
     -keyout "$INSTALL_ROOT/tls/node-ca.key" -out "$INSTALL_ROOT/tls/node-ca.crt" >/dev/null 2>&1
 fi
 chmod 0600 "$INSTALL_ROOT/tls/node-ca.key"
+if [[ ! -f "$INSTALL_ROOT/config/node-ca.crl" ]]; then
+  install -d -m 0755 "$INSTALL_ROOT/config"
+  crl_work=$(mktemp -d)
+  trap 'rm -rf "$crl_work"' RETURN
+  touch "$crl_work/index.txt"
+  printf '01\n' > "$crl_work/crlnumber"
+  cat > "$crl_work/ca.cnf" <<CAEOF
+[ca]
+default_ca = ca_default
+[ca_default]
+database = $crl_work/index.txt
+crlnumber = $crl_work/crlnumber
+default_md = sha256
+default_crl_days = 1
+CAEOF
+  openssl ca -config "$crl_work/ca.cnf" -gencrl \
+    -keyfile "$INSTALL_ROOT/tls/node-ca.key" -cert "$INSTALL_ROOT/tls/node-ca.crt" \
+    -out "$INSTALL_ROOT/config/node-ca.crl" >/dev/null 2>&1
+  chmod 0644 "$INSTALL_ROOT/config/node-ca.crl"
+  rm -rf "$crl_work"
+  trap - RETURN
+fi
 
 progress "Installing privileged update executor"
 select_runtime_health_contract

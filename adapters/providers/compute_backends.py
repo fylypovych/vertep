@@ -97,8 +97,23 @@ class ComfyUIDistributedProvider(ComputeProvider):
             placeholder_values(topic),
         )
 
+    def _upload_reference(self, name: str, data: bytes) -> str:
+        response = self._transport.post(
+            f"{self._url}/upload/image",
+            headers=self._headers(),
+            files={"image": (name, data)},
+            data={"overwrite": "true"},
+            timeout=60,
+        )
+        _check(response)
+        return response.json()["name"]
+
     def generate_output(
-        self, workflow_path: str, topic: str, task_type: str = "image"
+        self,
+        workflow_path: str,
+        topic: str,
+        task_type: str = "image",
+        references: list[tuple[str, bytes]] | None = None,
     ) -> tuple[bytes, str, str]:
         if not self._url:
             raise RuntimeError(
@@ -106,6 +121,11 @@ class ComfyUIDistributedProvider(ComputeProvider):
                 "(set COMFYUI_DISTRIBUTED_URL)"
             )
         workflow = self._load_workflow(workflow_path, topic)
+        if references:
+            from ..comfyui import apply_references
+            workflow = apply_references(
+                workflow, [self._upload_reference(name, data) for name, data in references]
+            )
 
         submit = self._transport.post(
             f"{self._url}/prompt",

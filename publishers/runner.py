@@ -156,6 +156,12 @@ def run_publication(task: dict, *, artifact: Callable[[str, str, bytes], dict],
         # Permanent failures should be caught by publisher and returned in result
         error_str = str(error).lower()
         if any(keyword in error_str for keyword in ("timeout", "network", "connection", "rate limit", "429", "503", "504")):
+            if not getattr(error, "outcome_unknown", False):
+                from core.logging_config import secret_redact
+                save_ledger("RETRYING", {
+                    "channel": channel, "status": "RETRYING",
+                    "error": secret_redact(str(error)), "timestamp": _time.time(),
+                })
             raise  # Transient - let worker retry
         # Other exceptions treated as permanent failure
         from core.logging_config import secret_redact
