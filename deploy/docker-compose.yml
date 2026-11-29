@@ -421,7 +421,7 @@ services:
     cap_add: ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID"]
   redis:
     image: ${VERTEP_REDIS_IMAGE:-redis:7-alpine}
-    command: ["/bin/sh", "-c", "printf 'appendonly yes\\nrequirepass %s\\n' \"$$(cat /run/secrets/redis_password)\" > /tmp/redis.conf && exec redis-server /tmp/redis.conf"]
+    command: ["/bin/sh", "-c", "printf 'appendonly yes\\nrequirepass %s\\n' \"$$(cat /run/secrets/redis_password)\" > /tmp/redis.conf && chown redis:redis /tmp/redis.conf && exec docker-entrypoint.sh redis-server /tmp/redis.conf"]
     secrets: [redis_password]
     tmpfs: ["/tmp:rw,noexec,nosuid,size=1m"]
     volumes: ["redis-data:/data"]
@@ -433,7 +433,10 @@ services:
     restart: unless-stopped
     security_opt: ["no-new-privileges:true"]
     cap_drop: ["ALL"]
-    cap_add: ["CHOWN", "SETGID", "SETUID"]
+    # The image entrypoint hands /data to the redis user (find + chown) and drops to it
+    # (setpriv); /tmp/redis.conf is created 0600 under its umask, so it is given to redis.
+    # DAC_READ_SEARCH lets that find traverse the redis-owned 0700 appendonlydir on restart.
+    cap_add: ["CHOWN", "DAC_READ_SEARCH", "SETGID", "SETUID"]
   ollama:
     image: ${VERTEP_OLLAMA_IMAGE:-ollama/ollama:0.11.4}
     volumes: ["models:/root/.ollama"]
