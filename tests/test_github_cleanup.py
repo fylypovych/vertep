@@ -1,4 +1,4 @@
-"""Weekly GitHub cleanup: failed runs go (newest per workflow stays), four Vertep releases stay."""
+"""Weekly GitHub cleanup: only the three newest green Vertep releases and their runs stay."""
 
 import importlib.util
 from pathlib import Path
@@ -12,9 +12,9 @@ cleanup = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cleanup)
 
 
-def run(run_id, workflow, conclusion, created, status="completed", name="CI"):
+def run(run_id, workflow, conclusion, created, status="completed", name="CI", sha="a"):
     return {"id": run_id, "workflow_id": workflow, "name": name, "status": status,
-            "conclusion": conclusion, "created_at": created, "head_sha": "a" * 40}
+            "conclusion": conclusion, "created_at": created, "head_sha": sha * 40}
 
 
 def test_failed_runs_go_except_the_newest_of_each_workflow():
@@ -24,8 +24,19 @@ def test_failed_runs_go_except_the_newest_of_each_workflow():
             run(7, 20, None, "2026-11-04", status="in_progress"),  # never touched
             run(8, 30, "startup_failure", "2026-11-06"),  # only run of its workflow
             run(9, 20, "failure", "2026-11-03")]
-    assert sorted(item["id"] for item in cleanup.runs_to_delete(runs)) == [1, 3, 5, 9]
-    assert 9 not in [item["id"] for item in cleanup.runs_to_delete(runs, current_run_id=9)]
+    kept = {"a" * 40}  # all runs belong to a kept release
+    assert sorted(item["id"] for item in cleanup.runs_to_delete(runs, kept, "2026-12-01")) == [1, 3, 5, 9]
+    assert 9 not in [item["id"] for item in cleanup.runs_to_delete(runs, kept, "2026-12-01", current_run_id=9)]
+
+
+def test_only_runs_of_kept_releases_and_newer_work_stay():
+    runs = [run(1, 10, "success", "2026-11-13", sha="o"),  # old released version: goes, though green
+            run(2, 20, "success", "2026-11-13", sha="o", name="Browser E2E"),
+            run(3, 10, "success", "2026-11-27", sha="k"),  # kept release
+            run(4, 10, "success", "2026-11-29", sha="n"),  # newer, not yet released: stays for the gate
+            run(5, 30, None, "2026-11-10", status="in_progress", sha="o")]  # never touched
+    doomed = cleanup.runs_to_delete(runs, {"k" * 40}, "2026-11-28T00:00:00Z")
+    assert sorted(item["id"] for item in doomed) == [1, 2]
 
 
 def test_green_means_ci_e2e_and_release_all_succeeded_on_their_newest_run():
@@ -58,6 +69,15 @@ def test_a_latest_release_that_is_not_green_is_not_kept():
     green = {"0.0.4.70": False, "0.0.4.69": True, "0.0.4.68": True, "0.0.4.67": True, "0.0.4.66": True}
     doomed = {item["tag_name"] for item in cleanup.releases_to_delete(releases, "0.0.4.70", green)}
     assert doomed == {"0.0.4.70", "0.0.4.66"}
+
+
+def test_a_release_in_progress_is_neither_counted_nor_deleted():
+    releases = [release(t) for t in ("0.0.4.78", "0.0.4.69", "0.0.4.66", "0.0.4.65", "0.0.4.63")]
+    green = {"0.0.4.78": False, "0.0.4.69": True, "0.0.4.66": True, "0.0.4.65": True, "0.0.4.63": True}
+    doomed = {item["tag_name"] for item in cleanup.releases_to_delete(releases, "0.0.4.78", green, {"0.0.4.78"})}
+    assert doomed == {"0.0.4.63"}  # 3 green + 1 in progress stay
+    running = [run(1, 1, "success", "1", name="CI"), run(2, 3, None, "2", status="in_progress", name="Vertep Release")]
+    assert cleanup.in_progress(running) and not cleanup.in_progress(running[:1])
 
 
 def test_without_any_green_release_nothing_is_deleted():

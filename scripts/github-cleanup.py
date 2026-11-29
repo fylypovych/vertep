@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
 """Weekly GitHub cleanup (owner decision 28.11.2026).
 
-* Workflow runs: every run that did not pass (failure, timed_out, startup_failure,
-  cancelled) is deleted, except the newest run of each workflow, which always stays
-  so the current state remains visible. Runs still in progress are never touched.
+* Workflow runs: only the runs of the kept releases' commits and of newer, not yet
+  released commits stay (owner decision 29.11.2026); every older run is deleted, green or
+  not. Among the runs that stay, a run that did not pass (failure, timed_out,
+  startup_failure, cancelled) is deleted too, except the newest run of each workflow,
+  which stays so the current state remains visible. Runs still in progress are never
+  touched. Newer commits keep their runs because the release gate needs them.
 * Vertep releases (tags ``A.B.C.D``; component releases ``<component>.A.B.C.D`` are not
   touched): only the three newest fully green releases stay — CI, Browser E2E and Vertep
   Release all succeeded for the tag's commit; the latest release too stays only when it is
-  green (owner decision 29.11.2026). Every other Vertep release is deleted; its Git tag is
-  kept (history is never rewritten). Without any green release nothing is deleted.
+  green (owner decision 29.11.2026). A release whose required runs are still in progress
+  (the release being made right now) is not counted among the three and is never deleted:
+  after it finishes there are 3 + 1 until the next cleanup. Every other Vertep release is
+  deleted; its Git tag is kept (history is never rewritten). Without any green release
+  nothing is deleted.
 
 Release greenness is decided before any run is deleted. Any API error stops the run
 before deletions (fail closed). ``--dry-run`` only prints the plan.
@@ -35,8 +41,17 @@ def version_key(tag: str) -> tuple[int, ...]:
     return tuple(int(part) for part in tag.split("."))
 
 
-def runs_to_delete(runs: list[dict], current_run_id: int | None = None) -> list[dict]:
-    """Not-passed completed runs, except the newest run of each workflow."""
+def runs_to_delete(runs: list[dict], kept_shas: set[str], released_at: str,
+                   current_run_id: int | None = None) -> list[dict]:
+    """Runs outside the kept releases, plus not-passed runs except the newest per workflow.
+
+    ``kept_shas`` are the commits of the kept releases; ``released_at`` is the commit time
+    of the newest kept release: runs created from then on belong to newer, not yet
+    released work and stay for the release gate.
+    """
+    def current(run: dict) -> bool:
+        return run["head_sha"] in kept_shas or run["created_at"] >= released_at
+
     newest: dict[int, dict] = {}
     for run in runs:
         known = newest.get(run["workflow_id"])
@@ -44,8 +59,9 @@ def runs_to_delete(runs: list[dict], current_run_id: int | None = None) -> list[
             newest[run["workflow_id"]] = run
     keep = {run["id"] for run in newest.values()}
     return [run for run in runs
-            if run["id"] not in keep and run["id"] != current_run_id
-            and run.get("status") == "completed" and run.get("conclusion") in NOT_PASSED]
+            if run["id"] != current_run_id and run.get("status") == "completed"
+            and (not current(run)
+                 or (run["id"] not in keep and run.get("conclusion") in NOT_PASSED))]
 
 
 def is_green(runs_for_sha: list[dict]) -> bool:
@@ -60,8 +76,15 @@ def is_green(runs_for_sha: list[dict]) -> bool:
     return all(latest.get(name, {}).get("conclusion") == "success" for name in GREEN_WORKFLOWS)
 
 
-def releases_to_delete(releases: list[dict], latest_tag: str, green: dict[str, bool]) -> list[dict]:
-    """Every published Vertep release except the 3 newest green ones (the latest included)."""
+def in_progress(runs_for_sha: list[dict]) -> bool:
+    """A required workflow of this commit is still running (a release being made now)."""
+    return any(run["name"] in GREEN_WORKFLOWS and run.get("status") != "completed"
+               for run in runs_for_sha)
+
+
+def releases_to_delete(releases: list[dict], latest_tag: str, green: dict[str, bool],
+                       pending: set[str] = frozenset()) -> list[dict]:
+    """Every published Vertep release except the 3 newest green ones and those in progress."""
     vertep = [release for release in releases
               if VERSION_TAG.match(release["tag_name"]) and not release.get("draft")]
     if latest_tag not in {release["tag_name"] for release in vertep}:
@@ -71,7 +94,8 @@ def releases_to_delete(releases: list[dict], latest_tag: str, green: dict[str, b
     if not keep:
         # Fail closed: never leave the repository without an installable release.
         raise ValueError("no green Vertep release: nothing is deleted")
-    return [release for release in vertep if release["tag_name"] not in keep]
+    return [release for release in vertep
+            if release["tag_name"] not in keep and release["tag_name"] not in pending]
 
 
 class GitHub:
@@ -108,14 +132,21 @@ def main() -> int:
     # Plan everything first; an API error here stops before any deletion.
     releases = github.pages("/releases")
     latest_tag = github.call("GET", "/releases/latest")["tag_name"]
-    green = {}
+    green, commits, pending = {}, {}, set()
     for release in releases:
         tag = release["tag_name"]
         if VERSION_TAG.match(tag) and not release.get("draft"):
-            sha = github.call("GET", f"/commits/{tag}")["sha"]
-            green[tag] = is_green(github.pages(f"/actions/runs?head_sha={sha}", "workflow_runs"))
-    doomed_releases = releases_to_delete(releases, latest_tag, green)
-    doomed_runs = runs_to_delete(github.pages("/actions/runs", "workflow_runs"), current)
+            commits[tag] = github.call("GET", f"/commits/{tag}")
+            tag_runs = github.pages(f"/actions/runs?head_sha={commits[tag]['sha']}", "workflow_runs")
+            green[tag] = is_green(tag_runs)
+            if in_progress(tag_runs):
+                pending.add(tag)
+    doomed_releases = releases_to_delete(releases, latest_tag, green, pending)
+    kept_tags = sorted(set(commits) - {r["tag_name"] for r in doomed_releases}, key=version_key)
+    kept_shas = {commits[tag]["sha"] for tag in kept_tags}
+    released_at = commits[kept_tags[-1]]["commit"]["committer"]["date"]
+    doomed_runs = runs_to_delete(github.pages("/actions/runs", "workflow_runs"), kept_shas,
+                                 released_at, current)
 
     kept = sorted({r["tag_name"] for r in releases if VERSION_TAG.match(r["tag_name"])}
                   - {r["tag_name"] for r in doomed_releases}, key=version_key, reverse=True)

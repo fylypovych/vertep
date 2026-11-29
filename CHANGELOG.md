@@ -1,3 +1,8 @@
+## ПРАВИЛЬНА НАЗВА: 0.0.4.79
+- GitHub Cleanup: окрім релізів, лишаються лише запуски workflow трьох залишених зелених релізів і новіших, ще не випущених commit (для release gate); усі запуски старіших версій видаляються, зокрема успішні (CI, Browser E2E, Vertep Release, Graph Update тощо) — рішення власника 29.11.2026. Серед залишених запусків невдалі, як і раніше, видаляються, крім найновішого запуску кожного workflow.
+- GitHub Cleanup: реліз, перевірки якого ще виконуються (реліз у роботі), не рахується серед трьох і не видаляється — після завершення лишається 3 + 1 до наступного очищення.
+- Тести `tests/test_github_cleanup.py` оновлено.
+
 ## ПРАВИЛЬНА НАЗВА: 0.0.4.78
 - Реліз: перед збиранням GPU-образів (`comfyui`, `comfyui-amd`, `musetalk`, `lora-trainer`) release workflow звільняє місце на GitHub-runner (Android SDK, .NET, GHC, CodeQL, boost, swift, невикористані Docker-образи). Реліз 0.0.4.77 не опубліковано: образ `comfyui-amd` (ROCm/PyTorch, у релізах з 0.0.4.71) падав з `no space left on device`.
 - Monitoring: Grafana на новій інсталяції знову стартує — з 0.0.4.71 (#553 AC11) `GF_DATABASE_MAX_OPEN_CONN=1` блокував міграції Grafana 12 на свіжій SQLite-базі (міграції тримають lock на одному з'єднанні й мігрують на іншому), Grafana не ставала healthy. Тепер два з'єднання (WAL і retries лишаються); тест AC11 чекає завантаження provisioning і перевіряє відсутність `max-retries-reached` замість будь-якого штатного повідомлення «Database locked, sleeping then retrying».
