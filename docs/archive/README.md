@@ -14,3 +14,4 @@
 - [large-files-refactoring.md](large-files-refactoring.md) — Рефакторинг великих файлів Vertep CORE.
 - [open-source-audit.md](open-source-audit.md) — Технічний аудит open-source рішень та оптимізація архітектури Vertep.
 - [requirements-gap-analysis.md](requirements-gap-analysis.md) — Аналіз прогалин трьох технічних завдань Vertep.
+- [issue-122/issue-122-p12-retirement.md](issue-122/issue-122-p12-retirement.md) — Звіт #122 P12: retirement trace Issues щодо MoneyPrinterTurbo (усі 117 збережено).

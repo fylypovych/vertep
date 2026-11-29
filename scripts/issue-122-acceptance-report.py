@@ -22,7 +22,7 @@ upstream/digest, config revision, ім'я тесту, expected/actual і арт�
 Використання::
 
     python scripts/issue-122-acceptance-report.py
-    python scripts/issue-122-acceptance-report.py --out reports/issue-122 --require-all
+    python scripts/issue-122-acceptance-report.py --out docs/archive/issue-122 --require-all
     python scripts/issue-122-acceptance-report.py --only contract,recovery
 """
 

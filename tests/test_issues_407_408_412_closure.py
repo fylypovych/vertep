@@ -44,7 +44,7 @@ def test_generator_writes_the_recorded_decision():
     spec = importlib.util.spec_from_file_location("trace_closure", "scripts/issue-122-retirement-trace.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    report = Path("reports/issue-122/issue-122-p12-retirement.json")
+    report = Path("docs/archive/issue-122/issue-122-p12-retirement.json")
     recorded = json.loads(report.read_text(encoding="utf-8"))["owner_decision"]
     assert "#321" in recorded
     assert recorded in module.render_markdown({

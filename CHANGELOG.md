@@ -1,3 +1,7 @@
+## ПРАВИЛЬНА НАЗВА: 0.0.4.73
+- Тести: `tests/test_mpt_process_lifecycle.py` налаштовує канал YouTube бренду з власним токеном через новий формат `_allow_channels` (після прибирання глобальних облікових даних у 0.0.4.72 job CI `moneyprinter-pinned-lifecycle` падав з `AttributeError`).
+- Документація: архівний звіт #122 (retirement trace щодо MoneyPrinterTurbo) перенесено з `reports/issue-122` у `docs/archive/issue-122`, оновлено посилання в тесті, прикладі команди й `docs/archive/README.md`.
+
 ## ПРАВИЛЬНА НАЗВА: 0.0.4.72
 - Публікація: загальних (глобальних) облікових даних платформ для каналів більше немає — канали є лише в брендів, канал публікує тільки з власним токеном, інакше публікацію заблоковано (рішення власника 28.11.2026). Прибрано режим `global` у `core/channel_secrets.py` (у 0.0.4.71 він вмикався сам, якщо існував будь-який глобальний секрет), поле `use_global_credentials` в API облікових даних каналу та перемикач у Web UI; OAuth-токени задачі публікації зберігаються лише під ключем каналу.
 - Тести: `tests/test_publishing_module_e2e.py`, `tests/test_delivery_process_acceptance.py`, `tests/conftest.py`, Playwright `issue-502-channel-credentials.spec.ts`.
