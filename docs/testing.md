@@ -22,6 +22,34 @@
 - **Qualification-скрипти** — `scripts/qualify-release.py` (артефакти релізу), `scripts/qualify_infrastructure.py` (S01–S08, JSON-доказ).
 - **Real Test** (`ir` Issues) — фактичний стенд: clean Ubuntu, multi-host, physical GPU, live platforms; mock/skipped/green unit — не доказ.
 
+## Playwright: локальний запуск і CI (#557)
+
+Браузерні тести Vertep і LAB пишуться на Playwright (Python, `pytest`); Web UI `web-v2` має окремі TypeScript-специфікації.
+
+Встановлення:
+
+- Python: `python -m pip install -r requirements.txt -r requirements-browser.txt` (`requirements-browser.txt` додає `playwright` до `requirements-dev.txt` з `pytest`).
+- Браузер: `playwright install --with-deps chromium`.
+- `web-v2`: `cd web-v2 && npm ci && npx playwright install --with-deps`.
+
+Структура:
+
+- `tests/test_*browser_e2e.py`, `tests/test_*_e2e.py` — Python-тести VERTEP (`tests/test_browser_e2e.py` — smoke Web UI);
+- `tests/test_lab_web_e2e.py` — панель LAB (Browser + CLI); без Playwright тест пропускається, `VERTEP_REQUIRE_LAB_WEB_E2E=1` робить пропуск помилкою;
+- `web-v2/tests/*.spec.ts` — специфікації Web UI на route-mock.
+
+Локальний запуск:
+
+- `tests/test_browser_e2e.py` очікує CORE на `http://127.0.0.1:8080` (`VERTEP_URL`): запустити `python -m uvicorn tests.core_app_modules_active:app --host 127.0.0.1 --port 8080` з тими самими змінними, що й крок «Prepare browser E2E accounts» у `browser-e2e.yml` (`USERS_JSON`, `VERTEP_E2E_*`, `CONFIG_ROOT`, `STORAGE_ROOT`, `JOB_ROOT`, `UPDATE_STATE_DIR`), потім `python -m pytest -q tests/test_browser_e2e.py`;
+- решта Python-тестів сама піднімає потрібні процеси: `python -m pytest -q tests/test_lab_web_e2e.py`;
+- `web-v2`: `cd web-v2 && npx playwright test`.
+
+CI (на push і pull request у `main`):
+
+- `browser-e2e.yml` — Python-тести VERTEP і LAB зі справжнім CORE, артефакти доказів;
+- `playwright.yml` — специфікації `web-v2`, звіт `playwright-report`;
+- `ci.yml` — повний `pytest`, зокрема браузерні процесні тести з кешем Chromium.
+
 ## Infrastructure qualification (`scripts/qualify_infrastructure.py`)
 
 - Без прапорців — статичний `PLAN`-каталог, `overall=PLAN`, код 1 (`--plan-only` дозволяє код 0).
