@@ -42,20 +42,33 @@ def release(tag, release_id=None, draft=False):
     return {"tag_name": tag, "id": release_id or tag, "draft": draft}
 
 
-def test_latest_and_three_newest_green_earlier_releases_stay():
+def test_only_the_three_newest_green_releases_stay():
     releases = [release(t) for t in ("0.0.4.66", "0.0.4.65", "0.0.4.64", "0.0.4.63", "0.0.4.62",
                                      "0.0.4.61", "0.0.4.60", "0.0.4.9")]
     releases += [release("brands.0.0.4.17"), release("0.0.4.67", draft=True)]
-    green = {"0.0.4.65": True, "0.0.4.64": False, "0.0.4.63": True, "0.0.4.62": False,
-             "0.0.4.61": True, "0.0.4.60": True, "0.0.4.9": True}
+    green = {"0.0.4.66": True, "0.0.4.65": True, "0.0.4.64": False, "0.0.4.63": True,
+             "0.0.4.62": False, "0.0.4.61": True, "0.0.4.60": True, "0.0.4.9": True}
     doomed = {item["tag_name"] for item in cleanup.releases_to_delete(releases, "0.0.4.66", green)}
-    # Kept: latest 0.0.4.66 + green 0.0.4.65, 0.0.4.63, 0.0.4.61. Component releases and drafts untouched.
-    assert doomed == {"0.0.4.64", "0.0.4.62", "0.0.4.60", "0.0.4.9"}
+    # Kept: green 0.0.4.66, 0.0.4.65, 0.0.4.63. Component releases and drafts untouched.
+    assert doomed == {"0.0.4.64", "0.0.4.62", "0.0.4.61", "0.0.4.60", "0.0.4.9"}
+
+
+def test_a_latest_release_that_is_not_green_is_not_kept():
+    releases = [release(t) for t in ("0.0.4.70", "0.0.4.69", "0.0.4.68", "0.0.4.67", "0.0.4.66")]
+    green = {"0.0.4.70": False, "0.0.4.69": True, "0.0.4.68": True, "0.0.4.67": True, "0.0.4.66": True}
+    doomed = {item["tag_name"] for item in cleanup.releases_to_delete(releases, "0.0.4.70", green)}
+    assert doomed == {"0.0.4.70", "0.0.4.66"}
+
+
+def test_without_any_green_release_nothing_is_deleted():
+    releases = [release("0.0.4.70"), release("0.0.4.69")]
+    with pytest.raises(ValueError):
+        cleanup.releases_to_delete(releases, "0.0.4.70", {"0.0.4.70": False, "0.0.4.69": False})
 
 
 def test_versions_sort_numerically_and_the_latest_must_exist():
     releases = [release("0.0.4.100"), release("0.0.4.99"), release("0.0.4.10")]
-    green = {"0.0.4.99": True, "0.0.4.10": True}
+    green = {"0.0.4.100": True, "0.0.4.99": True, "0.0.4.10": True}
     assert cleanup.releases_to_delete(releases, "0.0.4.100", green) == []
     with pytest.raises(ValueError):
         cleanup.releases_to_delete(releases, "0.0.5.0", green)

@@ -5,9 +5,10 @@
   cancelled) is deleted, except the newest run of each workflow, which always stays
   so the current state remains visible. Runs still in progress are never touched.
 * Vertep releases (tags ``A.B.C.D``; component releases ``<component>.A.B.C.D`` are not
-  touched): the latest release stays, plus the three newest earlier releases that are
-  fully green — CI, Browser E2E and Vertep Release all succeeded for the tag's commit.
-  Every other Vertep release is deleted; its Git tag is kept (history is never rewritten).
+  touched): only the three newest fully green releases stay — CI, Browser E2E and Vertep
+  Release all succeeded for the tag's commit; the latest release too stays only when it is
+  green (owner decision 29.11.2026). Every other Vertep release is deleted; its Git tag is
+  kept (history is never rewritten). Without any green release nothing is deleted.
 
 Release greenness is decided before any run is deleted. Any API error stops the run
 before deletions (fail closed). ``--dry-run`` only prints the plan.
@@ -26,7 +27,7 @@ import urllib.request
 API = "https://api.github.com"
 NOT_PASSED = {"failure", "timed_out", "startup_failure", "cancelled"}
 GREEN_WORKFLOWS = ("CI", "Browser E2E", "Vertep Release")
-KEEP_GREEN_PREVIOUS = 3
+KEEP_GREEN = 3
 VERSION_TAG = re.compile(r"^\d+\.\d+\.\d+\.\d+$")
 
 
@@ -60,20 +61,16 @@ def is_green(runs_for_sha: list[dict]) -> bool:
 
 
 def releases_to_delete(releases: list[dict], latest_tag: str, green: dict[str, bool]) -> list[dict]:
-    """Every published Vertep release except the latest and the 3 newest green earlier ones."""
+    """Every published Vertep release except the 3 newest green ones (the latest included)."""
     vertep = [release for release in releases
               if VERSION_TAG.match(release["tag_name"]) and not release.get("draft")]
     if latest_tag not in {release["tag_name"] for release in vertep}:
         raise ValueError(f"latest release {latest_tag!r} is not a published Vertep release")
-    keep = {latest_tag}
-    earlier = sorted((release for release in vertep
-                      if version_key(release["tag_name"]) < version_key(latest_tag)),
-                     key=lambda release: version_key(release["tag_name"]), reverse=True)
-    for release in earlier:
-        if len(keep) > KEEP_GREEN_PREVIOUS:
-            break
-        if green.get(release["tag_name"]):
-            keep.add(release["tag_name"])
+    newest_first = sorted(vertep, key=lambda release: version_key(release["tag_name"]), reverse=True)
+    keep = [release["tag_name"] for release in newest_first if green.get(release["tag_name"])][:KEEP_GREEN]
+    if not keep:
+        # Fail closed: never leave the repository without an installable release.
+        raise ValueError("no green Vertep release: nothing is deleted")
     return [release for release in vertep if release["tag_name"] not in keep]
 
 
@@ -114,7 +111,7 @@ def main() -> int:
     green = {}
     for release in releases:
         tag = release["tag_name"]
-        if VERSION_TAG.match(tag) and tag != latest_tag and not release.get("draft"):
+        if VERSION_TAG.match(tag) and not release.get("draft"):
             sha = github.call("GET", f"/commits/{tag}")["sha"]
             green[tag] = is_green(github.pages(f"/actions/runs?head_sha={sha}", "workflow_runs"))
     doomed_releases = releases_to_delete(releases, latest_tag, green)

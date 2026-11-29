@@ -119,8 +119,9 @@ def test_video_workflow_returning_a_frame_is_assembled_into_video(monkeypatch, t
             seen["frame"], seen["aspect"] = image.read_bytes(), aspect_ratio
             return _mp4(output)
 
-    monkeypatch.setattr(role_executor.providers, "compute", lambda: Compute())
-    monkeypatch.setattr(role_executor.providers, "assembly", lambda: Assembly())
+    from adapters.providers import get_providers
+    monkeypatch.setattr(get_providers(), "compute", lambda: Compute())
+    monkeypatch.setattr(get_providers(), "assembly", lambda: Assembly())
     [artifact] = role_executor.execute_video({"topic": "тема", "workflow": "wf.json", "aspect_ratio": "9:16"})
     assert seen == {"frame": frame, "aspect": "9:16"}
     assert artifact["filename"] == "out.mp4" and artifact["contract"]["mime_type"] == "video/mp4"

@@ -127,7 +127,8 @@ def test_worker_loop_survives_a_disowned_task(monkeypatch, tmp_path, renew_statu
     monkeypatch.setattr(service, "renew_if_needed", lambda *a: "token")
     monkeypatch.setattr(service, "text_model_catalog", lambda: [])
     monkeypatch.setattr(service, "host_metrics", lambda: {})
-    monkeypatch.setattr(service.providers, "compute", lambda: SimpleNamespace(cancel=release.set))
+    from adapters.providers import get_providers
+    monkeypatch.setattr(get_providers(), "compute", lambda: SimpleNamespace(cancel=release.set))
     monkeypatch.setattr("worker.gpu_routing.cancel", lambda task_id: None)
     with pytest.raises(_Stop):
         service.main()

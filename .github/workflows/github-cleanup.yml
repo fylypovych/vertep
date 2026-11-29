@@ -2,9 +2,10 @@ name: GitHub Cleanup
 
 # Owner decision 28.11.2026: every Monday at midnight (Kyiv winter time, 22:00 UTC on
 # Sunday; 01:00 in summer time) delete workflow runs that did not pass, except the newest
-# run of each workflow, and keep only four Vertep releases: the latest and the three newest
-# earlier ones whose commit passed CI, Browser E2E and Vertep Release. Deleted releases keep
-# their Git tags. Logic and safeguards: scripts/github-cleanup.py.
+# run of each workflow, and keep only the three newest Vertep releases whose commit passed
+# CI, Browser E2E and Vertep Release (the latest too only when green; owner decision
+# 29.11.2026). Deleted releases keep their Git tags. Logic and safeguards:
+# scripts/github-cleanup.py.
 
 on:
   schedule:

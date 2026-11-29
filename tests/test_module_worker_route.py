@@ -68,7 +68,9 @@ def test_stock_worker_shadow_switch_rollback(role, name, task_type, runtimes, tm
     from adapters.providers.compute_backends import ComfyUIDistributedProvider
     import worker.role_executor as owner
     backend = ComfyUIDistributedProvider(url=url)
-    monkeypatch.setattr(owner.providers, "compute", lambda: backend)
+    # Patch the registry, never the shared lazy proxy: undoing a proxy patch pins a stale method.
+    from adapters.providers import get_providers
+    monkeypatch.setattr(get_providers(), "compute", lambda: backend)
     workflows = tmp_path / "workflows"
     (workflows / "image").mkdir(parents=True)
     (workflows / "image/demo.json").write_text('{"1":{"inputs":{"text":"{{TOPIC}}"}}}')

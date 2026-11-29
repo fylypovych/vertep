@@ -1,3 +1,8 @@
+## ПРАВИЛЬНА НАЗВА: 0.0.4.77
+- GitHub Cleanup: залишаються лише три найновіші повністю зелені релізи Vertep (CI, Browser E2E і Vertep Release успішні для коміту тегу); останній реліз лишається лише якщо він теж зелений (рішення власника 29.11.2026). Без жодного зеленого релізу нічого не видаляється. Раніше лишався останній реліз плюс три попередні зелені — чотири.
+- Тести: виправлено нестабільний `test_b21_apply_provider_config_refreshes_cached_compute_provider` (через нього впав реліз 0.0.4.75) — `tests/test_module_worker_route.py`, `tests/test_issues_404_414_416_followup.py` і `tests/test_issue_404_worker_scheduler.py` підміняли метод на спільному lazy-proxy `providers`, і після тесту підміна лишалася назавжди; тепер підміняється метод реєстру.
+- Тести `tests/test_github_cleanup.py` оновлено під нове правило.
+
 ## ПРАВИЛЬНА НАЗВА: 0.0.4.76
 - Реальні тести: реєстр відкритих `ir` Issues (`IR_COVERAGE` у `scripts/qualify_infrastructure.py`) звірено з GitHub 29.11.2026 — закриті #441 і #442 замінено наступниками #560 (GPU) і #559 (NOGPU); сценарії S01, S04, S05, S06 (#35/AC1–3, AC5) прив'язано до #559, S03 (#34/AC3) — до #560. Job CI `open-ir-catalog` (`--check-open-ir`) падав через цю розбіжність.
 - Тести `tests/test_real_tests.py` і `docs/testing.md` оновлено під новий реєстр.
