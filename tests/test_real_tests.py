@@ -242,9 +242,9 @@ class TestScenarios:
         assert found["rt"].split()[0] == rt_prefix
 
     def test_find_scenario_by_issue_number(self):
-        found = find_scenario(rt_issue_number=442)
+        found = find_scenario(rt_issue_number=559)
         assert found is not None
-        assert found["rt_issue"] == 442
+        assert found["rt_issue"] == 559
 
     def test_find_scenario_not_found(self):
         assert find_scenario(rt_id="rt::NONEXISTENT") is None
@@ -412,7 +412,7 @@ class TestScenarioSourceContract:
 
     def test_find_scenario_by_current_issues(self):
         from core.real_tests.scenarios import find_scenario
-        for issue in (441, 442):
+        for issue in (560, 559):
             assert find_scenario(rt_issue_number=issue) is not None, issue
         # S02, S07, S08 removed with their closed Issues (owner decision 20.11.2026).
         for issue in (42, 47, 54):
@@ -440,9 +440,9 @@ class TestQualifyIntegration:
 
     def test_find_scenario_by_issue_from_qualify(self):
         from scripts.qualify_infrastructure import find_scenario_by_issue
-        result = find_scenario_by_issue(442)
+        result = find_scenario_by_issue(559)
         assert result is not None
-        assert result["rt_issue"] == 442
+        assert result["rt_issue"] == 559
 
     def test_find_scenario_by_issue_not_found(self):
         from scripts.qualify_infrastructure import find_scenario_by_issue
@@ -1116,7 +1116,7 @@ class TestIssue95:
     def test_run_without_identity_cannot_close_issue(self, tmp_path, monkeypatch):
         reporter = GitHubReporter()
         run = TestRun(
-            rt_id="rt::S01", rt_issue_number=442, version="test-ver",
+            rt_id="rt::S01", rt_issue_number=559, version="test-ver",
             commit_sha="unknown", final_result="PASS",
         )
         run.checks = [CheckResult(name="docker", status=CheckStatus.PASS)]
@@ -1130,7 +1130,7 @@ class TestIssue95:
         monkeypatch.setattr(gh_mod, "_deployment_sha", lambda: sha)
         monkeypatch.setattr(gh_mod, "_deployment_version", lambda: "test-ver")
         run = TestRun(
-            rt_id="rt::S01", rt_issue_number=442, version="test-ver",
+            rt_id="rt::S01", rt_issue_number=559, version="test-ver",
             commit_sha=sha, final_result="PASS",
         )
         run.checks = [CheckResult(name="docker", status=CheckStatus.PASS)]
@@ -1145,7 +1145,7 @@ class TestIssue95:
         monkeypatch.setattr(gh_mod, "_expected_mandatory_names",
                             lambda rt_id: {"docker", "core_api"})
         run = TestRun(
-            rt_id="rt::S01", rt_issue_number=442, version="test-ver",
+            rt_id="rt::S01", rt_issue_number=559, version="test-ver",
             commit_sha=sha, final_result="PASS",
         )
         run.checks = [CheckResult(name="docker", status=CheckStatus.PASS)]
@@ -1160,7 +1160,7 @@ class TestIssue95:
         monkeypatch.setattr(gh_mod, "_deployment_version", lambda: "test-ver")
         monkeypatch.setattr(gh_mod, "_expected_mandatory_names", lambda rt_id: set())
         run = TestRun(
-            rt_id="rt::S01", rt_issue_number=442, version="test-ver",
+            rt_id="rt::S01", rt_issue_number=559, version="test-ver",
             commit_sha="d" * 40, final_result="PASS",
         )
         run.checks = [CheckResult(name="docker", status=CheckStatus.PASS)]
@@ -1177,7 +1177,7 @@ class TestIssue95:
         monkeypatch.setattr(gh_mod, "_expected_mandatory_names",
                             lambda rt_id: {"docker", "core_api"})
         run = TestRun(
-            rt_id="rt::S01", rt_issue_number=442, version="test-ver",
+            rt_id="rt::S01", rt_issue_number=559, version="test-ver",
             commit_sha=sha, final_result="PASS",
         )
         run.checks = [
@@ -1951,7 +1951,7 @@ class TestIssue138:
                            _write_identity(tmp_path, sha=truncated))
         assert runner_mod._git_commit() == truncated
         reporter = GitHubReporter()
-        run = TestRun(rt_id="rt::S01", rt_issue_number=442, version="9.9.9.9",
+        run = TestRun(rt_id="rt::S01", rt_issue_number=559, version="9.9.9.9",
                       commit_sha=truncated, final_result="PASS")
         run.checks = [CheckResult(name="bootstrap_first_run", status=CheckStatus.PASS)]
         run.github_report = {"reported_at": "2026-01-01T00:00:00Z",
@@ -1964,7 +1964,7 @@ class TestIssue138:
                            _write_identity(tmp_path, sha="d" * 40))
         reporter = GitHubReporter()
         other = "e" * 40
-        run = TestRun(rt_id="rt::S01", rt_issue_number=442, version="9.9.9.9",
+        run = TestRun(rt_id="rt::S01", rt_issue_number=559, version="9.9.9.9",
                       commit_sha=other, final_result="PASS")
         run.checks = [CheckResult(name="bootstrap_first_run", status=CheckStatus.PASS)]
         run.github_report = {"reported_at": "2026-01-01T00:00:00Z",
@@ -1980,7 +1980,7 @@ class TestIssue138:
         monkeypatch.setattr(gh_mod, "_expected_mandatory_names",
                             lambda rt_id: {"bootstrap_first_run"})
         reporter = GitHubReporter()
-        run = TestRun(rt_id="rt::S01", rt_issue_number=442, version="9.9.9.9",
+        run = TestRun(rt_id="rt::S01", rt_issue_number=559, version="9.9.9.9",
                       commit_sha=sha, final_result="PASS")
         run.checks = [CheckResult(name="bootstrap_first_run", status=CheckStatus.PASS)]
         run.github_report = {"reported_at": "2026-01-01T00:00:00Z",
@@ -2010,7 +2010,7 @@ class TestIssue139:
     def _run(self, **over):
         sha = over.pop("commit_sha", "a" * 40)
         run = TestRun(rt_id=over.pop("rt_id", "rt::S01"),
-                      rt_issue_number=over.pop("rt_issue_number", 442),
+                      rt_issue_number=over.pop("rt_issue_number", 559),
                       version="test-ver", commit_sha=sha, final_result="PASS")
         run.checks = over.pop("checks", [
             CheckResult(name="docker", status=CheckStatus.PASS)])
@@ -2053,7 +2053,7 @@ class TestIssue139:
 
         full = self._run(checks=[
             CheckResult(name=name, status=CheckStatus.PASS) for name in expected])
-        # #442 is only partly verified by its scenarios (#451): reported, never closed.
+        # #559 is only partly verified by its scenarios (#451): reported, never closed.
         assert GitHubReporter().can_close_issue(full) is False
         monkeypatch.setattr(gh_mod, "_issue_fully_covered", lambda number: True)
         assert GitHubReporter().can_close_issue(full) is True
@@ -2077,7 +2077,7 @@ class TestIssue139:
         monkeypatch.setattr(gh_mod, "_expected_mandatory_names",
                             lambda rt_id: {"docker"})
         created = create_test_run(
-            rt_id="rt::S01", rt_issue_number=442, initiator="pytest",
+            rt_id="rt::S01", rt_issue_number=559, initiator="pytest",
             version="test-ver", commit_sha="a" * 40, environment={},
             hardware={}, core_node_id=None, targets=[])
         created.checks = [CheckResult(name="docker", status=CheckStatus.PASS)]
@@ -2131,7 +2131,7 @@ def test_run_progress_endpoint_exists(admin_client, monkeypatch):
     """Issue #188.2: progress endpoint must be reachable."""
     from core.real_tests.storage import create_test_run, update_test_run
     from core.real_tests.models import TestRunStatus
-    run = create_test_run(rt_id="rt::S01", rt_issue_number=442, initiator="api",
+    run = create_test_run(rt_id="rt::S01", rt_issue_number=559, initiator="api",
                           version="0.0.1.99", commit_sha="a"*40, environment={},
                           hardware={}, core_node_id=None, targets=[])
     run.status = TestRunStatus.RUNNING
@@ -2230,8 +2230,8 @@ if __name__ == "__main__":
 # ---------------------------------------------------------------------------
 
 class TestIssue451:
-    # Compared with `gh issue list --state open` on 2026-11-13 (#460).
-    OPEN_IR = {441, 442}
+    # Compared with `gh issue list --state open` on 2026-11-29 (#460).
+    OPEN_IR = {560, 559}
 
     def _client(self, monkeypatch):
         from fastapi import FastAPI
@@ -2248,9 +2248,9 @@ class TestIssue451:
         assert len(body["scenarios"]) == 5
         issues = {item["number"]: item for item in body["issues"]}
         assert set(issues) == self.OPEN_IR
-        assert issues[442]["scenarios"] == ["S01", "S04", "S05", "S06"]  # several scenarios, one Issue
+        assert issues[559]["scenarios"] == ["S01", "S04", "S05", "S06"]  # several scenarios, one Issue
         assert all(item["coverage"] != "full" for item in issues.values())
-        assert body["issues_snapshot"]["verified_at"] == "2026-11-21"
+        assert body["issues_snapshot"]["verified_at"] == "2026-11-29"
         for scenario in body["scenarios"]:
             assert scenario["issue_id"] == issues[scenario["rt_issue"]]["id"]
             assert scenario["issue_coverage"] == "partial" and scenario["covers"]
@@ -2285,7 +2285,7 @@ def test_registry_drift_against_github_is_detected_not_assumed():
     current = sorted(q.IR_COVERAGE)
     assert q.open_ir_drift(current) == {"missing": [], "stale": []}
     assert q.open_ir_drift([*current, 999]) == {"missing": [999], "stale": []}
-    assert q.open_ir_drift([n for n in current if n != 441]) == {"missing": [], "stale": [441]}
+    assert q.open_ir_drift([n for n in current if n != 560]) == {"missing": [], "stale": [560]}
     listing = [{"number": 459, "title": "ir.0.0.4.59 — remove"}, {"number": 460, "title": "i.0.0.4.60 — catalog"},
                {"number": 35, "title": "ri.0.0.0.35 — legacy alias"}]
     fake = lambda *a, **k: SimpleNamespace(stdout=json.dumps(listing))

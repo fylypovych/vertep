@@ -1,3 +1,7 @@
+## ПРАВИЛЬНА НАЗВА: 0.0.4.76
+- Реальні тести: реєстр відкритих `ir` Issues (`IR_COVERAGE` у `scripts/qualify_infrastructure.py`) звірено з GitHub 29.11.2026 — закриті #441 і #442 замінено наступниками #560 (GPU) і #559 (NOGPU); сценарії S01, S04, S05, S06 (#35/AC1–3, AC5) прив'язано до #559, S03 (#34/AC3) — до #560. Job CI `open-ir-catalog` (`--check-open-ir`) падав через цю розбіжність.
+- Тести `tests/test_real_tests.py` і `docs/testing.md` оновлено під новий реєстр.
+
 ## ПРАВИЛЬНА НАЗВА: 0.0.4.75
 - Безпека (#558, i.0.0.5.58): регресійний тест `tests/test_issue_558_public_setup.py` фіксує контракт публічного `GET /api/setup` після First Run — лише `configured` і `selected_role`, без `password_hash` (незалежно від формату хешу), `administrator`, `installation_id`, `core_url`, `web_domain`, `ai_backend`; публічні `/api/health*`, `/api/setup/health`, `/status`, `/openapi.json` і `installation-manifest` не розкривають хешів, manifest для адміністратора зберігає фільтрацію, чиста інсталяція віддає `configured:false` як раніше. Саме виправлення — у 0.0.4.71 (#553 A1).
 - **Рекомендація:** на інсталяціях до 0.0.4.71, де порт `:8443` був доступний ненадійній мережі, після оновлення змініть пароль адміністратора — раніше його хеш віддавався без автентифікації.

@@ -46,16 +46,17 @@ ISSUE = "i.0.0.0.31"
 # виконуваного сценарію немає. "full" дозволено лише після звірки кожного
 # критерію Issue з mandatory checks його сценаріїв.
 IR_COVERAGE = {
-    441: {"id": "ir.0.0.4.41", "coverage": "partial",
-          "note": "S03 перевіряє лише GPU і ComfyUI (#34/AC3); Text, Voice, review, revisions і MPT "
-                  "не мають сценарію."},
-    442: {"id": "ir.0.0.4.42", "coverage": "partial",
-          "note": "S01, S04, S05, S06 перевіряють bootstrap, backup, міграцію та переривання оновлення; "
-                  "rolling/canary update, Update Center і MPT recovery (#131) не мають сценарію."},
+    559: {"id": "ir.0.0.5.59", "coverage": "partial",
+          "note": "Наступник #442 (NOGPU). S01, S04, S05, S06 перевіряють bootstrap, backup, міграцію та "
+                  "переривання оновлення (#35/AC1–3, AC5); rolling/canary update (#35/AC4), Update Center, "
+                  "Voice, lifecycle і MPT recovery не мають сценарію."},
+    560: {"id": "ir.0.0.5.60", "coverage": "partial",
+          "note": "Наступник #441 (GPU). S03 перевіряє лише GPU і ComfyUI (#34/AC3); медіаконвеєр, "
+                  "міграція GPU-частини та ізоляція LAB не мають сценарію."},
 }
 #: The registry is a manual snapshot of the open real-server Issues, not a live GitHub
 #: sync (#460). ``--check-open-ir`` compares it with GitHub and fails on any drift.
-IR_COVERAGE_SNAPSHOT = {"verified_at": "2026-11-21",
+IR_COVERAGE_SNAPSHOT = {"verified_at": "2026-11-29",
                         "method": "gh issue list --state open: titles ir./ri./rt."}
 
 
@@ -88,7 +89,7 @@ SCENARIOS = [
         "name": "Clean Ubuntu-compatible bootstrap та First Run",
         "automated": ["tests/test_bootstrap_wizard.py", "tests/test_first_run.py"],
         "rt": "rt::S01 clean bootstrap + First Run Wizard",
-        "rt_issue": 442,
+        "rt_issue": 559,
         "covers": ["#35/AC1"],
         "description": "Automated/disposable qualification чистого Ubuntu-сумісного "
                        "bootstrap: roles, секрети, контейнери, health check.",
@@ -98,7 +99,7 @@ SCENARIOS = [
         "name": "GPU/ComfyUI-compatible integration harness",
         "automated": ["tests/test_core_generation_gate.py", "tests/test_compute_distributed.py"],
         "rt": "rt::S03 фізична GPU + ComfyUI workflow",
-        "rt_issue": 441,
+        "rt_issue": 560,
         "covers": ["#34/AC3"],
         "description": "Інтеграційний harness сумісний з GPU/ComfyUI без вимоги "
                        "фізичної GPU: генерація через mock/fallback, execution op.",
@@ -108,7 +109,7 @@ SCENARIOS = [
         "name": "Backup → data mutation → restore → health verification",
         "automated": ["tests/test_role_services.py"],
         "rt": "rt::S04 реальний backup/restore стенд",
-        "rt_issue": 442,
+        "rt_issue": 559,
         "covers": ["#35/AC3"],
         "description": "Резервна копія, мутація даних, відновлення та перевірка "
                        "здоров'я у контрольованому середовищі.",
@@ -118,7 +119,7 @@ SCENARIOS = [
         "name": "Existing-install migration/persistence harness",
         "automated": ["tests/test_persistent_user_data.py", "tests/test_deployment_plan.py"],
         "rt": "rt::S05 міграція існуючої інсталяції",
-        "rt_issue": 442,
+        "rt_issue": 559,
         "covers": ["#35/AC2"],
         "description": "characters/brands/workflows/jobs → update/recreate/"
                        "rollback/restore simulation без втрати даних.",
@@ -128,7 +129,7 @@ SCENARIOS = [
         "name": "Safe Update fault-injection",
         "automated": ["tests/test_safe_update.py", "tests/test_rolling_update.py", "tests/test_updates.py"],
         "rt": "rt::S06 real update interruption/restart/rollback",
-        "rt_issue": 442,
+        "rt_issue": 559,
         "covers": ["#35/AC5"],
         "description": "rolling/canary, interruption/restart, rollback/recovery "
                        "з інжекцією відмов під час оновлення.",
@@ -139,8 +140,8 @@ SCENARIOS = [
 def validate_rt_issues(scenarios: list[dict] | None = None) -> list[str]:
     """Перевіряє, що кожен rt_issue належить до чинного відкритого ir-набору.
 
-    Набір відкритих ir Issues зі сценаріями: #441 (медіаконвеєр Native/MPT),
-    #442 (встановлення/міграція/backup/update). S02, S07 і S08 прибрано
+    Набір відкритих ir Issues зі сценаріями: #560 (GPU, наступник #441),
+    #559 (NOGPU: встановлення/міграція/backup/update, наступник #442). S02, S07 і S08 прибрано
     рішенням власника 20.11.2026 (їхні #42, #54, #47 закриті). Повертає список
     порушень; порожній список означає, що каталог валідний.
     """
