@@ -1,3 +1,8 @@
+## ПРАВИЛЬНА НАЗВА: 0.0.4.81
+- Команда `тест` запускає лише тести, зачеплені змінами (рішення власника 29.11.2026): `scripts/pytest-affected.py` виконує `pytest -n 8 --dist loadgroup --testmon` (pytest-testmon обирає тести, чий виконуваний Python-код змінився), а якщо змінено будь-що, крім `.py` і документації (YAML, Dockerfile, workflow, shell, web, config), — повний набір. Повний набір для SHA виконує CI після push; `реліз` і далі з повним локальним `pytest`.
+- Залежність `pytest-testmon==2.4.1` у `requirements-dev.txt`; дані `.testmondata` не комітяться.
+- Оновлено AGENTS.md §2.1, §2.6.1, §2.9, §2.19 і `docs/testing.md`; тест `tests/test_pytest_affected.py`.
+
 ## ПРАВИЛЬНА НАЗВА: 0.0.4.80
 - Redis: production-сервіс знову стає healthy (а з ним і CORE, чий `/api/health/control` перевіряє Redis) — з 0.0.4.71 (#553 C, hardening `cap_drop: ALL`) `redis-server` запускався від root без DAC-прав і не міг створити `/data/appendonlydir`. Тепер Redis стартує через `docker-entrypoint.sh` образу й працює від користувача `redis`; конфіг із паролем передається йому (`chown`, права 0600); додано capability `DAC_READ_SEARCH` (лише читання/обхід каталогів), щоб entrypoint проходив `appendonlydir` після перезапуску. Перевірено нову інсталяцію, перезапуск і оновлення з даними, створеними root у старих версіях.
 - Тест `tests/test_redis_compose_hardening.py`: конфігурація сервісу та реальний запуск і перезапуск Redis із тим самим hardening.

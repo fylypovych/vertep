@@ -9,8 +9,8 @@
 | Команда | Локальні перевірки | Публікація |
 | --- | --- | --- |
 | `пуш` | `python -m compileall -q core adapters worker scripts installer tests`, `git diff --check`; без pytest, Playwright і вибіркових тестів | Версійний commit із `[skip ci]`, push у main; без tag/Release |
-| `тест` | Ті самі швидкі перевірки та `python -m pytest -q -n 8 --dist loadgroup` | Commit без `[skip ci]`, push; CI і Browser E2E |
-| `реліз` із локальними змінами | Повна логіка `тест`, далі release workflow | Лише після перевірок точного SHA |
+| `тест` | Ті самі швидкі перевірки та `python scripts/pytest-affected.py`: зачеплені тести (pytest-testmon), а при змінах поза `.py`/документацією — повний набір | Commit без `[skip ci]`, push; CI і Browser E2E з повним набором |
+| `реліз` із локальними змінами | Повна логіка `тест`, але з повним `python -m pytest -q -n 8 --dist loadgroup`, далі release workflow | Лише після перевірок точного SHA |
 | `реліз` із чистим деревом | Без нового commit; перевірка CI/Browser gate точного SHA, release workflow виконує свої тести | Tag і Release створює лише workflow |
 
 Перевіряються відсутність нових падінь, секретів/ключів у diff та узгодженість `VERSION = commit = CHANGELOG = releases/<версія>.md`. Для локального виконання Issue запускаються доречні тести його scope; це не команда `тест` і не дозвіл на публікацію.

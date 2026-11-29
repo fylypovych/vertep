@@ -1,4 +1,5 @@
 pytest==8.3.4
 pytest-xdist==3.6.1
+pytest-testmon==2.4.1
 -r modules/characters/requirements.txt
 -r modules/storyboard/requirements.txt

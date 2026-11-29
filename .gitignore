@@ -84,3 +84,7 @@ node_modules/
 /blob-report/
 /playwright/.cache/
 /playwright/.auth/
+
+# pytest-testmon data for the local `тест` command (scripts/pytest-affected.py)
+/.testmondata
+/.testmondata-*
