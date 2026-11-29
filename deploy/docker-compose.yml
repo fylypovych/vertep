@@ -518,12 +518,14 @@ services:
       GF_AUTH_ANONYMOUS_ENABLED: "false"
       GF_SECURITY_ADMIN_USER: "${GRAFANA_ADMIN_USER:-admin}"
       GF_SECURITY_ADMIN_PASSWORD: "${GRAFANA_ADMIN_PASSWORD}"
-      # Issue #553 AC11: enable WAL mode, serialize SQLite connections and retry
+      # Issue #553 AC11: enable WAL mode, keep SQLite connections minimal and retry
       # busy queries/transactions so startup and restarts do not lose dashboard
       # provisioning to `[sqlstore.max-retries-reached] ... database is locked`.
+      # Two open connections: Grafana 12 migrations hold the migration lock on one
+      # and migrate on another; with a single connection a fresh database never starts.
       GF_DATABASE_TYPE: sqlite3
       GF_DATABASE_WAL: "true"
-      GF_DATABASE_MAX_OPEN_CONN: "1"
+      GF_DATABASE_MAX_OPEN_CONN: "2"
       GF_DATABASE_MAX_IDLE_CONN: "1"
       GF_DATABASE_QUERY_RETRIES: "10"
       GF_DATABASE_TRANSACTION_RETRIES: "10"
