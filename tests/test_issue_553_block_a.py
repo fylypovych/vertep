@@ -104,6 +104,10 @@ def test_a2_legacy_job_files_require_auth_and_enforce_brand_scope(monkeypatch, t
     # Anonymous visitor is refused (401).
     anon = TestClient(app, headers={"Authorization": ""})
     assert anon.get(f"/jobs/{job_a.job_id}/files/images/a.png").status_code == 401
+    # The Web UI route /jobs/<id> is the static SPA, not job data: it loads without a session.
+    assert anon.get(f"/jobs/{job_a.job_id}").status_code != 401
+    assert anon.get(f"/jobs/{job_a.job_id}/other").status_code == 401
+    assert anon.get("/jobs//files/images/a.png").status_code == 401
 
     # Brand moderator accesses only own brand.
     mod_a = _client_as(monkeypatch, "mod-a", "moderator", ["brand-a"])

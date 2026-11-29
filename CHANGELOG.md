@@ -1,3 +1,7 @@
+## ПРАВИЛЬНА НАЗВА: 0.0.4.74
+- Web UI: сторінка завдання `/jobs/<id>` знову відкривається — з 0.0.4.71 (#553 A2) автентифікацію вмикав увесь префікс `/jobs/`, і без сесії сервер віддавав «Authentication required» замість SPA (через це падали 9 тестів Browser E2E). Тепер під `/jobs/` публічна лише сама сторінка `/jobs/<id>`, усі інші шляхи, зокрема `/jobs/{id}/files/...`, вимагають автентифікації.
+- Тести: `tests/test_issue_553_block_a.py` перевіряє, що `/jobs/<id>` доступна без сесії, а `/jobs/<id>/other` і файли job — ні.
+
 ## ПРАВИЛЬНА НАЗВА: 0.0.4.73
 - Тести: `tests/test_mpt_process_lifecycle.py` налаштовує канал YouTube бренду з власним токеном через новий формат `_allow_channels` (після прибирання глобальних облікових даних у 0.0.4.72 job CI `moneyprinter-pinned-lifecycle` падав з `AttributeError`).
 - Документація: архівний звіт #122 (retirement trace щодо MoneyPrinterTurbo) перенесено з `reports/issue-122` у `docs/archive/issue-122`, оновлено посилання в тесті, прикладі команди й `docs/archive/README.md`.

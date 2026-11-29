@@ -314,11 +314,14 @@ class AdminAuthMiddleware(BaseHTTPMiddleware):
                 response = await call_next(request)
                 return self._secure(response)
             return self._secure(Response("Authentication required", 401))
-        if request.method in {"GET", "HEAD"} and not request.url.path.startswith(("/api/", "/jobs/")):
+        spa_job_page = re.fullmatch(r"/jobs/[^/]+/?", request.url.path) is not None
+        if request.method in {"GET", "HEAD"} and (
+                not request.url.path.startswith(("/api/", "/jobs/")) or spa_job_page):
             # Issue #75 S1: the Web UI is a static bundle. An unauthenticated
             # visitor must be able to load /login, otherwise the guard redirect
-            # has nothing to render. No Vertep data is served outside /api (and
-            # legacy /jobs/{id}/files/ asset downloads stay authenticated, #553 A2).
+            # has nothing to render. No Vertep data is served outside /api; under
+            # /jobs/ only the SPA page /jobs/<id> is public, legacy asset downloads
+            # (/jobs/{id}/files/...) stay authenticated (#553 A2).
             response = await call_next(request)
             return self._secure(response)
         expected_user = os.getenv("ADMIN_USER", "admin")
