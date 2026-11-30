@@ -299,17 +299,17 @@ class ModuleLifecycle:
             return ModuleManifest.from_dict(bundled_manifest(package["bundled"]))
         return self.verify(package)  # signature, trust, provenance, UI digests
 
+    @staticmethod
+    def _bundled_package(name: str) -> dict:
+        import base64
+        migrations_dir = Path(__file__).resolve().parents[2] / "modules" / name / "migrations"
+        files = {f"migrations/{path.name}": base64.b64encode(path.read_bytes()).decode("ascii")
+                 for path in (migrations_dir.glob("*.sql") if migrations_dir.is_dir() else [])}
+        return {"bundled": name, "manifest": bundled_manifest(name), "files": files}
+
     def install_bundled(self, name: str) -> dict:
         _guard_system_component(name)
-        import base64
-        module_dir = Path(__file__).resolve().parents[2] / "modules" / name
-        files = {}
-        migrations_dir = module_dir / "migrations"
-        if migrations_dir.is_dir():
-            for migration_file in migrations_dir.glob("*.sql"):
-                rel_path = f"migrations/{migration_file.name}"
-                files[rel_path] = base64.b64encode(migration_file.read_bytes()).decode("ascii")
-        return self.install({"bundled": name, "manifest": bundled_manifest(name), "files": files})
+        return self.install(self._bundled_package(name))
 
     def install(self, package: dict) -> dict:
         if "bundled" in package:
@@ -361,6 +361,11 @@ class ModuleLifecycle:
                 # #511: a confirmed critical threat blocks the module until a fixed version
                 # is installed or the administrator lifts the block.
                 raise LifecycleError(f"Module is blocked: {record['blocked'].get('reason')}")
+            if "bundled" in record["package"]:
+                # Installed under an earlier release: the Worker runs this release's container,
+                # so the self-test can only match this release's manifest and migrations.
+                record["package"] = self._bundled_package(record["package"]["bundled"])
+                record["version"] = record["package"]["manifest"]["version"]
             manifest = self._manifest(record)
             self._active_registry(exclude=module_id, extra=manifest)
             if self.registry is not None:

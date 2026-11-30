@@ -64,14 +64,15 @@ def test_host_executor_starts_verified_modules_and_joins_only_core_and_worker(mo
         f"host all {postgres.role('brands')} 172.30.0.0/16 scram-sha-256 # vertep-module=brands",
         "host all all 172.30.0.0/16 reject # vertep-module=brands"]
     assert postgres.hba.endswith("host all all all scram-sha-256\n") and postgres.reloaded
-    assert commands.index(["docker", "network", "connect", "--alias", "postgres", "vertep-mod-brands", "id-postgres"]) \
+    assert commands.index(["docker", "network", "connect", "--alias", "module-postgres", "vertep-mod-brands", "id-postgres"]) \
         > postgres.written_at(commands)
     assert started == [("brands", {"core_url": "http://core:8080", "module_token": "t-brands", "host_port": None})]
     assert "old" in stopped  # no longer assigned
     assert ["docker", "network", "connect", "--alias", "core", "vertep-mod-brands", "id-core"] in commands
     assert ["docker", "network", "connect", "vertep-mod-brands", "id-worker"] in commands
-    # Brands has its own schema: PostgreSQL joins its network under the name the DSN uses.
-    assert ["docker", "network", "connect", "--alias", "postgres", "vertep-mod-brands", "id-postgres"] in commands
+    # Brands has its own schema: PostgreSQL joins its network under its own name, never "postgres"
+    # (CORE shares the network and would resolve its DSN host there, where pg_hba rejects it).
+    assert ["docker", "network", "connect", "--alias", "module-postgres", "vertep-mod-brands", "id-postgres"] in commands
     assert state["modules"] == {"brands": {"version": "0.0.4.16", "database": True,
                                            "endpoint": "http://vertep-mod-brands:8080"}}
     assert "bad signature" in state["errors"]["evil"] and "evil" not in state["requested"]
@@ -278,3 +279,22 @@ def test_module_hba_rules_replace_their_own_and_a_reused_subnet():
         "host all all 10.2.0.0/16 reject # vertep-module=brands",
         "host all keep 10.3.0.0/16 scram-sha-256 # vertep-module=monitoring",
         "host all all all scram-sha-256"]
+
+
+def test_postgres_joined_under_the_core_name_by_an_older_release_is_reconnected(tmp_path):
+    apply = executor()
+    postgres = FakePostgres()
+    commands = []
+
+    def runner(command, **options):
+        commands.append(command)
+        if "ps" in command and "-q" in command:
+            return SimpleNamespace(stdout=f"id-{command[-1]}\n", returncode=0)
+        if command[:2] == ["docker", "inspect"]:
+            return SimpleNamespace(stdout='{"Aliases":["postgres","vertep-postgres-1"]}\n', returncode=0)
+        return postgres(command, **options) or SimpleNamespace(stdout="", returncode=0)
+
+    apply._attach_module_network(tmp_path, "brands", runner, database=True)
+    disconnect = ["docker", "network", "disconnect", "vertep-mod-brands", "id-postgres"]
+    connect = ["docker", "network", "connect", "--alias", "module-postgres", "vertep-mod-brands", "id-postgres"]
+    assert commands.index(disconnect) < commands.index(connect)

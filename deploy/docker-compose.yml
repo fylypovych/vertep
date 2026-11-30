@@ -91,6 +91,7 @@ services:
     env_file: .env
     environment:
       DATABASE_URL: "host=postgres port=5432 dbname=vertep user=vertep password=${POSTGRES_PASSWORD}"
+      VERTEP_MODULE_DATABASE_HOST: module-postgres
       REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
       JOB_ROOT: /data/storage/jobs
       CHARACTERS_ROOT: /data/storage/characters

@@ -690,8 +690,18 @@ def _attach_module_network(root: Path, module_id: str, runner=subprocess.run,
     postgres = _compose_container(root, "postgres", runner)
     if postgres:
         _limit_module_database(postgres, module_id, network, runner)
-        runner(["docker", "network", "connect", "--alias", "postgres", network, postgres],
+        # Not "postgres": CORE is on this network too and must keep resolving that name
+        # to its own network, where pg_hba does not reject it.
+        aliases = runner(["docker", "inspect", "-f", f'{{{{json (index .NetworkSettings.Networks "{network}")}}}}',
+                          postgres], capture_output=True, text=True, timeout=120, check=False)
+        if '"postgres"' in (aliases.stdout or ""):  # joined by an older release under the CORE name
+            runner(["docker", "network", "disconnect", network, postgres],
+                   capture_output=True, text=True, timeout=120, check=False)
+        runner(["docker", "network", "connect", "--alias", MODULE_DATABASE_ALIAS, network, postgres],
                capture_output=True, text=True, timeout=120, check=False)
+
+
+MODULE_DATABASE_ALIAS = "module-postgres"  # = VERTEP_MODULE_DATABASE_HOST of core in deploy/docker-compose.yml
 
 
 HBA_TAG = "# vertep-module="

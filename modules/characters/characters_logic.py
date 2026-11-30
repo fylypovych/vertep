@@ -612,4 +612,6 @@ def migrate_existing_characters(module: CharactersModule, legacy_root: Path, def
 
 
 def health_check() -> dict:
-    return {"ready": database() is not None}
+    # Container liveness only: CORE gives database credentials to a READY module, and
+    # READY needs this answer, so waiting for the database here would never activate.
+    return {"ready": True}

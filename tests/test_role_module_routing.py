@@ -117,3 +117,17 @@ def test_bundled_manifests_are_the_release_catalog():
     assert {route[0] for route in migration.ROUTES.values()} <= set(BUNDLED)
     for name in BUNDLED:
         assert bundled_manifest(name)["name"] == name
+
+
+def test_bundled_module_installed_under_an_earlier_release_activates_with_this_release(tmp_path):
+    current = bundled_manifest("image")["version"]
+    lifecycle = ModuleLifecycle(tmp_path / "lc", lambda package: (_ for _ in ()).throw(AssertionError("unsigned")),
+                                self_test=lambda manifest: manifest.version == current,  # the running container
+                                system_versions={"core_runtime": "0.0.3.90"})
+    lifecycle.install_bundled("image")
+    record = lifecycle.record("image")
+    record["package"]["manifest"] = {**record["package"]["manifest"], "version": "0.0.0.1"}
+    record["version"] = "0.0.0.1"
+    lifecycle._save(record)
+    assert lifecycle.activate("image")["state"] == "ACTIVE"
+    assert lifecycle.record("image")["version"] == current

@@ -1,3 +1,9 @@
+## ПРАВИЛЬНА НАЗВА: 0.0.4.82
+- CORE не запускався після перезапуску сервісів (`pg_hba.conf rejects connection ... no encryption`): PostgreSQL приєднувався до мереж модулів під alias `postgres`, і CORE, що теж у цих мережах, резолвив свій DSN в адресу мережі модуля, де `pg_hba` пускає лише роль модуля. Тепер PostgreSQL у мережах модулів має alias `module-postgres` (`scripts/apply-deployment.py`), модулі отримують цю адресу через `VERTEP_MODULE_DATABASE_HOST` (`deploy/docker-compose.yml`); PostgreSQL, приєднаний старим релізом під `postgres`, перепідключається. База одна — `vertep`, модулі у своїх схемах.
+- Вбудований модуль, встановлений за попереднього релізу, активується: перед активацією запис lifecycle оновлюється до маніфесту й міграцій поточного релізу (`core/module/lifecycle.py`), бо Worker запускає контейнер цього релізу і self-test порівнює саме його версію. Раніше monitoring, storyboard і characters лишалися INSTALLED без схем у БД.
+- Characters 0.0.4.20: `/health` перевіряє лише роботу контейнера, як brands, storyboard і monitoring; раніше готовність чекала облікових даних БД, які CORE видає лише готовому модулю, тож модуль ніколи не активувався.
+- Оновлено контракт модулів (`docs/architecture/contracts/module_contract.md`); тести `tests/test_application_modules_host.py`, `tests/test_role_module_routing.py`.
+
 ## ПРАВИЛЬНА НАЗВА: 0.0.4.81
 - Команда `тест` запускає лише тести, зачеплені змінами (рішення власника 29.11.2026): `scripts/pytest-affected.py` виконує `pytest -n 8 --dist loadgroup --testmon` (pytest-testmon обирає тести, чий виконуваний Python-код змінився), а якщо змінено будь-що, крім `.py` і документації (YAML, Dockerfile, workflow, shell, web, config), — повний набір. Повний набір для SHA виконує CI після push; `реліз` і далі з повним локальним `pytest`.
 - Залежність `pytest-testmon==2.4.1` у `requirements-dev.txt`; дані `.testmondata` не комітяться.
