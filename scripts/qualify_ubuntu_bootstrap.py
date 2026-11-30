@@ -19,8 +19,9 @@ containers.  It then proves, against the running appliance:
   previous release is active and healthy again with data, credentials and the
   certificate unchanged, and a following normal bootstrap run succeeds.
 
-The installed version is the latest published release, not this checkout; the
-evidence records both.
+The installed version is the latest published release; before the certificate renewal
+its core-image services are switched to a core image built from this checkout, so the
+renewal qualifies this SHA. The evidence records both.
 """
 
 from __future__ import annotations
@@ -212,6 +213,36 @@ def renew_certificate() -> None:
     compose("exec", "-T", "core", "python3", "-c", code)
 
 
+CHECKOUT_CORE_IMAGE = "vertep-core:checkout"
+
+
+def checkout_env(env_text: str, published_core: str) -> str:
+    """Every service the release runs on the core image gets this checkout's build instead."""
+    return "".join(f"{line.split('=', 1)[0]}={CHECKOUT_CORE_IMAGE}\n"
+                   if "=" in line and line.split("=", 1)[1].strip() == published_core else line + "\n"
+                   for line in env_text.splitlines())
+
+
+def use_checkout_core_image() -> dict:
+    """Run the installed release on the core image built from this checkout (owner decision
+    30.11.2026): the checks below then qualify this SHA's CORE-image services (core,
+    certificate-manager, ...), not only the latest published release. Other images and
+    the runtime bundle stay those of the published release; a bootstrap rerun restores them."""
+    values = env_values()
+    started = time.monotonic()
+    run("docker", "build", "-q", "-t", CHECKOUT_CORE_IMAGE, "--build-arg", f"VERTEP_VERSION={values['VERTEP_VERSION']}",
+        "-f", str(ROOT / "Dockerfile"), str(ROOT), timeout=1800)
+    env_file = INSTALL_ROOT / ".env"
+    env_file.write_text(checkout_env(env_file.read_text(encoding="utf-8"), values["VERTEP_CORE_IMAGE"]),
+                        encoding="utf-8")
+    compose("up", "-d", "--remove-orphans")
+    rows = wait(lambda: (r := containers()) and containers_ready(r) and r, 600, "healthy containers on the checkout core")
+    switched = sorted(row["service"] for row in rows if row["image"] == CHECKOUT_CORE_IMAGE)
+    assert "certificate-manager" in switched and "core" in switched, f"checkout core image not in use: {switched}"
+    return {"image": CHECKOUT_CORE_IMAGE, "published_core": values["VERTEP_CORE_IMAGE"], "services": switched,
+            "seconds": round(time.monotonic() - started)}
+
+
 RELEASES_API = "https://api.github.com/repos/fylypovych/vertep/releases"
 
 
@@ -328,6 +359,7 @@ def main() -> int:
         assert first["presented_sha256"] == installed, "proxy presents a different certificate"
         steps["https"] = {**first, "installed_sha256": installed}
 
+        steps["checkout_core"] = use_checkout_core_image()
         renew_certificate()
         renewed = certificate_sha256()
         assert renewed != installed, "renewal did not replace the certificate"

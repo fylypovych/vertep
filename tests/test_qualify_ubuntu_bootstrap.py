@@ -83,3 +83,19 @@ def test_the_temporary_not_run_exception_is_gone():
     source = (Path(__file__).parents[1] / "scripts" / "qualify_ubuntu_bootstrap.py").read_text(encoding="utf-8")
     assert "NoRollbackProbeRelease" not in source and "not_run" not in source
     assert 'return 0 if report["result"] == "PASS" else 1' in source
+
+
+def test_every_core_image_service_switches_to_the_checkout_build_and_nothing_else():
+    target = module()
+    core = "ghcr.io/fylypovych/vertep-core:0.0.4.80@sha256:" + "a" * 64
+    env = (f"VERTEP_VERSION=0.0.4.80\nVERTEP_CORE_IMAGE={core}\nVERTEP_CERTIFICATE_MANAGER_IMAGE={core}\n"
+           "VERTEP_PROXY_IMAGE=nginx:1.27-alpine\n# VERTEP_CORE_IMAGE comment\nPOSTGRES_PASSWORD=x\n")
+    switched = target.checkout_env(env, core)
+    assert switched == ("VERTEP_VERSION=0.0.4.80\nVERTEP_CORE_IMAGE=vertep-core:checkout\n"
+                        "VERTEP_CERTIFICATE_MANAGER_IMAGE=vertep-core:checkout\n"
+                        "VERTEP_PROXY_IMAGE=nginx:1.27-alpine\n# VERTEP_CORE_IMAGE comment\nPOSTGRES_PASSWORD=x\n")
+
+
+def test_the_renewal_runs_on_the_checkout_core():
+    source = (Path(__file__).parents[1] / "scripts" / "qualify_ubuntu_bootstrap.py").read_text(encoding="utf-8")
+    assert source.index("use_checkout_core_image()\n        renew_certificate()") > source.index("def main")

@@ -1,3 +1,6 @@
+## ПРАВИЛЬНА НАЗВА: 0.0.4.84
+- CI `ubuntu-bootstrap-lifecycle` перевіряє поновлення TLS-сертифіката на коді поточного commit (рішення власника 30.11.2026): після встановлення останнього опублікованого релізу сервіси на образі core (core, certificate-manager та інші) перемикаються на образ core, зібраний із цього commit (`scripts/qualify_ubuntu_bootstrap.py`). Раніше job перевіряв лише опублікований реліз і блокував release gate помилкою, вже виправленою в коді; тести `tests/test_qualify_ubuntu_bootstrap.py`.
+
 ## ПРАВИЛЬНА НАЗВА: 0.0.4.83
 - Поновлений TLS-сертифікат знову підхоплюється proxy без перезапуску (регресія з 0.0.4.71): proxy монтує `vertep.crt`/`vertep.key` окремими файлами, щоб не бачити `node-ca.key`, а certificate-manager замінював їх новими (`os.replace`), тож змонтований файл лишався старим. Тепер наявні файли перезаписуються на місці (`services/certificate_service.py`); тест `tests/test_role_services.py`.
 

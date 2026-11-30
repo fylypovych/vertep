@@ -595,7 +595,8 @@ jobs:
     # pinned container runtime, latest published signed release, HTTPS handshake,
     # certificate renewal picked up by the proxy reload, data/credentials kept
     # across a bootstrap rerun.  The installed version is the latest *published*
-    # release; the evidence records it next to this SHA.
+    # release; its core-image services run a core image built from this SHA for the
+    # renewal check.  The evidence records both.
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
