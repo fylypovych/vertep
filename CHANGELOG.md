@@ -1,3 +1,6 @@
+## ПРАВИЛЬНА НАЗВА: 0.0.4.85
+- CI `ubuntu-bootstrap-lifecycle`: на образ core, зібраний із commit, перемикаються лише ті сервіси, які bootstrap уже запустив на образі core (`docker compose up -d --no-deps`). Раніше `up -d` піднімав усі сервіси compose (GPU, worker тощо), і job падав, бо вони не ставали здоровими (`scripts/qualify_ubuntu_bootstrap.py`).
+
 ## ПРАВИЛЬНА НАЗВА: 0.0.4.84
 - CI `ubuntu-bootstrap-lifecycle` перевіряє поновлення TLS-сертифіката на коді поточного commit (рішення власника 30.11.2026): після встановлення останнього опублікованого релізу сервіси на образі core (core, certificate-manager та інші) перемикаються на образ core, зібраний із цього commit (`scripts/qualify_ubuntu_bootstrap.py`). Раніше job перевіряв лише опублікований реліз і блокував release gate помилкою, вже виправленою в коді; тести `tests/test_qualify_ubuntu_bootstrap.py`.
 

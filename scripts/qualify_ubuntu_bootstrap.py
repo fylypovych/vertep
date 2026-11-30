@@ -229,13 +229,17 @@ def use_checkout_core_image() -> dict:
     certificate-manager, ...), not only the latest published release. Other images and
     the runtime bundle stay those of the published release; a bootstrap rerun restores them."""
     values = env_values()
+    # Only the services bootstrap started on the core image: a plain "up" would also start
+    # every service of the role-independent compose file (GPU, worker, ...).
+    services = sorted({row["service"] for row in containers() if row["image"] == values["VERTEP_CORE_IMAGE"]})
+    assert {"core", "certificate-manager"} <= set(services), f"core image services not found: {services}"
     started = time.monotonic()
     run("docker", "build", "-q", "-t", CHECKOUT_CORE_IMAGE, "--build-arg", f"VERTEP_VERSION={values['VERTEP_VERSION']}",
         "-f", str(ROOT / "Dockerfile"), str(ROOT), timeout=1800)
     env_file = INSTALL_ROOT / ".env"
     env_file.write_text(checkout_env(env_file.read_text(encoding="utf-8"), values["VERTEP_CORE_IMAGE"]),
                         encoding="utf-8")
-    compose("up", "-d", "--remove-orphans")
+    compose("up", "-d", "--no-deps", *services)
     rows = wait(lambda: (r := containers()) and containers_ready(r) and r, 600, "healthy containers on the checkout core")
     switched = sorted(row["service"] for row in rows if row["image"] == CHECKOUT_CORE_IMAGE)
     assert "certificate-manager" in switched and "core" in switched, f"checkout core image not in use: {switched}"
