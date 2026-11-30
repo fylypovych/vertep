@@ -74,12 +74,25 @@ def renew(host: str | None = None) -> dict:
                                     serialization.NoEncryption())
     encoded_certificate = certificate.public_bytes(serialization.Encoding.PEM)
     for destination, data in ((key_path, encoded_key), (certificate_path, encoded_certificate)):
-        handle, temporary_name = tempfile.mkstemp(prefix=f".{destination.name}.", dir=destination.parent)
-        try:
-            with os.fdopen(handle, "wb") as stream:
-                stream.write(data); stream.flush(); os.fsync(stream.fileno())
-            os.chmod(temporary_name, 0o600 if destination == key_path else 0o644)
-            os.replace(temporary_name, destination)
-        finally:
-            Path(temporary_name).unlink(missing_ok=True)
+        _write(destination, data, 0o600 if destination == key_path else 0o644)
     return _details()
+
+
+def _write(destination: Path, data: bytes, mode: int) -> None:
+    if destination.exists():
+        # In place, not os.replace: the proxy bind-mounts these single files (it must not see
+        # node-ca.key), and a bind-mounted file keeps showing the old inode after a rename.
+        # shortcut: not atomic, a crash mid-write of these ~2 KB leaves a broken file; upgrade
+        # to a TLS directory of their own mounted whole if renewal ever becomes unattended.
+        with open(destination, "r+b") as stream:
+            stream.write(data); stream.truncate(); stream.flush(); os.fsync(stream.fileno())
+        os.chmod(destination, mode)
+        return
+    handle, temporary_name = tempfile.mkstemp(prefix=f".{destination.name}.", dir=destination.parent)
+    try:
+        with os.fdopen(handle, "wb") as stream:
+            stream.write(data); stream.flush(); os.fsync(stream.fileno())
+        os.chmod(temporary_name, mode)
+        os.replace(temporary_name, destination)
+    finally:
+        Path(temporary_name).unlink(missing_ok=True)

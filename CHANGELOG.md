@@ -1,3 +1,6 @@
+## ПРАВИЛЬНА НАЗВА: 0.0.4.83
+- Поновлений TLS-сертифікат знову підхоплюється proxy без перезапуску (регресія з 0.0.4.71): proxy монтує `vertep.crt`/`vertep.key` окремими файлами, щоб не бачити `node-ca.key`, а certificate-manager замінював їх новими (`os.replace`), тож змонтований файл лишався старим. Тепер наявні файли перезаписуються на місці (`services/certificate_service.py`); тест `tests/test_role_services.py`.
+
 ## ПРАВИЛЬНА НАЗВА: 0.0.4.82
 - CORE не запускався після перезапуску сервісів (`pg_hba.conf rejects connection ... no encryption`): PostgreSQL приєднувався до мереж модулів під alias `postgres`, і CORE, що теж у цих мережах, резолвив свій DSN в адресу мережі модуля, де `pg_hba` пускає лише роль модуля. Тепер PostgreSQL у мережах модулів має alias `module-postgres` (`scripts/apply-deployment.py`), модулі отримують цю адресу через `VERTEP_MODULE_DATABASE_HOST` (`deploy/docker-compose.yml`); PostgreSQL, приєднаний старим релізом під `postgres`, перепідключається. База одна — `vertep`, модулі у своїх схемах.
 - Вбудований модуль, встановлений за попереднього релізу, активується: перед активацією запис lifecycle оновлюється до маніфесту й міграцій поточного релізу (`core/module/lifecycle.py`), бо Worker запускає контейнер цього релізу і self-test порівнює саме його версію. Раніше monitoring, storyboard і characters лишалися INSTALLED без схем у БД.

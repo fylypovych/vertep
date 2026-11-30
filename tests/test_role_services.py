@@ -208,6 +208,21 @@ def test_certificate_manager_renews_atomically(monkeypatch, tmp_path):
     assert (tmp_path / "vertep.key").read_text().startswith(private_key_header)
 
 
+def test_certificate_renewal_keeps_the_files_the_proxy_bind_mounts(monkeypatch, tmp_path):
+    """The proxy mounts vertep.crt/vertep.key as single files: a renewal must change their
+    content, not swap the inode, or the proxy keeps serving the old certificate."""
+    import os
+    monkeypatch.setenv("TLS_ROOT", str(tmp_path))
+    client = TestClient(certificate_service.app)
+    first = client.post("/certificate/renew").json()["sha256"]
+    inodes = {name: (tmp_path / name).stat().st_ino for name in ("vertep.crt", "vertep.key")}
+    second = client.post("/certificate/renew").json()["sha256"]
+    assert second != first
+    assert {name: (tmp_path / name).stat().st_ino for name in inodes} == inodes
+    assert oct((tmp_path / "vertep.key").stat().st_mode & 0o777) == oct(0o600)
+    assert not [name for name in os.listdir(tmp_path) if name.startswith(".")]  # no temporary left
+
+
 def test_scheduler_filters_future_jobs(monkeypatch):
     monkeypatch.setenv("INTERNAL_API_KEY", "schedule-key")
     assert TestClient(scheduler_service.app).post("/due", json={"jobs": []}).status_code == 401
