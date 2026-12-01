@@ -18,6 +18,9 @@ from pydantic import BaseModel
 from .budget import BudgetLedger
 from .governance import Governance, GovernanceError, default_transport
 from .gpu_lease import ResourceRequirement
+from . import issue_catalog
+from .issue_dispatch import DispatchError, IssueDispatch
+from .real_tests import RealTests, RealTestsError
 from .notifications import NotificationSettings, SettingsError
 from .orchestrator import Orchestrator
 from .policy import Action, PolicyDenied, PolicyGate
@@ -99,6 +102,15 @@ class IrCloseRequest(BaseModel):
     evidence: dict = {}
 
 
+class IssueDispatchRequest(BaseModel):
+    numbers: list[int]
+
+
+class RealTestRunRequest(BaseModel):
+    rt_id: str
+    issue_number: int | None = None
+
+
 class IrConsolidateRequest(BaseModel):
     source: dict = {}
     successors: list = []
@@ -163,11 +175,14 @@ def create_app(state_dir=None, workspace_root=None, *, provider=None,
     reports = ReportBuilder(orchestrator, gate, governance, notifications)
 
     settings = LabSettings(gate, state)
+    real_tests = RealTests(gate, state, transport=None)
+    dispatcher = IssueDispatch(gate, orchestrator, real_tests, state)
     app = FastAPI(title="Vertep Laboratory API", version="1", dependencies=[Depends(_owner_guard)])
     app.state.context = {"settings": settings, "gate": gate, "budget": budget, "orchestrator": orchestrator,
                          "governance": governance, "workspace": workspace,
                          "leases": orchestrator.leases,
-                         "notifications": notifications, "reports": reports}
+                         "notifications": notifications, "reports": reports,
+                         "real_tests": real_tests, "dispatcher": dispatcher}
 
     @app.get("/api/lab/healthz")
     @app.get("/api/lab/readyz")
@@ -347,6 +362,56 @@ def create_app(state_dir=None, workspace_root=None, *, provider=None,
             return governance.probe_surface(kind, subject)
         except GovernanceError as error:
             raise HTTPException(404, str(error)) from error
+
+    # -- live GitHub catalog, selection and hand-over (#561) ----------------
+    @app.get("/api/lab/github/issues")
+    def github_issues(kind: str = "") -> dict:
+        kinds = [item for item in kind.split(",") if item in issue_catalog.KINDS] or None
+        return issue_catalog.fetch(kinds=kinds)
+
+    @app.post("/api/lab/github/issues/dispatch")
+    def github_issues_dispatch(request: IssueDispatchRequest, raw_request: Request) -> dict:
+        try:
+            return {"dispatched": dispatcher.dispatch(request.numbers, actor=_require_owner(raw_request))}
+        except DispatchError as error:
+            raise HTTPException(422, str(error)) from error
+
+    @app.get("/api/lab/github/issues/dispatched")
+    def github_issues_dispatched() -> dict:
+        real_tests.refresh()
+        return {"dispatched": dispatcher.status()}
+
+    # -- «Реальні тести»: CORE runs the checks, the LAB keeps history and reports (#561)
+    @app.get("/api/lab/real-tests/scenarios")
+    def real_test_scenarios() -> dict:
+        try:
+            return real_tests.core.scenarios()
+        except RealTestsError as error:
+            raise HTTPException(503, str(error)) from error
+
+    @app.post("/api/lab/real-tests/run")
+    def real_test_run(request: RealTestRunRequest, raw_request: Request) -> dict:
+        actor = _require_owner(raw_request)
+        issue = None
+        if request.issue_number is not None:
+            issue, reason = issue_catalog.open_issue(request.issue_number)
+            if issue is None:
+                raise HTTPException(422, reason)
+        try:
+            return real_tests.start(request.rt_id, actor=actor, issue=issue)
+        except RealTestsError as error:
+            raise HTTPException(503, str(error)) from error
+
+    @app.get("/api/lab/real-tests/runs")
+    def real_test_runs() -> dict:
+        return {"runs": real_tests.refresh()}
+
+    @app.get("/api/lab/real-tests/runs/{test_run_id}")
+    def real_test_report(test_run_id: str) -> dict:
+        try:
+            return real_tests.core.report(test_run_id)
+        except RealTestsError as error:
+            raise HTTPException(503, str(error)) from error
 
     # -- panel reads (same state the CLI reads; Issue #251, U1/U2) ----------
     @app.get("/api/lab/issues")

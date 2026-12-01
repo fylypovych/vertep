@@ -29,7 +29,9 @@ const HEALTH_MESSAGES: Record<string, string> = {
   health_gpu_unavailable: 'GPU недоступний у середовищі виконання.',
   health_gpu_runtime_failed: 'Обчислення GPU завершилося помилкою.',
   health_worker_not_ready: 'GPU Worker не має актуальної реєстрації та успішного self-test.',
+  health_gpu_model_missing: 'Потрібна модель зображень для ComfyUI; поки її немає, не працюють лише зображення та відео.',
 };
+const PENDING_ENROLLMENT = 'Worker зареєструється в CORE автоматично після «Завершити налаштування»; тоді перевірка стане обов’язковою.';
 /** Host deployment phases (scripts/apply-deployment.py) as one service's visible progress. */
 const DEPLOYMENT_PHASES: Record<string, { label: string; percent: number }> = {
   PENDING: { label: 'Очікує розгортання', percent: 10 },
@@ -91,6 +93,8 @@ export class SetupComponent implements OnInit, OnDestroy {
   healthReady = signal(false);
   healthRows = signal<HealthRow[]>([]);
   private healthTimer?: ReturnType<typeof setInterval>;
+  /** CORE is recreated while the wizard's own deployment runs: a 502/503/504 then is retried. */
+  private retrySelection = false;
   private preparingHealth = false;
   private loadingHealth = false;
   private selectionPrepared = false;
@@ -169,7 +173,9 @@ export class SetupComponent implements OnInit, OnDestroy {
 
   ngOnInit(): void {
     this.healthTimer = setInterval(() => {
-      if (this.step() === HEALTH_STEP && !this.result() && !this.submitting() && !this.preparingHealth && this.selectionPrepared) void this.loadHealth();
+      if (this.step() !== HEALTH_STEP || this.result() || this.submitting() || this.preparingHealth) return;
+      if (this.selectionPrepared) void this.loadHealth();
+      else if (this.retrySelection) void this.prepareHealth();
     }, 5000);
     fetch('/api/setup', { headers: this.headers() }).then(async response => {
       if (!response.ok) throw new Error((await response.text()) || `Помилка запиту (${response.status})`);
@@ -243,9 +249,10 @@ export class SetupComponent implements OnInit, OnDestroy {
     if (this.preparingHealth) return;
     this.preparingHealth = true;
     this.selectionPrepared = false;
+    const retrying = this.retrySelection;
+    this.retrySelection = false;
     this.healthReady.set(false);
-    this.healthRows.set([]);
-    this.healthText.set('Перевірка…');
+    if (!retrying) { this.healthRows.set([]); this.healthText.set('Перевірка…'); }
     try {
       const form = this.form;
       const response = await fetch('/api/setup/selection', {
@@ -258,11 +265,20 @@ export class SetupComponent implements OnInit, OnDestroy {
       });
       if (!response.ok) {
         const detail = await response.json().then(body => body?.detail, () => null);
-        throw new Error(typeof detail === 'string' ? detail : 'Не вдалося підготувати вибрані служби');
+        // A proxy error page (502/503/504) has no JSON detail: name the status, not a bare failure.
+        const unreachable = [502, 503, 504].includes(response.status)
+          ? 'CORE тимчасово недоступний; натисніть «Повторити перевірку». ' : '';
+        if (unreachable) { this.retrySelection = true; return; }  // the timer asks again in 5 s
+        throw new Error(typeof detail === 'string' ? detail
+          : `${unreachable}Не вдалося підготувати вибрані служби (HTTP ${response.status})`);
       }
       this.selectionPrepared = true;
       await this.loadHealth();
     } catch (error) {
+      if ((error as Error).name === 'TimeoutError' || error instanceof TypeError) {
+        this.retrySelection = true;  // network failure or timeout while CORE restarts: ask again
+        return;
+      }
       this.healthRows.set([]);
       this.healthText.set((error as Error).message || 'Не вдалося підготувати вибрані служби');
     } finally {
@@ -277,6 +293,7 @@ export class SetupComponent implements OnInit, OnDestroy {
       const extras = this.role() === 'core' ? this.additionalRoles().join(',') : '';
       const selection = new URLSearchParams({ role: this.role(), backend: this.form.backend, additional_roles: extras });
       const response = await fetch(`/api/setup/health?${selection}`, { headers: this.headers(), signal: AbortSignal.timeout(15000) });
+      if ([502, 503, 504].includes(response.status)) return;  // CORE restarting: keep the last rows, the timer asks again
       if (!response.ok) throw new Error('Перевірка недоступна');
       const health = await response.json();
       if (this.step() !== HEALTH_STEP || selection.get('role') !== this.role() || selection.get('backend') !== this.form.backend
@@ -290,6 +307,9 @@ export class SetupComponent implements OnInit, OnDestroy {
         const required = (health.required || []).includes(name);
         const code = HEALTH_MESSAGES[health.details?.[name]?.code] || 'Перевірка залежності завершилася помилкою.';
         if (status === 'OK') return { name: HEALTH_NAMES[name] || name, status: 'Готово', required, code, stage: 'Працює', percent: 100 };
+        // The GPU Worker enrolls with CORE only after the wizard completes; its check comes then.
+        if (status === 'OPTIONAL' && health.details?.[name]?.code === 'health_worker_pending_enrollment')
+          return { name: HEALTH_NAMES[name] || name, status: 'Після завершення налаштування', required, code: PENDING_ENROLLMENT, stage: '', percent: null };
         if (status === 'OPTIONAL') return { name: HEALTH_NAMES[name] || name, status: 'Не застосовується', required, code, stage: '', percent: null };
         // Only the services the wizard deploys are "in progress"; Docker, PostgreSQL, Redis and CORE are not.
         if (deploying && !HOST_CHECKS.has(name)) return { name: HEALTH_NAMES[name] || name, status: 'Розгортається', required, code, stage: phase.label, percent: phase.percent };
@@ -303,6 +323,7 @@ export class SetupComponent implements OnInit, OnDestroy {
         : `Розгортання вибраних служб триває (${phase.label.toLowerCase()}). Перевірка оновлюється автоматично.`);
     } catch (error) {
       this.healthReady.set(false);
+      if ((error as Error).name === 'TimeoutError' || error instanceof TypeError) return;  // transient: keep rows
       this.healthRows.set([]);
       this.healthText.set((error as Error).message);
     } finally {

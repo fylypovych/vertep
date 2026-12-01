@@ -1,4 +1,4 @@
-"""Tests for core/real_tests module — models, storage, GitHub reporter, runner, scenarios, and API."""
+"""Tests for core/real_tests module — models, storage, runner, scenarios and API (GitHub reporting moved to the LAB, #561)."""
 
 from __future__ import annotations
 
@@ -21,10 +21,8 @@ from core.real_tests.scenarios import (
 )
 from core.real_tests.storage import (
     append_check, audit_entry, create_test_run, delete_test_run,
-    get_test_run, list_test_runs, record_github_report, update_test_run,
+    get_test_run, list_test_runs, update_test_run,
 )
-from core.real_tests.github import GitHubReporter, _TransientError
-import core.real_tests.github as gh_mod
 from tests.telegram_patching import patch_telegram
 
 
@@ -111,13 +109,6 @@ class TestStorage:
         assert loaded.checks[0].name == "docker"
         assert loaded.checks[0].status == CheckStatus.PASS
 
-    def test_record_github_report(self):
-        run = _make_run()
-        record_github_report(run.test_run_id, "PASS", "123456", None)
-        loaded = get_test_run(run.test_run_id)
-        assert loaded.github_report is not None
-        assert loaded.github_report["final_result"] == "PASS"
-        assert loaded.github_report["comment_id"] == "123456"
 
     def test_audit_entry_writes_to_audit_log(self, tmp_path):
         run = _make_run()
@@ -138,89 +129,6 @@ class TestStorage:
 # GitHub Reporter
 # ---------------------------------------------------------------------------
 
-class TestGitHubReporter:
-    def test_report_calls_api(self, tmp_path, monkeypatch):
-        reporter = GitHubReporter()
-        run = TestRun(
-            rt_id="rt::S01", rt_issue_number=40, version="test-ver",
-            commit_sha="deadbeef", final_result="FAIL",
-        )
-        monkeypatch.setattr(gh_mod, "_is_configured", lambda: True)
-        monkeypatch.setattr(GitHubReporter, "_already_reported", lambda self, tid, num: False)
-        monkeypatch.setattr(gh_mod, "_post_comment", lambda num, body: "999")
-        result = reporter.report(run)
-        assert result["reported"] is True
-        assert result["comment_id"] == "999"
-
-    def test_report_with_api_failure(self, tmp_path, monkeypatch):
-        reporter = GitHubReporter()
-        run = TestRun(
-            rt_id="rt::S01", rt_issue_number=40, version="test-ver",
-            commit_sha="deadbeef", final_result="FAIL",
-        )
-        monkeypatch.setattr(gh_mod, "_is_configured", lambda: True)
-        monkeypatch.setattr(GitHubReporter, "_already_reported", lambda self, tid, num: False)
-        monkeypatch.setattr(gh_mod, "_post_comment",
-                            lambda num, body: (_ for _ in ()).throw(
-                                RuntimeError("gh: unauthorized")))
-        result = reporter.report(run)
-        assert result["reported"] is False
-        assert result["error"] is not None
-
-    def test_a_pass_is_ready_for_the_owner_and_never_closes_the_issue(self, tmp_path, monkeypatch):
-        reporter = GitHubReporter()
-        run = TestRun(
-            rt_id="rt::S01", rt_issue_number=40, version="test-ver",
-            commit_sha="deadbeef", final_result="PASS",
-        )
-        run.checks = [
-            CheckResult(name="docker", status=CheckStatus.PASS, detail="ok"),
-        ]
-        run.github_report = {"reported_at": "2026-01-01T00:00:00Z",
-                             "version": "test-ver", "commit_sha": "deadbeef"}
-        monkeypatch.setenv("GITHUB_REPOSITORY", "test-repo")
-        monkeypatch.setattr(GitHubReporter, "can_close_issue", lambda self, r: True)
-        monkeypatch.setattr(gh_mod, "_api_request", lambda *a, **k: pytest.fail("the runner must not change the Issue"))
-        result = reporter.close_issue(run)
-        # Only the owner closes Issues (23.11.2026): a PASS is recorded as ready for the owner.
-        assert result["closed"] is False and result["ready_for_owner"] is True
-
-    def test_retry_pending_retries_on_transient_error(self, tmp_path, monkeypatch):
-        reporter = GitHubReporter()
-        run = TestRun(
-            rt_id="rt::S01", rt_issue_number=10, version="test-ver",
-            commit_sha="deadbeef", final_result="FAIL",
-        )
-        monkeypatch.setattr(gh_mod, "_is_configured", lambda: True)
-        monkeypatch.setattr(GitHubReporter, "_already_reported", lambda self, tid, num: False)
-        calls = []
-        monkeypatch.setattr("core.real_tests.github.time.sleep", lambda d: None)
-
-        def mock_post(num, body):
-            calls.append((num, body))
-            if len(calls) == 1:
-                raise _TransientError("timeout")
-            return "999"
-
-        monkeypatch.setattr(gh_mod, "_post_comment", mock_post)
-        result = reporter.report(run)
-        assert result["reported"] is True
-        assert len(calls) == 2
-
-    def test_already_reported_idempotent(self, tmp_path, monkeypatch):
-        reporter = GitHubReporter()
-        run = TestRun(
-            rt_id="rt::S01", rt_issue_number=40, version="test-ver",
-            commit_sha="deadbeef", final_result="PASS",
-        )
-        monkeypatch.setattr(gh_mod, "_is_configured", lambda: True)
-        called = []
-        monkeypatch.setattr(gh_mod, "_post_comment",
-                            lambda num, body: called.append(num) or "123")
-        monkeypatch.setattr(GitHubReporter, "_already_reported", lambda self, tid, num: True)
-        result = reporter.report(run)
-        assert result["reported"] is True
-        assert called == []
 
 
 # ---------------------------------------------------------------------------
@@ -241,14 +149,7 @@ class TestScenarios:
         assert found is not None
         assert found["rt"].split()[0] == rt_prefix
 
-    def test_find_scenario_by_issue_number(self):
-        found = find_scenario(rt_issue_number=559)
-        assert found is not None
-        assert found["rt_issue"] == 559
 
-    def test_find_scenario_not_found(self):
-        assert find_scenario(rt_id="rt::NONEXISTENT") is None
-        assert find_scenario(rt_issue_number=99999) is None
 
     def test_available_checks_returns_non_empty(self):
         checks = available_checks()
@@ -380,57 +281,18 @@ class TestProcedureChecks:
 class TestScenarioSourceContract:
     """Issue i.0.0.4.51 — catalog source, identifiers, aggregation, uncovered Issues."""
 
-    def test_scenarios_endpoint_exposes_rt_issue(self, admin_client):
-        resp = admin_client.get("/api/real-tests/scenarios",
-                                auth=("admin", "secret123"))
-        assert resp.status_code == 200
-        data = resp.json()
-        for scenario in data["scenarios"]:
-            assert "rt_issue" in scenario
-            assert scenario["rt_issue"] is not None
 
     def test_catalog_has_five_scenarios_after_removing_closed_issue_ones(self):
         from core.real_tests.scenarios import load_scenarios
         scenarios = load_scenarios()
         assert [s["id"] for s in scenarios] == ["S01", "S03", "S04", "S05", "S06"]
 
-    def test_multiple_scenarios_share_one_issue(self):
-        from core.real_tests.scenarios import load_scenarios
-        from collections import Counter
-        issues = [s.get("rt_issue") for s in load_scenarios()]
-        counts = Counter(issues)
-        # At least one Issue aggregates several scenarios (e.g. installation).
-        assert any(c > 1 for c in counts.values())
 
-    def test_uncovered_ir_issues_are_not_masked_as_scenarios(self):
-        # Open ir Issues that have no executable scenario must not appear as
-        # a synthetic scenario in the catalog.
-        from core.real_tests.scenarios import load_scenarios
-        scenarios = load_scenarios()
-        ids = {s["id"] for s in scenarios}
-        assert "S09" not in ids
 
-    def test_find_scenario_by_current_issues(self):
-        from core.real_tests.scenarios import find_scenario
-        for issue in (560, 559):
-            assert find_scenario(rt_issue_number=issue) is not None, issue
-        # S02, S07, S08 removed with their closed Issues (owner decision 20.11.2026).
-        for issue in (42, 47, 54):
-            assert find_scenario(rt_issue_number=issue) is None, issue
 
-    def test_closed_legacy_issues_are_not_catalog_sources(self):
-        from core.real_tests.scenarios import load_scenarios
-        issues = {s.get("rt_issue") for s in load_scenarios()}
-        assert 34 not in issues
-        assert 35 not in issues
 
 
 class TestQualifyIntegration:
-    def test_rt_issue_field_present(self):
-        from scripts.qualify_infrastructure import SCENARIOS
-        for scenario in SCENARIOS:
-            assert "rt_issue" in scenario
-            assert scenario["rt_issue"] is not None
 
     def test_find_scenario_by_rt_id_from_qualify(self):
         from scripts.qualify_infrastructure import find_scenario_by_rt_id
@@ -438,15 +300,7 @@ class TestQualifyIntegration:
         assert result is not None
         assert result["rt"].startswith("rt::S01")
 
-    def test_find_scenario_by_issue_from_qualify(self):
-        from scripts.qualify_infrastructure import find_scenario_by_issue
-        result = find_scenario_by_issue(559)
-        assert result is not None
-        assert result["rt_issue"] == 559
 
-    def test_find_scenario_by_issue_not_found(self):
-        from scripts.qualify_infrastructure import find_scenario_by_issue
-        assert find_scenario_by_issue(99999) is None
 
 
 # ---------------------------------------------------------------------------
@@ -522,20 +376,7 @@ class TestRunner:
     def test_get_report_nonexistent(self, runner):
         assert runner.get_report("nonexistent-id-12345678901234567890123456789012") is None
 
-    def test_run_full_lifecycle(self, runner, monkeypatch):
-        monkeypatch.setitem(CHECK_REGISTRY, "docker", lambda: (True, "docker ok"))
-        monkeypatch.setitem(CHECK_REGISTRY, "bootstrap_first_run",
-                            lambda: (None, "procedure not executed in-process"))
-        monkeypatch.setattr(gh_mod, "_is_configured", lambda: False)
-        result = runner.run("rt::S01", initiator="test", check_names=["docker"])
-        assert result.final_result == "PROCEDURE"
 
-    def test_run_full_lifecycle_pass_when_all_checks_pass(self, runner, monkeypatch):
-        monkeypatch.setitem(CHECK_REGISTRY, "docker", lambda: (True, "docker ok"))
-        monkeypatch.setitem(CHECK_REGISTRY, "bootstrap_first_run", lambda: (True, "ok"))
-        monkeypatch.setattr(gh_mod, "_is_configured", lambda: False)
-        result = runner.run("rt::S01", initiator="test", check_names=["docker"])
-        assert result.final_result == "PASS"
 
 
 # ---------------------------------------------------------------------------
@@ -586,90 +427,7 @@ class TestRealTestsAPI:
         resp = admin_client.get("/api/real-tests/scenarios")
         assert resp.status_code == 401
 
-    def test_run_test_endpoint(self, admin_client, monkeypatch):
-        def mock_start(self, *args, **kwargs):
-            run = TestRun(
-                rt_id="rt::S01", rt_issue_number=40,
-                version="0.0.1.0", commit_sha="abc",
-                environment={}, hardware={}, core_node_id="core-1", targets=[],
-            )
-            run.checks = []
-            run.final_result = "PASS"
-            run.status = TestRunStatus.PASS
-            return run
 
-        def mock_checks(self, run, check_names=None):
-            return run
-
-        def mock_finalize(self, run):
-            run.status = TestRunStatus.PASS
-            run.final_result = "PASS"
-            return run
-
-        def mock_report(self, run):
-            return {"reported": True, "comment_id": "123", "error": None}
-
-        monkeypatch.setattr(RealTestRunner, "start", mock_start)
-        monkeypatch.setattr(RealTestRunner, "run_checks", mock_checks)
-        monkeypatch.setattr(RealTestRunner, "finalize", mock_finalize)
-        monkeypatch.setattr(RealTestRunner, "report_to_github", mock_report)
-
-        resp = admin_client.post("/api/real-tests/run",
-                                 json={"rt_id": "rt::S01", "confirm_destructive": True},
-                                 auth=("admin", "secret123"))
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["status"] == "RUNNING"
-        terminal = self._wait_for_terminal_status(admin_client, data["test_run_id"])
-        assert terminal["status"] == "PASS"
-
-    def test_run_endpoint_executes_checks_and_persists_terminal_progress(
-        self, admin_client, monkeypatch
-    ):
-        from core.api import real_tests as api
-        from core.real_tests.storage import get_test_run as _get_run
-
-        monkeypatch.setattr(api, "_runner", None)
-        entered_check = threading.Event()
-        continue_check = threading.Event()
-
-        def controlled_check():
-            entered_check.set()
-            assert continue_check.wait(5), "controlled check was not released"
-            return True, "controlled check passed"
-
-        monkeypatch.setitem(CHECK_REGISTRY, "bootstrap_first_run", controlled_check)
-        monkeypatch.setattr(RealTestRunner, "report_to_github",
-                            lambda self, run: {"reported": False, "error": "test boundary"})
-        monkeypatch.setattr(RealTestRunner, "close_rt_issue",
-                            lambda self, run: {"closed": False})
-
-        response = admin_client.post(
-            "/api/real-tests/run",
-            json={"rt_id": "rt::S01", "confirm_destructive": True},
-            auth=("admin", "secret123"),
-        )
-        assert response.status_code == 200, response.text
-        data = response.json()
-        assert data["status"] == "RUNNING"
-        assert data["progress"] == "started: 0/1 checks"
-        assert entered_check.wait(5), "background Runner did not enter the real check loop"
-
-        progress = admin_client.get(
-            f"/api/real-tests/runs/{data['test_run_id']}/progress",
-            auth=("admin", "secret123"),
-        ).json()
-        assert progress["status"] == "RUNNING"
-        assert progress["progress"] == "started: 0/1 checks"
-
-        continue_check.set()
-        terminal = self._wait_for_terminal_status(admin_client, data["test_run_id"])
-        assert terminal["status"] == "PASS"
-        persisted = _get_run(data["test_run_id"])
-        assert persisted is not None
-        assert persisted.final_result == "PASS"
-        assert persisted.progress == "progress: 1/1 - bootstrap_first_run"
-        assert [check.name for check in persisted.checks] == ["bootstrap_first_run"]
 
     def test_run_endpoint_persists_background_execution_failure(
         self, admin_client, monkeypatch
@@ -744,26 +502,7 @@ class TestRealTestsAPI:
                                 auth=("admin", "secret123"))
         assert resp.status_code == 404
 
-    def test_retry_report_endpoint(self, admin_client, tmp_path, monkeypatch):
-        monkeypatch.setattr("core.api.real_tests._runner", None)
-        r = RealTestRunner()
-        run = r.start("rt::S01", initiator="test")
-        def mock_retry_report(self, test_run_id):
-            r_val = get_test_run(test_run_id)
-            if r_val:
-                r_val.github_report = {"reported_at": "now", "final_result": "PASS"}
-                update_test_run(r_val)
-            return r_val
-        monkeypatch.setattr(RealTestRunner, "retry_report", mock_retry_report)
-        resp = admin_client.post(f"/api/real-tests/runs/{run.test_run_id}/retry-report",
-                                 auth=("admin", "secret123"))
-        assert resp.status_code == 200
 
-    def test_retry_report_nonexistent(self, admin_client):
-        resp = admin_client.post(
-            "/api/real-tests/runs/nonexistent-id-12345678901234567890123456789012/retry-report",
-            auth=("admin", "secret123"))
-        assert resp.status_code == 404
 
     def test_prerequisites_endpoint_marks_s04_destructive(self, admin_client):
         """i.0.0.1.50: prerequisites surface the factual destructive name
@@ -776,110 +515,6 @@ class TestRealTestsAPI:
         assert data["destructive_checks"] == ["backup_roundtrip"]
         assert data["requires_confirmation"] is True
 
-    def test_green_web_run_flow_full_lifecycle(self, admin_client, monkeypatch):
-        """#188.2: green Web list→prerequisites→confirmation→run→progress→report/history/retry."""
-        from core.api import real_tests as api
-        from core.real_tests.storage import get_test_run as _get_run
-
-        monkeypatch.setattr(api, "_runner", None)
-
-        # Mock the runner to execute checks and report successfully
-        def mock_start(self, *args, **kwargs):
-            run = TestRun(
-                rt_id="rt::S01", rt_issue_number=40, version="0.0.1.0",
-                commit_sha="abc", environment={}, hardware={},
-                core_node_id="core-1", targets=[],
-            )
-            run.checks = []
-            run.progress = "started: 0/1 checks"
-            update_test_run(run)
-            return run
-
-        def mock_checks(self, run, check_names=None):
-            run.checks.append(CheckResult(
-                name="bootstrap_first_run", status=CheckStatus.PASS, detail="ok",
-                duration_ms=10, evidence={}, error=None,
-            ))
-            run.progress = "progress: 1/1 - bootstrap_first_run"
-            update_test_run(run)
-            return run
-
-        def mock_finalize(self, run):
-            run.status = TestRunStatus.PASS
-            run.final_result = "PASS"
-            run.finished_at = utc_now()
-            update_test_run(run)
-            return run
-
-        def mock_report(self, run):
-            # Mirror RealTestRunner.report_to_github: a successful report is
-            # persisted on the run, so the lifecycle assertion can read it back.
-            run.github_report = {"reported_at": utc_now(), "comment_id": "42",
-                                 "final_result": run.final_result, "posted": True}
-            update_test_run(run)
-            return {"reported": True, "comment_id": "42", "error": None}
-
-        monkeypatch.setattr(RealTestRunner, "start", mock_start)
-        monkeypatch.setattr(RealTestRunner, "run_checks", mock_checks)
-        monkeypatch.setattr(RealTestRunner, "finalize", mock_finalize)
-        monkeypatch.setattr(RealTestRunner, "report_to_github", mock_report)
-        monkeypatch.setattr(RealTestRunner, "close_rt_issue",
-                            lambda self, run: {"closed": True})
-
-        # 1) List scenarios
-        resp = admin_client.get("/api/real-tests/scenarios",
-                                auth=("admin", "secret123"))
-        assert resp.status_code == 200
-
-        # 2) Prerequisites for destructive scenario
-        resp = admin_client.get("/api/real-tests/scenarios/rt::S01/prerequisites",
-                                auth=("admin", "secret123"))
-        assert resp.status_code == 200
-        pre = resp.json()
-        assert pre["requires_confirmation"] is True
-
-        # 3) Run (confirm destructive)
-        resp = admin_client.post("/api/real-tests/run",
-                                 json={"rt_id": "rt::S01", "confirm_destructive": True},
-                                 auth=("admin", "secret123"))
-        assert resp.status_code == 200
-        data = resp.json()
-        test_run_id = data["test_run_id"]
-        assert data["status"] == "RUNNING"
-
-        # 4) Progress polling reaches terminal PASS
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            prog = admin_client.get(
-                f"/api/real-tests/runs/{test_run_id}/progress",
-                auth=("admin", "secret123"),
-            ).json()
-            if prog["status"] != TestRunStatus.RUNNING.value:
-                break
-            time.sleep(0.01)
-        assert prog["status"] == TestRunStatus.PASS.value
-
-        # 5) Get run report
-        resp = admin_client.get(f"/api/real-tests/runs/{test_run_id}",
-                                auth=("admin", "secret123"))
-        assert resp.status_code == 200
-        report = resp.json()
-        assert report["result"] == "PASS"
-
-        # 6) Persisted run has terminal state
-        persisted = _get_run(test_run_id)
-        assert persisted is not None
-        assert persisted.status is TestRunStatus.PASS
-        assert persisted.final_result == "PASS"
-        assert persisted.github_report is not None
-        assert persisted.github_report.get("comment_id") == "42"
-
-        # 7) Retry report (idempotent)
-        resp = admin_client.post(
-            f"/api/real-tests/runs/{test_run_id}/retry-report",
-            auth=("admin", "secret123"),
-        )
-        assert resp.status_code == 200
 
     def test_background_future_failure_marks_run_terminal(
         self, admin_client, monkeypatch
@@ -949,12 +584,6 @@ class TestGenerationGateCompliance:
         assert "providers.llm" not in src
         assert "ComfyUIAdapter" not in src
 
-    def test_github_no_generation_calls(self):
-        import inspect
-        src = inspect.getsource(GitHubReporter)
-        assert "providers.tts" not in src
-        assert "providers.compute" not in src
-        assert "ComfyUIAdapter" not in src
 
     def test_scenarios_reuse_health_checks(self):
         assert len(CHECK_REGISTRY) > 0
@@ -1113,80 +742,10 @@ class TestIssue95:
         monkeypatch.setattr(release_identity.subprocess, "run", boom)
         assert runner_mod._git_commit() == "", "identity must fail closed, not fall back"
 
-    def test_run_without_identity_cannot_close_issue(self, tmp_path, monkeypatch):
-        reporter = GitHubReporter()
-        run = TestRun(
-            rt_id="rt::S01", rt_issue_number=559, version="test-ver",
-            commit_sha="unknown", final_result="PASS",
-        )
-        run.checks = [CheckResult(name="docker", status=CheckStatus.PASS)]
-        run.github_report = {"reported_at": "2026-01-01T00:00:00Z",
-                             "version": "test-ver", "commit_sha": "unknown"}
-        assert reporter.can_close_issue(run) is False
 
-    def test_missing_reported_identity_cannot_close_issue(self, tmp_path, monkeypatch):
-        reporter = GitHubReporter()
-        sha = "a" * 40
-        monkeypatch.setattr(gh_mod, "_deployment_sha", lambda: sha)
-        monkeypatch.setattr(gh_mod, "_deployment_version", lambda: "test-ver")
-        run = TestRun(
-            rt_id="rt::S01", rt_issue_number=559, version="test-ver",
-            commit_sha=sha, final_result="PASS",
-        )
-        run.checks = [CheckResult(name="docker", status=CheckStatus.PASS)]
-        run.github_report = {"reported_at": "2026-01-01T00:00:00Z"}
-        assert reporter.can_close_issue(run) is False
 
-    def test_partial_mandatory_set_cannot_close_issue(self, tmp_path, monkeypatch):
-        reporter = GitHubReporter()
-        sha = "b" * 40
-        monkeypatch.setattr(gh_mod, "_deployment_sha", lambda: sha)
-        monkeypatch.setattr(gh_mod, "_deployment_version", lambda: "test-ver")
-        monkeypatch.setattr(gh_mod, "_expected_mandatory_names",
-                            lambda rt_id: {"docker", "core_api"})
-        run = TestRun(
-            rt_id="rt::S01", rt_issue_number=559, version="test-ver",
-            commit_sha=sha, final_result="PASS",
-        )
-        run.checks = [CheckResult(name="docker", status=CheckStatus.PASS)]
-        run.github_report = {"reported_at": "2026-01-01T00:00:00Z",
-                             "version": "test-ver", "commit_sha": sha}
-        assert reporter.can_close_issue(run) is False
 
-    def test_mismatched_expected_identity_cannot_close_issue(self, tmp_path, monkeypatch):
-        reporter = GitHubReporter()
-        sha = "c" * 40
-        monkeypatch.setattr(gh_mod, "_deployment_sha", lambda: sha)
-        monkeypatch.setattr(gh_mod, "_deployment_version", lambda: "test-ver")
-        monkeypatch.setattr(gh_mod, "_expected_mandatory_names", lambda rt_id: set())
-        run = TestRun(
-            rt_id="rt::S01", rt_issue_number=559, version="test-ver",
-            commit_sha="d" * 40, final_result="PASS",
-        )
-        run.checks = [CheckResult(name="docker", status=CheckStatus.PASS)]
-        run.github_report = {"reported_at": "2026-01-01T00:00:00Z",
-                             "version": "test-ver", "commit_sha": "d" * 40}
-        assert reporter.can_close_issue(run) is False
 
-    def test_full_identity_and_coverage_can_close_issue(self, tmp_path, monkeypatch):
-        reporter = GitHubReporter()
-        monkeypatch.setattr(gh_mod, "_issue_fully_covered", lambda number: True)
-        sha = "e" * 40
-        monkeypatch.setattr(gh_mod, "_deployment_sha", lambda: sha)
-        monkeypatch.setattr(gh_mod, "_deployment_version", lambda: "test-ver")
-        monkeypatch.setattr(gh_mod, "_expected_mandatory_names",
-                            lambda rt_id: {"docker", "core_api"})
-        run = TestRun(
-            rt_id="rt::S01", rt_issue_number=559, version="test-ver",
-            commit_sha=sha, final_result="PASS",
-        )
-        run.checks = [
-            CheckResult(name="docker", status=CheckStatus.PASS),
-            CheckResult(name="core_api", status=CheckStatus.PASS),
-        ]
-        run.github_report = {"reported_at": "2026-01-01T00:00:00Z",
-                             "version": "test-ver", "commit_sha": sha}
-        assert reporter.can_close_issue(run) is True
 
 
 # ---------------------------------------------------------------------------
@@ -1196,573 +755,20 @@ class TestIssue95:
 class TestIssue96:
     """Regression tests for i.0.0.0.96 (pagination, exactly-once reporting)."""
 
-    def test_get_comments_paginates_beyond_page_1(self, monkeypatch):
-        """_get_comments must follow pagination until the last page."""
-        from core.real_tests import github as gh_mod
 
-        page1 = [{"id": i, "body": f"comment {i}"} for i in range(100)]
-        page2 = [{"id": 100, "body": "marker on page 2"}]
-        calls = []
 
-        def fake_api(method, url, body=None, timeout=30):
-            calls.append(url)
-            # Match on the page= query parameter, not substrings of per_page=
-            if "page=2" in url:
-                return page2
-            return page1
 
-        monkeypatch.setattr(gh_mod, "_api_request", fake_api)
-        monkeypatch.setattr(gh_mod, "_repo", lambda: "fylypovych/vertep")
-        comments = gh_mod._get_comments(40)
-        assert len(comments) == 101
-        assert comments[-1]["body"] == "marker on page 2"
-        assert len(calls) >= 2
 
-    def test_get_comments_stops_on_short_page(self, monkeypatch):
-        """A page with <100 comments is the last page."""
-        from core.real_tests import github as gh_mod
 
-        page1 = [{"id": i, "body": f"c{i}"} for i in range(50)]
-        calls = []
 
-        def fake_api(method, url, body=None, timeout=30):
-            calls.append(url)
-            return page1
 
-        monkeypatch.setattr(gh_mod, "_api_request", fake_api)
-        monkeypatch.setattr(gh_mod, "_repo", lambda: "fylypovych/vertep")
-        comments = gh_mod._get_comments(40)
-        assert len(comments) == 50
-        assert len(calls) == 1
 
-    def test_already_reported_finds_marker_on_second_page(self, monkeypatch):
-        """_already_reported must scan all pages, not just the first."""
-        from core.real_tests import github as gh_mod
 
-        test_run_id = "a" * 32
-        page1 = [{"id": i, "body": f"other {i}"} for i in range(100)]
-        page2 = [{"id": 100, "body": f"REAL-TEST-RUN: {test_run_id} {test_run_id}"}]
-        calls = []
 
-        def fake_api(method, url, body=None, timeout=30):
-            calls.append(url)
-            if "page=2" in url:
-                return page2
-            return page1
 
-        monkeypatch.setattr(gh_mod, "_api_request", fake_api)
-        monkeypatch.setattr(gh_mod, "_repo", lambda: "fylypovych/vertep")
-        reporter = gh_mod.GitHubReporter()
-        assert reporter._already_reported(test_run_id, 40) is True
-        assert len(calls) >= 2
 
-    def test_concurrent_post_is_idempotent(self, monkeypatch):
-        """Two concurrent report() calls for the same run must not double-post."""
-        from core.real_tests import github as gh_mod
 
-        monkeypatch.setattr(gh_mod, "_is_configured", lambda: True)
-        monkeypatch.setattr(gh_mod, "_deployment_sha", lambda: "a" * 40)
-        monkeypatch.setattr(gh_mod, "_deployment_version", lambda: "test-ver")
-        monkeypatch.setattr(gh_mod, "_repo", lambda: "fylypovych/vertep")
-        monkeypatch.setattr(gh_mod, "audit_entry", lambda *a, **kw: None)
 
-        post_count = [0]
-
-        def fake_post(issue_number, body):
-            post_count[0] += 1
-            return f"comment-{post_count[0]}"
-
-        monkeypatch.setattr(gh_mod, "_post_comment", fake_post)
-        monkeypatch.setattr(gh_mod, "record_github_report",
-                            lambda *a, **kw: None)
-
-        run = TestRun(rt_id="rt::S01", rt_issue_number=40, version="test-ver",
-                      commit_sha="a" * 40, final_result="PASS")
-        run.checks = [CheckResult(name="docker", status=CheckStatus.PASS)]
-
-        reporter = gh_mod.GitHubReporter()
-        # First report: no existing marker → post
-        monkeypatch.setattr(gh_mod, "_get_comments", lambda n: [])
-        r1 = reporter.report(run)
-        assert r1["reported"] is True
-        assert post_count[0] == 1
-
-        # Second concurrent report: marker already present → skip
-        monkeypatch.setattr(gh_mod, "_get_comments",
-                            lambda n: [{"body": f"REAL-TEST-RUN: {run.test_run_id} {run.test_run_id}"}])
-        r2 = reporter.report(run)
-        assert r2["reported"] is True
-        assert post_count[0] == 1, "exactly-once: second concurrent post must be skipped"
-
-    def test_unknown_post_outcome_reconciles_before_retry(self, monkeypatch):
-        """Transient POST (unknown outcome) must reconcile via marker lookup."""
-        from core.real_tests import github as gh_mod
-
-        monkeypatch.setattr(gh_mod, "_is_configured", lambda: True)
-        monkeypatch.setattr(gh_mod, "audit_entry", lambda *a, **kw: None)
-        monkeypatch.setattr(gh_mod, "record_github_report", lambda *a, **kw: None)
-
-        run = TestRun(rt_id="rt::S01", rt_issue_number=40, version="test-ver",
-                      commit_sha="a" * 40, final_result="PASS")
-        run.checks = [CheckResult(name="docker", status=CheckStatus.PASS)]
-
-        post_calls = [0]
-
-        def flaky_post(issue_number, body):
-            post_calls[0] += 1
-            raise gh_mod._TransientError("connection reset by peer")
-
-        monkeypatch.setattr(gh_mod, "_post_comment", flaky_post)
-        # Pre-check sees no marker → POST attempted (unknown outcome);
-        # reconcile lookup then finds the server-side comment.
-        _lookups = [0]
-
-        def _fake_comments(n):
-            _lookups[0] += 1
-            if _lookups[0] == 1:
-                return []
-            return [{"body": f"REAL-TEST-RUN: {run.test_run_id}"}]
-
-        monkeypatch.setattr(gh_mod, "_get_comments", _fake_comments)
-        monkeypatch.setattr(gh_mod.time, "sleep", lambda s: None)
-        reporter = gh_mod.GitHubReporter()
-        result = reporter.report(run)
-        assert result["reported"] is True
-        assert post_calls[0] == 1, "must not blind-retry when marker already exists"
-
-    def test_unknown_post_outcome_retries_when_no_marker(self, monkeypatch):
-        """Transient POST with no marker must still retry and eventually post."""
-        from core.real_tests import github as gh_mod
-
-        monkeypatch.setattr(gh_mod, "_is_configured", lambda: True)
-        monkeypatch.setattr(gh_mod, "audit_entry", lambda *a, **kw: None)
-        monkeypatch.setattr(gh_mod, "record_github_report", lambda *a, **kw: None)
-
-        run = TestRun(rt_id="rt::S01", rt_issue_number=40, version="test-ver",
-                      commit_sha="a" * 40, final_result="PASS")
-        run.checks = [CheckResult(name="docker", status=CheckStatus.PASS)]
-
-        post_calls = [0]
-
-        def flaky_then_ok(issue_number, body):
-            post_calls[0] += 1
-            if post_calls[0] == 1:
-                raise gh_mod._TransientError("timeout")
-            return "comment-2"
-
-        monkeypatch.setattr(gh_mod, "_post_comment", flaky_then_ok)
-        monkeypatch.setattr(gh_mod, "_get_comments", lambda n: [])
-        monkeypatch.setattr(gh_mod.time, "sleep", lambda s: None)
-        reporter = gh_mod.GitHubReporter()
-        result = reporter.report(run)
-        assert result["reported"] is True
-        assert result["comment_id"] == "comment-2"
-        assert post_calls[0] == 2
-
-    def test_permanent_failure_reconciles_concurrent_marker(self, monkeypatch):
-        """Permanent POST error with concurrent marker must be idempotent skip."""
-        from core.real_tests import github as gh_mod
-
-        monkeypatch.setattr(gh_mod, "_is_configured", lambda: True)
-        monkeypatch.setattr(gh_mod, "audit_entry", lambda *a, **kw: None)
-        monkeypatch.setattr(gh_mod, "record_github_report", lambda *a, **kw: None)
-
-        run = TestRun(rt_id="rt::S01", rt_issue_number=40, version="test-ver",
-                      commit_sha="a" * 40, final_result="PASS")
-        run.checks = [CheckResult(name="docker", status=CheckStatus.PASS)]
-
-        def bad_post(issue_number, body):
-            raise RuntimeError("GitHub API error 422: Validation Failed")
-
-        monkeypatch.setattr(gh_mod, "_post_comment", bad_post)
-        monkeypatch.setattr(gh_mod, "_get_comments",
-                            lambda n: [{"body": f"REAL-TEST-RUN: {run.test_run_id}"}])
-        reporter = gh_mod.GitHubReporter()
-        result = reporter.report(run)
-        assert result["reported"] is True
-        assert result["error"] is None
-
-    def test_concurrent_report_of_same_run_posts_once(self, monkeypatch):
-        """Issue #149: two concurrent reporters of one run must yield one comment.
-
-        A barrier before every POST forces both reporters to actually overlap
-        at the transport; the per-run lock plus persisted/marker reconciliation
-        must let exactly one logical GitHub report through, both threads seeing
-        ``reported=True``.
-        """
-        import json as _json
-        import threading as _threading
-        from http.server import BaseHTTPRequestHandler, HTTPServer
-
-        from core.real_tests import github as gh_mod
-        from core.real_tests.storage import create_test_run, update_test_run
-
-        monkeypatch.setenv("REAL_TESTS_STORAGE_DIR", __import__("tempfile").mkdtemp())
-        comments: list[dict] = []
-        state = {"posts": 0}
-        start = _threading.Barrier(2, timeout=10)
-
-        class _Handler(BaseHTTPRequestHandler):
-            def log_message(self, *a, **kw):
-                pass
-
-            def _send(self, code, payload):
-                raw = _json.dumps(payload).encode()
-                self.send_response(code)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(raw)))
-                self.end_headers()
-                self.wfile.write(raw)
-
-            def do_GET(self):
-                self._send(200, list(comments))
-
-            def do_POST(self):
-                length = int(self.headers.get("Content-Length", "0"))
-                payload = _json.loads(self.rfile.read(length) or b"{}")
-                state["posts"] += 1
-                comments.append({"id": state["posts"], "body": payload.get("body", "")})
-                self._send(201, {"id": state["posts"]})
-
-        server = HTTPServer(("127.0.0.1", 0), _Handler)
-        port = server.server_address[1]
-        thread = _threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            monkeypatch.setenv("GITHUB_API_BASE_URL", f"http://127.0.0.1:{port}")
-            monkeypatch.setenv("GITHUB_REPOSITORY", "fylypovych/vertep")
-            monkeypatch.setattr(gh_mod, "_is_configured", lambda: True)
-            monkeypatch.setattr(gh_mod, "_get_token", lambda: "test-token")
-
-            run = TestRun(rt_id="rt::S01", rt_issue_number=40, version="test-ver",
-                          commit_sha="a" * 40, final_result="PASS")
-            run.checks = [CheckResult(name="docker", status=CheckStatus.PASS)]
-            run.github_report = None
-            update_test_run(run)
-
-            reporter = gh_mod.GitHubReporter()
-            results: list[dict] = [None, None]
-
-            def _report(index):
-                # Both reporters enter report() together so their pre-checks
-                # genuinely race before the per-run lock serializes the POST.
-                start.wait()
-                results[index] = reporter.report(run)
-
-            first = _threading.Thread(target=_report, args=(0,))
-            second = _threading.Thread(target=_report, args=(1,))
-            first.start()
-            second.start()
-            first.join(timeout=15)
-            second.join(timeout=15)
-
-            assert results[0] is not None and results[1] is not None
-            assert results[0]["reported"] is True and results[1]["reported"] is True
-            # Exactly one logical comment reached GitHub, no duplicate POST.
-            assert state["posts"] == 1
-            markers = [c for c in comments if run.test_run_id in c["body"]]
-            assert len(markers) == 1
-        finally:
-            server.shutdown()
-            thread.join(timeout=5)
-
-    def test_unknown_post_with_unavailable_marker_lookup_defers(self, monkeypatch):
-        """Issue #149: if the reconcile lookup is down we must not blind-retry.
-
-        The pre-check sees no marker (lookup up), the POST outcome is unknown
-        (transient), and the reconcile lookup is itself unavailable — so the
-        reporter cannot prove the POST did not land and must fail closed with
-        exactly one POST attempt instead of re-creating a possible duplicate.
-        """
-        from core.real_tests import github as gh_mod
-
-        monkeypatch.setattr(gh_mod, "_is_configured", lambda: True)
-        monkeypatch.setattr(gh_mod, "audit_entry", lambda *a, **kw: None)
-        monkeypatch.setattr(gh_mod, "record_github_report", lambda *a, **kw: None)
-        monkeypatch.setattr(gh_mod.time, "sleep", lambda s: None)
-
-        run = TestRun(rt_id="rt::S01", rt_issue_number=40, version="test-ver",
-                      commit_sha="a" * 40, final_result="PASS")
-        run.checks = [CheckResult(name="docker", status=CheckStatus.PASS)]
-
-        post_calls = [0]
-
-        def flaky_post(issue_number, body):
-            post_calls[0] += 1
-            raise gh_mod._TransientError("connection reset")
-
-        lookups = [0]
-
-        def fake_comments(n):
-            lookups[0] += 1
-            if lookups[0] == 1:
-                return []  # pre-check: no marker yet
-            raise gh_mod._TransientError("marker lookup down")
-
-        monkeypatch.setattr(gh_mod, "_post_comment", flaky_post)
-        monkeypatch.setattr(gh_mod, "_get_comments", fake_comments)
-
-        result = gh_mod.GitHubReporter().report(run)
-        assert result["reported"] is False
-        assert result["error"] is not None
-        assert post_calls[0] == 1, "must not blind-retry when the lookup is unavailable"
-
-    def test_precheck_unavailable_after_prior_attempt_defers(self, monkeypatch):
-        """Issue #149: a prior POST plus an unavailable pre-check must not re-POST."""
-        from core.real_tests import github as gh_mod
-
-        monkeypatch.setattr(gh_mod, "_is_configured", lambda: True)
-        monkeypatch.setattr(gh_mod, "audit_entry", lambda *a, **kw: None)
-        monkeypatch.setattr(gh_mod.time, "sleep", lambda s: None)
-
-        run = TestRun(rt_id="rt::S01", rt_issue_number=40, version="test-ver",
-                      commit_sha="a" * 40, final_result="PASS")
-        run.checks = [CheckResult(name="docker", status=CheckStatus.PASS)]
-
-        post_calls = [0]
-
-        def counting_post(n, b):
-            post_calls[0] += 1
-            return "x"
-
-        monkeypatch.setattr(gh_mod, "_post_comment", counting_post)
-        monkeypatch.setattr(gh_mod, "_get_comments",
-                            lambda n: (_ for _ in ()).throw(gh_mod._TransientError("down")))
-
-        # A previous reporter recorded an unresolved attempt; the durable
-        # ``attempted`` flag is what tells us a POST may have already landed.
-        run.github_report = {"attempted": True}
-        monkeypatch.setattr(gh_mod, "get_test_run", lambda rid: run)
-
-        result = gh_mod.GitHubReporter().report(run)
-        assert result["reported"] is False
-        assert post_calls[0] == 0, "must not POST when a prior attempt cannot be verified"
-
-    def test_comment_scan_past_cap_fails_closed(self, monkeypatch):
-        """Issue #149: exceeding the page cap must fail closed, not 'not found'.
-
-        A full page at every request would otherwise return a partial list and
-        let ``_already_reported`` conclude a marker is absent, risking a
-        duplicate POST.
-        """
-        from core.real_tests import github as gh_mod
-
-        monkeypatch.setattr(gh_mod, "_repo", lambda: "fylypovych/vertep")
-        full_page = [{"id": i, "body": f"c{i}"} for i in range(100)]
-        monkeypatch.setattr(gh_mod, "_api_request",
-                            lambda method, url, body=None, timeout=30: full_page)
-
-        with pytest.raises(gh_mod._TransientError):
-            gh_mod._get_comments(40)
-
-    def test_report_fails_closed_without_pat(self, monkeypatch):
-        """Issue #149: without github_pat the report must fail closed, no POST."""
-        from core.real_tests import github as gh_mod
-
-        monkeypatch.setattr(gh_mod, "_is_configured", lambda: False)
-        posted = []
-        monkeypatch.setattr(gh_mod, "_post_comment",
-                            lambda n, b: posted.append(n) or "x")
-
-        run = TestRun(rt_id="rt::S01", rt_issue_number=40, version="test-ver",
-                      commit_sha="a" * 40, final_result="PASS")
-        result = gh_mod.GitHubReporter().report(run)
-        assert result["reported"] is False
-        assert "github_pat" in result["error"]
-        assert posted == []
-
-    def test_run_endpoint_records_factual_initiator(self, admin_client, monkeypatch):
-        """POST /api/real-tests/run must store the authenticated actor."""
-        from fastapi.testclient import TestClient as _TC
-        from core.app import app as _app
-
-        captured = {}
-
-        def mock_start(self, rt_id, initiator="api", **kwargs):
-            captured["initiator"] = initiator
-            run = TestRun(rt_id="rt::S01", rt_issue_number=40,
-                          version="0.0.1.0", commit_sha="abc",
-                          environment={}, hardware={}, core_node_id="core-1",
-                          targets=[], initiator=initiator)
-            run.checks = []
-            run.final_result = "PASS"
-            run.status = TestRunStatus.PASS
-            return run
-
-        monkeypatch.setattr(RealTestRunner, "start", mock_start)
-        monkeypatch.setattr(RealTestRunner, "run_checks", lambda self, run, check_names=None: run)
-        monkeypatch.setattr(RealTestRunner, "finalize", lambda self, run: run)
-        monkeypatch.setattr(RealTestRunner, "report_to_github",
-                            lambda self, run: {"reported": True, "comment_id": "1", "error": None})
-        monkeypatch.setattr(RealTestRunner, "close_rt_issue",
-                            lambda self, run: {"closed": False, "error": None})
-        resp = admin_client.post("/api/real-tests/run",
-                                 json={"rt_id": "rt::S01", "confirm_destructive": True},
-                                 auth=("admin", "secret123"))
-        assert resp.status_code == 200
-        assert captured.get("initiator") == "admin"
-
-    def test_controlled_http_pagination_and_unknown_outcome(self, monkeypatch):
-        """Real urllib HTTP against a local fake GitHub: pagination + unknown POST.
-
-        No orchestration mocking — only the transport base URL and the secret
-        store are pointed at the controlled server. The first POST drops the
-        connection (unknown outcome, comment persisted server-side); the
-        reporter must reconcile via paginated marker lookup instead of
-        double-posting.
-        """
-        import json as _json
-        import threading as _threading
-        from http.server import BaseHTTPRequestHandler, HTTPServer
-
-        from core.real_tests import github as gh_mod
-
-        comments: list[dict] = [{"id": i, "body": f"filler {i}"} for i in range(100)]
-        state = {"posts": 0, "drop_first_post": True}
-
-        class _Handler(BaseHTTPRequestHandler):
-            def log_message(self, *a, **kw):
-                pass
-
-            def _send(self, code, payload):
-                raw = _json.dumps(payload).encode()
-                self.send_response(code)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(raw)))
-                self.end_headers()
-                self.wfile.write(raw)
-
-            def do_GET(self):
-                from urllib.parse import urlparse, parse_qs
-                qs = parse_qs(urlparse(self.path).query)
-                page = int(qs.get("page", ["1"])[0])
-                start = (page - 1) * 100
-                self._send(200, comments[start:start + 100])
-
-            def do_POST(self):
-                length = int(self.headers.get("Content-Length", "0"))
-                payload = _json.loads(self.rfile.read(length) or b"{}")
-                state["posts"] += 1
-                comments.append({"id": 1000 + state["posts"],
-                                 "body": payload.get("body", "")})
-                if state["drop_first_post"]:
-                    state["drop_first_post"] = False
-                    # Unknown outcome: comment persisted, connection dies.
-                    self.connection.close()
-                    return
-                self._send(201, {"id": 1000 + state["posts"]})
-
-        server = HTTPServer(("127.0.0.1", 0), _Handler)
-        port = server.server_address[1]
-        thread = _threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            monkeypatch.setenv("GITHUB_API_BASE_URL", f"http://127.0.0.1:{port}")
-            monkeypatch.setenv("GITHUB_REPOSITORY", "fylypovych/vertep")
-            monkeypatch.setattr(gh_mod, "_is_configured", lambda: True)
-            monkeypatch.setattr(gh_mod, "_get_token", lambda: "test-token")
-            monkeypatch.setattr(gh_mod, "audit_entry", lambda *a, **kw: None)
-            monkeypatch.setattr(gh_mod, "record_github_report", lambda *a, **kw: None)
-
-            run = TestRun(rt_id="rt::S01", rt_issue_number=40, version="test-ver",
-                          commit_sha="a" * 40, final_result="PASS")
-            run.checks = [CheckResult(name="docker", status=CheckStatus.PASS)]
-            reporter = gh_mod.GitHubReporter()
-            result = reporter.report(run)
-            assert result["reported"] is True
-            # One dropped POST + one pre-check page + reconcile pages; exactly
-            # one logical comment, no blind duplicate POST.
-            assert state["posts"] == 1
-            markers = [c for c in comments if run.test_run_id in c["body"]]
-            assert len(markers) == 1
-
-            # Retry for the same run is a no-op (persisted idempotency).
-            result2 = reporter.report(run)
-            assert result2["reported"] is True
-            assert state["posts"] == 1
-        finally:
-            server.shutdown()
-            thread.join(timeout=5)
-
-    def test_outage_restart_retry_no_duplicate(self, tmp_path, monkeypatch):
-        """Outage → REPORT_PENDING → restart recovery → single report.
-
-        Real storage + real urllib transport: while the server is down the
-        run stays REPORT_PENDING with a saved result; after restart the
-        recovery posts exactly once.
-        """
-        import json as _json
-        import threading as _threading
-        from http.server import BaseHTTPRequestHandler, HTTPServer
-
-        from core.real_tests import github as gh_mod
-        from core.real_tests.runner import RealTestRunner
-        from core.real_tests.storage import get_test_run as _get_run
-
-        monkeypatch.setenv("REAL_TESTS_STORAGE_DIR", str(tmp_path / "rt_store"))
-        comments: list[dict] = []
-        state = {"posts": 0}
-
-        class _Handler(BaseHTTPRequestHandler):
-            def log_message(self, *a, **kw):
-                pass
-
-            def _send(self, code, payload):
-                raw = _json.dumps(payload).encode()
-                self.send_response(code)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(raw)))
-                self.end_headers()
-                self.wfile.write(raw)
-
-            def do_GET(self):
-                self._send(200, list(comments))
-
-            def do_POST(self):
-                length = int(self.headers.get("Content-Length", "0"))
-                payload = _json.loads(self.rfile.read(length) or b"{}")
-                state["posts"] += 1
-                comments.append({"id": state["posts"], "body": payload.get("body", "")})
-                self._send(201, {"id": state["posts"]})
-
-        # Phase 1 — outage: point transport at a dead port.
-        monkeypatch.setenv("GITHUB_API_BASE_URL", "http://127.0.0.1:1")
-        monkeypatch.setenv("GITHUB_REPOSITORY", "fylypovych/vertep")
-        monkeypatch.setattr(gh_mod, "_is_configured", lambda: True)
-        monkeypatch.setattr(gh_mod, "_get_token", lambda: "test-token")
-        monkeypatch.setattr(gh_mod.time, "sleep", lambda s: None)
-
-        runner = RealTestRunner()
-        run = runner.start("rt::S01", initiator="pytest-outage")
-        run.final_result = "PASS"
-        result = runner.report_to_github(run)
-        assert result["reported"] is False
-        pending = _get_run(run.test_run_id)
-        assert pending.status.value == "REPORT_PENDING"
-        assert pending.final_result == "PASS"
-
-        # Phase 2 — restart: fresh runner recovers pending reports via HTTP.
-        server = HTTPServer(("127.0.0.1", 0), _Handler)
-        port = server.server_address[1]
-        thread = _threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            monkeypatch.setenv("GITHUB_API_BASE_URL", f"http://127.0.0.1:{port}")
-            fresh = RealTestRunner()
-            recovered = fresh.recover_pending_reports()
-            assert any(r["test_run_id"] == run.test_run_id and r["reported"] for r in recovered)
-            assert state["posts"] == 1
-            done = _get_run(run.test_run_id)
-            assert done.status.value == "REPORTED"
-            assert done.github_report["final_result"] == "PASS"
-
-            # Second recovery pass posts nothing more.
-            recovered2 = fresh.recover_pending_reports()
-            assert recovered2 == []
-            assert state["posts"] == 1
-        finally:
-            server.shutdown()
-            thread.join(timeout=5)
 
     def test_start_persists_prerequisites_and_progress(self, tmp_path, monkeypatch):
         """start() must persist prerequisites/progress for the control surface."""
@@ -1828,58 +834,7 @@ class TestIssue96:
         assert stored.progress.startswith("progress:")
         assert str(len(stored.checks)) in stored.progress
 
-    def test_run_endpoint_persists_confirmation(self, admin_client, monkeypatch):
-        """POST /api/real-tests/run must persist confirmation + actor."""
-        from core.real_tests.runner import RealTestRunner
-        from core.real_tests.storage import get_test_run as _get_run
 
-        real_start = RealTestRunner.start
-
-        def spy_start(self, rt_id, initiator="api", **kwargs):
-            run = real_start(self, rt_id, initiator=initiator)
-            assert initiator == "admin"
-            return run
-
-        monkeypatch.setattr(RealTestRunner, "start", spy_start)
-        monkeypatch.setattr(RealTestRunner, "run_checks", lambda self, run, check_names=None: run)
-        monkeypatch.setattr(RealTestRunner, "finalize", lambda self, run: run)
-        monkeypatch.setattr(RealTestRunner, "report_to_github",
-                            lambda self, run: {"reported": True, "comment_id": "1", "error": None})
-        monkeypatch.setattr(RealTestRunner, "close_rt_issue",
-                            lambda self, run: {"closed": False, "error": None})
-        resp = admin_client.post("/api/real-tests/run",
-                                 json={"rt_id": "rt::S01", "confirm_destructive": True},
-                                 auth=("admin", "secret123"))
-        assert resp.status_code == 200
-        stored = _get_run(resp.json()["test_run_id"])
-        assert stored.initiator == "admin"
-        assert stored.destructive_confirmation is True
-        assert stored.confirmation_timestamp
-
-    def test_list_runs_exposes_progress_and_initiator(self, admin_client, monkeypatch):
-        """GET /api/real-tests/runs must expose progress/initiator/confirmation."""
-        from core.real_tests.runner import RealTestRunner
-
-        monkeypatch.setattr(RealTestRunner, "run_checks", lambda self, run, check_names=None: run)
-        monkeypatch.setattr(RealTestRunner, "finalize", lambda self, run: run)
-        monkeypatch.setattr(RealTestRunner, "report_to_github",
-                            lambda self, run: {"reported": True, "comment_id": "1", "error": None})
-        monkeypatch.setattr(RealTestRunner, "close_rt_issue",
-                            lambda self, run: {"closed": False, "error": None})
-        created = admin_client.post("/api/real-tests/run",
-                                    json={"rt_id": "rt::S01", "confirm_destructive": True},
-                                    auth=("admin", "secret123"))
-        assert created.status_code == 200
-        listed = admin_client.get("/api/real-tests/runs", auth=("admin", "secret123"))
-        assert listed.status_code == 200
-        rows = [r for r in listed.json()["runs"]
-                if r["test_run_id"] == created.json()["test_run_id"]]
-        assert rows
-        row = rows[0]
-        assert row["initiator"] == "admin"
-        assert row["progress"]
-        assert row["destructive_confirmation"] is True
-        assert row["confirmation_timestamp"]
 
 
 # ---------------------------------------------------------------------------
@@ -1898,20 +853,6 @@ def _write_identity(tmp_path, *, sha, version="9.9.9.9", environment="production
 class TestIssue138:
     """Baked release identity delivered into a runtime without .git."""
 
-    def test_baked_identity_used_without_git(self, tmp_path, monkeypatch):
-        from core import release_identity
-        sha = "a" * 40
-        monkeypatch.delenv("GITHUB_SHA", raising=False)
-        monkeypatch.setenv("VERTEP_RELEASE_IDENTITY_FILE",
-                           _write_identity(tmp_path, sha=sha, environment="production"))
-        monkeypatch.setattr(release_identity.subprocess, "run",
-                            lambda *a, **k: (_ for _ in ()).throw(OSError("no git")))
-
-        assert release_identity.resolve_release_sha() == sha
-        assert release_identity.resolve_release_version() == "9.9.9.9"
-        assert release_identity.resolve_release_environment() == "production"
-        assert gh_mod._deployment_sha() == sha
-        assert gh_mod._deployment_version() == "9.9.9.9"
 
     def test_environment_carries_release_identity(self, tmp_path, monkeypatch):
         from core.real_tests import runner as runner_mod
@@ -1923,69 +864,10 @@ class TestIssue138:
         assert env["release_sha"] == sha
         assert env["release_environment"] == "staging"
 
-    def test_missing_identity_fails_closed_without_git(self, tmp_path, monkeypatch):
-        from core import release_identity
-        monkeypatch.delenv("GITHUB_SHA", raising=False)
-        monkeypatch.setenv("VERTEP_RELEASE_IDENTITY_FILE",
-                           str(tmp_path / "absent.json"))
-        monkeypatch.setattr(release_identity.subprocess, "run",
-                            lambda *a, **k: (_ for _ in ()).throw(OSError("no git")))
-        assert release_identity.resolve_release_sha() == ""
-        assert gh_mod._deployment_sha() == ""
 
-    def test_unknown_baked_identity_blocks_acceptance(self, tmp_path, monkeypatch):
-        from core import release_identity
-        monkeypatch.delenv("GITHUB_SHA", raising=False)
-        monkeypatch.setenv(
-            "VERTEP_RELEASE_IDENTITY_FILE",
-            _write_identity(tmp_path, sha="unknown"),
-        )
-        assert release_identity.resolve_release_sha() == "unknown"
-        assert gh_mod._deployment_sha() == "unknown"
 
-    def test_truncated_identity_blocks_acceptance(self, tmp_path, monkeypatch):
-        from core.real_tests import runner as runner_mod
-        truncated = "c" * 39
-        monkeypatch.delenv("GITHUB_SHA", raising=False)
-        monkeypatch.setenv("VERTEP_RELEASE_IDENTITY_FILE",
-                           _write_identity(tmp_path, sha=truncated))
-        assert runner_mod._git_commit() == truncated
-        reporter = GitHubReporter()
-        run = TestRun(rt_id="rt::S01", rt_issue_number=559, version="9.9.9.9",
-                      commit_sha=truncated, final_result="PASS")
-        run.checks = [CheckResult(name="bootstrap_first_run", status=CheckStatus.PASS)]
-        run.github_report = {"reported_at": "2026-01-01T00:00:00Z",
-                             "version": "9.9.9.9", "commit_sha": truncated}
-        assert reporter.can_close_issue(run) is False
 
-    def test_mismatched_identity_blocks_acceptance(self, tmp_path, monkeypatch):
-        monkeypatch.delenv("GITHUB_SHA", raising=False)
-        monkeypatch.setenv("VERTEP_RELEASE_IDENTITY_FILE",
-                           _write_identity(tmp_path, sha="d" * 40))
-        reporter = GitHubReporter()
-        other = "e" * 40
-        run = TestRun(rt_id="rt::S01", rt_issue_number=559, version="9.9.9.9",
-                      commit_sha=other, final_result="PASS")
-        run.checks = [CheckResult(name="bootstrap_first_run", status=CheckStatus.PASS)]
-        run.github_report = {"reported_at": "2026-01-01T00:00:00Z",
-                             "version": "9.9.9.9", "commit_sha": other}
-        assert reporter.can_close_issue(run) is False
 
-    def test_valid_baked_identity_can_close_issue(self, tmp_path, monkeypatch):
-        sha = "f" * 40
-        monkeypatch.setattr(gh_mod, "_issue_fully_covered", lambda number: True)
-        monkeypatch.delenv("GITHUB_SHA", raising=False)
-        monkeypatch.setenv("VERTEP_RELEASE_IDENTITY_FILE",
-                           _write_identity(tmp_path, sha=sha))
-        monkeypatch.setattr(gh_mod, "_expected_mandatory_names",
-                            lambda rt_id: {"bootstrap_first_run"})
-        reporter = GitHubReporter()
-        run = TestRun(rt_id="rt::S01", rt_issue_number=559, version="9.9.9.9",
-                      commit_sha=sha, final_result="PASS")
-        run.checks = [CheckResult(name="bootstrap_first_run", status=CheckStatus.PASS)]
-        run.github_report = {"reported_at": "2026-01-01T00:00:00Z",
-                             "version": "9.9.9.9", "commit_sha": sha}
-        assert reporter.can_close_issue(run) is True
 
     def test_dockerfile_bakes_release_identity(self):
         text = Path("Dockerfile").read_text(encoding="utf-8")
@@ -1993,10 +875,6 @@ class TestIssue138:
         assert "ARG VERTEP_ENVIRONMENT" in text
         assert "RELEASE_IDENTITY.json" in text
 
-    def test_release_workflow_passes_release_sha(self):
-        text = Path(".github/workflows/release.yml").read_text(encoding="utf-8")
-        assert "VERTEP_RELEASE_SHA=${{ github.sha }}" in text
-        assert "VERTEP_ENVIRONMENT=production" in text
 
 
 # ---------------------------------------------------------------------------
@@ -2004,145 +882,8 @@ class TestIssue138:
 # (i.0.0.1.39)
 # ---------------------------------------------------------------------------
 
-class TestIssue139:
-    """Fail-closed auto-close: unknown/mismatched/partial acceptance rejected."""
-
-    def _run(self, **over):
-        sha = over.pop("commit_sha", "a" * 40)
-        run = TestRun(rt_id=over.pop("rt_id", "rt::S01"),
-                      rt_issue_number=over.pop("rt_issue_number", 559),
-                      version="test-ver", commit_sha=sha, final_result="PASS")
-        run.checks = over.pop("checks", [
-            CheckResult(name="docker", status=CheckStatus.PASS)])
-        run.github_report = {"reported_at": "2026-01-01T00:00:00Z",
-                             "version": "test-ver", "commit_sha": sha}
-        return run
-
-    def test_unknown_scenario_cannot_close_issue(self, monkeypatch):
-        monkeypatch.setattr(gh_mod, "_deployment_sha", lambda: "a" * 40)
-        monkeypatch.setattr(gh_mod, "_deployment_version", lambda: "test-ver")
-        run = self._run(rt_id="rt::S99")
-        assert GitHubReporter().can_close_issue(run) is False
-
-    def test_empty_acceptance_set_cannot_close_issue(self, monkeypatch):
-        monkeypatch.setattr(gh_mod, "_deployment_sha", lambda: "a" * 40)
-        monkeypatch.setattr(gh_mod, "_deployment_version", lambda: "test-ver")
-        monkeypatch.setattr(gh_mod, "_expected_mandatory_names", lambda rt_id: set())
-        run = self._run()
-        assert GitHubReporter().can_close_issue(run) is False
-
-    def test_mismatched_issue_mapping_cannot_close_issue(self, monkeypatch):
-        monkeypatch.setattr(gh_mod, "_deployment_sha", lambda: "a" * 40)
-        monkeypatch.setattr(gh_mod, "_deployment_version", lambda: "test-ver")
-        run = self._run(rt_issue_number=99)
-        assert GitHubReporter().can_close_issue(run) is False
-
-    def test_broad_issue_requires_all_scenario_checks(self, monkeypatch):
-        monkeypatch.setattr(gh_mod, "_deployment_sha", lambda: "a" * 40)
-        monkeypatch.setattr(gh_mod, "_deployment_version", lambda: "test-ver")
-        expected = gh_mod._expected_mandatory_names("rt::S01")
-        assert expected == {
-            "bootstrap_first_run", "backup_roundtrip",
-            "migration_artifacts", "update_interrupt",
-        }, "issue #35 must aggregate every owning scenario"
-
-        only_s01 = self._run(checks=[
-            CheckResult(name="bootstrap_first_run", status=CheckStatus.PASS)])
-        assert GitHubReporter().can_close_issue(only_s01) is False, (
-            "one S01 run must not close the broad ir #35")
-
-        full = self._run(checks=[
-            CheckResult(name=name, status=CheckStatus.PASS) for name in expected])
-        # #559 is only partly verified by its scenarios (#451): reported, never closed.
-        assert GitHubReporter().can_close_issue(full) is False
-        monkeypatch.setattr(gh_mod, "_issue_fully_covered", lambda number: True)
-        assert GitHubReporter().can_close_issue(full) is True
-
-    def test_skipped_or_warning_mandatory_does_not_close(self, monkeypatch):
-        monkeypatch.setattr(gh_mod, "_deployment_sha", lambda: "a" * 40)
-        monkeypatch.setattr(gh_mod, "_deployment_version", lambda: "test-ver")
-        monkeypatch.setattr(gh_mod, "_expected_mandatory_names",
-                            lambda rt_id: {"docker", "core_api"})
-        for status in (CheckStatus.SKIPPED, CheckStatus.WARNING):
-            run = self._run(checks=[
-                CheckResult(name="docker", status=CheckStatus.PASS),
-                CheckResult(name="core_api", status=status),
-            ])
-            assert GitHubReporter().can_close_issue(run) is False
-
-    def test_acceptance_single_use_survives_restart(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("REAL_TESTS_STORAGE_DIR", str(tmp_path / "rt139"))
-        monkeypatch.setattr(gh_mod, "_deployment_sha", lambda: "a" * 40)
-        monkeypatch.setattr(gh_mod, "_deployment_version", lambda: "test-ver")
-        monkeypatch.setattr(gh_mod, "_expected_mandatory_names",
-                            lambda rt_id: {"docker"})
-        created = create_test_run(
-            rt_id="rt::S01", rt_issue_number=559, initiator="pytest",
-            version="test-ver", commit_sha="a" * 40, environment={},
-            hardware={}, core_node_id=None, targets=[])
-        created.checks = [CheckResult(name="docker", status=CheckStatus.PASS)]
-        created.github_report = {"reported_at": "2026-01-01T00:00:00Z",
-                                 "version": "test-ver", "commit_sha": "a" * 40,
-                                 "already_accepted": True}
-        update_test_run(created)
-
-        fresh = get_test_run(created.test_run_id)  # simulates a restart
-        assert fresh is not None
-        assert GitHubReporter().can_close_issue(fresh) is False
-
-    def test_concurrent_close_accepts_once(self, tmp_path, monkeypatch):
-        import threading
-        monkeypatch.setenv("REAL_TESTS_STORAGE_DIR", str(tmp_path / "rt139c"))
-        monkeypatch.setattr(gh_mod, "_deployment_sha", lambda: "a" * 40)
-        monkeypatch.setattr(gh_mod, "_deployment_version", lambda: "test-ver")
-        monkeypatch.setattr(gh_mod, "_expected_mandatory_names",
-                            lambda rt_id: {"docker"})
-        monkeypatch.setattr(gh_mod, "_issue_fully_covered", lambda number: True)
-        monkeypatch.setattr(gh_mod, "_api_request", lambda *a, **k: pytest.fail("the runner must not change the Issue"))
-        reporter = GitHubReporter()
-        run = self._run()
-        results = []
-
-        def worker():
-            results.append(reporter.close_issue(run))
-
-        threads = [threading.Thread(target=worker) for _ in range(2)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
-
-        # Readiness is announced once under concurrency; nothing is closed.
-        assert sum(1 for r in results if r["ready_for_owner"] and r["error"] is None) == 1
-        assert not any(r["closed"] for r in results)
-
-    def test_controlled_boundary_does_not_close_unknown_issue(self, monkeypatch):
-        monkeypatch.setattr(gh_mod, "_deployment_sha", lambda: "a" * 40)
-        monkeypatch.setattr(gh_mod, "_deployment_version", lambda: "test-ver")
-        calls = {"n": 0}
-        monkeypatch.setattr(gh_mod, "_api_request", lambda *a, **k: calls.__setitem__("n", calls["n"] + 1))
-        run = self._run(rt_id="rt::S99")
-        result = GitHubReporter().close_issue(run)
-        assert result["closed"] is False and result["ready_for_owner"] is False
-        assert calls["n"] == 0, "unknown scenario must not touch the GitHub boundary"
 
 
-def test_run_progress_endpoint_exists(admin_client, monkeypatch):
-    """Issue #188.2: progress endpoint must be reachable."""
-    from core.real_tests.storage import create_test_run, update_test_run
-    from core.real_tests.models import TestRunStatus
-    run = create_test_run(rt_id="rt::S01", rt_issue_number=559, initiator="api",
-                          version="0.0.1.99", commit_sha="a"*40, environment={},
-                          hardware={}, core_node_id=None, targets=[])
-    run.status = TestRunStatus.RUNNING
-    run.progress = "progress: 1/2"
-    update_test_run(run)
-    # API endpoint should exist and return 404 for unknown id, 200 for known
-    resp = admin_client.get(f"/api/real-tests/runs/{run.test_run_id}/progress", auth=("admin", "secret123"))
-    assert resp.status_code == 200
-    data = resp.json()
-    assert data["test_run_id"] == run.test_run_id
-    assert data["progress"] == "progress: 1/2"
 
 
 def test_backup_browser_telegram_rbac(monkeypatch, tmp_path):
@@ -2229,76 +970,10 @@ if __name__ == "__main__":
 # Issue #451 — local catalog vs open real-server Issues
 # ---------------------------------------------------------------------------
 
-class TestIssue451:
-    # Compared with `gh issue list --state open` on 2026-11-29 (#460).
-    OPEN_IR = {560, 559}
-
-    def _client(self, monkeypatch):
-        from fastapi import FastAPI
-        from fastapi.testclient import TestClient
-        from core.api import real_tests as api
-        monkeypatch.setattr(api, "_check_operation", lambda: None)
-        app = FastAPI()
-        app.include_router(api.router)
-        return TestClient(app)
-
-    def test_catalog_is_local_and_maps_every_open_ir(self, monkeypatch):
-        body = self._client(monkeypatch).get("/api/real-tests/scenarios").json()
-        assert body["source"] == "local_catalog"
-        assert len(body["scenarios"]) == 5
-        issues = {item["number"]: item for item in body["issues"]}
-        assert set(issues) == self.OPEN_IR
-        assert issues[559]["scenarios"] == ["S01", "S04", "S05", "S06"]  # several scenarios, one Issue
-        assert all(item["coverage"] != "full" for item in issues.values())
-        assert body["issues_snapshot"]["verified_at"] == "2026-11-29"
-        for scenario in body["scenarios"]:
-            assert scenario["issue_id"] == issues[scenario["rt_issue"]]["id"]
-            assert scenario["issue_coverage"] == "partial" and scenario["covers"]
-
-    def test_no_scenario_points_to_an_issue_without_coverage_entry(self):
-        from scripts.qualify_infrastructure import IR_COVERAGE, SCENARIOS, validate_rt_issues
-        assert validate_rt_issues() == []
-        for scenario in SCENARIOS:
-            assert IR_COVERAGE[scenario["rt_issue"]]["coverage"] != "none", scenario["id"]
-
-    def test_partial_coverage_never_closes_even_with_all_checks(self, monkeypatch):
-        sha = "a" * 40
-        monkeypatch.setattr(gh_mod, "_deployment_sha", lambda: sha)
-        monkeypatch.setattr(gh_mod, "_deployment_version", lambda: "test-ver")
-        closes = []
-        monkeypatch.setattr(gh_mod, "_api_request", lambda *a, **k: closes.append(a))
-        for scenario in load_scenarios():
-            rt_id = scenario["rt"].split()[0]
-            run = TestRun(rt_id=rt_id, rt_issue_number=scenario["rt_issue"], version="test-ver",
-                          commit_sha=sha, final_result="PASS")
-            run.checks = [CheckResult(name=name, status=CheckStatus.PASS)
-                          for name in gh_mod._expected_mandatory_names(rt_id)]
-            run.github_report = {"reported_at": "2026-01-01T00:00:00Z", "version": "test-ver", "commit_sha": sha}
-            assert GitHubReporter().close_issue(run)["closed"] is False, rt_id
-        assert closes == []
 
 
-def test_registry_drift_against_github_is_detected_not_assumed():
-    """#460: equality of two static lists proves nothing; the drift check compares with GitHub."""
-    from types import SimpleNamespace
-    from scripts import qualify_infrastructure as q
-    current = sorted(q.IR_COVERAGE)
-    assert q.open_ir_drift(current) == {"missing": [], "stale": []}
-    assert q.open_ir_drift([*current, 999]) == {"missing": [999], "stale": []}
-    assert q.open_ir_drift([n for n in current if n != 560]) == {"missing": [], "stale": [560]}
-    listing = [{"number": 459, "title": "ir.0.0.4.59 — remove"}, {"number": 460, "title": "i.0.0.4.60 — catalog"},
-               {"number": 35, "title": "ri.0.0.0.35 — legacy alias"}]
-    fake = lambda *a, **k: SimpleNamespace(stdout=json.dumps(listing))
-    assert q.github_open_ir(runner=fake) == [35, 459]
 
 
-def test_check_open_ir_exit_code_reports_drift(monkeypatch, capsys):
-    from scripts import qualify_infrastructure as q
-    monkeypatch.setattr(q, "github_open_ir", lambda: sorted(q.IR_COVERAGE))
-    assert q.main(["--check-open-ir"]) == 0
-    monkeypatch.setattr(q, "github_open_ir", lambda: [*sorted(q.IR_COVERAGE), 777])
-    assert q.main(["--check-open-ir"]) == 1
-    assert '"missing": [777]' in capsys.readouterr().out
 
 
 def test_gpu_scenario_is_not_applicable_on_a_stand_without_gpu(monkeypatch, tmp_path):
@@ -2313,3 +988,293 @@ def test_gpu_scenario_is_not_applicable_on_a_stand_without_gpu(monkeypatch, tmp_
     (tmp_path / "deployment-plan.json").write_text(json.dumps({"role": "core", "additional_roles": ["gpu"]}))
     assert scenarios._gpu_stand() is True
     assert CheckStatus.NOT_APPLICABLE.value == "NOT_APPLICABLE"
+
+
+# ---------------------------------------------------------------------------
+# Runner and API without GitHub reporting (#561): the LAB reports, CORE only runs.
+# ---------------------------------------------------------------------------
+
+class TestRunnerWithoutGitHub:
+    @staticmethod
+    def _wait_for_terminal_status(admin_client, test_run_id, timeout=5):
+        return TestRealTestsAPI._wait_for_terminal_status(admin_client, test_run_id, timeout)
+
+    def test_find_scenario_not_found(self):
+        assert find_scenario(rt_id="rt::NONEXISTENT") is None
+
+    def test_run_full_lifecycle(self, runner, monkeypatch):
+        monkeypatch.setitem(CHECK_REGISTRY, "docker", lambda: (True, "docker ok"))
+        monkeypatch.setitem(CHECK_REGISTRY, "bootstrap_first_run",
+                            lambda: (None, "procedure not executed in-process"))
+        result = runner.run("rt::S01", initiator="test", check_names=["docker"])
+        assert result.final_result == "PROCEDURE"
+
+    def test_run_full_lifecycle_pass_when_all_checks_pass(self, runner, monkeypatch):
+        monkeypatch.setitem(CHECK_REGISTRY, "docker", lambda: (True, "docker ok"))
+        monkeypatch.setitem(CHECK_REGISTRY, "bootstrap_first_run", lambda: (True, "ok"))
+        result = runner.run("rt::S01", initiator="test", check_names=["docker"])
+        assert result.final_result == "PASS"
+
+    def test_run_test_endpoint(self, admin_client, monkeypatch):
+        def mock_start(self, *args, **kwargs):
+            run = TestRun(
+                rt_id="rt::S01",
+                version="0.0.1.0", commit_sha="abc",
+                environment={}, hardware={}, core_node_id="core-1", targets=[],
+            )
+            run.checks = []
+            run.final_result = "PASS"
+            run.status = TestRunStatus.PASS
+            return run
+
+        def mock_checks(self, run, check_names=None):
+            return run
+
+        def mock_finalize(self, run):
+            run.status = TestRunStatus.PASS
+            run.final_result = "PASS"
+            return run
+
+
+        monkeypatch.setattr(RealTestRunner, "start", mock_start)
+        monkeypatch.setattr(RealTestRunner, "run_checks", mock_checks)
+        monkeypatch.setattr(RealTestRunner, "finalize", mock_finalize)
+
+        resp = admin_client.post("/api/real-tests/run",
+                                 json={"rt_id": "rt::S01", "confirm_destructive": True},
+                                 auth=("admin", "secret123"))
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["status"] == "RUNNING"
+        terminal = self._wait_for_terminal_status(admin_client, data["test_run_id"])
+        assert terminal["status"] == "PASS"
+
+    def test_run_endpoint_executes_checks_and_persists_terminal_progress(
+        self, admin_client, monkeypatch
+    ):
+        from core.api import real_tests as api
+        from core.real_tests.storage import get_test_run as _get_run
+
+        monkeypatch.setattr(api, "_runner", None)
+        entered_check = threading.Event()
+        continue_check = threading.Event()
+
+        def controlled_check():
+            entered_check.set()
+            assert continue_check.wait(5), "controlled check was not released"
+            return True, "controlled check passed"
+
+        monkeypatch.setitem(CHECK_REGISTRY, "bootstrap_first_run", controlled_check)
+
+        response = admin_client.post(
+            "/api/real-tests/run",
+            json={"rt_id": "rt::S01", "confirm_destructive": True},
+            auth=("admin", "secret123"),
+        )
+        assert response.status_code == 200, response.text
+        data = response.json()
+        assert data["status"] == "RUNNING"
+        assert data["progress"] == "started: 0/1 checks"
+        assert entered_check.wait(5), "background Runner did not enter the real check loop"
+
+        progress = admin_client.get(
+            f"/api/real-tests/runs/{data['test_run_id']}/progress",
+            auth=("admin", "secret123"),
+        ).json()
+        assert progress["status"] == "RUNNING"
+        assert progress["progress"] == "started: 0/1 checks"
+
+        continue_check.set()
+        terminal = self._wait_for_terminal_status(admin_client, data["test_run_id"])
+        assert terminal["status"] == "PASS"
+        persisted = _get_run(data["test_run_id"])
+        assert persisted is not None
+        assert persisted.final_result == "PASS"
+        assert persisted.progress == "progress: 1/1 - bootstrap_first_run"
+        assert [check.name for check in persisted.checks] == ["bootstrap_first_run"]
+
+    def test_green_web_run_flow_full_lifecycle(self, admin_client, monkeypatch):
+        """#188.2: green Web list→prerequisites→confirmation→run→progress→report/history."""
+        from core.api import real_tests as api
+        from core.real_tests.storage import get_test_run as _get_run
+
+        monkeypatch.setattr(api, "_runner", None)
+
+        # Mock the runner to execute checks and report successfully
+        def mock_start(self, *args, **kwargs):
+            run = TestRun(
+                rt_id="rt::S01", version="0.0.1.0",
+                commit_sha="abc", environment={}, hardware={},
+                core_node_id="core-1", targets=[],
+            )
+            run.checks = []
+            run.progress = "started: 0/1 checks"
+            update_test_run(run)
+            return run
+
+        def mock_checks(self, run, check_names=None):
+            run.checks.append(CheckResult(
+                name="bootstrap_first_run", status=CheckStatus.PASS, detail="ok",
+                duration_ms=10, evidence={}, error=None,
+            ))
+            run.progress = "progress: 1/1 - bootstrap_first_run"
+            update_test_run(run)
+            return run
+
+        def mock_finalize(self, run):
+            run.status = TestRunStatus.PASS
+            run.final_result = "PASS"
+            run.finished_at = utc_now()
+            update_test_run(run)
+            return run
+
+
+        monkeypatch.setattr(RealTestRunner, "start", mock_start)
+        monkeypatch.setattr(RealTestRunner, "run_checks", mock_checks)
+        monkeypatch.setattr(RealTestRunner, "finalize", mock_finalize)
+
+        # 1) List scenarios
+        resp = admin_client.get("/api/real-tests/scenarios",
+                                auth=("admin", "secret123"))
+        assert resp.status_code == 200
+
+        # 2) Prerequisites for destructive scenario
+        resp = admin_client.get("/api/real-tests/scenarios/rt::S01/prerequisites",
+                                auth=("admin", "secret123"))
+        assert resp.status_code == 200
+        pre = resp.json()
+        assert pre["requires_confirmation"] is True
+
+        # 3) Run (confirm destructive)
+        resp = admin_client.post("/api/real-tests/run",
+                                 json={"rt_id": "rt::S01", "confirm_destructive": True},
+                                 auth=("admin", "secret123"))
+        assert resp.status_code == 200
+        data = resp.json()
+        test_run_id = data["test_run_id"]
+        assert data["status"] == "RUNNING"
+
+        # 4) Progress polling reaches terminal PASS
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            prog = admin_client.get(
+                f"/api/real-tests/runs/{test_run_id}/progress",
+                auth=("admin", "secret123"),
+            ).json()
+            if prog["status"] != TestRunStatus.RUNNING.value:
+                break
+            time.sleep(0.01)
+        assert prog["status"] == TestRunStatus.PASS.value
+
+        # 5) Get run report
+        resp = admin_client.get(f"/api/real-tests/runs/{test_run_id}",
+                                auth=("admin", "secret123"))
+        assert resp.status_code == 200
+        report = resp.json()
+        assert report["result"] == "PASS"
+
+        # 6) Persisted run has terminal state
+        persisted = _get_run(test_run_id)
+        assert persisted is not None
+        assert persisted.status is TestRunStatus.PASS
+        assert persisted.final_result == "PASS"
+
+
+    def test_run_endpoint_records_factual_initiator(self, admin_client, monkeypatch):
+        """POST /api/real-tests/run must store the authenticated actor."""
+        from fastapi.testclient import TestClient as _TC
+        from core.app import app as _app
+
+        captured = {}
+
+        def mock_start(self, rt_id, initiator="api", **kwargs):
+            captured["initiator"] = initiator
+            run = TestRun(rt_id="rt::S01",
+                          version="0.0.1.0", commit_sha="abc",
+                          environment={}, hardware={}, core_node_id="core-1",
+                          targets=[], initiator=initiator)
+            run.checks = []
+            run.final_result = "PASS"
+            run.status = TestRunStatus.PASS
+            return run
+
+        monkeypatch.setattr(RealTestRunner, "start", mock_start)
+        monkeypatch.setattr(RealTestRunner, "run_checks", lambda self, run, check_names=None: run)
+        monkeypatch.setattr(RealTestRunner, "finalize", lambda self, run: run)
+        resp = admin_client.post("/api/real-tests/run",
+                                 json={"rt_id": "rt::S01", "confirm_destructive": True},
+                                 auth=("admin", "secret123"))
+        assert resp.status_code == 200
+        assert captured.get("initiator") == "admin"
+
+    def test_run_endpoint_persists_confirmation(self, admin_client, monkeypatch):
+        """POST /api/real-tests/run must persist confirmation + actor."""
+        from core.real_tests.runner import RealTestRunner
+        from core.real_tests.storage import get_test_run as _get_run
+
+        real_start = RealTestRunner.start
+
+        def spy_start(self, rt_id, initiator="api", **kwargs):
+            run = real_start(self, rt_id, initiator=initiator)
+            assert initiator == "admin"
+            return run
+
+        monkeypatch.setattr(RealTestRunner, "start", spy_start)
+        monkeypatch.setattr(RealTestRunner, "run_checks", lambda self, run, check_names=None: run)
+        monkeypatch.setattr(RealTestRunner, "finalize", lambda self, run: run)
+        resp = admin_client.post("/api/real-tests/run",
+                                 json={"rt_id": "rt::S01", "confirm_destructive": True},
+                                 auth=("admin", "secret123"))
+        assert resp.status_code == 200
+        stored = _get_run(resp.json()["test_run_id"])
+        assert stored.initiator == "admin"
+        assert stored.destructive_confirmation is True
+        assert stored.confirmation_timestamp
+
+    def test_list_runs_exposes_progress_and_initiator(self, admin_client, monkeypatch):
+        """GET /api/real-tests/runs must expose progress/initiator/confirmation."""
+        from core.real_tests.runner import RealTestRunner
+
+        monkeypatch.setattr(RealTestRunner, "run_checks", lambda self, run, check_names=None: run)
+        monkeypatch.setattr(RealTestRunner, "finalize", lambda self, run: run)
+        created = admin_client.post("/api/real-tests/run",
+                                    json={"rt_id": "rt::S01", "confirm_destructive": True},
+                                    auth=("admin", "secret123"))
+        assert created.status_code == 200
+        listed = admin_client.get("/api/real-tests/runs", auth=("admin", "secret123"))
+        assert listed.status_code == 200
+        rows = [r for r in listed.json()["runs"]
+                if r["test_run_id"] == created.json()["test_run_id"]]
+        assert rows
+        row = rows[0]
+        assert row["initiator"] == "admin"
+        assert row["progress"]
+        assert row["destructive_confirmation"] is True
+        assert row["confirmation_timestamp"]
+
+    def test_baked_identity_used_without_git(self, tmp_path, monkeypatch):
+        from core import release_identity
+        sha = "a" * 40
+        monkeypatch.delenv("GITHUB_SHA", raising=False)
+        monkeypatch.setenv("VERTEP_RELEASE_IDENTITY_FILE",
+                           _write_identity(tmp_path, sha=sha, environment="production"))
+        monkeypatch.setattr(release_identity.subprocess, "run",
+                            lambda *a, **k: (_ for _ in ()).throw(OSError("no git")))
+
+        assert release_identity.resolve_release_sha() == sha
+        assert release_identity.resolve_release_version() == "9.9.9.9"
+        assert release_identity.resolve_release_environment() == "production"
+
+    def test_missing_identity_fails_closed_without_git(self, tmp_path, monkeypatch):
+        from core import release_identity
+        monkeypatch.delenv("GITHUB_SHA", raising=False)
+        monkeypatch.setenv("VERTEP_RELEASE_IDENTITY_FILE",
+                           str(tmp_path / "absent.json"))
+        monkeypatch.setattr(release_identity.subprocess, "run",
+                            lambda *a, **k: (_ for _ in ()).throw(OSError("no git")))
+        assert release_identity.resolve_release_sha() == ""
+
+    def test_release_workflow_passes_release_sha(self):
+        text = Path(".github/workflows/release.yml").read_text(encoding="utf-8")
+        assert "VERTEP_RELEASE_SHA=${{ github.sha }}" in text
+        assert "VERTEP_ENVIRONMENT=production" in text

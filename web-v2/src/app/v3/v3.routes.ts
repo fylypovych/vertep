@@ -89,13 +89,6 @@ export const V3_ROUTES: Routes = [
         data: { defaultTab: 'logs' },
       },
       {
-        path: 'real-tests',
-        canActivate: [AdminGuard],
-        loadComponent: () => import('./pages/v3-monitor-workspace.component').then(m => m.V3MonitorWorkspaceComponent),
-        title: 'Реальні тести',
-        data: { defaultTab: 'real-tests' },
-      },
-      {
         path: 'modules',
         canActivate: [AdminGuard],
         loadComponent: () => import('./pages/v3-modules-workspace.component').then(m => m.V3ModulesWorkspaceComponent),

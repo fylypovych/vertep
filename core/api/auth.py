@@ -257,7 +257,12 @@ class AdminAuthMiddleware(BaseHTTPMiddleware):
         module_machine = ((request.url.path.startswith("/api/modules/") and request.headers.get("x-vertep-module-token"))
                           or (request.method == "POST" and request.url.path in {"/api/modules/token", "/api/modules/node-assignments"})
                           or (request.method == "GET" and request.url.path.startswith("/api/modules/ui/")))
-        if (module_machine or worker_input or worker_secrets or worker_exact or request.url.path.startswith(machine)
+        # #561: the LAB runs the real-test scenarios on the stand with its connection token only.
+        lab_runner = False
+        if request.url.path.startswith("/api/real-tests/") and request.headers.get("x-vertep-lab-token"):
+            from .real_tests import lab_token_valid
+            lab_runner = lab_token_valid(request.headers["x-vertep-lab-token"])
+        if (lab_runner or module_machine or worker_input or worker_secrets or worker_exact or request.url.path.startswith(machine)
                 or re.fullmatch(r"/api/nodes/[a-z0-9-]+/(renew|token)", request.url.path)):
             # Machine routes validate and bind the token to node_name themselves.
             # Keeping that check in one place also supports hashed per-worker tokens.

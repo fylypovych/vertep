@@ -94,6 +94,33 @@ export class LabApiService {
     return this.http.put<Record<string, any>>(`${BASE}/settings`, { settings });
   }
 
+  /** #561: live open i/ir/var Issues from GitHub; «GitHub недоступний» without data otherwise. */
+  githubIssues(kind = ''): Observable<Record<string, any>> {
+    return this.http.get<Record<string, any>>(`${BASE}/github/issues`, { params: { kind } });
+  }
+
+  dispatchIssues(numbers: number[]): Observable<{ dispatched: Record<string, any>[] }> {
+    return this.http.post<{ dispatched: Record<string, any>[] }>(`${BASE}/github/issues/dispatch`,
+      { numbers }, { headers: this.owner.headers() });
+  }
+
+  dispatchedIssues(): Observable<{ dispatched: Record<string, any>[] }> {
+    return this.http.get<{ dispatched: Record<string, any>[] }>(`${BASE}/github/issues/dispatched`);
+  }
+
+  realTestScenarios(): Observable<Record<string, any>> {
+    return this.http.get<Record<string, any>>(`${BASE}/real-tests/scenarios`);
+  }
+
+  startRealTest(rt_id: string, issue_number: number | null): Observable<Record<string, any>> {
+    return this.http.post<Record<string, any>>(`${BASE}/real-tests/run`,
+      { rt_id, issue_number }, { headers: this.owner.headers() });
+  }
+
+  realTestRuns(): Observable<{ runs: Record<string, any>[] }> {
+    return this.http.get<{ runs: Record<string, any>[] }>(`${BASE}/real-tests/runs`);
+  }
+
   probe(kind: string, subject = ''): Observable<Record<string, any>> {
     return this.http.get<Record<string, any>>(`${BASE}/issues/${kind}`,
       { params: { subject } });

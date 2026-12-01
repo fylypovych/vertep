@@ -205,6 +205,8 @@ def check_gpu_worker() -> tuple[bool, str]:
         now = datetime.now(timezone.utc)
         evidence = (worker.get("self_test") or {}).get("evidence") or {}
         gpu_evidence = evidence.get("gpu") if worker.get("role") == "core" else evidence
+        if isinstance(gpu_evidence, dict) and gpu_evidence.get("reason") == "image_model_missing":
+            return False, "health_gpu_model_missing"  # the GPU waits for a model; other roles work
         ready = (worker.get("status") in {"READY", "ONLINE", "FREE", "BUSY"}
                  and worker.get("desired_state") in {None, ""}
                  and _heartbeat_fresh(worker, now, int(os.getenv("HEARTBEAT_TIMEOUT", "45")))

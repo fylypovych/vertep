@@ -584,7 +584,12 @@ def _apply(root: Path, runner=subprocess.run) -> dict:
             runner([*compose, "exec", "-T", "ollama", "ollama", "pull", model],
                    check=True, timeout=3600)
         phase("VERIFYING")
-        wait_for_healthy(compose, selected, runner)
+        # The CORE host's own Worker can enroll only after the First Run Wizard completes
+        # (CORE answers 503 until then), so waiting for it here would roll the wizard's own
+        # deployment back. After completion its readiness is the required local_worker check.
+        awaiting_enrollment = ({"worker"} if role == "core" and "worker" in selected
+                               and not (root / "config/installation.json").is_file() else set())
+        wait_for_healthy(compose, selected - awaiting_enrollment, runner)
         inventory = runtime_inventory(root, compose, selected, role, version, runner)
         # Set-equality: the observed runtime set must match the intended plan.
         observed = {item["service"] for item in inventory["containers"]}
@@ -595,8 +600,9 @@ def _apply(root: Path, runner=subprocess.run) -> dict:
         inventory["missing_services"] = sorted(missing)
         inventory["runtime_set_verified"] = True
         unhealthy = [item["service"] for item in inventory["containers"]
-                     if ((item["state"] != "running" and item["service"] != "migrate")
-                         or item["health"] not in {"", "healthy"})]
+                     if item["service"] not in awaiting_enrollment
+                     and ((item["state"] != "running" and item["service"] != "migrate")
+                          or item["health"] not in {"", "healthy"})]
         if unhealthy:
             raise RuntimeError("Вибрані сервіси не в робочому стані: " + ", ".join(unhealthy))
         inventory["modules"] = _module_status(inventory["containers"], plan["modules"])

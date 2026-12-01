@@ -235,6 +235,9 @@ class DefaultComputeProvider(ComputeProvider):
     def cancel(self) -> bool:
         return self._adapter.cancel()
 
+    def missing_model(self, name: str) -> bool:
+        return self._adapter.missing_checkpoint(name)
+
 
 class DefaultPublisherProvider(PublisherProvider):
     """Default publisher provider backed by the PUBLISHERS registry."""

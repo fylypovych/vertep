@@ -62,7 +62,12 @@ def test_shipped_configs_never_forward_unverified_identity():
         text = (ROOT / name).read_text(encoding="utf-8")
         assert "map $ssl_client_verify $vertep_client_dn { SUCCESS $ssl_client_s_dn; default \"\"; }" in text
         assert "map $ssl_client_verify $vertep_client_serial { SUCCESS $ssl_client_serial; default \"\"; }" in text
-        assert text.count("proxy_pass http://core:8080;") == 2
+        # CORE is resolved per request (resolver + variable): a recreated core container
+        # gets a new address, and a name resolved once at proxy start answers 502.
+        assert "proxy_pass http://core:8080;" not in text
+        assert text.count("set $vertep_core http://core:8080;") == 2
+        assert text.count("proxy_pass $vertep_core;") == 2
+        assert "resolver 127.0.0.11" in text
         assert text.count("proxy_set_header X-Vertep-Client-DN $vertep_client_dn;") == 2
         assert text.count("proxy_set_header X-Vertep-Client-Serial $vertep_client_serial;") == 2
         assert "X-Vertep-Client-DN $ssl_client_s_dn" not in text

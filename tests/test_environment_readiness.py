@@ -268,7 +268,10 @@ def test_host_probe_runs_inside_actual_comfyui_and_publishes_no_secrets(tmp_path
     result = module.observe(tmp_path)
     assert result == {'docker': True, 'gpu': True, 'cuda': False}
     assert calls[0] == ['docker', 'info']
-    assert calls[1][-6:-2] == ['exec', '-T', 'comfyui', 'python']
+    # The ComfyUI images ship only python3 (no "python"): the probe must call it by that name.
+    assert calls[1][-6:-2] == ['exec', '-T', 'comfyui', 'python3']
+    for dockerfile in ('docker/comfyui-nvidia/Dockerfile', 'docker/comfyui-amd/Dockerfile'):
+        assert 'python3 -m pip install' in (Path(__file__).parents[1] / dockerfile).read_text(encoding='utf-8')
     assert 'nvcc' not in module.GPU_PROBE and 'synchronize' in module.GPU_PROBE
     assert 'must-not-leak' not in json.dumps(result)
 
@@ -323,6 +326,57 @@ def test_core_gpu_self_test_executes_gpu_workflow_not_just_http(monkeypatch):
     assert result['evidence']['gpu']['bytes'] == 32
     failed = service.role_self_test('core', {'gpu_available': False}, compute)
     assert failed['status'] == 'FAILED'
+
+
+def test_core_without_an_image_model_keeps_its_other_roles_ready(monkeypatch, tmp_path):
+    """Owner decision 01.12.2026: a clean install has no image model yet; only the GPU
+    functions wait for it, the CORE host's Text/Voice/... roles stay dispatchable."""
+    from worker import service
+    from core import node_registry
+    monkeypatch.setenv('NODE_ADDITIONAL_ROLES', 'gpu,text')
+    monkeypatch.setenv('DEMO_MODE', 'false')
+    monkeypatch.setattr(service.httpx, 'get', lambda *a, **k: SimpleNamespace(raise_for_status=lambda: None))
+    monkeypatch.setattr(service, 'verify_gpu_runtime_inventory', lambda: None)
+    class Compute:
+        def missing_model(self, name):
+            return name == 'model.safetensors'
+        def generate_output(self, *args):
+            raise AssertionError('no generation without a model')
+    result = service.role_self_test('core', {'gpu_available': True}, Compute())
+    assert result['status'] == 'PASSED'
+    assert result['evidence']['gpu']['status'] == 'NOT_READY'
+    assert result['evidence']['gpu']['reason'] == 'image_model_missing'
+    # A standalone GPU node without a model is simply not ready, with the same reason.
+    gpu = service.role_self_test('gpu', {'gpu_available': True}, Compute())
+    assert gpu['status'] == 'FAILED' and gpu['not_ready'] == 'image_model_missing'
+    # CORE keeps the capabilities other local roles provide (video_assembly is also Text's).
+    (tmp_path / 'deployment-plan.json').write_text(json.dumps({'additional_roles': ['gpu', 'text']}), encoding='utf-8')
+    monkeypatch.setattr('core.first_run.config_root', lambda: tmp_path)
+    gpu_only = node_registry.gpu_only_capabilities()
+    assert 'image_generation' in gpu_only and 'video_assembly' not in gpu_only
+
+
+def test_comfyui_adapter_reads_its_checkpoint_list(monkeypatch):
+    from adapters import comfyui
+    from adapters.providers import DefaultComputeProvider
+    listed = {'CheckpointLoaderSimple': {'input': {'required': {'ckpt_name': [['sdxl.safetensors']]}}}}
+    monkeypatch.setenv('DEMO_MODE', 'false')
+    monkeypatch.setattr(comfyui.httpx, 'get', lambda url, **k: SimpleNamespace(
+        raise_for_status=lambda: None, json=lambda: listed) if url.endswith('/object_info/CheckpointLoaderSimple') else None)
+    provider = DefaultComputeProvider(comfyui.ComfyUIAdapter())
+    assert provider.missing_model('model.safetensors') is True
+    assert provider.missing_model('sdxl.safetensors') is False
+
+
+def test_health_names_a_missing_image_model(monkeypatch):
+    from core import health_checks as hc, node_registry
+    from core.state import store
+    worker = {'node_name': 'local-worker', 'role': 'core', 'status': 'READY',
+              'self_test': {'evidence': {'gpu': {'status': 'NOT_READY', 'reason': 'image_model_missing'}}}}
+    monkeypatch.setenv('NODE_NAME', 'local-worker')
+    monkeypatch.setattr(store, 'load_workers', lambda: [worker])
+    monkeypatch.setattr(node_registry, 'registered_nodes', lambda: [{'node_id': 'local-worker'}])
+    assert hc.check_gpu_worker() == (False, 'health_gpu_model_missing')
 
 
 @pytest.mark.parametrize('failure', ['manager', 'daemon', 'compose', 'version'])

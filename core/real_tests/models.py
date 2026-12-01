@@ -17,6 +17,7 @@ class TestRunStatus(str, Enum):
     COMPLETED = "COMPLETED"
     PASS = "PASS"
     FAIL = "FAIL"
+    # Historical runs from before #561, when CORE still reported to GitHub.
     REPORT_PENDING = "REPORT_PENDING"
     REPORTED = "REPORTED"
     ERROR = "ERROR"
@@ -65,7 +66,6 @@ class TestRun(BaseModel):
     checks: list[CheckResult] = Field(default_factory=list)
     final_result: str | None = None
     error_details: str | None = None
-    github_report: dict[str, Any] | None = None
     audit: list[dict[str, str]] = Field(default_factory=list)
     prerequisites: dict[str, Any] = Field(default_factory=dict)
     progress: str | None = None
@@ -113,7 +113,6 @@ def _test_run_to_report(run: TestRun) -> dict[str, Any]:
             for c in run.checks
         ],
         "error_details": run.error_details,
-        "github_report": run.github_report,
         "prerequisites": run.prerequisites,
         "progress": run.progress,
         "destructive_confirmation": run.destructive_confirmation,

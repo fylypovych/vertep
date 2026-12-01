@@ -57,7 +57,6 @@ export class UiVersionService {
     if (path === '/health') return { path: '/v3/monitor', queryParams: { tab: 'health' }, fragment };
     if (path === '/alerts' || path === '/operations') return { path: '/v3/monitor', queryParams: { tab: 'alerts' }, fragment };
     if (path === '/logs') return { path: '/v3/monitor', queryParams: { tab: 'logs' }, fragment };
-    if (path === '/real-tests') return { path: '/v3/monitor', queryParams: { tab: 'real-tests' }, fragment };
     if (path === '/workflows') return { path: '/v3/pipeline', queryParams: { tab: 'workflows' }, fragment };
     if (path === '/modules') return { path: '/v3/modules', queryParams: { tab: 'catalog' }, fragment };
 
@@ -101,7 +100,6 @@ export class UiVersionService {
       const tab = params['tab'] || 'health';
       if (tab === 'alerts') return { path: '/alerts', fragment };
       if (tab === 'logs') return { path: '/logs', fragment };
-      if (tab === 'real-tests') return { path: '/real-tests', fragment };
       if (tab === 'integrations') return { path: '/settings', queryParams: { tab: 'integrations' }, fragment };
       return { path: '/health', fragment };
     }

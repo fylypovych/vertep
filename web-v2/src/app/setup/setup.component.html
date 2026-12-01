@@ -132,7 +132,8 @@
                   <span class="text-xs text-slate-600 whitespace-nowrap">{{ row.stage | t }}@if (row.status === 'Розгортається') { · {{ row.percent }}% }</span>
                 </div>
               }
-              <p class="text-xs text-slate-500">{{ (row.required ? 'Обов’язкова перевірка' : 'Необов’язкова перевірка') | t }}</p>
+              @if (row.status === 'Після завершення налаштування') { <p class="text-xs text-slate-500">{{ row.code | t }}</p> }
+              @else { <p class="text-xs text-slate-500">{{ (row.required ? 'Обов’язкова перевірка' : 'Необов’язкова перевірка') | t }}</p> }
               @if (row.code && row.status === 'Помилка') { <p class="text-sm text-red-700">{{ row.code | t }}</p> }
             </div>
           } @empty { <p class="text-sm text-slate-500">{{ healthText() | t }}</p> }

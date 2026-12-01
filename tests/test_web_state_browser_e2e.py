@@ -166,12 +166,12 @@ def test_routes_localized_dates_and_responsive_layout(monitoring_core, monitorin
     expect(row.locator("td").first).to_have_text(re.compile(r"\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}"))
 
 
-def test_existing_route_localization_and_runner_smoke(monitoring_core, monkeypatch):
+def test_existing_route_localization_smoke(monitoring_core, monkeypatch):
     """Reuse the established UI-only smoke, independently of actual Runner proof."""
     monkeypatch.setenv("VERTEP_URL", monitoring_core["url"])
     spec = importlib.util.spec_from_file_location("isolated_web_smoke", ROOT / "tests/test_browser_e2e.py")
     smoke = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(smoke)
     for name in ("test_header_metadata_matches_navigation", "test_localization_scan_no_raw_english_chrome",
-                 "test_collapsed_sidebar_icons_tooltips_no_overflow", "test_real_tests_run_flow_through_browser_api"):
+                 "test_collapsed_sidebar_icons_tooltips_no_overflow"):
         getattr(smoke, name)()

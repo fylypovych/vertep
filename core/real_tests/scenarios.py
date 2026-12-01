@@ -270,28 +270,6 @@ def load_scenarios() -> list[dict]:
     return scenarios
 
 
-def ir_issues() -> list[dict]:
-    """Open real-server Issues with catalog coverage; GitHub is not the list source (#451)."""
-    from scripts.qualify_infrastructure import IR_COVERAGE, SCENARIOS
-    return [
-        {"number": number, "id": item["id"], "coverage": item["coverage"], "note": item["note"],
-         "scenarios": [scenario["id"] for scenario in SCENARIOS if scenario.get("rt_issue") == number]}
-        for number, item in sorted(IR_COVERAGE.items())
-    ]
-
-
-def ir_issues_snapshot() -> dict:
-    """When and how the registry was last compared with the open GitHub Issues (#460)."""
-    from scripts.qualify_infrastructure import IR_COVERAGE_SNAPSHOT
-    return dict(IR_COVERAGE_SNAPSHOT)
-
-
-def issue_fully_covered(number: int | None) -> bool:
-    """Only a catalog that verifies every criterion of an Issue may close it automatically."""
-    from scripts.qualify_infrastructure import IR_COVERAGE
-    return number is not None and (IR_COVERAGE.get(number) or {}).get("coverage") == "full"
-
-
 def _scenario_checks(scenario_id: str) -> list[str]:
     """Scenario-specific check lists (Issue i.0.0.0.89).
 
@@ -318,16 +296,14 @@ def get_scenario_success_policy(scenario_id: str) -> set:
     return _SCENARIO_SUCCESS_POLICY.get(scenario_id, {CheckStatus.PASS})
 
 
-def find_scenario(rt_id: str | None = None, rt_issue_number: int | None = None) -> dict | None:
-    """Lookup a scenario by rt_id (e.g. 'rt::S01') or GitHub issue number.
+def find_scenario(rt_id: str | None = None) -> dict | None:
+    """Lookup a scenario by rt_id (e.g. 'rt::S01').
 
     The returned dict includes the resolved ``checks`` list.
     """
     from scripts.qualify_infrastructure import SCENARIOS
     for scenario in SCENARIOS:
         if rt_id and scenario.get("rt", "").split()[0] == rt_id:
-            return dict(scenario, checks=_scenario_checks(scenario.get("id", "")))
-        if rt_issue_number and scenario.get("rt_issue") == rt_issue_number:
             return dict(scenario, checks=_scenario_checks(scenario.get("id", "")))
     return None
 

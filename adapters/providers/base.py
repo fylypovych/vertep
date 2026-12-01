@@ -250,6 +250,11 @@ class ComputeProvider(ABC):
     ) -> tuple[bytes, str, str]:
         ...
 
+    def missing_model(self, name: str) -> bool:
+        """True when the backend reports that it lacks this model; False when it has it
+        or cannot tell (then the workflow run itself is the check)."""
+        return False
+
     @abstractmethod
     def cancel(self) -> bool:
         """Cancel only this provider's own work.

@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 
-const ROUTES = ['/', '/jobs', '/characters', '/brands', '/workflows', '/workers', '/alerts', '/logs', '/published', '/real-tests',
+const ROUTES = ['/', '/jobs', '/characters', '/brands', '/workflows', '/workers', '/alerts', '/logs', '/published',
   '/health', '/profile', '/settings', '/settings?tab=backup', '/settings?tab=update', '/settings?tab=secrets', '/settings?tab=publishing',
   '/settings?tab=workflow-mode', '/settings?tab=integrations', '/settings?tab=roles', '/settings?tab=security', '/jobs/j1', '/setup?token=x', '/login'];
 
@@ -19,8 +19,6 @@ for (const route of ROUTES) {
       if (path.endsWith('/system/certificates')) return r.fulfill({ json: { status: 'HEALTHY', subject: 'CN=vertep', issuer: 'CN=vertep', expires_at: '2027-01-31T10:00:00Z', pem: 'SECRET-PEM' } });
       if (path.endsWith('/integrations')) return r.fulfill({ json: { ollama: { status: 'OFFLINE' }, comfyui: { status: 'OFFLINE' }, publishers: {} } });
       if (path.endsWith('/system/roles')) return r.fulfill({ json: { node_role: 'core', active_roles: ['core'], roles: [{ id: 'core', runtime_status: 'READY', capabilities: [] }, { id: 'gpu', runtime_status: 'UNKNOWN', capabilities: [] }], role_runtime_status: { core: 'READY', gpu: 'UNKNOWN' } } });
-      if (path.endsWith('/real-tests/scenarios')) return r.fulfill({ json: { scenarios: [], available_checks: [], version: '0' } });
-      if (path.endsWith('/real-tests/runs')) return r.fulfill({ json: { runs: [] } });
       if (path.endsWith('/settings/publishing') || path.endsWith('/settings/dispatch') || path.includes('/system/') || path.includes('/telegram')) return r.fulfill({ json: {} });
       return r.fulfill({ json: [] });
     });

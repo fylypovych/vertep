@@ -15,12 +15,10 @@ const fixtures: Record<string, unknown> = {
   '/api/alerts': ['firing', 'acknowledged', 'resolved'].map((state, index) => ({ id: String(index), severity: ['error', 'warning', 'info'][index], type: ['WORKER_OFFLINE', 'UPDATE_FAILED', 'SYSTEM_STATE'][index], state, message: 'm', created_at: '2026-01-31T15:00:00Z' })),
   '/api/modules/characters/v1/characters': [{ id: 'c1', character_id: 'c1', name: 'Name', language: 'uk', enabled: true }, { id: 'c2', character_id: 'c2', name: 'Name 2', language: 'en', enabled: false }],
   '/api/brands': [{ id: 'b1', name: 'Name', enabled: true, active: true }, { id: 'b2', name: 'Name 2', enabled: false, active: false }],
-  '/api/real-tests/scenarios': { scenarios: [{ id: 's', name: 'Name', rt_id: 'S01', rt_issue: 1, description: 'd', checks: ['c'] }], available_checks: ['c'], version: '1' },
-  '/api/real-tests/runs': { runs: [{ test_run_id: 'r', rt_id: 'S01', status: 'PASSED', initiator: 'a', progress: 'x', started_at: '2026-01-31T15:00:00Z' }, { test_run_id: 'r2', rt_id: 'S01', status: 'FAILED', initiator: 'a', progress: 'x', started_at: '2026-01-31T15:00:00Z' }] },
   '/api/security/check': { ok: false, recommendation: 'Облікові дані середовища та сертифікати відповідають політиці', weak_or_missing: ['X'], checks: { secrets_store: { status: 'warning', detail: 'ключ даних збережено без запечатування' }, certificates: { server_certificate: { status: 'expiring', expires_at: '2027-01-31T10:00:00Z' }, node_ca: { status: 'missing' } }, integrations: [{ name: 'youtube', status: 'not_configured' }], effective_config: {} } },
 };
 
-const ROUTES = ['/', '/jobs', '/jobs/j2', '/jobs/j6', '/jobs/j8', '/workers', '/workers/w0', '/alerts', '/characters', '/brands', '/workflows', '/published', '/logs', '/real-tests', '/profile',
+const ROUTES = ['/', '/jobs', '/jobs/j2', '/jobs/j6', '/jobs/j8', '/workers', '/workers/w0', '/alerts', '/characters', '/brands', '/workflows', '/published', '/logs', '/profile',
   '/settings?tab=security', '/settings?tab=integrations', '/settings?tab=roles', '/settings?tab=system', '/settings?tab=update', '/settings?tab=backup', '/settings?tab=models', '/settings?tab=telegram', '/settings?tab=publishing', '/settings?tab=video-engine', '/settings?tab=workflow-mode'];
 
 for (const route of ROUTES) {

@@ -214,6 +214,36 @@ def test_core_deployment_activates_multiple_local_roles(tmp_path):
     assert "SUPPORTED_TASKS=assembly,image,text,video" in environment
 
 
+@pytest.mark.parametrize("wizard_completed", [False, True])
+def test_core_worker_is_not_awaited_before_the_wizard_completes(tmp_path, wizard_completed):
+    """The CORE host's Worker enrolls only after the First Run Wizard; before that the
+    wizard's own deployment must not wait for it (it would time out and roll back)."""
+    root = fixture(tmp_path, "core")
+    roles = json.loads((root / "config/node_roles.json").read_text())
+    plan = module().create_plan(roles, "core", "0.0.0.20", ["gpu"])
+    request_path = root / "config/deployment-request.json"
+    request = json.loads(request_path.read_text())
+    request.update({"additional_roles": ["gpu"], "plan_sha256": plan["sha256"]})
+    request_path.write_text(json.dumps(request), encoding="utf-8")
+    if wizard_completed:
+        (root / "config/installation.json").write_text(json.dumps({"completed_at": "2026-12-01"}), encoding="utf-8")
+
+    def runner(command, **kwargs):
+        if command[:2] == ["docker", "compose"] and "ps" in command and "--all" in command:
+            rows = [json.dumps({"Service": s, "State": "running",
+                                "Health": "unhealthy" if s == "worker" else "healthy"})
+                    for s in plan["services"] if s != "migrate"]
+            class Result:
+                stdout = "\n".join(rows) + "\n"
+            return Result()
+        return None
+    if wizard_completed:
+        with pytest.raises(RuntimeError, match="worker"):
+            module().apply(root, runner=runner)
+    else:
+        assert module().apply(root, runner=runner)["state"] == "SUCCEEDED"
+
+
 def test_apply_deployment_rejects_environment_injection(tmp_path):
     root = fixture(tmp_path)
     request_path = root / "config/deployment-request.json"

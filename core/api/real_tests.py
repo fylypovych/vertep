@@ -1,27 +1,38 @@
 """Real Test Runner API routes.
 
 Provides endpoints for listing available real-test scenarios, launching
-test runs, retrieving results, and retrying GitHub reporting.  All
-mutation routes require administrator role and the ``real_test``
-operation to be allowed by the current system state.
+test runs and retrieving results.  CORE never talks to GitHub: the LAB calls
+these routes with its connection token, keeps the history and reports to the
+Issue (#561).  Every route needs an administrator or the LAB token and the
+``real_test`` operation to be allowed by the current system state.
 """
 
 from __future__ import annotations
 
 import logging
+import os
 from concurrent.futures import Future, ThreadPoolExecutor
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from ..real_tests.runner import DESTRUCTIVE_CHECKS, RealTestRunner
-from ..real_tests.scenarios import available_checks, find_scenario, ir_issues, ir_issues_snapshot, load_scenarios
+from ..real_tests.scenarios import available_checks, load_scenarios
 from ..real_tests.storage import get_test_run, list_test_runs, update_test_run
 from ..system_state import operation_allowed
 from ..version import application_version
 
 
 router = APIRouter()
+
+
+def lab_token_valid(supplied: str) -> bool:
+    """The LAB connection token (#491) — the one credential the LAB holds for CORE."""
+    import secrets
+    from ..lab_connection import lease_token_valid
+    token = os.getenv("LAB_LEASE_TOKEN", "")
+    return bool(supplied) and ((bool(token) and secrets.compare_digest(supplied, token))
+                               or lease_token_valid(supplied))
 _runner: RealTestRunner | None = None
 _run_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="real-test-run")
 _logger = logging.getLogger(__name__)
@@ -82,14 +93,6 @@ def _execute_run(runner: RealTestRunner, run, check_names: list[str] | None) -> 
         _logger.exception("Real test run %s failed during execution", run.test_run_id)
         return
 
-    try:
-        update_test_run(run)
-        runner.report_to_github(run)
-        runner.close_rt_issue(run)
-    except Exception as exc:
-        _terminal_failure(exc)
-        _logger.exception("Real test run %s completed but reporting failed", run.test_run_id)
-        return
     update_test_run(run)
 
 
@@ -115,28 +118,20 @@ def _observe_run(future: Future, test_run_id: str) -> None:
 def scenarios():
     _check_operation()
     loaded = load_scenarios()
-    issues = ir_issues()
-    coverage = {item["number"]: item for item in issues}
     return {
-        # Local catalog of runnable scenarios; several may verify parts of one Issue.
+        # Local catalog of runnable scenarios; the LAB binds them to Issues by rt::Sxx markers.
         "source": "local_catalog",
         "scenarios": [
             {
                 "id": s["id"],
                 "name": s["name"],
                 "rt_id": s.get("rt", "").split()[0],
-                "rt_issue": s.get("rt_issue"),
-                "issue_id": (coverage.get(s.get("rt_issue")) or {}).get("id"),
-                "issue_coverage": (coverage.get(s.get("rt_issue")) or {}).get("coverage", "none"),
                 "covers": s.get("covers", []),
                 "description": s.get("description", ""),
                 "checks": s.get("checks", []),
             }
             for s in loaded
         ],
-        "issues": issues,
-        # A manual snapshot of the open real-server Issues, not a live GitHub sync (#460).
-        "issues_snapshot": ir_issues_snapshot(),
         "available_checks": available_checks(),
         "version": application_version(),
     }
@@ -155,7 +150,9 @@ def run_test(payload: RunRequest, request: Request):
     from core.security import _authenticate_user as _auth_user, _valid_session as _valid_sess
     actor = "unknown"
     _identity = _valid_sess(request.cookies.get("vertep_session", ""))
-    if _identity:
+    if lab_token_valid(request.headers.get("x-vertep-lab-token", "")):
+        actor = "lab"
+    elif _identity:
         actor = _identity[0]
     else:
         try:
@@ -250,17 +247,6 @@ def get_run_progress(test_run_id: str):
         "started_at": run.started_at,
         "finished_at": run.finished_at,
     }
-
-
-@router.post("/api/real-tests/runs/{test_run_id}/retry-report")
-def retry_report(test_run_id: str, request: Request):
-    _check_operation()
-    runner = _get_runner()
-    run = runner.retry_report(test_run_id)
-    if run is None:
-        raise HTTPException(status_code=404, detail="Test run not found")
-    return {"test_run_id": run.test_run_id, "status": run.status.value,
-            "github_report": run.github_report}
 
 
 @router.post("/api/errors/collect")

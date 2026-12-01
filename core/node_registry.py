@@ -558,6 +558,19 @@ def record_self_test(node_id: str, status: str, capabilities: list[str] | None =
     return record
 
 
+def gpu_only_capabilities() -> set[str]:
+    """GPU capabilities of the CORE host's Worker that no other planned local role provides."""
+    from .first_run import config_root
+    try:
+        plan = json.loads((config_root() / "deployment-plan.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        plan = {}
+    roles = node_roles()
+    others = {capability for role in plan.get("additional_roles", []) if role != "gpu"
+              for capability in roles.get(role, {}).get("capabilities", [])}
+    return set(roles.get("gpu", {}).get("capabilities", [])) - others
+
+
 def node_roles() -> dict:
     path = Path(os.getenv("NODE_ROLES_FILE", "config/node_roles.json"))
     try:

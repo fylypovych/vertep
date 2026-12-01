@@ -23,7 +23,6 @@ const V3_PAGE_TITLES: Record<string, { title: string; subtitle: string }> = {
   'health':     { title: 'Моніторинг',               subtitle: 'Стан системи, алерти та логи' },
   'alerts':     { title: 'Моніторинг',               subtitle: 'Стан системи, алерти та логи' },
   'logs':       { title: 'Моніторинг',               subtitle: 'Стан системи, алерти та логи' },
-  'real-tests': { title: 'Моніторинг',               subtitle: 'Сценарії реального стенда' },
   'modules':    { title: 'Модулі та обслуговування', subtitle: 'Каталог модулів, оновлення та бекапи' },
   'pipeline':   { title: 'Конвеєр',                  subtitle: 'Шаблони обробки, моделі та движок відео' },
   'workflows':  { title: 'Шаблони обробки',          subtitle: 'Workflow обробки контенту' },

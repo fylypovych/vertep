@@ -46,7 +46,7 @@ def observe(root: Path) -> dict[str, bool]:
             spec = importlib.util.spec_from_file_location("host_watchdog", Path(__file__).with_name("watchdog.py"))
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
-            result = subprocess.run([*module.compose_command(root), "exec", "-T", "comfyui", "python", "-c", GPU_PROBE],
+            result = subprocess.run([*module.compose_command(root), "exec", "-T", "comfyui", "python3", "-c", GPU_PROBE],
                                     check=True, capture_output=True, text=True, timeout=30)
             gpu = json.loads(result.stdout)
             for name in ("gpu", "cuda"):

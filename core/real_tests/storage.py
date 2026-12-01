@@ -133,7 +133,6 @@ def update_test_run(run: TestRun) -> None:
             merged.checks = run.checks
             merged.final_result = run.final_result
             merged.error_details = run.error_details
-            merged.github_report = run.github_report
             merged.audit = run.audit
             merged.prerequisites = run.prerequisites
             merged.progress = run.progress
@@ -201,71 +200,3 @@ def append_check(
         checks.append(check.model_dump())
         runs[test_run_id] = run_data
         _write_registry(runs)
-
-
-def record_github_report(
-    test_run_id: str,
-    result: str | None,
-    comment_id: str | None,
-    error: str | None = None,
-    version: str | None = None,
-    commit_sha: str | None = None,
-    posted: bool | None = None,
-    attempted: bool | None = None,
-) -> None:
-    """Record GitHub report in the test run registry.
-
-    Updates are idempotent and preserve existing fields — if a previous
-    report was partially written (e.g. during an outage), the retry will
-    merge rather than overwrite, ensuring the final result is never lost.
-
-    ``posted`` marks a *confirmed* server-side comment; ``attempted`` marks a
-    POST whose outcome is unknown.  They let a later retry reconcile instead of
-    blindly re-posting the same run (i.0.0.1.49).
-    """
-    now = utc_now()
-    report: dict[str, Any] = {
-        "reported_at": now,
-        "final_result": result,
-        "comment_id": comment_id,
-        "error": error,
-    }
-    if version is not None:
-        report["version"] = version
-    if commit_sha is not None:
-        report["commit_sha"] = commit_sha
-    if posted is not None:
-        report["posted"] = posted
-    if attempted is not None:
-        report["attempted"] = attempted
-    with _lock:
-        runs = _read_registry()
-        run_data = runs.get(test_run_id)
-        if run_data is None:
-            return
-        existing = run_data.get("github_report")
-        if existing and isinstance(existing, dict):
-            # Merge: preserve previously set fields, update with new values.
-            # This ensures that if an outage left only ``final_result`` set,
-            # a retry will add ``comment_id`` / ``reported_at`` without
-            # clobbering the already‑saved result.
-            merged = {**existing, **report}
-            run_data["github_report"] = merged
-        else:
-            run_data["github_report"] = report
-        runs[test_run_id] = run_data
-        _write_registry(runs)
-
-
-def list_pending_reports() -> list[TestRun]:
-    """Return runs stuck in REPORT_PENDING that can be retried."""
-    with _lock:
-        runs = _read_registry()
-    pending = []
-    for data in runs.values():
-        if data.get("status") == "REPORT_PENDING":
-            try:
-                pending.append(_deserialize(data))
-            except Exception:
-                pass
-    return pending

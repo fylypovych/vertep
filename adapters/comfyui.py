@@ -108,6 +108,15 @@ class ComfyUIAdapter:
         # being reported as a success.
         self._abandoned_prompts: set[str] = set()
 
+    def missing_checkpoint(self, name: str) -> bool:
+        """True when ComfyUI lists its checkpoints and ``name`` is not among them."""
+        if os.getenv("DEMO_MODE", "false").lower() == "true":
+            return False
+        response = httpx.get(f"{os.getenv('COMFYUI_URL', 'http://localhost:8188')}/object_info/CheckpointLoaderSimple",
+                             timeout=15)
+        response.raise_for_status()
+        return name not in response.json()["CheckpointLoaderSimple"]["input"]["required"]["ckpt_name"][0]
+
     def submit(self, workflow: dict) -> dict:
         if os.getenv("DEMO_MODE", "false").lower() == "true":
             return {"prompt_id": "demo", "status": "STUB"}

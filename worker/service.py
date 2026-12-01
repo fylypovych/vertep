@@ -74,6 +74,17 @@ def verify_gpu_runtime_inventory() -> dict | None:
     return comfyui_runtime.verify_runtime(comfyui_runtime.installed_components())
 
 
+class ImageModelMissing(RuntimeError):
+    """ComfyUI has no image model for the GPU self-test yet (e.g. a clean install)."""
+
+
+def require_image_model(adapter) -> None:
+    """Fail with ImageModelMissing before generating when the backend lacks the checkpoint."""
+    name = os.getenv("COMFYUI_CHECKPOINT", "model.safetensors")
+    if getattr(adapter, "missing_model", lambda _name: False)(name):
+        raise ImageModelMissing(f"Модель зображень {name} не встановлена в ComfyUI")
+
+
 def role_self_test(role: str, metrics: dict, adapter: ComputeProvider | None = None) -> dict:
     started = time.monotonic()
     evidence = {}
@@ -103,9 +114,15 @@ def role_self_test(role: str, metrics: dict, adapter: ComputeProvider | None = N
                 httpx.get(health_urls[selected], timeout=15).raise_for_status()
             if "gpu" in additional:
                 gpu_test = role_self_test("gpu", metrics, adapter)
-                if gpu_test["status"] != "PASSED":
+                if gpu_test.get("not_ready") == "image_model_missing":
+                    # Owner decision 01.12.2026: without an image model only the GPU functions
+                    # wait; the CORE host's other roles stay ready (CORE drops the GPU ones).
+                    evidence["gpu"] = {"status": "NOT_READY", "reason": "image_model_missing",
+                                       "error": gpu_test.get("error")}
+                elif gpu_test["status"] != "PASSED":
                     raise RuntimeError(gpu_test.get("error", "GPU self-test failed"))
-                evidence["gpu"] = gpu_test["evidence"]
+                else:
+                    evidence["gpu"] = gpu_test["evidence"]
             if "backup" in additional:
                 Path(os.getenv("BACKUP_ROOT", str(_PROJECT_ROOT / "backups"))).mkdir(parents=True, exist_ok=True)
         elif role == "gpu":
@@ -113,6 +130,7 @@ def role_self_test(role: str, metrics: dict, adapter: ComputeProvider | None = N
                 raise RuntimeError("NVIDIA GPU/driver is unavailable")
             verify_gpu_runtime_inventory()
             adapter = adapter or providers.compute()
+            require_image_model(adapter)
             data, _, kind = adapter.generate_output(os.getenv("SELF_TEST_WORKFLOW", "workflows/image/demo.json"),
                                                      "Vertep worker self-test", "image")
             if kind != "image" or len(data) < 16:
@@ -192,8 +210,11 @@ def role_self_test(role: str, metrics: dict, adapter: ComputeProvider | None = N
                 "duration_ms": int((time.monotonic() - started) * 1000), "evidence": evidence}
     except Exception as error:
         from core.logging_config import secret_redact
-        return {"status": "FAILED", "role": role, "checked_at": datetime.now(timezone.utc).isoformat(),
-                "duration_ms": int((time.monotonic() - started) * 1000), "error": secret_redact(str(error))[:500]}
+        failed = {"status": "FAILED", "role": role, "checked_at": datetime.now(timezone.utc).isoformat(),
+                  "duration_ms": int((time.monotonic() - started) * 1000), "error": secret_redact(str(error))[:500]}
+        if isinstance(error, ImageModelMissing):
+            failed["not_ready"] = "image_model_missing"
+        return failed
 
 
 def bind_self_test(test: dict, request: dict | None, version: str | None) -> dict:

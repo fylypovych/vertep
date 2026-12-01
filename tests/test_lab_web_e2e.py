@@ -513,3 +513,67 @@ def test_panel_outage_does_not_stop_background_protection(lab):
                              params={"limit": 1000}).json()["records"]
     assert any(record["action"] == "push" and record["decision"] == "DENIED"
                for record in records)
+
+
+def test_live_github_issues_selection_and_real_tests_561(lab):
+    """#561: live i/ir/var list from GitHub, ticked Issues handed over, state in Web and CLI."""
+    lab.github.issues[:] = [
+        {"number": 559, "title": "ir.0.0.5.59 NOGPU — встановлення", "body": "rt::S01\nrt::S04"},
+        {"number": 560, "title": "ir.0.0.5.60 GPU — медіа", "body": "без позначок"},
+        {"number": 561, "title": "i.0.0.5.61 — LAB: живий список", "body": ""},
+        {"number": 562, "title": "var.0.0.5.62 — концепція", "body": ""},
+        {"number": 563, "title": "lab.0.0.5.63 — знахідка", "body": ""},
+    ]
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(base_url=lab.base_url)
+        page.set_default_timeout(10_000)
+        page.goto("/dashboard#vertep_identity=" + lab_identity.issue("root", "admin"))
+        expect(page.get_by_test_id("vertep-signed-in")).to_be_visible()
+
+        page.get_by_test_id("nav-github-issues").click()
+        expect(page.get_by_test_id("gh-issue-559")).to_contain_text("NOGPU")
+        expect(page.get_by_test_id("gh-scenarios-559")).to_have_text("rt::S01, rt::S04")
+        expect(page.get_by_test_id("gh-scenarios-560")).to_have_text("")
+        expect(page.get_by_test_id("gh-issue-563")).to_have_count(0)
+        page.get_by_test_id("gh-kind").select_option("var")
+        expect(page.get_by_test_id("gh-issue-562")).to_be_visible()
+        expect(page.get_by_test_id("gh-issue-561")).to_have_count(0)
+        page.get_by_test_id("gh-kind").select_option("")
+
+        # A new Issue on GitHub appears on reload, without a code change.
+        lab.github.issues.append({"number": 564, "title": "i.0.0.5.64 — нове", "body": ""})
+        page.get_by_test_id("gh-reload").click()
+        expect(page.get_by_test_id("gh-issue-564")).to_be_visible()
+
+        page.get_by_test_id("gh-select-561").check()
+        page.get_by_test_id("gh-select-562").check()
+        page.get_by_test_id("gh-select-560").check()
+        page.get_by_test_id("gh-dispatch").click()
+        expect(page.get_by_test_id("gh-state-561")).to_have_text("у черзі")
+        expect(page.get_by_test_id("gh-state-562")).to_have_text("у черзі")
+        expect(page.get_by_test_id("gh-dispatched-560")).to_contain_text("немає позначок rt::Sxx")
+
+        # «Реальні тести» live in the LAB; without a configured CORE the page says so.
+        page.get_by_test_id("nav-real-tests").click()
+        expect(page.get_by_test_id("rt-error")).to_contain_text("не налаштовано")
+
+        # GitHub unreachable: the message, never the stale list.
+        lab.github.close()
+        page.get_by_test_id("nav-github-issues").click()
+        expect(page.get_by_test_id("gh-unavailable")).to_contain_text("GitHub недоступний")
+        expect(page.get_by_test_id("gh-issue-559")).to_have_count(0)
+        browser.close()
+
+    status = {item["number"]: item for item in lab.cli("issues", "status")["dispatched"]}
+    assert status[561]["state"] == "QUEUED" and len(status[561]["parts"]) == 3
+    assert status[562]["parts"][0]["role"] == "architect"
+    assert status[560]["state"] == "BLOCKED"
+    queue = lab.client.get("/api/lab/status").json()["queue"]
+    assert {task["task_id"] for task in queue} >= {"issue-561-implement", "issue-561-verify",
+                                                   "issue-561-review", "issue-562-report"}
+    records = lab.client.get("/api/lab/audit/records", params={"limit": 1000}).json()["records"]
+    assert {r["subject"] for r in records if r["action"] == "issues:dispatch"} == {
+        "i.0.0.5.61", "var.0.0.5.62", "ir.0.0.5.60"}
+    unavailable = lab.cli("issues", "list")
+    assert unavailable["__rc"] == 1 and unavailable["issues"] == []

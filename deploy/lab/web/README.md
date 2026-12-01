@@ -6,7 +6,8 @@
 policy gate на backend.
 
 Застосунок лежить у `deploy/lab/web/app` (standalone components, Angular 21,
-TypeScript 5.9). Сторінки: dashboard, issues + evidence, пакети `ir`,
+TypeScript 5.9). Сторінки: dashboard, живий список Issues GitHub з передачею
+на виконання і «Реальні тести» (#561), записи LAB + evidence, пакети `ir`,
 approvals (grants/rights/consolidation), GPU, історія рішень, звіти,
 налаштування LAB і сповіщень. Вхід — «Увійти через Vertep» (#491 L3): після
 повернення з Vertep твердження з `#vertep_identity=…` прибирається з адреси,

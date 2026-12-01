@@ -56,6 +56,11 @@ def heartbeat(payload: WorkerHeartbeat, request: Request):
         isinstance(evidence, dict) and evidence.get("voice_disabled")
     ):
         tested.discard("speech_synthesis")
+    gpu = evidence.get("gpu") if isinstance(evidence, dict) else None
+    if data["role"] == "core" and isinstance(gpu, dict) and gpu.get("status") == "NOT_READY":
+        # Only the GPU functions wait for their image model; the other local roles stay ready.
+        from ..node_registry import gpu_only_capabilities
+        tested -= gpu_only_capabilities()
     data["tested_capabilities"] = (sorted(tested) if self_test.get("status") == "PASSED"
                                     and self_test.get("role") == data["role"] else [])
     data["runtime_status"] = ("ONLINE" if self_test.get("status") == "PASSED"

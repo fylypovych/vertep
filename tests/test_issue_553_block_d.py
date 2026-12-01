@@ -230,8 +230,7 @@ def test_d5_and_d17_backup_availability_publishing_and_catalog_polling(monkeypat
         encoding="utf-8"
     )
     assert 'data-testid="settings-publishing"' in pub_ts
-    assert "publisher-status-" in pub_ts
-    assert "publisher-reconnect-" in pub_ts
+    assert 'data-testid="publishing-public-url"' in pub_ts
 
     mod_ts = (ROOT / "web-v2" / "src" / "app" / "modules" / "module-management.component.ts").read_text(
         encoding="utf-8"

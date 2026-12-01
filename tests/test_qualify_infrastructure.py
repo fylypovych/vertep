@@ -18,7 +18,6 @@ from scripts.qualify_infrastructure import (
     proof_entry,
     build_report,
     resolve_selected,
-    validate_rt_issues,
 )
 
 
@@ -270,21 +269,10 @@ def test_proof_entry_skipped_evidence_is_fail(monkeypatch):
     assert entry["result"] == "FAIL"
 
 
-def test_validate_rt_issues_ok():
-    assert validate_rt_issues() == []
-    assert validate_rt_issues(SCENARIOS) == []
 
 
-def test_validate_rt_issues_rejects_out_of_set():
-    bad = [{"id": "S99", "rt_issue": 40}]
-    problems = validate_rt_issues(bad)
-    assert len(problems) == 1
-    assert "S99" in problems[0]
 
 
-def test_validate_rt_issues_rejects_missing():
-    problems = validate_rt_issues([{"id": "S99"}])
-    assert len(problems) == 1
 
 
 def test_main_plan_mode_exits_one(monkeypatch, capsys):
@@ -308,15 +296,6 @@ def test_main_unknown_selected_exits_one(capsys):
     assert "S99" in err
 
 
-def test_main_rt_issue_violation_exits_one(monkeypatch, capsys):
-    import scripts.qualify_infrastructure as qi
-    bad = list(SCENARIOS)
-    bad[0] = dict(bad[0], rt_issue=40)
-    monkeypatch.setattr(qi, "SCENARIOS", bad)
-    code = qi.main(["--plan-only"])
-    err = capsys.readouterr().err
-    assert code == 1
-    assert "rt_issue validation" in err
 
 
 if __name__ == "__main__":

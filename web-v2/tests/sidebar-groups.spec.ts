@@ -26,7 +26,7 @@ const menu = (page: any) => page.getByTestId('sidebar-nav').evaluate((nav: HTMLE
 });
 
 const CONTENT = ['Завдання', 'Черга виконання', 'Опубліковане', 'Персонажі', 'Бренди', 'Шаблони обробки'];
-const SYSTEM = ['Стан системи', 'Алерти', 'Логи', 'Стан підключень', 'Вузли', 'Модулі', 'Оновлення', 'Бекапи', 'Реальні тести'];
+const SYSTEM = ['Стан системи', 'Алерти', 'Логи', 'Стан підключень', 'Вузли', 'Модулі', 'Оновлення', 'Бекапи'];
 const SETTINGS = ['Загальне', 'Публікація', 'Telegram-бот', 'Моделі', 'Движок відео', 'Режим workflow', 'Брендинг',
   'Ключі інтеграцій', 'Безпека', 'Користувачі'];
 
@@ -52,7 +52,7 @@ test('#518: назви в меню збігаються із заголовка�
   const nav = page.getByTestId('sidebar-nav');
   const cases: [string, RegExp][] = [
     ['Черга виконання', /\/queue$/], ['Шаблони обробки', /\/workflows$/], ['Дашборд', /\/$/],
-    ['Стан системи', /\/health$/], ['Модулі', /\/modules$/], ['Реальні тести', /\/real-tests$/]];
+    ['Стан системи', /\/health$/], ['Модулі', /\/modules$/]];
   for (const [label, url] of cases) {
     const item = nav.getByText(label, { exact: true });
     await item.click({ timeout: 20000 });

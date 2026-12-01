@@ -22,6 +22,7 @@ const REASONS: Record<string, string> = {
   health_gpu_runtime_failed: 'Помилка середовища GPU', health_gpu_compute: 'Обчислення GPU перевірено',
   health_worker_ready: 'Worker готовий', health_worker_not_ready: 'Worker не готовий',
   health_worker_pending_enrollment: 'Очікує реєстрації Worker',
+  health_gpu_model_missing: 'Потрібна модель зображень для ComfyUI; поки її немає, не працюють лише зображення та відео.',
   health_observation_unavailable: 'Немає даних перевірки сервера',
   health_observation_stale: 'Дані перевірки сервера застаріли',
   health_observation_expired: 'Дані перевірки сервера застаріли', health_probe_failed: 'Перевірку не пройдено',

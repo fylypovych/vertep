@@ -181,7 +181,7 @@ test('#536: перемикач v2 ↔ v3 зберігає стан у localStora
 
   await page.goto('/v3/settings?tab=integrations');
   await expect(page.getByTestId('v3-settings-workspace')).toBeVisible({ timeout: 20000 });
-  await expect(page.getByTestId('settings-publishing')).toHaveCount(0);  // moved to Brands and General
+  await expect(page.getByTestId('settings-publishing')).toHaveCount(0);
   await page.goto('/v3/settings?tab=general');
   const address = page.locator('[data-testid="settings-publishing"][data-part="address"]');
   await expect(address.getByTestId('publishing-public-url')).toBeVisible();
@@ -281,11 +281,8 @@ test('#536: MVP-сторінки v3 — Dashboard, Profile, Brands (Персон
   await expect(brandChars).toContainText('Козак Мамай');
   const brandMods = page.getByTestId('v3-brand-moderators-vertep');
   await expect(brandMods).toContainText('Олена Модератор');
-  // Shared platform credentials live with the brands; Settings keeps the public address in «Загальне».
-  const platforms = page.locator('[data-testid="settings-publishing"][data-part="platforms"]');
-  await expect(platforms).toContainText('Платформи публікації');
-  await expect(platforms.getByTestId('publishing-credentials')).toBeVisible();
-  await expect(platforms.getByTestId('publishing-public-url')).toHaveCount(0);
+  await expect(page.getByTestId('brand-channels-vertep')).toBeVisible();
+  await expect(page.getByTestId('publishing-credentials')).toHaveCount(0);
 
   // Navigate directly from Brand -> Character Profile (EntityProfileLayout)
   await brandChars.getByText('Дід Оповідач').click();
@@ -332,16 +329,18 @@ test('#554: модератор бачить «Шаблони обробки» у
   await expect(page).toHaveURL(/\/workflows$/);
 });
 
-test('#554: облікові дані платформ доступні при вимкненому brands і deep-links publishing/integrations працюють у v2 ↔ v3', async ({ page }) => {
-  // Active brands: /settings?tab=publishing -> v3 redirects to /v3/brands#platforms; /v3/settings?tab=integrations -> v2 goes to telegram.
+test('#554: deep-links publishing/integrations працюють у v2 ↔ v3', async ({ page }) => {
+  // The publishing link opens the public address in Settings.
   await setupApiMocks(page, { role: 'admin' });
   await page.goto('/settings?tab=publishing');
   await expect(page.getByTestId('switch-to-v3')).toBeVisible({ timeout: 20000 });
   await page.getByTestId('switch-to-v3').click();
-  await expect(page).toHaveURL(/\/v3\/brands#platforms$/);
-  await expect(page.locator('[data-testid="settings-publishing"][data-part="platforms"]')).toBeVisible();
+  await expect(page).toHaveURL(/\/v3\/settings\?tab=publishing$/);
+  await expect(page.getByTestId('v3-tab-general')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByTestId('publishing-public-url')).toBeVisible();
 
   // Brand moderators link opens /v3/settings?tab=users directly.
+  await page.goto('/v3/brands');
   await page.getByTestId('v3-brand-moderators-vertep').getByText('Олена Модератор').click();
   await expect(page).toHaveURL(/\/v3\/settings\?tab=users$/);
   await expect(page.getByTestId('v3-tab-users')).toHaveAttribute('aria-selected', 'true');
@@ -352,16 +351,15 @@ test('#554: облікові дані платформ доступні при �
   await page.getByTestId('switch-to-v2').click();
   await expect(page).toHaveURL(/\/settings\?tab=telegram$/);
 
-  // Inactive brands: /v3/brands is guarded -> /v3, and platform credentials stay accessible in Settings -> Integrations.
+  // Inactive brands: /v3/brands is guarded -> /v3, and the public address stays accessible in Settings.
   await setupApiMocks(page, { role: 'admin', modules: [] });
   await page.goto('/v3/brands');
   await expect(page).toHaveURL(/\/v3$/);
 
   await page.goto('/v3/settings?tab=publishing');
-  await expect(page.getByTestId('v3-tab-integrations')).toHaveAttribute('aria-selected', 'true');
-  const fallback = page.locator('[data-testid="settings-publishing"][data-part="platforms"]');
-  await expect(fallback).toBeVisible();
-  await expect(fallback.getByTestId('publishing-credentials')).toBeVisible();
+  await expect(page.getByTestId('v3-tab-general')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByTestId('publishing-public-url')).toBeVisible();
+  await expect(page.getByTestId('publishing-credentials')).toHaveCount(0);
 
   // Reverse switch from /v3/settings?tab=publishing back to v2 preserves tab=publishing when brands is inactive.
   await page.getByTestId('switch-to-v2').click();

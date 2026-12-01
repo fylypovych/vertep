@@ -16,7 +16,10 @@ from pathlib import Path
 from .budget import BudgetLedger
 from .eval_runner import LabEvalRunner, default_configs_dir
 from .executor import executor_from_environment
+from . import issue_catalog
 from .governance import Governance, default_transport
+from .issue_dispatch import DispatchError, IssueDispatch
+from .real_tests import RealTests, RealTestsError
 from .gpu_lease import FakeResourceProvider, LeaseManager, ResourceRequirement
 from .notifications import NotificationSettings
 from .orchestrator import Orchestrator
@@ -76,12 +79,15 @@ def build_context(args) -> dict:
     notifications = NotificationSettings(gate, state_dir=state_dir)
     reports = ReportBuilder(orchestrator, gate, governance, notifications)
     eval_runner = LabEvalRunner(state_dir, gate, budget)
+    real_tests = RealTests(gate, state_dir)
     return {"state_dir": state_dir, "workspace": workspace, "gate": gate,
             "budget": budget, "orchestrator": orchestrator, "governance": governance,
             "leases": orchestrator.leases, "executor": executor,
             "notifications": notifications, "reports": reports,
             "evals": eval_runner,
-            "settings": LabSettings(gate, state_dir)}
+            "settings": LabSettings(gate, state_dir),
+            "real_tests": real_tests,
+            "dispatcher": IssueDispatch(gate, orchestrator, real_tests, state_dir)}
 
 
 def _print(payload) -> None:
@@ -467,6 +473,20 @@ def build_parser() -> argparse.ArgumentParser:
                         help="перелік секцій; порожньо — всі доступні")
     report.set_defaults(handler=command_report)
 
+    issues = sub.add_parser("issues", help="живий список i/ir/var з GitHub, передача обраних і їх стан (#561)")
+    issues.add_argument("issues_action", choices=["list", "dispatch", "status"])
+    issues.add_argument("numbers", nargs="*", type=int, help="номери Issues для dispatch")
+    issues.add_argument("--kind", default="", help="фільтр типу: i, ir, var (через кому)")
+    issues.add_argument("--owner-token", default="", help="службовий токен власника LAB для dispatch")
+    issues.set_defaults(handler=command_issues)
+
+    real = sub.add_parser("real-tests", help="«Реальні тести»: сценарії, запуск, історія (#561)")
+    real.add_argument("real_action", choices=["scenarios", "run", "runs"])
+    real.add_argument("rt_id", nargs="?", default="", help="наприклад rt::S01 для run")
+    real.add_argument("--issue", type=int, default=None, help="ir Issue, у який LAB напише звіт")
+    real.add_argument("--owner-token", default="", help="службовий токен власника LAB для run")
+    real.set_defaults(handler=command_real_tests)
+
     eval_cmd = sub.add_parser("eval", help="ізольована оцінка якості LLM/RAG (Promptfoo / lm-eval)")
     eval_cmd.add_argument("eval_action", choices=["list", "promptfoo", "lm-eval"])
     eval_cmd.add_argument("--config", default="", help="шлях до конфігу Promptfoo")
@@ -478,6 +498,56 @@ def build_parser() -> argparse.ArgumentParser:
     eval_cmd.add_argument("--commit", default="0" * 40)
     eval_cmd.set_defaults(handler=command_eval)
     return parser
+
+
+def command_issues(context) -> int:
+    args = context["args"]
+    if args.issues_action == "list":
+        kinds = [item for item in args.kind.split(",") if item in issue_catalog.KINDS] or None
+        answer = issue_catalog.fetch(kinds=kinds)
+        _print(answer)
+        return 0 if answer["available"] else 1
+    if args.issues_action == "status":
+        context["real_tests"].refresh()
+        _print({"dispatched": context["dispatcher"].status()})
+        return 0
+    owner = _owner_identity(context)
+    if owner is None:
+        _print({"dispatched": [], "reason": "owner authentication required"})
+        return 1
+    try:
+        _print({"dispatched": context["dispatcher"].dispatch(args.numbers, actor=owner)})
+    except DispatchError as error:
+        _print({"dispatched": [], "reason": str(error)})
+        return 1
+    return 0
+
+
+def command_real_tests(context) -> int:
+    args = context["args"]
+    real_tests = context["real_tests"]
+    try:
+        if args.real_action == "scenarios":
+            _print(real_tests.core.scenarios())
+            return 0
+        if args.real_action == "runs":
+            _print({"runs": real_tests.refresh()})
+            return 0
+        owner = _owner_identity(context)
+        if owner is None or not args.rt_id:
+            _print({"started": False, "reason": "owner authentication and rt_id required"})
+            return 1
+        issue = None
+        if args.issue is not None:
+            issue, reason = issue_catalog.open_issue(args.issue)
+            if issue is None:
+                _print({"started": False, "reason": reason})
+                return 1
+        _print(real_tests.start(args.rt_id, actor=owner, issue=issue))
+        return 0
+    except RealTestsError as error:
+        _print({"error": str(error)})
+        return 1
 
 
 def command_eval(context) -> int:

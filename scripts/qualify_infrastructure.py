@@ -40,39 +40,8 @@ VERSION_FILE = ROOT / "VERSION"
 TOOL = "qualify-infrastructure"
 ISSUE = "i.0.0.0.31"
 
-# Відкриті real-server Issues і їх покриття каталогом (#451). Каталог локальний:
-# GitHub не є джерелом списку сценаріїв. "partial" — сценарії перевіряють лише
-# перелічені критерії, тому Issue не закривається автоматично; "none" —
-# виконуваного сценарію немає. "full" дозволено лише після звірки кожного
-# критерію Issue з mandatory checks його сценаріїв.
-IR_COVERAGE = {
-    559: {"id": "ir.0.0.5.59", "coverage": "partial",
-          "note": "Наступник #442 (NOGPU). S01, S04, S05, S06 перевіряють bootstrap, backup, міграцію та "
-                  "переривання оновлення (#35/AC1–3, AC5); rolling/canary update (#35/AC4), Update Center, "
-                  "Voice, lifecycle і MPT recovery не мають сценарію."},
-    560: {"id": "ir.0.0.5.60", "coverage": "partial",
-          "note": "Наступник #441 (GPU). S03 перевіряє лише GPU і ComfyUI (#34/AC3); медіаконвеєр, "
-                  "міграція GPU-частини та ізоляція LAB не мають сценарію."},
-}
-#: The registry is a manual snapshot of the open real-server Issues, not a live GitHub
-#: sync (#460). ``--check-open-ir`` compares it with GitHub and fails on any drift.
-IR_COVERAGE_SNAPSHOT = {"verified_at": "2026-11-29",
-                        "method": "gh issue list --state open: titles ir./ri./rt."}
-
-
-def open_ir_drift(open_numbers) -> dict:
-    """Open real-server Issues missing from the registry, and registry entries no longer open."""
-    open_set = {int(number) for number in open_numbers}
-    return {"missing": sorted(open_set - set(IR_COVERAGE)), "stale": sorted(set(IR_COVERAGE) - open_set)}
-
-
-def github_open_ir(repository: str = "fylypovych/vertep", runner=subprocess.run) -> list[int]:
-    """Open ir/ri/rt Issue numbers as GitHub reports them now (needs an authenticated gh)."""
-    result = runner(["gh", "issue", "list", "-R", repository, "--state", "open", "--limit", "1000",
-                     "--json", "number,title"], capture_output=True, text=True, timeout=120, check=True)
-    return sorted(item["number"] for item in json.loads(result.stdout)
-                  if re.match(r"^(ir|ri|rt)\.", str(item.get("title") or "")))
-VALID_RT_ISSUES = {number for number, item in IR_COVERAGE.items() if item["coverage"] != "none"}
+# Сценарій прив'язується до Issue позначкою rt::Sxx у тексті Issue; живий список
+# Issues веде LAB (#561), тож каталог не містить номерів Issues.
 
 # ---------------------------------------------------------------------------
 # Каталог сценаріїв кваліфікації інфраструктури.
@@ -89,7 +58,6 @@ SCENARIOS = [
         "name": "Clean Ubuntu-compatible bootstrap та First Run",
         "automated": ["tests/test_bootstrap_wizard.py", "tests/test_first_run.py"],
         "rt": "rt::S01 clean bootstrap + First Run Wizard",
-        "rt_issue": 559,
         "covers": ["#35/AC1"],
         "description": "Automated/disposable qualification чистого Ubuntu-сумісного "
                        "bootstrap: roles, секрети, контейнери, health check.",
@@ -99,7 +67,6 @@ SCENARIOS = [
         "name": "GPU/ComfyUI-compatible integration harness",
         "automated": ["tests/test_core_generation_gate.py", "tests/test_compute_distributed.py"],
         "rt": "rt::S03 фізична GPU + ComfyUI workflow",
-        "rt_issue": 560,
         "covers": ["#34/AC3"],
         "description": "Інтеграційний harness сумісний з GPU/ComfyUI без вимоги "
                        "фізичної GPU: генерація через mock/fallback, execution op.",
@@ -109,7 +76,6 @@ SCENARIOS = [
         "name": "Backup → data mutation → restore → health verification",
         "automated": ["tests/test_role_services.py"],
         "rt": "rt::S04 реальний backup/restore стенд",
-        "rt_issue": 559,
         "covers": ["#35/AC3"],
         "description": "Резервна копія, мутація даних, відновлення та перевірка "
                        "здоров'я у контрольованому середовищі.",
@@ -119,7 +85,6 @@ SCENARIOS = [
         "name": "Existing-install migration/persistence harness",
         "automated": ["tests/test_persistent_user_data.py", "tests/test_deployment_plan.py"],
         "rt": "rt::S05 міграція існуючої інсталяції",
-        "rt_issue": 559,
         "covers": ["#35/AC2"],
         "description": "characters/brands/workflows/jobs → update/recreate/"
                        "rollback/restore simulation без втрати даних.",
@@ -129,32 +94,11 @@ SCENARIOS = [
         "name": "Safe Update fault-injection",
         "automated": ["tests/test_safe_update.py", "tests/test_rolling_update.py", "tests/test_updates.py"],
         "rt": "rt::S06 real update interruption/restart/rollback",
-        "rt_issue": 559,
         "covers": ["#35/AC5"],
         "description": "rolling/canary, interruption/restart, rollback/recovery "
                        "з інжекцією відмов під час оновлення.",
     },
 ]
-
-
-def validate_rt_issues(scenarios: list[dict] | None = None) -> list[str]:
-    """Перевіряє, що кожен rt_issue належить до чинного відкритого ir-набору.
-
-    Набір відкритих ir Issues зі сценаріями: #560 (GPU, наступник #441),
-    #559 (NOGPU: встановлення/міграція/backup/update, наступник #442). S02, S07 і S08 прибрано
-    рішенням власника 20.11.2026 (їхні #42, #54, #47 закриті). Повертає список
-    порушень; порожній список означає, що каталог валідний.
-    """
-    items = SCENARIOS if scenarios is None else scenarios
-    problems: list[str] = []
-    for scenario in items:
-        issue = scenario.get("rt_issue")
-        if issue not in VALID_RT_ISSUES:
-            problems.append(
-                "%s: rt_issue=%r is outside the valid ir set %s"
-                % (scenario.get("id"), issue, sorted(VALID_RT_ISSUES))
-            )
-    return problems
 
 
 def load_version() -> str:
@@ -206,14 +150,6 @@ def find_scenario_by_rt_id(rt_id: str) -> dict | None:
     """Повертає сценарій за реальним test ідентифікатором (rt::S0X)."""
     for scenario in SCENARIOS:
         if scenario.get("rt", "").split()[0] == rt_id:
-            return dict(scenario)
-    return None
-
-
-def find_scenario_by_issue(rt_issue_number: int) -> dict | None:
-    """Повертає сценарій, прив'язаний до конкретного GitHub ir Issue."""
-    for scenario in SCENARIOS:
-        if scenario.get("rt_issue") == rt_issue_number:
             return dict(scenario)
     return None
 
@@ -451,22 +387,7 @@ def main(argv: list[str] | None = None) -> int:
         "--plan-only", action="store_true",
         help="Дозволити код 0 для статичного PLAN-каталогу (не є доказом).",
     )
-    parser.add_argument(
-        "--check-open-ir", action="store_true",
-        help="Звірити IR_COVERAGE з відкритими ir/ri/rt Issues у GitHub (потрібен gh); код 1 при розбіжності.",
-    )
     args = parser.parse_args(argv)
-
-    if args.check_open_ir:
-        drift = open_ir_drift(github_open_ir())
-        print(json.dumps({"snapshot": IR_COVERAGE_SNAPSHOT, **drift}, ensure_ascii=False))
-        return 1 if drift["missing"] or drift["stale"] else 0
-
-    problems = validate_rt_issues()
-    if problems:
-        for problem in problems:
-            print(f"rt_issue validation: {problem}", file=sys.stderr)
-        return 1
 
     version = load_version()
     commit = git_commit()

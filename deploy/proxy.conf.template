@@ -17,7 +17,9 @@ server {
   # declare no location-level add_header, and repeated in location / below).
   add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
   # #504: the panel is a separate web-ui container. Docker DNS is resolved per
-  # request, so a stopped or missing web-ui never stops the proxy or CORE.
+  # request, so a stopped or missing web-ui never stops the proxy or CORE. CORE is
+  # reached the same way: a recreated core container gets a new address, and a name
+  # resolved once at proxy start would answer 502 until the proxy restarts.
   resolver 127.0.0.11 valid=10s ipv6=off;
   location / {
     set $vertep_web_ui http://web-ui:8080;
@@ -39,7 +41,8 @@ server {
   }
   location ~ ^/api/(workers/heartbeat|tasks/(claim|renew|cancellations|result)|logs/ingest|node/status|nodes/[a-z0-9-]+/(renew|token)) {
     if ($ssl_client_verify != SUCCESS) { return 401; }
-    proxy_pass http://core:8080;
+    set $vertep_core http://core:8080;
+    proxy_pass $vertep_core;
     proxy_set_header Host $host;
     proxy_set_header X-Vertep-Client-DN $vertep_client_dn;
     proxy_set_header X-Vertep-Client-Serial $vertep_client_serial;
@@ -52,7 +55,8 @@ server {
   # CORE: the API and its other HTTP surfaces (job files, LAB lease,
   # status, the /admin alias).
   location ~ ^/(api/|jobs/[^/]+/files/|lab-lease/|status$|admin$) {
-    proxy_pass http://core:8080;
+    set $vertep_core http://core:8080;
+    proxy_pass $vertep_core;
     proxy_set_header Host $host;
     proxy_set_header X-Vertep-Client-DN $vertep_client_dn;
     proxy_set_header X-Vertep-Client-Serial $vertep_client_serial;

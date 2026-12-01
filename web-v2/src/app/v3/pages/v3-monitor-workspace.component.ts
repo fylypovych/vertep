@@ -7,7 +7,6 @@ import { HealthComponent } from '../../health/health.component';
 import { AlertsComponent } from '../../alerts/alerts.component';
 import { LogsComponent } from '../../logs/logs.component';
 import { IntegrationsSectionComponent } from '../../settings/sections/integrations.section';
-import { RealTestsComponent } from '../../real-tests/real-tests.component';
 import { TabbedWorkspaceComponent, WorkspaceTab } from '../ui/tabbed-workspace.component';
 
 @Component({
@@ -20,7 +19,6 @@ import { TabbedWorkspaceComponent, WorkspaceTab } from '../ui/tabbed-workspace.c
     AlertsComponent,
     LogsComponent,
     IntegrationsSectionComponent,
-    RealTestsComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
@@ -34,7 +32,6 @@ import { TabbedWorkspaceComponent, WorkspaceTab } from '../ui/tabbed-workspace.c
         @case ('alerts') { <app-alerts /> }
         @case ('logs') { <app-logs /> }
         @case ('integrations') { <app-settings-integrations /> }
-        @case ('real-tests') { <app-real-tests /> }
       }
     </app-v3-tabbed-workspace>
   `,
@@ -51,7 +48,6 @@ export class V3MonitorWorkspaceComponent implements OnInit, OnDestroy {
     ];
     if (this.policy.userRole() === 'admin') {
       base.push({ id: 'integrations', label: 'Стан підключень' });
-      base.push({ id: 'real-tests', label: 'Реальні тести' });
     }
     return base;
   });

@@ -126,7 +126,10 @@ def test_all_method_path_contracts_match_the_before_extraction_snapshot():
         ["PUT", "/api/settings/users/{username}"],
         ["DELETE", "/api/settings/users/{username}"],
     ]
-    assert after == sorted(before + execution)
+    # #561: CORE no longer reports to GitHub; the LAB writes the real-test reports.
+    removed = [["POST", "/api/real-tests/runs/{test_run_id}/retry-report"]]
+    assert all(route in before for route in removed)
+    assert after == sorted([route for route in before if route not in removed] + execution)
 
 
 def test_api_and_telegram_cannot_resolve_the_composition_root_at_runtime():

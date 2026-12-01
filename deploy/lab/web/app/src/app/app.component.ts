@@ -10,7 +10,9 @@ import { OwnerTokenService } from './owner-token.service';
     <nav class="lab-nav">
       <span class="brand">Vertep Lab</span>
       <a data-testid="nav-dashboard" routerLink="/dashboard" routerLinkActive="active">Dashboard</a>
-      <a data-testid="nav-issues" routerLink="/issues" routerLinkActive="active">Issues</a>
+      <a data-testid="nav-github-issues" routerLink="/github-issues" routerLinkActive="active">Issues GitHub</a>
+      <a data-testid="nav-real-tests" routerLink="/real-tests" routerLinkActive="active">Реальні тести</a>
+      <a data-testid="nav-issues" routerLink="/issues" routerLinkActive="active">Записи LAB</a>
       <a data-testid="nav-batch-ir" routerLink="/batch-ir" routerLinkActive="active">Пакетна перевірка ir</a>
       <a data-testid="nav-approvals" routerLink="/approvals" routerLinkActive="active">Погодження</a>
       <a data-testid="nav-gpu" routerLink="/gpu" routerLinkActive="active">GPU</a>

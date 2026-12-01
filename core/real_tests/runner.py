@@ -3,12 +3,11 @@
 Architecture (AGENTS.md §28): all generation dispatch goes through the
 worker capability layer; CORE only orchestrates.  Health and connectivity
 checks reuse ``core/health_checks.py``; node/service checks reuse
-``core/node_registry``.  GitHub reporting is delegated to
-``core/real_tests/github.py`` using ``gh`` CLI with the encrypted
-``github_pat`` secret.
+``core/node_registry``.  CORE never talks to GitHub: the LAB starts runs
+through the API, keeps their history and writes the result to the Issue (#561).
 
 Lifecycle:
-  start → run_checks → finalize → report_to_github → (close_issue on PASS)
+  start → run_checks → finalize
 """
 
 from __future__ import annotations
@@ -17,7 +16,6 @@ import re
 import threading
 from typing import Any, Callable
 
-from .github import GitHubReporter
 from .models import CheckResult, CheckStatus, TestRun, TestRunStatus, utc_now
 from . import scenarios as _scenarios_module
 from .scenarios import CHECK_REGISTRY
@@ -26,8 +24,6 @@ from .storage import (
     audit_entry,
     create_test_run,
     get_test_run,
-    list_pending_reports,
-    record_github_report,
     update_test_run,
 )
 from core.logging_config import secret_redact as _log_secret_redact
@@ -55,9 +51,7 @@ def _git_commit() -> str:
     Priority: baked release identity (built runtime) → GITHUB_SHA env →
     git rev-parse.  Returns an empty string when no source yields a SHA
     (Issue #95): a ``VERSION`` value or the literal ``unknown`` is not a commit
-    identity and must never reach acceptance.  ``can_close_issue`` treats an
-    empty/unknown SHA as fail-closed, so an unresolved identity cannot
-    auto-close an rt Issue.
+    identity and must never reach acceptance.
     """
     from core.release_identity import resolve_release_sha
     return resolve_release_sha()
@@ -79,10 +73,9 @@ def _environment() -> dict[str, Any]:
 
 
 class RealTestRunner:
-    """Orchestrates real-test execution, persistence, and GitHub reporting."""
+    """Orchestrates real-test execution and persistence."""
 
-    def __init__(self, reporter: GitHubReporter | None = None) -> None:
-        self._reporter = reporter or GitHubReporter()
+    def __init__(self) -> None:
         self._lock = threading.RLock()
 
     # --- Lifecycle -------------------------------------------------------
@@ -99,7 +92,7 @@ class RealTestRunner:
 
         run = create_test_run(
             rt_id=rt_id,
-            rt_issue_number=scenario.get("rt_issue"),
+            rt_issue_number=None,
             initiator=initiator,
             version=_scenarios_module.current_version(),
             commit_sha=_git_commit(),
@@ -162,8 +155,7 @@ class RealTestRunner:
     def finalize(self, run: TestRun) -> TestRun:
         """Determine the final result from mandatory checks and scenario policy.
 
-        The success policy of every scenario is PASS-only, matching the
-        ``GitHubReporter.can_close_issue`` gate: WARNING/SKIPPED/other
+        The success policy of every scenario is PASS-only: WARNING/SKIPPED/other
         statuses never produce scenario PASS.  A run whose only
         non-PASS mandatory checks are not-executed procedures finalizes as
         ``PROCEDURE`` — an explicit "not proved", never a PASS.
@@ -199,42 +191,6 @@ class RealTestRunner:
         audit_entry(run.test_run_id, "finalized", f"result={run.final_result}", "runner")
         return run
 
-    def report_to_github(self, run: TestRun) -> dict[str, Any]:
-        """Post the result to the corresponding GitHub rt Issue."""
-        result = self._reporter.report(run)
-        persisted = get_test_run(run.test_run_id)
-        base = dict(persisted.github_report or {}) if persisted else {}
-        if result["reported"]:
-            run.status = TestRunStatus.REPORTED
-            run.github_report = {**base,
-                                 "reported_at": utc_now(),
-                                 "comment_id": result["comment_id"] or base.get("comment_id"),
-                                 "final_result": run.final_result,
-                                 "version": run.version,
-                                 "commit_sha": run.commit_sha,
-                                 "posted": True,
-                                 "attempted": False}
-        else:
-            run.status = TestRunStatus.REPORT_PENDING
-            run.github_report = {**base,
-                                 "error": result["error"],
-                                 "final_result": run.final_result,
-                                 "version": run.version,
-                                 "commit_sha": run.commit_sha}
-        update_test_run(run)
-        audit_entry(run.test_run_id, "github_status",
-                    f"status={run.status.value} reported={result['reported']}", "runner")
-        return result
-
-    def close_rt_issue(self, run: TestRun) -> dict[str, Any]:
-        """Mark the rt Issue ready for the owner's close when all PASS conditions are met.
-        The Issue state is never changed here: only the owner closes Issues."""
-        result = self._reporter.close_issue(run)
-        if result.get("ready_for_owner") and not result.get("error"):
-            audit_entry(run.test_run_id, "rt_issue_ready_for_owner",
-                        f"issue #{run.rt_issue_number} ready for the owner to close", "runner")
-        return result
-
     # --- Full lifecycle --------------------------------------------------
 
     def run(self, rt_id: str, initiator: str = "api",
@@ -245,53 +201,7 @@ class RealTestRunner:
 
         run = self.run_checks(run, check_names=check_names)
         run = self.finalize(run)
-        self.report_to_github(run)
-
-        if run.final_result == "PASS":
-            self.close_rt_issue(run)
         return get_test_run(run.test_run_id) or run
-
-    def retry_report(self, test_run_id: str) -> TestRun | None:
-        """Retry GitHub reporting for a run stuck in REPORT_PENDING."""
-        run = get_test_run(test_run_id)
-        if run is None:
-            return None
-        base = dict(run.github_report or {})
-        result = self._reporter.retry_pending(run)
-        if result["reported"]:
-            run.status = TestRunStatus.REPORTED
-            run.github_report = {**base,
-                                 "reported_at": utc_now(),
-                                 "comment_id": result["comment_id"] or base.get("comment_id"),
-                                 "final_result": run.final_result,
-                                 "version": run.version,
-                                 "commit_sha": run.commit_sha,
-                                 "posted": True,
-                                 "attempted": False}
-        else:
-            run.github_report = {**base,
-                                 "error": result.get("error"),
-                                 "final_result": run.final_result,
-                                 "version": run.version,
-                                 "commit_sha": run.commit_sha}
-        update_test_run(run)
-        audit_entry(run.test_run_id, "retry_report",
-                    f"reported={result['reported']}", "runner")
-        return run
-
-    def recover_pending_reports(self) -> list[dict[str, Any]]:
-        """Retry all runs stuck in REPORT_PENDING after a restart."""
-        results = []
-        for run in list_pending_reports():
-            audit_entry(run.test_run_id, "recovery_start",
-                        "retrying pending report after restart", "system")
-            result = self.retry_report(run.test_run_id)
-            if result:
-                results.append({
-                    "test_run_id": result.test_run_id,
-                    "reported": result.status == TestRunStatus.REPORTED,
-                })
-        return results
 
     def get_report(self, test_run_id: str) -> dict | None:
         """Build a human-readable report dict for a test run."""
@@ -325,7 +235,6 @@ class RealTestRunner:
             "started_at": run.started_at,
             "finished_at": run.finished_at,
             "error_details": _redact_secrets(run.error_details or ""),
-            "github_report": run.github_report,
             "audit": run.audit,
         }
 
