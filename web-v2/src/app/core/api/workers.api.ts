@@ -46,4 +46,7 @@ export class WorkersApiService {
   updateSystemRoles(roles: string[]): Observable<RolesUpdateResponse> {
     return this.http.post<RolesUpdateResponse>(`${this.base.url}/system/roles`, { roles }, { headers: this.h() }).pipe(catchError(this.base.handleError));
   }
+  updateCapabilities(nodeId: string, allowedCapabilities: string[]): Observable<NodeDetail> {
+    return this.http.put<NodeDetail>(`${this.base.url}/nodes/${this.base.enc(nodeId)}/capabilities`, { allowed_capabilities: allowedCapabilities }, { headers: this.h() }).pipe(catchError(this.base.handleError));
+  }
 }

@@ -506,6 +506,7 @@ class WorkerHeartbeat(BaseModel):
     supported_workflows: list[str] = Field(default_factory=lambda: ["*"])
     role: str = "gpu"
     capabilities: list[str] = Field(default_factory=lambda: ["image_generation"])
+    detected_capabilities: list[str] | None = None
     tested_capabilities: list[str] = Field(default_factory=list)
     version: str | None = None
     ram_mb: int | None = None

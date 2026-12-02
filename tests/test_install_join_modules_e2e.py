@@ -215,7 +215,7 @@ def test_browser_first_install_module_choice_join_and_placement(module_runtime_e
             assert admin_page.request.post(url + "/api/session", headers={"Authorization": auth}).status == 200
             admin_page.goto(url + "/workers")
             admin_page.get_by_test_id("create-worker-button").click(timeout=20000)
-            admin_page.get_by_test_id("worker-role-select").select_option("text")
+            expect(admin_page.get_by_test_id("worker-role-select")).to_have_value("worker")
             admin_page.get_by_test_id("generate-token-button").click()
             display = admin_page.get_by_test_id("token-display").first
             expect(display).to_be_visible(timeout=20000)
@@ -231,17 +231,17 @@ def test_browser_first_install_module_choice_join_and_placement(module_runtime_e
             assert httpx.post(url + "/api/nodes/register", json=enroll, timeout=30).status_code == 200
             retried = httpx.post(url + "/api/nodes/register", json=enroll, timeout=30)
             assert retried.status_code == 200, retried.text
-            monkeypatch.setenv("NODE_ROLE", "text")
+            monkeypatch.setenv("NODE_ROLE", "worker")
             from worker.migration import inventory
             beat = lambda: httpx.post(url + "/api/workers/heartbeat", timeout=30,
                 headers={"X-Vertep-Token": retried.json()["jwt"]}, json={
-                    "node_name": "cpu-node", "role": "text", "status": "FREE", "runtime_instance_id": "cpu-1",
+                    "node_name": "cpu-node", "role": "worker", "status": "FREE", "runtime_instance_id": "cpu-1",
                     "capabilities": ["text_generation"], "gpu_available": False, "vram_mb": 0, "cpu_cores": 4,
                     "ram_mb": 8192, "module_inventory": inventory(),
-                    "self_test": {"status": "PASSED", "role": "text", "checked_at": datetime.now(timezone.utc).isoformat()}})
+                    "self_test": {"status": "PASSED", "role": "worker", "checked_at": datetime.now(timezone.utc).isoformat()}})
             assert beat().status_code == 200
             nodes = c["api"].get("/api/nodes").json()
-            assert [n["role"] for n in nodes if n["node_id"] == "cpu-node"] == ["text"]  # legacy role config read
+            assert [n["role"] for n in nodes if n["node_id"] == "cpu-node"] == ["worker"]
 
             # -- «Модулі»: install, honest GPU refusal, placement, activation, ready ----
             admin_page.goto(url + "/modules")

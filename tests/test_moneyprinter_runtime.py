@@ -1042,7 +1042,9 @@ def test_configuration_lock_keeps_auto_upload_disabled():
 
 
 def test_moneyprinter_is_not_part_of_any_node_role():
-    roles = json.loads((REPO_ROOT / "config" / "node_roles.json").read_text(encoding="utf-8"))
+    from core.deployment_plan import deployment_services, execution_profiles
+
+    roles = execution_profiles(deployment_services(REPO_ROOT / "config" / "deployment-services.json"))
 
     for role, definition in roles.items():
         if not isinstance(definition, dict) or not isinstance(definition.get("services"), list):
@@ -1298,10 +1300,10 @@ def test_release_gate_catches_a_published_runtime_port(tmp_path):
 
 def test_release_gate_catches_moneyprinter_inside_a_node_role(tmp_path):
     root = _repo_copy(tmp_path / "repo")
-    roles_path = root / "config/node_roles.json"
-    roles = json.loads(roles_path.read_text(encoding="utf-8"))
-    roles["core"]["services"].append("moneyprinter")
-    roles_path.write_text(json.dumps(roles, indent=2), encoding="utf-8")
+    deployment_path = root / "config/deployment-services.json"
+    deployment = json.loads(deployment_path.read_text(encoding="utf-8"))
+    deployment["core"].append("moneyprinter")
+    deployment_path.write_text(json.dumps(deployment, indent=2), encoding="utf-8")
 
     checks = _qualify_checks(root)
 

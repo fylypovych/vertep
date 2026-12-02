@@ -164,7 +164,7 @@ def _record_cross_artifact_checks(record, contract: dict, artifact_root: Path,
     deployment = contract.get("deployment")
     if isinstance(deployment, dict) and "execution" in deployment:
         try:
-            expected_deployment = deployment_services(root / "config/node_roles.json")
+            expected_deployment = deployment_services(root / "config/deployment-services.json")
         except (OSError, ValueError) as error:
             record("manifest_deployment_matches_source", False, str(error))
         else:
@@ -316,7 +316,7 @@ def qualify(root: Path, run_compose: bool = False, artifact_root: Path | None = 
         checks.append({"name": name, "passed": bool(passed), "detail": detail})
 
     try:
-        deployment = deployment_services(root / "config/node_roles.json")
+        deployment = deployment_services(root / "config/deployment-services.json")
         modern_profiles = execution_profiles(deployment)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         record("deployment_inventory", False, str(error))

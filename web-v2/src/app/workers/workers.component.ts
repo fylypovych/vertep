@@ -123,12 +123,6 @@ import { RemoteState } from '../core/state/remote-state';
             <div>
               <select [(ngModel)]="wizard.role" data-testid="worker-role-select" class="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500">
                 <option value="worker">{{ 'Універсальний вузол' | t }}</option>
-                <option value="gpu">{{ 'GPU-вузол' | t }}</option>
-                <option value="text">{{ 'Текстовий вузол' | t }}</option>
-                <option value="voice">{{ 'Голосовий вузол' | t }}</option>
-                <option value="publisher">{{ 'Вузол публікації' | t }}</option>
-                <option value="backup">{{ 'Вузол резервного копіювання' | t }}</option>
-                <option value="monitoring">{{ 'Вузол моніторингу' | t }}</option>
               </select>
             </div>
             <div class="flex justify-end gap-2 mt-6">

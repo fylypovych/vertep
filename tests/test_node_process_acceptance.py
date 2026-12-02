@@ -158,8 +158,7 @@ def test_setup_browser_deployment_manifest_enrollment_and_reload(config_contour,
             request = json.loads((c["config"] / "deployment-request.json").read_text())
             assert request["system_components"] == ["core", "worker"] and request["ai_backend"] == "skip"
             root = c["root"]
-            for filename in ("node_roles.json", "deployment-services.json"):
-                shutil.copyfile(ROOT / "config" / filename, root / "config" / filename)
+            shutil.copyfile(ROOT / "config" / "deployment-services.json", root / "config" / "deployment-services.json")
             shutil.copyfile(ROOT / "docker-compose.yml", root / "docker-compose.yml")
             (root / ".env").write_text("VERTEP_VERSION=" + (ROOT / "VERSION").read_text().strip() + "\nNODE_ROLE=unassigned\n")
             spec = importlib.util.spec_from_file_location("actual_deployment_acceptance", ROOT / "scripts/apply-deployment.py")
@@ -262,7 +261,8 @@ def test_measured_seven_role_runtime_api_fleet_and_dispatch(config_contour, node
                 response.raise_for_status()
                 return response.content, ".png", "image"
         try:
-            roles = json.loads((ROOT / "config/node_roles.json").read_text())
+            from core.deployment_plan import deployment_services, execution_profiles
+            roles = execution_profiles(deployment_services(ROOT / "config/deployment-services.json"))
             outputs = {}
             measured = api.get("/api/system/roles").json()
             assert measured["role_runtime_status"]["core"] == "READY", measured
@@ -415,7 +415,7 @@ def test_fleet_browser_token_enrollment_retry_and_forbidden_mutations(config_con
             page.goto(c["url"] + "/workers")
             expect(page.locator("app-header")).to_contain_text("Нормальний", timeout=15000)
             page.get_by_test_id("create-worker-button").click()
-            page.get_by_test_id("worker-role-select").select_option("backup")
+            expect(page.get_by_test_id("worker-role-select")).to_have_value("worker")
             # The server becomes READ_ONLY after the form was opened: exercise
             # an actual refusal, then retry the same UI mutation after recovery.
             state_file.write_text('{"state":"READ_ONLY"}', encoding="utf-8")
@@ -437,14 +437,22 @@ def test_fleet_browser_token_enrollment_retry_and_forbidden_mutations(config_con
             monkeypatch.setenv("BACKUP_ROOT", str(c["root"] / "fleet-backup-store"))
             measured = role_self_test("backup", {})
             assert measured["status"] == "PASSED" and measured["evidence"]["sha256"]
-            assert api.post("/api/workers/heartbeat", json={"node_name": "fleet-backup", "role": "backup", "status": "FREE",
-                "capabilities": ["backup"], "self_test": measured}, headers=headers).status_code == 200
+            assert api.post("/api/workers/heartbeat", json={"node_name": "fleet-backup", "role": "worker", "status": "FREE",
+                "capabilities": ["backup"], "self_test": {"status": "PASSED", "role": "worker",
+                "checked_at": measured["checked_at"], "evidence": measured["evidence"]}}, headers=headers).status_code == 200
             page.get_by_role("button", name="Перевірити статус", exact=True).click()
             expect(page.get_by_role("heading", name="Вузол зареєстровано", exact=True)).to_be_visible(timeout=15000)
             page.get_by_role("button", name="Закрити", exact=True).click()
             page.reload()
             expect(page.get_by_test_id("workers-page")).to_contain_text("fleet-backup")
             assert next(node for node in api.get("/api/nodes").json() if node["node_id"] == "fleet-backup")["runtime_status"] == "ONLINE"
+            page.goto(c["url"] + "/workers/fleet-backup")
+            expect(page.get_by_test_id("node-capabilities-control")).to_be_visible(timeout=15000)
+            page.get_by_test_id("node-capabilities-control").get_by_label("backup").check()
+            with page.expect_response(lambda r: r.url.endswith("/api/nodes/fleet-backup/capabilities") and r.request.method == "PUT") as cap_resp:
+                page.get_by_test_id("node-capabilities-save").click()
+            assert cap_resp.value.status == 200
+            assert cap_resp.value.json()["allowed_capabilities"] == ["backup"]
             for role, mode, status in [("moderator", "NORMAL", 403), ("admin", "READ_ONLY", 423)]:
                 state_file.write_text(json.dumps({"state": mode}), encoding="utf-8")
                 limited = browser.new_context(base_url=c["url"])

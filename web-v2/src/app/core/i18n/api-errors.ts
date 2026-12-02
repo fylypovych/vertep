@@ -231,4 +231,5 @@ export const API_ERRORS: Record<string, { uk: string; en: string }> = {
   "voice_contract_not_readable": { uk: "Не вдалося прочитати контракт голосу", en: "Voice contract is not readable" },
   "lora_requires_1_to_32_character_references": { uk: "Для LoRA потрібно від 1 до 32 референсів персонажа", en: "LoRA requires between 1 and 32 character references" },
   "character_reference_portrait_unavailable": { uk: "Портрет-референс персонажа недоступний", en: "Character reference portrait is unavailable" },
+  "invalid_allowed_capabilities_payload": { uk: "Некоректний список дозволених capabilities", en: "Invalid allowed_capabilities payload" },
 };

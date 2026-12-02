@@ -24,9 +24,12 @@ from core.logging_config import configure_logging
 from worker.role_executor import execute_role_task
 from worker.node_role import (  # noqa: F401
     configured_role,
+    detect_hardware_capabilities,
     execution_scope,
     node_capabilities,
+    read_synced_allowed_capabilities,
     requires_gpu,
+    save_synced_node_config,
     supported_tasks as role_supported_tasks,
     system_worker_only,
 )
@@ -812,12 +815,25 @@ def claim_video_engine_state() -> dict:
         }
 
 
+def _sync_node_config(control: dict, synced_path: Path, payload: dict, detected: list[str]) -> bool:
+    configuration = control.get("configuration")
+    if not isinstance(configuration, dict) or not isinstance(configuration.get("allowed_capabilities"), list):
+        return bool(payload.get("capabilities")) and not system_worker_only()
+    save_synced_node_config(configuration, synced_path)
+    allowed = {str(item).strip() for item in configuration["allowed_capabilities"] if isinstance(item, str) and item.strip()}
+    payload["capabilities"] = sorted(set(detected) & allowed)
+    if not payload["capabilities"]:
+        payload["supported_tasks"] = []
+    return bool(payload["capabilities"]) and not system_worker_only()
+
+
 def main() -> None:
     core = os.getenv("CORE_ADDRESS", "http://localhost:8080")
     from worker.enrollment import local_core_connection
     core = local_core_connection(core)
     config_path = Path(os.getenv("NODE_CONFIG_PATH", "/data/config/node-credentials.json"))
     snapshot_path = config_path.with_name("worker-provider-config.json")
+    synced_path = config_path.with_name("synced-node-config.json")
     snapshot = _provider_snapshot(snapshot_path)
     if snapshot:
         apply_provider_config(snapshot["config"], snapshot["revision"])
@@ -827,12 +843,18 @@ def main() -> None:
     supported_workflows = [item.strip() for item in os.getenv("SUPPORTED_WORKFLOWS", "*").split(",") if item.strip()]
     metrics = gpu_info()
     require_gpu = requires_gpu()
+    detected_capabilities = detect_hardware_capabilities(metrics)
     capabilities = node_capabilities()
+    synced_allowed = read_synced_allowed_capabilities(synced_path)
+    if synced_allowed is not None:
+        capabilities = sorted(set(detected_capabilities) & set(synced_allowed))
+        workload_enabled = bool(capabilities) and not system_worker_only()
     payload = {"node_name": os.getenv("NODE_NAME", "gpu-01"),
                "runtime_instance_id": uuid.uuid4().hex, **metrics, **host_metrics(),
                "status": worker_status(metrics, require_gpu),
-               "supported_tasks": supported_tasks, "supported_workflows": supported_workflows,
+               "supported_tasks": supported_tasks if workload_enabled else [], "supported_workflows": supported_workflows,
                "role": role, "capabilities": capabilities,
+               "detected_capabilities": detected_capabilities,
                "scheduler_tags": [tag.strip() for tag in os.getenv("SCHEDULER_TAGS", "").split(",") if tag.strip()],
                "voice_catalog": voice_catalog() if "speech_synthesis" in capabilities else {},
                "version": os.getenv("VERTEP_VERSION"), "worker_api": WORKER_API}
@@ -902,6 +924,7 @@ def main() -> None:
                     response.raise_for_status()
                     control = response.json()
                     _sync_provider_config(control, snapshot_path)
+                    workload_enabled = _sync_node_config(control, synced_path, payload, detected_capabilities)
                     adapter = providers.compute()
                     time.sleep(15)
                     continue
@@ -980,6 +1003,7 @@ def main() -> None:
                         heartbeat_response = client.post(f"{core}/api/workers/heartbeat", json=payload)
                 heartbeat_response.raise_for_status()
                 control = heartbeat_response.json()
+                workload_enabled = _sync_node_config(control, synced_path, payload, detected_capabilities)
                 workflow_execution_enabled = bool(control.get("workflow_execution_enabled"))
                 fence_ack = sync_cancel_fence(control)
                 if fence_ack:

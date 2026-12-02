@@ -78,7 +78,10 @@ def _payload(base: Path, version: str, image: dict, compose: str = COMPOSE) -> P
     (payload / "config").mkdir()
     for name in CONSUMER_SCRIPTS:
         shutil.copyfile(ROOT / "scripts" / name, payload / "scripts" / name)
-    shutil.copyfile(ROOT / "config" / "node_roles.json", payload / "config" / "node_roles.json")
+    from core.deployment_plan import deployment_services, execution_profiles
+    shutil.copyfile(ROOT / "config" / "deployment-services.json", payload / "config" / "deployment-services.json")
+    (payload / "config" / "node_roles.json").write_text(
+        json.dumps(execution_profiles(deployment_services(ROOT / "config" / "deployment-services.json"))), encoding="utf-8")
     (payload / "VERSION").write_text(version + "\n", encoding="utf-8")
     (payload / "docker-compose.yml").write_text(compose, encoding="utf-8")
     # A signed release always pins the image of the selected GPU service as well;

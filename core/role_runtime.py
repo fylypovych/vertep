@@ -1,6 +1,6 @@
-"""Actual runtime status for every node role contract.
+"""Actual runtime status for every node execution contract.
 
-The role catalog in ``config/node_roles.json`` only *declares* what a role is.
+The service catalog in ``config/deployment-services.json`` only *declares* what each component provides.
 Fleet control and the Web UI must instead see whether the role is actually
 running right now, so every role contract carries a measured ``runtime_status``
 derived from real evidence:
@@ -97,7 +97,10 @@ def role_blocks_dispatch(role: str, node_id: str | None = None) -> bool:
 
 
 def _local_role() -> str:
-    return str(os.getenv("NODE_ROLE", "core"))
+    from .deployment_plan import deployed_node_kind
+    from .first_run import config_root
+
+    return deployed_node_kind(config_root()) or str(os.getenv("NODE_ROLE", "core"))
 
 
 def _additional_roles() -> set[str]:

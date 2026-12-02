@@ -314,10 +314,18 @@ class ModuleInstanceRegistry:
                 reasons.append("endpoint_missing")
             placed = placement.get(manifest.module_id)
             if placed is None:
+                is_universal = False
+                try:
+                    from core.node_registry import UNASSIGNED_NODE_ROLE, _node_record
+                    is_universal = _node_record(instance.node_id).get("role") == UNASSIGNED_NODE_ROLE
+                except Exception:
+                    is_universal = False
                 # Legacy compatibility: replicated execution modules reported by a
                 # Worker remain usable until the administrator sets placement.
-                # Application and LAB modules always need explicit placement.
-                if manifest.kind == "application" or manifest.placement["target"] == "isolated_lab":
+                # Application, LAB, and universal worker nodes always need explicit placement.
+                if (manifest.kind == "application"
+                        or manifest.placement["target"] == "isolated_lab"
+                        or is_universal):
                     reasons.append("placement_required")
             elif instance.node_id not in placed:
                 reasons.append("not_placed_on_node")

@@ -62,10 +62,18 @@ def is_core_system_worker(plan: dict) -> bool:
 
 
 def deployment_services(catalog_path: Path | None = None) -> dict | None:
-    configured = os.getenv("VERTEP_DEPLOYMENT_FILE") if catalog_path is None else None
     if catalog_path is None:
-        catalog_path = Path(os.getenv("NODE_ROLES_FILE", "config/node_roles.json"))
-    path = Path(configured) if configured else catalog_path.with_name("deployment-services.json")
+        configured = os.getenv("VERTEP_DEPLOYMENT_FILE")
+        if configured:
+            path = Path(configured)
+        elif os.getenv("NODE_ROLES_FILE"):
+            path = Path(os.environ["NODE_ROLES_FILE"]).with_name("deployment-services.json")
+        else:
+            path = Path("config/deployment-services.json")
+    elif catalog_path.name == "deployment-services.json":
+        path = catalog_path
+    else:
+        path = catalog_path.with_name("deployment-services.json")
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:

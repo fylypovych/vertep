@@ -442,8 +442,8 @@ def _apply(root: Path, runner=subprocess.run) -> dict:
     request = json.loads(original_request)
     if not isinstance(request, dict) or request.get("schema", 1) not in (1, 2):
         raise ValueError("Непідтримуваний формат запиту розгортання")
+    inventory = deployment_services(root / "config/deployment-services.json")
     catalog_path = root / "config/node_roles.json"
-    inventory = deployment_services(catalog_path)
     modular_request = request.get("schema") == 2
     if modular_request:
         modules = request.get("selected_modules")

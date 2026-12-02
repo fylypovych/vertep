@@ -441,7 +441,8 @@ def test_signed_bundle_contains_complete_observer_contract(tmp_path):
     public = tmp_path / 'public.pem'
     private.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
     public.write_bytes(key.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
-    roles = json.loads((ROOT / 'config/node_roles.json').read_text())
+    from core.deployment_plan import deployment_services, execution_profiles
+    roles = execution_profiles(deployment_services(ROOT / 'config/deployment-services.json'))
     services = {item for definition in roles.values() if isinstance(definition, dict) for item in definition.get('services', [])}
     lock = tmp_path / 'images.json'
     lock.write_text(json.dumps({name: {'reference': f'ghcr.io/fylypovych/vertep/{name}',

@@ -42,7 +42,7 @@
       "transition": "Continues the shared Vertep sequence (VERSION); runtime releases keep the existing `реліз` workflow and plain A.B.C.D tags.",
       "paths": ["core/**", "services/**", "db/**", "worker/**", "adapters/**", "VERSION", "Dockerfile",
                 "requirements.txt", "requirements-dev.txt", "bootstrap.sh", "installer/**", "deploy/**",
-                "scripts/**", "docker/**", "monitoring/**", "config/node_roles.json",
+                "scripts/**", "docker/**", "monitoring/**",
                 "config/deployment-services.json", ".github/**"],
       "full_suite": true
     },

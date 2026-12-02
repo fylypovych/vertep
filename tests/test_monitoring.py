@@ -6,7 +6,9 @@ ROOT = Path(__file__).parents[1]
 
 
 def test_monitoring_role_has_metrics_logs_alerts_and_provisioning():
-    roles = json.loads((ROOT / "config/node_roles.json").read_text(encoding="utf-8"))
+    from core.deployment_plan import deployment_services, execution_profiles
+
+    roles = execution_profiles(deployment_services(ROOT / "config/deployment-services.json"))
     monitoring = roles["monitoring"]
     assert {"monitoring", "log-store", "log-collector", "grafana"} <= set(monitoring["services"])
     assert {"metrics", "logs", "alerting"} <= set(monitoring["capabilities"])

@@ -37,12 +37,15 @@ core_tls=()
 [[ "$core_url" == "https://127.0.0.1:8443" || "$core_url" == "https://localhost:8443" ]] \
   && core_tls=(--insecure)
 cleanup_stale_compose_replacements(){
-  local container_id container_name
+  local project container_id container_name
+  project=$("${compose[@]}" config 2>/dev/null | sed -n 's/^name: *//p' | head -n1 || true)
+  [[ -n $project ]] || project=${COMPOSE_PROJECT_NAME:-vertep}
   while read -r container_id container_name; do
-    [[ "$container_name" =~ ^[0-9a-f]{12}_vertep- ]] || continue
+    [[ "$container_name" =~ ^[0-9a-f]{12}_ ]] || continue
+    [[ "$container_name" == *"_${project}"[-_]* ]] || continue
     printf 'Removing stale Compose replacement container %s (%s)\n' "$container_name" "$container_id"
     docker rm -f "$container_id" >/dev/null
-  done < <(docker ps -a --format '{{.ID}} {{.Names}}')
+  done < <(docker ps -a --filter "label=com.docker.compose.project=$project" --format '{{.ID}} {{.Names}}')
 }
 # The system is live during a backup. tar exits 1 for a file that changed while being read
 # (the archive is still valid); gzip -t catches a real failure that also exits 1, such as a

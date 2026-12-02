@@ -166,8 +166,8 @@ def _plan_sync(tmp_path, plan, role, additional):
     import json
     (tmp_path / "config").mkdir(exist_ok=True)
     (tmp_path / "runtime").mkdir(exist_ok=True)
-    (tmp_path / "config/node_roles.json").write_text(
-        (ROOT / "config/node_roles.json").read_text(encoding="utf-8"), encoding="utf-8")
+    (tmp_path / "config/deployment-services.json").write_text(
+        (ROOT / "config/deployment-services.json").read_text(encoding="utf-8"), encoding="utf-8")
     (tmp_path / "runtime/deployment-plan.py").write_text(
         (ROOT / "core/deployment_plan.py").read_text(encoding="utf-8"), encoding="utf-8")
     (tmp_path / "config/deployment-plan.json").write_text(json.dumps(plan), encoding="utf-8")
@@ -181,27 +181,27 @@ def _plan_sync(tmp_path, plan, role, additional):
 @pytest.mark.skipif(shutil.which("bash") is None or shutil.which("python3") is None,
                     reason="bash and python3 are required")
 def test_the_applied_plan_drops_the_gpu_role(tmp_path):
-    import json
     import sys
     sys.path.insert(0, str(ROOT))
-    from core.deployment_plan import create_plan, verify_plan
-    catalog = json.loads((ROOT / "config/node_roles.json").read_text(encoding="utf-8"))
+    from core.deployment_plan import create_plan, deployment_services, execution_profiles, verify_plan
+    inventory = deployment_services(ROOT / "config/deployment-services.json")
+    catalog = execution_profiles(inventory)
     roles = ["gpu", "text", "voice", "publisher", "backup", "monitoring"]
-    fixed = _plan_sync(tmp_path, create_plan(catalog, "core", "0.0.3.79", roles), "core",
+    fixed = _plan_sync(tmp_path, create_plan(catalog, "core", "0.0.3.79", roles, inventory=inventory), "core",
                        ",".join(roles[1:]))
-    assert fixed == create_plan(catalog, "core", "0.0.3.79", roles[1:])
+    assert fixed == create_plan(catalog, "core", "0.0.3.79", roles[1:], inventory=inventory)
     assert verify_plan(fixed) and "comfyui" not in fixed["services"] and "worker" in fixed["services"]
 
 
 @pytest.mark.skipif(shutil.which("bash") is None or shutil.which("python3") is None,
                     reason="bash and python3 are required")
 def test_a_plan_that_already_matches_is_left_untouched(tmp_path):
-    import json
     import sys
     sys.path.insert(0, str(ROOT))
-    from core.deployment_plan import create_plan
-    catalog = json.loads((ROOT / "config/node_roles.json").read_text(encoding="utf-8"))
-    plan = create_plan(catalog, "core", "0.0.3.70", ["text", "backup"], ["moneyprinter"])
+    from core.deployment_plan import create_plan, deployment_services, execution_profiles
+    inventory = deployment_services(ROOT / "config/deployment-services.json")
+    catalog = execution_profiles(inventory)
+    plan = create_plan(catalog, "core", "0.0.3.70", ["text", "backup"], ["moneyprinter"], inventory=inventory)
     assert _plan_sync(tmp_path, plan, "core", "backup,text") == plan  # engine runtimes kept
 
 

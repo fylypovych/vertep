@@ -369,7 +369,7 @@ services:
     cap_drop: ["ALL"]
   moneyprinter:
     # Opt-in isolated MoneyPrinterTurbo runtime (Issue #122 P2).
-    # Deliberately not part of any role in config/node_roles.json: a Native
+    # Deliberately not part of any service group in config/deployment-services.json: a Native
     # install must not pull, build or start it. The compose profile keeps it out
     # of a plain `docker compose up`; enable it explicitly with
     # `--profile moneyprinter` or COMPOSE_PROFILES=moneyprinter.

@@ -14,17 +14,18 @@ import pytest
 
 
 def test_all_roles_have_valid_plans():
+    from core.deployment_plan import deployment_services, execution_profiles
     planner = importlib.util.spec_from_file_location(
         "deployment_plan", Path("scripts/deployment-plan.py"))
     module = importlib.util.module_from_spec(planner)
     planner.loader.exec_module(module)
-    roles = json.loads(Path("config/node_roles.json").read_text(encoding="utf-8"))
+    inventory = deployment_services(Path("config/deployment-services.json"))
+    roles = execution_profiles(inventory)
     expected_roles = {"core", "gpu", "text", "voice", "publisher", "backup", "monitoring"}
     assert expected_roles.issubset(set(roles.keys()))
     for role in expected_roles:
-        plan = module.create_plan(roles, role, "0.0.0.5")
+        plan = module.create_plan(roles, role, "0.0.0.5", inventory=inventory)
         assert module.verify_plan(plan)
-        assert plan["role"] == role
         assert plan["version"] == "0.0.0.5"
 
 

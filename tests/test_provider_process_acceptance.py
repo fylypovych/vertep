@@ -84,8 +84,9 @@ def config_contour(tmp_path, request, record_property):
     fresh = getattr(request, "param", None) == "fresh"
     if not fresh:
         (config / "installation.json").write_text('{"completed_at":"2026-01-01"}', encoding="utf-8")
-        from core.deployment_plan import create_plan
-        roles = json.loads((ROOT / "config/node_roles.json").read_text())
+        from core.deployment_plan import create_plan, deployment_services, execution_profiles
+        inventory = deployment_services(ROOT / "config/deployment-services.json")
+        roles = execution_profiles(inventory)
         # The node matrix enrolls remote roles with its own measured probes;
         # it does not run the provider-switch contour's local GPU/Voice services.
         additional_roles = [] if getattr(request, "param", None) == "dependencies" else ["gpu", "voice"]

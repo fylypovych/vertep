@@ -17,7 +17,7 @@ BUNDLE_FILES = [
     "docker-compose.yml",
     "docker-compose.amd.yml",
     "docker-compose.nvidia.yml",
-    "config/node_roles.json",
+    "config/deployment-services.json",
     "scripts/update-agent.py",
     "scripts/vertep",
     "scripts/remove-vertep.py",

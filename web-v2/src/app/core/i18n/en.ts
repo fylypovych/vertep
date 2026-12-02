@@ -1,5 +1,10 @@
 // English text by its Ukrainian source; a missing entry shows Ukrainian (#433, #434).
 export const EN: Record<string, string> = {
+  "Керування capabilities вузла": "Node capability control",
+  "Зберегти capabilities": "Save capabilities",
+  "Збереження…": "Saving…",
+  "Можливості вузла оновлено": "Node capabilities updated",
+  "Не вдалося оновити можливості вузла": "Could not update node capabilities",
   "Власник (бренд)": "Owner (brand)",
   "Деактивувати": "Deactivate",
   "Додати": "Add",

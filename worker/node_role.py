@@ -73,3 +73,47 @@ def requires_gpu() -> bool:
     default = "true" if configured_role() == "gpu" else "false"
     return (os.getenv("WORKER_REQUIRE_GPU", default).lower() == "true"
             and os.getenv("DEMO_MODE", "false").lower() != "true")
+
+
+def synced_config_path() -> Path:
+    return Path(os.getenv("NODE_CONFIG_PATH", "/data/config/node-credentials.json")).with_name("synced-node-config.json")
+
+
+def read_synced_allowed_capabilities(path: Path | None = None) -> list[str] | None:
+    target = path or synced_config_path()
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("allowed_capabilities"), list):
+        return None
+    return sorted({str(item).strip() for item in data["allowed_capabilities"] if isinstance(item, str) and item.strip()})
+
+
+def save_synced_node_config(config: dict, path: Path | None = None) -> Path:
+    target = path or synced_config_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    clean = {
+        "allowed_capabilities": sorted({
+            str(item).strip() for item in (config.get("allowed_capabilities") or [])
+            if isinstance(item, str) and item.strip()
+        }),
+        "heartbeat_seconds": int(config.get("heartbeat_seconds") or 15),
+    }
+    temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    try:
+        temporary.write_text(json.dumps(clean, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return target
+
+
+def detect_hardware_capabilities(metrics: dict | None = None) -> list[str]:
+    detected = set(node_capabilities())
+    if metrics and metrics.get("gpu_available"):
+        detected.update({"image_generation", "image_upscale", "controlnet", "inpainting", "video_generation", "video_assembly"})
+    if configured_role() == "worker":
+        detected.add("video_assembly")
+    return sorted(detected)

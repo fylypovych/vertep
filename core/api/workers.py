@@ -43,16 +43,31 @@ def heartbeat(payload: WorkerHeartbeat, request: Request):
     data = payload.model_dump()
     if data["status"] in {"ONLINE", "FREE"}:
         data["status"] = "READY"
+    from ..dispatcher import TASK_REQUIRED_CAPABILITY
     from ..node_registry import (OPTIONAL_MEDIA_CAPABILITIES, UNASSIGNED_NODE_ROLE,
                                  _node_record, registration_capabilities)
-    registered_role = _node_record(payload.node_name).get("role")
-    system_only = registered_role == UNASSIGNED_NODE_ROLE
-    if registered_role == "core":
+    record = _node_record(payload.node_name)
+    registered_role = record.get("role")
+    detected = sorted({item for item in (data.get("detected_capabilities") or data.get("capabilities") or [])
+                       if isinstance(item, str) and item.strip()})
+    data["detected_capabilities"] = detected
+    allowed_for_node: set[str] | None = None
+    system_only = False
+    if registered_role == UNASSIGNED_NODE_ROLE:
+        allowed_for_node = set(record.get("capabilities") or [])
+        from core.workflow.runtime import module_runtime
+        mod_runtime = module_runtime()
+        if mod_runtime is not None:
+            allowed_for_node.update(mod_runtime.modules.node_capabilities(payload.node_name))
+        system_only = not bool(allowed_for_node)
+    elif registered_role == "core":
         from ..deployment_plan import is_core_system_worker
         from ..first_run import _read
         from ..local_node import local_node_id
 
         system_only = payload.node_name == local_node_id() and is_core_system_worker(_read("deployment-plan.json"))
+    if record and registered_role != UNASSIGNED_NODE_ROLE and record.get("capabilities_managed"):
+        allowed_for_node = set(record.get("capabilities") or [])
     if system_only and data["role"] != registered_role:
         raise HTTPException(422, "Node identity does not match the enrollment")
     data["system_only"] = system_only
@@ -61,7 +76,18 @@ def heartbeat(payload: WorkerHeartbeat, request: Request):
         # advertising a list of tasks without a capability.
         data["supported_tasks"] = []
         data["capabilities"] = []
-    declared = set(data.get("capabilities", [])) & registration_capabilities(data["role"])
+        allowed_for_node = set()
+    if allowed_for_node is not None:
+        data["allowed_capabilities"] = sorted(allowed_for_node)
+        declared = set(detected) & allowed_for_node
+        if registered_role == UNASSIGNED_NODE_ROLE and declared and not data.get("supported_tasks"):
+            cap_tasks: dict[str, set[str]] = {}
+            for task_name, cap_name in TASK_REQUIRED_CAPABILITY.items():
+                cap_tasks.setdefault(cap_name, set()).add(task_name)
+            cap_tasks.setdefault("text_generation", set()).update({"script", "storyboard"})
+            data["supported_tasks"] = sorted({task for cap in declared for task in cap_tasks.get(cap, set())})
+    else:
+        declared = set(data.get("capabilities", [])) & registration_capabilities(data["role"])
     self_test = data.get("self_test") or {}
     data["capabilities"] = sorted(declared)
     evidence = self_test.get("evidence") or {}
@@ -234,7 +260,11 @@ def heartbeat(payload: WorkerHeartbeat, request: Request):
             # text/voice/compute tasks observes the same non-secret config the
             # switch applied in CORE.  Secrets are never included.
             "provider_config": provider_executor_config(),
-            "provider_config_revision": provider_config_revision()}
+            "provider_config_revision": provider_config_revision(),
+            "configuration": {
+                "allowed_capabilities": sorted(allowed_for_node) if allowed_for_node is not None else sorted(declared),
+                "heartbeat_seconds": 15,
+            }}
 
 
 @router.post("/api/workers/model-progress")
@@ -317,7 +347,9 @@ def workers(role: str | None = None, status: str | None = None, capability: str 
         item["last_self_test_at"] = record.get("last_self_test_at")
         if record and item.get("status") not in {"REVOKED", "OFFLINE", "BUSY"}:
             from ..dispatcher import current_tested_capabilities
-            if not current_tested_capabilities(item):
+            if not current_tested_capabilities(item) and not (
+                item.get("system_only") and item.get("runtime_status") == "ONLINE"
+            ):
                 item["status"] = "ERROR"
                 item["runtime_status"] = "UNKNOWN"
         item["update_state"] = {

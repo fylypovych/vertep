@@ -192,7 +192,7 @@ async def _complete_setup_request(payload: dict, request: Request):
         password = str(payload.get("password", ""))
         confirmation = str(payload.get("password_confirmation", ""))
         domain = str(payload.get("web_domain") or "").strip() or None
-        from ..deployment_plan import deployment_services
+        from ..deployment_plan import deployed_node_kind, deployment_services
         inventory = deployment_services()
         if inventory is not None and role not in {"core", UNASSIGNED_NODE_ROLE}:
             raise ValueError("Оберіть CORE або приєднання вузла")
@@ -203,7 +203,8 @@ async def _complete_setup_request(payload: dict, request: Request):
             role_definition = {"capabilities": []} if universal else node_roles().get(role)
             if universal:
                 validate_setup_identity(name, username, password, confirmation, domain)
-                if os.getenv("NODE_ROLE") not in {None, "unassigned", role} or payload.get("ai_backend", "skip") != "skip":
+                locked_kind = deployed_node_kind(config_root()) or os.getenv("NODE_ROLE")
+                if locked_kind not in {None, "unassigned", role} or payload.get("ai_backend", "skip") != "skip":
                     raise ValueError("Непідтримувана конфігурація нового вузла")
             if not role_definition or not core_url.startswith("https://"):
                 raise ValueError("A valid HTTPS Core URL is required")
@@ -312,7 +313,7 @@ async def first_run_selection(request: Request):
     The wizard can keep its entered values while deployment starts services.
     """
     from ..first_run import _read, _write
-    from ..deployment_plan import create_plan, deployment_request_fields, deployment_services, plan_scope
+    from ..deployment_plan import create_plan, deployed_node_kind, deployment_request_fields, deployment_services, plan_scope
     if is_configured():
         raise HTTPException(409, "First-run setup has already been completed")
     payload = await request.json()
@@ -334,7 +335,7 @@ async def first_run_selection(request: Request):
             raise HTTPException(422, "Invalid backend URL") from error
         if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
             raise HTTPException(422, "Invalid backend URL")
-    locked = os.getenv("NODE_ROLE")
+    locked = deployed_node_kind(config_root()) or os.getenv("NODE_ROLE")
     if locked not in {None, "unassigned", role}:
         raise HTTPException(422, "Непідтримувана роль вузла")
     previous = _read("deployment-plan.json")

@@ -282,10 +282,11 @@ def check_local_worker() -> tuple[bool, str]:
 
 
 def effective_health_role() -> str:
-    from .first_run import _read
+    from .deployment_plan import deployed_node_kind
+    from .first_run import _read, config_root
     installation = _read("installation.json")
     role = (installation.get("node_role") if installation.get("completed_at") else
-            _read("setup-selection.json").get("role")) or os.getenv("NODE_ROLE", "core")
+            _read("setup-selection.json").get("role")) or deployed_node_kind(config_root()) or os.getenv("NODE_ROLE", "core")
     return "core" if role == "unassigned" else role
 
 

@@ -182,7 +182,13 @@ class WorkflowRuntime:
                 # pre-dispatch self-test aged while it occupied the worker.
                 self.dispatcher.heartbeat(worker["node_name"])
                 return transport
-            raise ValueError("Worker has no current tested capabilities")
+            if worker.get("system_only") and worker.get("runtime_status") == "ONLINE":
+                self.modules.report_node(worker["node_name"], worker.get("module_inventory", []))
+                capabilities = self.modules.node_capabilities(worker["node_name"])
+                if not capabilities:
+                    return None
+            else:
+                raise ValueError("Worker has no current tested capabilities")
         name = worker["node_name"]
         previous = self.dispatcher.query_worker_status(name)
         previous_instance = (previous or {}).get("resources", {}).get("runtime_instance_id")

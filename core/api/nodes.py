@@ -34,11 +34,20 @@ CAPABILITY_BACKENDS = {
 
 def _node_context(node: dict) -> dict:
     definition = node_roles().get(node.get("role", ""), {})
-    capabilities = node.get("capabilities") or definition.get("capabilities", [])
+    capabilities = (node.get("capabilities")
+                    if node.get("role") == UNASSIGNED_NODE_ROLE or node.get("capabilities")
+                    else definition.get("capabilities", []))
+    runtime = node.get("runtime") if isinstance(node.get("runtime"), dict) else {}
+    detected = runtime.get("detected_capabilities") or node.get("detected_capabilities") or capabilities
+    allowed = node.get("allowed_capabilities")
+    if allowed is None:
+        allowed = runtime.get("allowed_capabilities") if "allowed_capabilities" in runtime else (node.get("capabilities") or [])
     return {
         **node,
         "node_name": node.get("node_name") or node.get("node_id"),
         "capabilities": capabilities,
+        "allowed_capabilities": list(allowed or []),
+        "detected_capabilities": list(detected or []),
         # Runtime readiness is measured, never implied by a heartbeat alone.
         "runtime_status": node.get("runtime_status") or "PENDING_SELF_TEST",
         "self_test_capabilities": node.get("self_test_capabilities") or [],
@@ -539,6 +548,45 @@ def node_detail(node_id: str):
         "restart_ack": merged.pop("restart_ack", None),
     }
     return _node_context(merged)
+
+
+@router.put("/api/nodes/{node_id}/capabilities")
+async def update_node_capabilities(node_id: str, request: Request):
+    """Administrator enables or disables discovered capabilities for a node (#567)."""
+    from core.module.gateway import audit
+    from ..node_registry import set_node_capabilities
+
+    actor = _require_admin(request)
+    payload = await request.json()
+    allowed = payload.get("allowed_capabilities") if isinstance(payload, dict) else None
+    if not isinstance(allowed, list) or len(allowed) > 64 or any(not isinstance(item, str) for item in allowed):
+        raise HTTPException(422, "Invalid allowed_capabilities payload")
+    try:
+        record = set_node_capabilities(node_id, allowed)
+    except KeyError as error:
+        raise HTTPException(404, "Node is missing or revoked") from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    worker = store.workers.get(node_id) or next(
+        (item for item in store.load_workers() if item.get("node_id") == node_id or item.get("node_name") == node_id),
+        None,
+    )
+    if worker is not None:
+        detected = set(worker.get("detected_capabilities") or worker.get("capabilities") or record["capabilities"])
+        effective = sorted(detected & set(record["capabilities"])) if detected else list(record["capabilities"])
+        worker["allowed_capabilities"] = list(record["capabilities"])
+        worker["capabilities"] = effective
+        if record.get("role") == UNASSIGNED_NODE_ROLE:
+            worker["system_only"] = not bool(record["capabilities"])
+            if worker["system_only"]:
+                worker["supported_tasks"] = []
+        if (worker.get("self_test") or {}).get("status") == "PASSED" and (
+            (worker.get("self_test") or {}).get("role") == worker.get("role")
+        ):
+            worker["tested_capabilities"] = list(effective)
+        store.save_worker(worker)
+    audit("node.capabilities", "allowed", node=node_id, actor=actor, allowed_capabilities=record["capabilities"])
+    return node_detail(node_id)
 
 
 @router.post("/api/nodes/{node_id}/actions")

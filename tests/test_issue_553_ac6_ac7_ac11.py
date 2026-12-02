@@ -89,7 +89,9 @@ def test_ac6_runtime_bundle_ships_signed_standard_workflow_template(tmp_path):
     private_key.write_bytes(key.private_bytes(
         serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
 
-    roles = json.loads((ROOT / "config" / "node_roles.json").read_text(encoding="utf-8"))
+    from core.deployment_plan import deployment_services, execution_profiles
+
+    roles = execution_profiles(deployment_services(ROOT / "config" / "deployment-services.json"))
     services = {
         service
         for definition in roles.values()

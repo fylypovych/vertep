@@ -13,8 +13,9 @@ def module():
 
 
 def test_each_role_has_an_isolated_valid_plan():
+    from core.deployment_plan import deployment_services, execution_profiles
     planner = module()
-    roles = json.loads(Path("config/node_roles.json").read_text())
+    roles = execution_profiles(deployment_services(Path("config/deployment-services.json")))
     for role, definition in roles.items():
         if not isinstance(definition, dict):
             continue
@@ -28,8 +29,9 @@ def test_each_role_has_an_isolated_valid_plan():
 
 
 def test_plan_tampering_and_unknown_roles_fail():
+    from core.deployment_plan import deployment_services, execution_profiles
     planner = module()
-    roles = json.loads(Path("config/node_roles.json").read_text())
+    roles = execution_profiles(deployment_services(Path("config/deployment-services.json")))
     plan = planner.create_plan(roles, "core", "1.2.3")
     plan["services"].append("worker")
     assert not planner.verify_plan(plan)
@@ -38,10 +40,10 @@ def test_plan_tampering_and_unknown_roles_fail():
 
 
 def test_packaged_service_inventory_writes_plans_without_role_fields():
-    from core.deployment_plan import plan_scope
+    from core.deployment_plan import execution_profiles, plan_scope
     planner = module()
-    roles = json.loads(Path("config/node_roles.json").read_text())
     inventory = json.loads(Path("config/deployment-services.json").read_text())
+    roles = execution_profiles(inventory)
     selections = [(role, []) for role, definition in roles.items() if isinstance(definition, dict)]
     selections.append(("core", ["gpu", "text", "voice", "backup", "monitoring", "publisher"]))
     for role, extras in selections:
@@ -73,8 +75,9 @@ def test_unassigned_worker_plan_has_only_system_services():
 
 
 def test_core_plan_can_combine_additional_roles_deterministically():
+    from core.deployment_plan import deployment_services, execution_profiles
     planner = module()
-    roles = json.loads(Path("config/node_roles.json").read_text())
+    roles = execution_profiles(deployment_services(Path("config/deployment-services.json")))
     plan = planner.create_plan(roles, "core", "1.2.3", ["text", "gpu", "text"])
     assert plan["additional_roles"] == ["gpu", "text"]
     assert {"core", "worker", "comfyui", "ollama"} <= set(plan["services"])

@@ -456,7 +456,7 @@ def _runtime_inventory() -> dict:
             "update_channel": os.getenv("UPDATE_CHANNEL", "stable")}
 
 
-from .deployment_plan import create_plan, deployment_request_fields, deployment_services
+from .deployment_plan import create_plan, deployed_node_kind, deployment_request_fields, deployment_services
 
 
 def public_installation() -> dict:
@@ -474,8 +474,9 @@ def public_installation() -> dict:
 def setup_status(*, authenticated_admin: bool = True) -> dict:
     ensure_secret_store()
     configured = is_configured()
+    kind = deployed_node_kind(config_root())
+    selected = kind or os.getenv("NODE_ROLE")
     if configured and not authenticated_admin:
-        selected = os.getenv("NODE_ROLE")
         return {
             "configured": True,
             "selected_role": selected if selected not in {None, "unassigned"} else None,
@@ -483,7 +484,7 @@ def setup_status(*, authenticated_admin: bool = True) -> dict:
     return {"configured": configured, "installation": public_installation() if configured else None,
             "hardware": runtime_hardware(),
             "backends": ["ollama", "openai", "external", "skip"],
-            "selected_role": os.getenv("NODE_ROLE") if os.getenv("NODE_ROLE") not in {None, "unassigned"} else None}
+            "selected_role": selected if selected not in {None, "unassigned"} else None}
 
 
 def validate_setup_identity(name: str, username: str, password: str, confirmation: str,
@@ -522,7 +523,7 @@ def complete_setup(name: str, username: str, password: str, confirmation: str,
     roles = node_roles()
     if node_role not in roles and not (node_role == "worker" and deployment_services() is not None):
         raise ValueError("Unsupported node role")
-    selected_role = os.getenv("NODE_ROLE")
+    selected_role = deployed_node_kind(config_root()) or os.getenv("NODE_ROLE")
     if selected_role not in {None, "unassigned", node_role}:
         raise ValueError(f"Bootstrap deployment plan is locked to role {selected_role}")
     if node_role != "core" and (not core_url or not node_credentials):

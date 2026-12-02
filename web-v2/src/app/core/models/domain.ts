@@ -75,6 +75,8 @@ export interface WorkerRuntime {
 }
 
 export interface NodeDetail extends Worker {
+  allowed_capabilities?: string[];
+  detected_capabilities?: string[];
   hardware: WorkerHardware;
   certificate_serial?: string;
   certificate_expires_at?: string;

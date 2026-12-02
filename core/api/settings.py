@@ -85,17 +85,21 @@ def get_publishing_settings():
 
 @router.get("/api/settings/dispatch")
 def get_dispatch_settings():
-    from ..turns import turn_timeout_seconds
-    return {"worker_turn_timeout_seconds": turn_timeout_seconds()}
+    from ..turns import dispatch_policy
+    return dispatch_policy()
 
 
 @router.put("/api/settings/dispatch")
-def put_dispatch_settings(payload: dict):
-    from ..turns import save_turn_timeout_seconds
+def put_dispatch_settings(payload: dict, request: Request):
+    from ..module.gateway import audit
+    from ..turns import save_dispatch_policy
     try:
-        return {"worker_turn_timeout_seconds": save_turn_timeout_seconds(payload.get("worker_turn_timeout_seconds"))}
+        updated = save_dispatch_policy(payload)
     except ValueError as error:
         raise HTTPException(400, str(error)) from error
+    identity = getattr(request.state, "vertep_identity", None)
+    audit("dispatch.policy", "updated", actor=identity[0] if identity else None, policy=updated)
+    return updated
 
 
 @router.put("/api/settings/publishing")

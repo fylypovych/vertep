@@ -135,7 +135,7 @@ def test_c15_vertep_rollback_resolves_all_dedicated_roles_and_full_core(tmp_path
     func_end = vertep.index("\n}\n", func_start) + 3
     func_body = vertep[func_start:func_end]
     (tmp_path / "config").mkdir()
-    shutil.copy(ROOT / "config" / "node_roles.json", tmp_path / "config" / "node_roles.json")
+    shutil.copy(ROOT / "config" / "deployment-services.json", tmp_path / "config" / "deployment-services.json")
 
     script = f'ROOT="{tmp_path}"\n{func_body}\nrollback_runtime_services "{role}"\n'
     res = subprocess.run([shutil.which("bash"), "-c", script], capture_output=True, text=True, check=True)
@@ -182,7 +182,8 @@ def test_c18_component_impact_preserves_dot_github():
 
 def test_c19_bootstrap_mirror_sha256_extracts_digest_and_bundle_includes_lab():
     bs = (ROOT / "bootstrap.sh").read_text(encoding="utf-8")
-    assert "sha256sum \"$INSTALL_ROOT/config/node_roles.json\" | awk '{print $1}'" in bs
+    assert 'if "config/deployment-services.json" not in files:' in bs
+    assert "sha256sum -c - >/dev/null" in bs
     bundle = _load_script("build-runtime-bundle.py", "bundle_c19")
     assert bundle.FILES.get("bootstrap-lab.sh") == "bootstrap-lab.sh"
 

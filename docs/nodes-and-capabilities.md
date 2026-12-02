@@ -3,25 +3,21 @@
 > Статус: чинний | Аудиторія: розробник, оператор | Канон: [AGENTS.md](../AGENTS.md) §3, §14–§15.
 
 
-Універсальний Worker підтверджує готовність через автентифікований heartbeat. Нова реєстрація не надає прав на виконання задач. Worker зберігає останню успішно застосовану конфігурацію провайдерів у `worker-provider-config.json` і перевіряє її ревізію під час старту. Збій зв'язку з CORE не спричиняє перезапуск справного Worker.
+Універсальний Worker підтверджує готовність через автентифікований heartbeat. Нова реєстрація не надає прав на виконання задач. Worker зберігає останню успішно застосовану конфігурацію провайдерів у `worker-provider-config.json` і підтверджені дозволи capabilities у `synced-node-config.json` (`0600`). Збій зв'язку з CORE не спричиняє перезапуск справного Worker; автономність вузла обмежена останнім підтвердженим станом.
 
-## Ролі
+## Універсальні вузли та компоненти
 
-| Роль | Склад |
-|---|---|
-| `core` | CORE + API + Dispatcher + Scheduler + Redis + PostgreSQL + License Manager + Certificate Manager + міграції + proxy + Update Agent; точний список — каталог ролей. Publisher і Monitoring підключаються як додаткові ролі. |
-| `gpu` | Worker + ComfyUI + CUDA Runtime + Update Agent. |
-| `text` | Worker + Ollama + LLM Runtime + Update Agent. |
-| `voice` | Worker + TTS Runtime + Voice Models + Update Agent. |
-| `publisher` | Publisher Worker + платформи + Update Agent. |
-| `backup` | Backup Service + Snapshot Manager + Archive Service + Update Agent. |
-| `monitoring` | Grafana + Prometheus + Logs + Metrics + Update Agent. |
+За #566/#567 старий каталог `config/node_roles.json` вилучено. Склад служб визначає підписаний `config/deployment-services.json`, а застосований план на хості — `config/deployment-plan.json` (`schema: 2`):
 
-Адміністратор керує встановленням модулів, дозволами та node placement у **Модулі**. Wizard показує варіант встановлення та додаткові функції під назвами модулів; під ними зберігаються legacy `node_role`/`additional_roles` як compatibility-контракт, окремого вибору deployment-ролей немає. `config/node_roles.json`, `NODE_ROLE`, `NODE_ADDITIONAL_ROLES` і `deployment-plan.json` залишаються внутрішнім bootstrap/runtime compatibility контрактом, а не альтернативним каталогом модулів. Готовність вимірюється окремо від сумісності та placement. Відкликаний вузол (`POST /api/nodes/<id>/revoke`) одразу втрачає dispatch і всі звітовані ним екземпляри модулів; наскрізний сценарій first install → join/retry → вибір модуля й вузла → readiness → revoke перевіряє `tests/test_install_join_modules_e2e.py`.
+- `core` — системні служби CORE + API + Dispatcher + Scheduler + Redis + PostgreSQL + License Manager + Certificate Manager + proxy + web-ui + Update Agent (і локальний системний Worker).
+- `worker` — системні служби універсального вузла (`worker`, `update-agent`).
+- Функціональні модулі (`image`, `text`, `audio`, `publisher`, `backup`, `monitoring`) — обираються в модульному Wizard на CORE та в Web UI → **Модулі**; базові функції Backup і Monitoring працюють незалежно від активації їхніх модулів.
+
+Адміністратор керує встановленням модулів, дозволами та node placement у **Модулі**, а дозволами capabilities кожного вузла — у **Вузли → `<вузол>`** (`PUT /api/nodes/{node_id}/capabilities`) та політиками розподілу задач (`GET/PUT /api/settings/dispatch`). У модальному вікні додавання вузла доступне лише приєднання універсального вузла (`worker`). Готовність вимірюється окремо від сумісності та placement. Відкликаний вузол (`POST /api/nodes/<id>/revoke`) одразу втрачає dispatch і всі звітовані ним екземпляри модулів; наскрізний сценарій перевіряють `tests/test_install_join_modules_e2e.py` і `tests/test_issue_567_capabilities_and_policies.py`.
 
 ## Capabilities
 
-Приклади каталогу: `image_generation`, `image_upscale`, `controlnet`, `inpainting`, `video_generation`, `text_generation`, `speech_synthesis`, `publishing`. Назви task (`tts`, `publish`) та назви capabilities не тотожні; актуальні allowlists задає `config/node_roles.json`. Worker заявляє їх при реєстрації і підтверджує self-test; диспетчер враховує VRAM, readiness моделей і свіжість self-test. Непідтверджені capabilities в dispatch не беруть участі.
+Приклади каталогу: `image_generation`, `image_upscale`, `controlnet`, `inpainting`, `video_generation`, `video_assembly`, `text_generation`, `speech_synthesis`, `publishing`, `backup`, `metrics`, `logs`, `alerting`. Назви task (`voice`, `publish`) та назви capabilities не тотожні; актуальні профілі виконання задає `config/deployment-services.json`. Worker передає виявлені capabilities (`detected_capabilities`) і підтверджує їх self-test; адміністратор явно дозволяє або обмежує capabilities вузла (`allowed_capabilities`), а диспетчер враховує лише дозволені й перевірені capabilities, VRAM, readiness моделей, свіжість self-test і політики `/api/settings/dispatch` (`require_self_test`, `allow_core_worker_execution`, `capability_nodes`, `worker_turn_timeout_seconds`).
 
 Вузол, визначення модуля та встановлений на вузлі екземпляр модуля — окремі ідентичності; readiness екземпляра, placement адміністратора, LAB placement і schema manifest описані в [Module Contract](architecture/contracts/module_contract.md).
 

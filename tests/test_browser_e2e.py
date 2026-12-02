@@ -263,10 +263,9 @@ def test_worker_wizard_role_labels_are_ukrainian():
         expect(page.locator("[data-testid='worker-wizard-modal']")).to_be_visible()
         expect(page.locator("[data-testid='worker-wizard-modal'] h3")).to_have_text("Додати вузол")
         expect(page.locator("[data-testid='worker-role-select']")).to_have_value("worker")
-        expect(page.locator("[data-testid='worker-role-select'] option")).to_have_count(7)
+        expect(page.locator("[data-testid='worker-role-select'] option")).to_have_count(1)
         expect(page.locator("[data-testid='worker-role-select'] option")).to_have_text([
-            "Універсальний вузол", "GPU-вузол", "Текстовий вузол", "Голосовий вузол", "Вузол публікації",
-            "Вузол резервного копіювання", "Вузол моніторингу"])
+            "Універсальний вузол"])
         _assert_no_js_errors(page_errors, console_errors)
         browser.close()
 
@@ -2259,7 +2258,7 @@ def test_fleet_enrollment_issues_token_and_exposes_register_endpoint():
         expect(page.locator("[data-testid='workers-page']")).to_be_visible()
 
         page.locator("[data-testid='create-worker-button']").click()
-        page.locator("[data-testid='worker-role-select']").select_option("gpu")
+        page.locator("[data-testid='worker-role-select']").select_option("worker")
         page.locator("[data-testid='generate-token-button']").click()
         expect(page.locator("[data-testid='token-display']")).to_contain_text("VT-ENR-LL-ROLE01")
         expect(page.locator("[data-testid='token-display']")).to_contain_text("/api/nodes/register")

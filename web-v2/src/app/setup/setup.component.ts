@@ -196,8 +196,7 @@ export class SetupComponent implements OnInit, OnDestroy {
       const entries = Object.entries(status.roles).map(([id, role]) => ({ id, ...role }));
       this.roles.set(entries);
       this.deploymentModules.set(status.deployment_modules ?? null);
-      this.selectedModules.set(status.deployment_modules ? (status.selected_modules ?? [])
-        : (status.selected_additional_roles ?? []));
+      this.selectedModules.set(status.selected_modules ?? status.selected_additional_roles ?? []);
       if (status.selected_role && status.roles[status.selected_role]) {
         this.role.set(status.selected_role);
         this.roleLocked.set(true);

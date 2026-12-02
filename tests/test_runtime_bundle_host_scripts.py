@@ -32,7 +32,9 @@ def test_every_host_script_of_the_bundle_starts_with_the_system_interpreter(tmp_
     private = tmp_path / "private.pem"
     private.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
                                           serialization.NoEncryption()))
-    roles = json.loads((ROOT / "config/node_roles.json").read_text())
+    from core.deployment_plan import deployment_services, execution_profiles
+
+    roles = execution_profiles(deployment_services(ROOT / "config/deployment-services.json"))
     services = {item for definition in roles.values() if isinstance(definition, dict)
                 for item in definition.get("services", [])}
     lock = tmp_path / "images.json"

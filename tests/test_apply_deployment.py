@@ -771,8 +771,9 @@ def test_every_role_service_has_a_healthcheck_the_deployment_can_wait_for():
     without a healthcheck (node-exporter, 0.0.4.49 stand) never became ready and every
     deployment with it rolled back after the timeout, taking the Worker with it."""
     import yaml
+    from core.deployment_plan import deployment_services, execution_profiles
     root = Path(__file__).resolve().parents[1]
-    roles = json.loads((root / "config/node_roles.json").read_text(encoding="utf-8"))
+    roles = execution_profiles(deployment_services(root / "config/deployment-services.json"))
     services = yaml.safe_load((root / "deploy/docker-compose.yml").read_text(encoding="utf-8"))["services"]
     wanted = {service for role in roles.values() if isinstance(role, dict) for service in role.get("services", [])}
     without = sorted(name for name in wanted - {"migrate"}  # a one-shot job, judged by its exit code

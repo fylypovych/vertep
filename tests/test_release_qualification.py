@@ -47,16 +47,20 @@ def keypair(tmp_path, name):
 
 
 def artifact_fixture(tmp_path):
+    from core.deployment_plan import deployment_services, execution_profiles
+
     bundle = tmp_path / "runtime"
     (bundle / "config").mkdir(parents=True)
-    catalog_text = (ROOT / "config/node_roles.json").read_text(encoding="utf-8")
-    (bundle / "config/node_roles.json").write_text(catalog_text, encoding="utf-8")
     version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+    catalog = execution_profiles(deployment_services(ROOT / "config/deployment-services.json"))
+    catalog_body = {"version": version, **catalog}
+    catalog_body["catalog_sha256"] = hashlib.sha256(
+        json.dumps(catalog, sort_keys=True).encode("utf-8")).hexdigest()
+    (bundle / "config/node_roles.json").write_text(json.dumps(catalog_body, indent=2), encoding="utf-8")
     (bundle / "VERSION").write_text(version + "\n", encoding="utf-8")
     (bundle / "sbom.cdx.json").write_text(
         json.dumps({"bomFormat": "CycloneDX", "specVersion": "1.6"}), encoding="utf-8")
     (bundle / "docker-compose.yml").write_text("name: vertep\n", encoding="utf-8")
-    catalog = json.loads(catalog_text)
     services = {service for definition in catalog.values()
                 if isinstance(definition, dict) and isinstance(definition.get("services"), list)
                 for service in definition["services"]}
@@ -175,12 +179,9 @@ def test_release_workflow_qualifies_and_preserves_the_built_artifact_root():
 
 def test_role_isolation_failure_is_reported(tmp_path):
     root = ROOT
-    # Issue #36-adjacent: node_roles.json is pretty-printed, so a text replace of a
-    # single-line services array no longer matches. Parse + mutate via JSON so the
-    # harness is robust to formatting and injects the forbidden service reliably.
-    catalog_data = json.loads((root / "config/node_roles.json").read_text(encoding="utf-8"))
-    catalog_data["gpu"]["services"].append("postgres")
-    catalog = json.dumps(catalog_data, ensure_ascii=False, indent=2)
+    deployment_data = json.loads((root / "config/deployment-services.json").read_text(encoding="utf-8"))
+    deployment_data["modules"]["image"].append("postgres")
+    deployment = json.dumps(deployment_data, ensure_ascii=False, indent=2)
     for name in ("bootstrap.sh", "deploy/docker-compose.yml", "deploy/proxy.conf",
                  "config/schemas/release-contract.schema.json", "scripts/runtime-contract.py",
                  "scripts/generate-sbom.py",
@@ -198,7 +199,7 @@ def test_role_isolation_failure_is_reported(tmp_path):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes((root / name).read_bytes())
     (tmp_path / "config").mkdir(exist_ok=True)
-    (tmp_path / "config/node_roles.json").write_text(catalog)
+    (tmp_path / "config/deployment-services.json").write_text(deployment)
     report = module().qualify(tmp_path)
     assert not report["passed"]
     assert next(item for item in report["checks"] if item["name"] == "role_isolation:gpu")["detail"] == "postgres"

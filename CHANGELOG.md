@@ -1,3 +1,10 @@
+## ПРАВИЛЬНА НАЗВА: 0.0.4.89
+- Завершено вилучення deployment-ролей за #567: видалено legacy-каталог `config/node_roles.json` і прибрано залежність від нього в `core/`, `scripts/`, `deploy/docker-compose.yml`, `config/components.json`, документації (`AGENTS.md`, `docs/`) та тестах.
+- Додано керування capabilities універсального вузла під контролем CORE (`PUT /api/nodes/{node_id}/capabilities` з RBAC і аудитом, `core/node_registry.py`, `core/api/nodes.py`, `core/api/workers.py`) та інтерфейс керування capabilities у Web UI (`web-v2/src/app/worker-detail/`).
+- Додано адміністративні політики розподілу задач (`GET`/`PUT /api/settings/dispatch`, `core/turns.py`, `core/dispatcher.py`) із параметрами `require_self_test`, `allow_core_worker_execution` та `capability_nodes`.
+- Реалізовано локальну синхронізовану копію дозволених capabilities на Worker (`synced-node-config.json`, `worker/node_role.py`, `worker/service.py`) із виявленням апаратних capabilities (`detect_hardware_capabilities`) і перетином із дозволеними.
+- Додано набір тестів `tests/test_issue_567_capabilities_and_policies.py` та оновлено наявні модульні, інтеграційні й E2E-тести.
+
 ## ПРАВИЛЬНА НАЗВА: 0.0.4.88
 - Додано підтримку підписаної секції `deployment.execution` у release contract, `config/deployment-services.json` та `bootstrap.sh` без залежності від `node_roles.json` (#567).
 - Інтегровано універсальне приєднання вузла (`worker`) через First Run Wizard (`core/api/setup.py`, `web-v2/`) із перевіркою HTTPS-адреси, сертифіката CORE, токена та збереженням mTLS-сертифіката вузла.

@@ -7,6 +7,7 @@ import { ActivatedRoute, Router } from '@angular/router';
 import { timer, Subscription } from 'rxjs';
 import { WorkersApiService } from '../core/api/workers.api';
 import { ToastService } from '../core/services/toast.service';
+import { PolicyService } from '../core/services/policy.service';
 import { NodeDetail, NodeActionPayload, SelfTestResult, SystemRole, SystemRolesResponse } from '../core/models';
 import { percentLabel, roleLabel, workerStatusLabel } from '../core/presentation';
 import { VertepDatePipe } from '../shared/vertep-date.pipe';
@@ -80,6 +81,29 @@ import { VertepDatePipe } from '../shared/vertep-date.pipe';
                 <div class="flex justify-between gap-4 py-1 text-sm"><span>{{ entry.capability }}</span><span class="font-medium">{{ entry.backend }}</span></div>
               } @empty { <p class="text-sm text-slate-500">{{ 'Немає даних' | t }}</p> }
             </div>
+
+            @if (!node()!.revoked_at) {
+              <div class="bg-white rounded-xl border border-slate-200 p-5" data-testid="node-capabilities-control">
+                <h3 class="text-sm font-medium text-slate-500 mb-3">{{ 'Керування capabilities вузла' | t }}</h3>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  @for (capability of knownCapabilities(); track capability) {
+                    <label class="flex items-center gap-2 rounded border border-slate-200 p-2 text-sm">
+                      <input type="checkbox"
+                             [checked]="allowedCapabilities().includes(capability)"
+                             [disabled]="!policy.can('update_worker').allowed"
+                             (change)="toggleCapability(capability, $event)">
+                      <span>{{ capability }}</span>
+                    </label>
+                  }
+                </div>
+                <button (click)="saveCapabilities()"
+                        [disabled]="capabilitiesSaving() || !policy.can('update_worker').allowed"
+                        class="mt-3 px-3 py-2 bg-emerald-600 text-white rounded-lg text-sm disabled:opacity-50"
+                        data-testid="node-capabilities-save">
+                  {{ (capabilitiesSaving() ? 'Збереження…' : 'Зберегти capabilities') | t }}
+                </button>
+              </div>
+            }
 
             @if (node()!.role === 'core') {
               <div class="bg-white rounded-xl border border-slate-200 p-5" data-testid="node-roles">
@@ -172,7 +196,16 @@ export class WorkerDetailComponent implements OnInit, OnDestroy {
   availableRoles = signal<SystemRole[]>([]);
   selectedRoles = signal<string[]>([]);
   rolesSaving = signal(false);
+  allowedCapabilities = signal<string[]>([]);
+  capabilitiesSaving = signal(false);
   private pollSub: Subscription | null = null;
+
+  readonly defaultCapabilities: string[] = [
+    'image_generation', 'image_upscale', 'controlnet', 'inpainting', 'video_generation',
+    'video_assembly', 'text_generation', 'speech_synthesis', 'speech_recognition',
+    'lora_training', 'avatar_lipsync', 'publishing', 'backup', 'snapshot', 'archive',
+    'metrics', 'logs', 'alerting',
+  ];
 
   readonly allActions: { value: NodeActionPayload['action']; label: string }[] = [
     { value: 'drain', label: 'Завершити поточну роботу' },
@@ -192,6 +225,7 @@ export class WorkerDetailComponent implements OnInit, OnDestroy {
     private router: Router,
     private workersApi: WorkersApiService,
     private toast: ToastService,
+    readonly policy: PolicyService,
   ) {}
 
   ngOnInit(): void {
@@ -287,10 +321,43 @@ export class WorkerDetailComponent implements OnInit, OnDestroy {
     this.workersApi.getNode(this.route.snapshot.paramMap.get('id') || '').subscribe({
       next: (n) => {
         this.node.set(n);
+        this.allowedCapabilities.set([...(n.allowed_capabilities ?? n.capabilities ?? [])]);
         this.loading.set(false);
         if (n.role === 'core') this.loadRoles();
       },
       error: (err) => { this.error.set(err.message || 'Не вдалося завантажити вузол'); this.loading.set(false); },
+    });
+  }
+
+  knownCapabilities(): string[] {
+    const current = this.node();
+    const discovered = current?.detected_capabilities ?? current?.capabilities ?? [];
+    const allowed = this.allowedCapabilities();
+    return Array.from(new Set([...discovered, ...allowed, ...this.defaultCapabilities]));
+  }
+
+  toggleCapability(capability: string, event: Event): void {
+    const checked = (event.target as HTMLInputElement).checked;
+    this.allowedCapabilities.update(current => checked
+      ? Array.from(new Set([...current, capability]))
+      : current.filter(item => item !== capability));
+  }
+
+  saveCapabilities(): void {
+    const current = this.node();
+    if (!current || !this.policy.can('update_worker').allowed) return;
+    this.capabilitiesSaving.set(true);
+    this.workersApi.updateCapabilities(current.node_id, this.allowedCapabilities()).subscribe({
+      next: (updated) => {
+        this.capabilitiesSaving.set(false);
+        this.node.set(updated);
+        this.allowedCapabilities.set([...(updated.allowed_capabilities ?? updated.capabilities ?? [])]);
+        this.toast.show('Можливості вузла оновлено', 'success');
+      },
+      error: (err) => {
+        this.capabilitiesSaving.set(false);
+        this.toast.show(err.message || 'Не вдалося оновити можливості вузла', 'error');
+      },
     });
   }
 

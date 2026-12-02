@@ -195,7 +195,10 @@ def role_runtime_blocks(worker: dict | str) -> bool:
 
 def available_worker(workers: list[dict], job: Job, task_type: str | None = None, min_vram_mb: int | None = None,
                      voice_requirements: dict | None = None) -> dict | None:
+    from .turns import dispatch_policy
+
     now = datetime.now(timezone.utc)
+    policy = dispatch_policy()
     candidates: list[dict] = []
     for worker in workers:
         last_seen = worker.get("last_seen")
@@ -205,7 +208,9 @@ def available_worker(workers: list[dict], job: Job, task_type: str | None = None
             continue
         if worker.get("status") not in {"ONLINE", "FREE", "READY"}:
             continue
-        require_self_test = os.getenv("REQUIRE_WORKER_SELF_TEST", "false").lower() == "true"
+        if not policy.get("allow_core_worker_execution", True) and worker.get("role") == "core":
+            continue
+        require_self_test = bool(policy.get("require_self_test")) or os.getenv("REQUIRE_WORKER_SELF_TEST", "false").lower() == "true"
         tested_capabilities = current_tested_capabilities(worker, now)
         if require_self_test and not tested_capabilities:
             continue
@@ -228,6 +233,11 @@ def available_worker(workers: list[dict], job: Job, task_type: str | None = None
         required_capability = TASK_REQUIRED_CAPABILITY.get(
             effective_task_type, effective_task_type
         )
+        allowed_nodes = (policy.get("capability_nodes") or {}).get(required_capability)
+        if allowed_nodes:
+            node_id = worker.get("node_id") or worker.get("node_name")
+            if node_id not in allowed_nodes:
+                continue
         capabilities = tested_capabilities if require_self_test else set(worker.get("capabilities") or [])
         if capabilities and required_capability not in capabilities:
             continue

@@ -64,7 +64,7 @@ def compatibility(manifest: ModuleManifest, node: dict, profile: dict, bundled_r
         reasons.append(f"Недостатньо CPU: потрібно {requirements['min_cpu_cores']}, є {node['cpu_cores']}")
     if manifest.placement["target"] == "isolated_lab" and profile != {"environment": "nonproduction", "isolation": "vm"}:
         reasons.append("LAB розміщується лише на окремому nonproduction вузлі у власній VM")
-    if bundled_role and bundled_role not in _deployed_roles(node):
+    if bundled_role and "worker" not in _deployed_roles(node) and bundled_role not in _deployed_roles(node):
         reasons.append("На вузлі не розгорнуто середовище виконання цієї функції")
     return reasons
 

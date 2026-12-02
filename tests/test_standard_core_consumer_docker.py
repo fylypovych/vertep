@@ -112,7 +112,10 @@ def _core_payload(base: Path, version: str, images: dict, extra_sql: dict | None
     (payload / "config").mkdir()
     for name in CONSUMER_SCRIPTS:
         shutil.copyfile(ROOT / "scripts" / name, payload / "scripts" / name)
-    shutil.copyfile(ROOT / "config" / "node_roles.json", payload / "config" / "node_roles.json")
+    from core.deployment_plan import deployment_services, execution_profiles
+    shutil.copyfile(ROOT / "config" / "deployment-services.json", payload / "config" / "deployment-services.json")
+    (payload / "config" / "node_roles.json").write_text(
+        json.dumps(execution_profiles(deployment_services(ROOT / "config" / "deployment-services.json"))), encoding="utf-8")
     shutil.copytree(ROOT / "db", payload / "db", ignore=shutil.ignore_patterns("*.md", "__pycache__"))
     for name, sql in (extra_sql or {}).items():
         (payload / "db" / name).write_text(sql, encoding="utf-8")

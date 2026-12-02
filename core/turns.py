@@ -16,28 +16,91 @@ from .first_run import config_root
 _SETTINGS = "dispatch-settings.json"
 DEFAULT_TURN_TIMEOUT = 45
 
+
+def _default_require_self_test() -> bool:
+    return os.getenv("REQUIRE_WORKER_SELF_TEST", "false").lower() == "true"
+
+
+def dispatch_policy() -> dict:
+    """Administrative dispatch policy persisted in dispatch-settings.json (#567)."""
+    defaults = {
+        "worker_turn_timeout_seconds": DEFAULT_TURN_TIMEOUT,
+        "require_self_test": _default_require_self_test(),
+        "allow_core_worker_execution": True,
+        "capability_nodes": {},
+    }
+    try:
+        raw = json.loads((config_root() / _SETTINGS).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return defaults
+    if not isinstance(raw, dict):
+        return defaults
+    timeout = raw.get("worker_turn_timeout_seconds")
+    if isinstance(timeout, int) and not isinstance(timeout, bool) and 0 <= timeout <= 600:
+        defaults["worker_turn_timeout_seconds"] = timeout
+    if isinstance(raw.get("require_self_test"), bool):
+        defaults["require_self_test"] = raw["require_self_test"]
+    if isinstance(raw.get("allow_core_worker_execution"), bool):
+        defaults["allow_core_worker_execution"] = raw["allow_core_worker_execution"]
+    cap_nodes = raw.get("capability_nodes")
+    if isinstance(cap_nodes, dict):
+        defaults["capability_nodes"] = {
+            str(cap): [str(node) for node in nodes if isinstance(node, str) and node.strip()]
+            for cap, nodes in cap_nodes.items()
+            if isinstance(cap, str) and cap.strip() and isinstance(nodes, list)
+        }
+    return defaults
+
+
+def save_dispatch_policy(payload: dict) -> dict:
+    if not isinstance(payload, dict):
+        raise ValueError("Політика розподілу задач має бути JSON-об'єктом")
+    policy = dispatch_policy()
+    if "worker_turn_timeout_seconds" in payload:
+        value = payload["worker_turn_timeout_seconds"]
+        if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 600:
+            raise ValueError("Час очікування має бути цілим числом від 0 до 600 секунд")
+        policy["worker_turn_timeout_seconds"] = value
+    if "require_self_test" in payload:
+        if not isinstance(payload["require_self_test"], bool):
+            raise ValueError("require_self_test має бути булевим значенням")
+        policy["require_self_test"] = payload["require_self_test"]
+    if "allow_core_worker_execution" in payload:
+        if not isinstance(payload["allow_core_worker_execution"], bool):
+            raise ValueError("allow_core_worker_execution має бути булевим значенням")
+        policy["allow_core_worker_execution"] = payload["allow_core_worker_execution"]
+    if "capability_nodes" in payload:
+        raw_nodes = payload["capability_nodes"]
+        if not isinstance(raw_nodes, dict) or any(
+            not isinstance(cap, str) or not cap.strip() or not isinstance(nodes, list)
+            or any(not isinstance(node, str) or not node.strip() for node in nodes)
+            for cap, nodes in raw_nodes.items()
+        ):
+            raise ValueError("capability_nodes має відображати capability у список ідентифікаторів вузлів")
+        policy["capability_nodes"] = {
+            cap.strip(): sorted({node.strip() for node in nodes})
+            for cap, nodes in raw_nodes.items()
+            if nodes
+        }
+    path = config_root() / _SETTINGS
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{_SETTINGS}.tmp")
+    temporary.write_text(json.dumps(policy, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(temporary, path)
+    return policy
+
+
 # ponytail: one process per CORE, as the worker registry itself; shared store if CORE ever scales out.
 _yielding_since: dict[str, float] = {}
 
 
 def turn_timeout_seconds() -> int:
     """Set in Settings -> System."""
-    try:
-        value = json.loads((config_root() / _SETTINGS).read_text(encoding="utf-8"))["worker_turn_timeout_seconds"]
-        return value if isinstance(value, int) and not isinstance(value, bool) else DEFAULT_TURN_TIMEOUT
-    except (OSError, ValueError, KeyError, TypeError):
-        return DEFAULT_TURN_TIMEOUT
+    return dispatch_policy()["worker_turn_timeout_seconds"]
 
 
 def save_turn_timeout_seconds(value: object) -> int:
-    if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 600:
-        raise ValueError("Час очікування має бути цілим числом від 0 до 600 секунд")
-    path = config_root() / _SETTINGS
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{_SETTINGS}.tmp")
-    temporary.write_text(json.dumps({"worker_turn_timeout_seconds": value}), encoding="utf-8")
-    os.replace(temporary, path)
-    return value
+    return save_dispatch_policy({"worker_turn_timeout_seconds": value})["worker_turn_timeout_seconds"]
 
 
 def _identity(worker: dict) -> tuple:

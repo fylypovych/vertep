@@ -584,12 +584,20 @@ def gpu_only_capabilities() -> set[str]:
 def node_roles() -> dict:
     from .deployment_plan import deployment_services, execution_profiles
 
-    path = Path(os.getenv("NODE_ROLES_FILE", "config/node_roles.json"))
+    explicit = os.getenv("NODE_ROLES_FILE")
+    if explicit and not os.getenv("VERTEP_DEPLOYMENT_FILE"):
+        try:
+            value = json.loads(Path(explicit).read_text(encoding="utf-8"))
+            return {name: definition for name, definition in value.items()
+                    if name not in {"version", "catalog_sha256"}} if isinstance(value, dict) else {}
+        except (OSError, ValueError):
+            pass
     profiles = execution_profiles(deployment_services())
     if profiles is not None:
         return profiles
+    fallback = Path(explicit or "config/node_roles.json")
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
+        value = json.loads(fallback.read_text(encoding="utf-8"))
         return {name: definition for name, definition in value.items()
                 if name not in {"version", "catalog_sha256"}} if isinstance(value, dict) else {}
     except (OSError, ValueError):
@@ -602,10 +610,60 @@ def _node_record(node_id: str) -> dict:
     from psycopg.rows import dict_row
     with _connect() as connection:
         with connection.cursor(row_factory=dict_row) as cursor:
-            row = cursor.execute("""SELECT node_id,role,status,credential_generation,secret_hash,
+            row = cursor.execute("""SELECT node_id,role,capabilities,status,credential_generation,secret_hash,
                 certificate_serial,certificate_expires_at
                 FROM registered_nodes WHERE node_id=%s""", (node_id,)).fetchone()
     return dict(row) if row else {}
+
+
+def known_capabilities() -> set[str]:
+    from .deployment_plan import ENGINE_RUNTIMES
+    from .dispatcher import TASK_REQUIRED_CAPABILITY
+
+    known = set(OPTIONAL_MEDIA_CAPABILITIES) | set(TASK_REQUIRED_CAPABILITY.values())
+    for definition in node_roles().values():
+        if isinstance(definition, dict):
+            known.update(definition.get("capabilities") or [])
+    for runtime in ENGINE_RUNTIMES.values():
+        known.update(runtime.get("capabilities") or [])
+    return known
+
+
+def set_node_capabilities(node_id: str, allowed_capabilities: list[str]) -> dict:
+    """Persist administrator-approved capabilities for a registered node."""
+    import json as json_module
+
+    if not isinstance(allowed_capabilities, list) or any(not isinstance(item, str) for item in allowed_capabilities):
+        raise ValueError("allowed_capabilities must be a list of strings")
+    clean = sorted({item.strip() for item in allowed_capabilities if item.strip()})
+    unknown = sorted(set(clean) - known_capabilities())
+    if unknown:
+        raise ValueError("Unsupported capabilities: " + ", ".join(unknown))
+    if _postgres_enabled():
+        with _connect() as connection:
+            row = connection.execute("""UPDATE registered_nodes SET capabilities=%s::jsonb
+                WHERE node_id=%s AND revoked_at IS NULL AND status<>'REVOKED'
+                RETURNING node_id,role,capabilities,hardware,version,status,
+                    runtime_status,self_test_capabilities,last_self_test_at,
+                    credential_generation,certificate_serial,certificate_expires_at,registered_at,revoked_at""",
+                (json_module.dumps(clean), node_id)).fetchone()
+        if not row:
+            raise KeyError("Node is missing or revoked")
+        columns = ("node_id", "role", "capabilities", "hardware", "version", "status",
+                   "runtime_status", "self_test_capabilities", "last_self_test_at",
+                   "credential_generation", "certificate_serial", "certificate_expires_at", "registered_at", "revoked_at")
+        record = dict(zip(columns, row))
+        record["capabilities_managed"] = True
+        return record
+    with _lock:
+        registry = _load()
+        node = registry["nodes"].get(node_id)
+        if not node or node.get("revoked_at") or node.get("status") == "REVOKED":
+            raise KeyError("Node is missing or revoked")
+        node["capabilities"] = clean
+        node["capabilities_managed"] = True
+        _save(registry)
+        return {key: value for key, value in node.items() if key != "secret_hash"}
 
 
 def _enroll_postgres(token: str, node_id: str, clean_capabilities: list[str], hardware: dict,

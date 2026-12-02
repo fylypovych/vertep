@@ -229,5 +229,6 @@
  "Operation lease is no longer active": "operation_lease_no_longer_active",
  "Voice contract is not readable": "voice_contract_not_readable",
  "LoRA requires between 1 and 32 character references": "lora_requires_1_to_32_character_references",
- "Character reference portrait is unavailable": "character_reference_portrait_unavailable"
+ "Character reference portrait is unavailable": "character_reference_portrait_unavailable",
+ "Invalid allowed_capabilities payload": "invalid_allowed_capabilities_payload"
 }

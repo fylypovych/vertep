@@ -95,7 +95,7 @@ def inventory():
     primary, selected = execution_scope()
     roles = {primary, *selected}
     for role, (name, _, _) in ROUTES.items():
-        if primary and role not in roles:
+        if primary and primary != "worker" and role not in roles:
             continue
         flagged = enabled(name) or enabled(name, "SHADOW")
         from pathlib import Path
