@@ -51,7 +51,6 @@ FILES = {
     "deploy/docker-compose.nvidia.yml": "docker-compose.nvidia.yml",
     "deploy/proxy.conf": "runtime/proxy.conf",
     "deploy/workflow-definitions/standard.yaml": "workflow-definitions/standard.yaml",
-    "config/node_roles.json": "config/node_roles.json",
     "config/deployment-services.json": "config/deployment-services.json",
     "core/deployment_plan.py": "runtime/deployment-plan.py",
     # apply-deployment.py (vertep-deployment.service) runs on the host and imports it;
@@ -138,7 +137,7 @@ def build(root: Path, output: Path, version: str, sequence: int,
     (output / "sbom.cdx.json").write_text(
         json.dumps(sbom, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     contract = build_contract(
-        output, version, sequence, "stable", "config/node_roles.json",
+        output, version, sequence, "stable", None,
         output / "images.json", "sbom.cdx.json", datetime.now(timezone.utc), manifest_validity_days(),
         {"core_api": 1, "worker_api": 1, **database_compatibility(root / "db")},
         source_commit_sha,

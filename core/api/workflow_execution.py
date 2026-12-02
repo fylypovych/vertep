@@ -51,7 +51,7 @@ def claim_workflow(payload: WorkerMessage, request: Request):
     from core.system_state import dispatch_allowed
     instance, transport = worker_transport(payload, request)
     worker = store.workers[payload.node_name]
-    if not dispatch_allowed() or (worker.get("current_task") and not transport.active):
+    if worker.get("system_only") or not dispatch_allowed() or (worker.get("current_task") and not transport.active):
         return {"task": None}
     instance.tick()
     task = transport.poll()

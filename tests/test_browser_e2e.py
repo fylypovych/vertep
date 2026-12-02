@@ -262,10 +262,10 @@ def test_worker_wizard_role_labels_are_ukrainian():
         page.locator("[data-testid='create-worker-button']").click()
         expect(page.locator("[data-testid='worker-wizard-modal']")).to_be_visible()
         expect(page.locator("[data-testid='worker-wizard-modal'] h3")).to_have_text("Додати вузол")
-        expect(page.locator("[data-testid='worker-role-select']")).to_have_value("gpu")
-        expect(page.locator("[data-testid='worker-role-select'] option")).to_have_count(6)
+        expect(page.locator("[data-testid='worker-role-select']")).to_have_value("worker")
+        expect(page.locator("[data-testid='worker-role-select'] option")).to_have_count(7)
         expect(page.locator("[data-testid='worker-role-select'] option")).to_have_text([
-            "GPU-вузол", "Текстовий вузол", "Голосовий вузол", "Вузол публікації",
+            "Універсальний вузол", "GPU-вузол", "Текстовий вузол", "Голосовий вузол", "Вузол публікації",
             "Вузол резервного копіювання", "Вузол моніторингу"])
         _assert_no_js_errors(page_errors, console_errors)
         browser.close()

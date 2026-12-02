@@ -2,20 +2,24 @@
 import asyncio
 import os
 import re
+import secrets
 import socket
+import ssl
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request
 
-from ..first_run import (complete_setup, config_root, set_integration_secret,
-                        setup_status)
-from ..node_registry import create_node_csr, create_registration_token, node_roles
+from ..first_run import (complete_setup, config_root, is_configured, set_integration_secret,
+                        setup_status, validate_setup_identity)
+from ..node_registry import UNASSIGNED_NODE_ROLE, create_node_csr, create_registration_token, node_roles
 from ..state import store, task_queue
 from ..version import application_version
 from ..health_checks import REQUIRED_HEALTH_CHECKS
 
 router = APIRouter()
+_setup_completion_lock = asyncio.Lock()
 
 # Readiness services that are mandatory for each node role.  A required service
 # is ready only when its check reports exactly ``OK``; a ``None`` (not-applicable
@@ -36,7 +40,6 @@ def _ensure_enrollment_id(pki: Path) -> str:
             return existing
     except OSError:
         pass
-    import secrets
     pki.mkdir(parents=True, exist_ok=True)
     value = f"onboarding-{secrets.token_hex(8)}"
     temporary = path.with_name(f".{path.name}.tmp")
@@ -71,7 +74,6 @@ async def _enroll_with_retry(core_url: str, body: dict, verify, attempts: int = 
 @router.get("/api/setup")
 def first_run_status(request: Request = None):
     from ..deployment_plan import ROLE_MODULES, deployment_services
-    from ..first_run import is_configured
     from ..health_checks import effective_health_role, health_selection
     identity = getattr(getattr(request, "state", None), "vertep_identity", None)
     configured = is_configured()
@@ -83,6 +85,9 @@ def first_run_status(request: Request = None):
               "selected_additional_roles": sorted(roles - {role})}
     inventory = deployment_services()
     if inventory is not None:
+        result["roles"] = {"core": result["roles"]["core"],
+                           UNASSIGNED_NODE_ROLE: {"label": "Приєднати вузол", "capabilities": [],
+                                                  "modules": [], "services": inventory["worker"]}}
         result["deployment_modules"] = sorted(inventory["modules"])
         result["selected_modules"] = sorted(ROLE_MODULES.get(item, item) for item in roles - {role})
     return result
@@ -155,22 +160,62 @@ def first_run_health(role: str | None = None, backend: str | None = None,
             "status": "HEALTHY" if ready else "UNHEALTHY", "role": role}
 
 
+def _persist_worker_certificate(credentials: dict) -> None:
+    pki = config_root() / "pki"
+    for filename, field in (("node.crt", "certificate"), ("node-ca.crt", "core_certificate")):
+        certificate = credentials.get(field)
+        if not isinstance(certificate, str) or "BEGIN CERTIFICATE" not in certificate:
+            raise ValueError("CORE не повернув сертифікат вузла")
+        path = pki / filename
+        path.write_text(certificate, encoding="utf-8")
+        path.chmod(0o600)
+
+
 @router.post("/api/setup/complete")
 async def first_run_complete(request: Request):
     payload = await request.json()
+    if not isinstance(payload, dict):
+        raise HTTPException(422, "Непідтримувана конфігурація перевірки")
+    # A concurrent retry must not rotate the certificate after the local
+    # installation has committed credentials from the first request.
+    async with _setup_completion_lock:
+        return await _complete_setup_request(payload, request)
+
+
+async def _complete_setup_request(payload: dict, request: Request):
     try:
         role = str(payload.get("node_role", "core"))
         core_url = str(payload.get("core_url") or "").rstrip("/")
         credentials = None
+        name = str(payload.get("installation_name", ""))
+        username = str(payload.get("username", ""))
+        password = str(payload.get("password", ""))
+        confirmation = str(payload.get("password_confirmation", ""))
+        domain = str(payload.get("web_domain") or "").strip() or None
+        from ..deployment_plan import deployment_services
+        inventory = deployment_services()
+        if inventory is not None and role not in {"core", UNASSIGNED_NODE_ROLE}:
+            raise ValueError("Оберіть CORE або приєднання вузла")
         if role != "core":
-            role_definition = node_roles().get(role)
+            if is_configured():
+                raise FileExistsError("First-run setup has already been completed")
+            universal = role == UNASSIGNED_NODE_ROLE and inventory is not None
+            role_definition = {"capabilities": []} if universal else node_roles().get(role)
+            if universal:
+                validate_setup_identity(name, username, password, confirmation, domain)
+                if os.getenv("NODE_ROLE") not in {None, "unassigned", role} or payload.get("ai_backend", "skip") != "skip":
+                    raise ValueError("Непідтримувана конфігурація нового вузла")
             if not role_definition or not core_url.startswith("https://"):
                 raise ValueError("A valid HTTPS Core URL is required")
-            node_id = re.sub(r"[^a-z0-9-]", "-", str(payload.get("installation_name", "")).lower()).strip("-")
-            # i.0.0.4.77: key generation runs openssl; keep it off the event loop.
-            csr = await asyncio.to_thread(create_node_csr, node_id)
+            if universal:
+                parsed = urlsplit(core_url)
+                if (not re.fullmatch(r"https://(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?", core_url)
+                        or not parsed.hostname or parsed.port == 0):
+                    raise ValueError("Вкажіть базову HTTPS-адресу CORE")
             core_certificate = str(payload.get("core_certificate") or "")
-            verify: str | bool = True
+            verify: ssl.SSLContext | str | bool = True
+            if universal and (not core_certificate or not payload.get("registration_token")):
+                raise ValueError("Для приєднання вузла потрібні сертифікат CORE та одноразовий токен")
             if core_certificate:
                 if len(core_certificate) > 32768 or "BEGIN CERTIFICATE" not in core_certificate:
                     raise ValueError("Core certificate must be PEM encoded")
@@ -180,32 +225,52 @@ async def first_run_complete(request: Request):
                     pinned.write_text(core_certificate, encoding="utf-8")
                     os.chmod(pinned, 0o600)
 
+                if universal:
+                    try:
+                        verify = ssl.create_default_context(cadata=core_certificate)
+                    except ssl.SSLError as error:
+                        raise ValueError("Некоректний сертифікат CORE") from error
                 await asyncio.to_thread(pin)
-                verify = str(pinned)
+                if not universal:
+                    verify = str(pinned)
             enrollment_id = await asyncio.to_thread(_ensure_enrollment_id, config_root() / "pki")
+            node_id = re.sub(r"[^a-z0-9-]", "-", name.lower()).strip("-")
+            if universal:
+                prefix = node_id[:43].rstrip("-") or "node"
+                node_id = f"{prefix}-{enrollment_id[-16:]}"
+            # i.0.0.4.77: key generation runs openssl; keep it off the event loop.
+            csr = await asyncio.to_thread(create_node_csr, node_id)
             response = await _enroll_with_retry(
                 core_url,
                 {"registration_token": payload.get("registration_token"), "node_id": node_id,
                  "enrollment_id": enrollment_id,
+                 **({"unassigned_only": True} if universal else {}),
                  "capabilities": role_definition["capabilities"], "hardware": setup_status()["hardware"],
                  "version": application_version(), "csr": csr},
                 verify)
             if response.status_code != 200:
+                if universal:
+                    raise ValueError(f"CORE відхилив реєстрацію вузла (HTTP {response.status_code})")
                 raise ValueError(f"Core registration failed: {response.text[:300]}")
             credentials = response.json()
+            if universal:
+                if (not isinstance(credentials, dict) or credentials.get("worker_id") != node_id
+                        or credentials.get("role") != role or not credentials.get("jwt")):
+                    raise ValueError("CORE повернув невідповідні облікові дані вузла")
+                await asyncio.to_thread(_persist_worker_certificate, credentials)
         backend = str(payload.get("ai_backend", "skip"))
         backend_url = str(payload.get("backend_url") or "").rstrip("/") or None
         backend_model = str(payload.get("backend_model") or "").strip() or None
         backend_key = str(payload.get("backend_api_key") or "")
         await _validate_ai_backend(backend, backend_url, backend_model, backend_key)
-        registration_token = create_registration_token("gpu", 900) if role == "core" else None
+        registration_token = None
+        if role == "core":
+            registration_token = create_registration_token(
+                UNASSIGNED_NODE_ROLE if inventory is not None else "gpu", 900)
         if backend_key:
             set_integration_secret("external_ai_api_key", backend_key)
-        completed = complete_setup(str(payload.get("installation_name", "")), str(payload.get("username", "")),
-                                   str(payload.get("password", "")), str(payload.get("password_confirmation", "")),
-                                   backend, backend_url,
-                                   role, core_url or None, credentials,
-                                   str(payload.get("web_domain") or "").strip() or None, backend_model)
+        completed = complete_setup(name, username, password, confirmation, backend, backend_url,
+                                   role, core_url or None, credentials, domain, backend_model)
         if role == "core":
             completed["core_url"] = os.getenv("PUBLIC_URL") or os.getenv("WEB_DOMAIN") or str(request.base_url).rstrip("/")
             completed["core_certificate"] = (Path(os.getenv("CORE_CERTIFICATE_PATH", "/data/config/pki/ca.crt"))
@@ -246,8 +311,8 @@ async def first_run_selection(request: Request):
     This does not create an administrator, mark setup complete or store keys.
     The wizard can keep its entered values while deployment starts services.
     """
-    from ..first_run import _read, _write, is_configured
-    from ..deployment_plan import create_plan, deployment_services, plan_scope
+    from ..first_run import _read, _write
+    from ..deployment_plan import create_plan, deployment_request_fields, deployment_services, plan_scope
     if is_configured():
         raise HTTPException(409, "First-run setup has already been completed")
     payload = await request.json()
@@ -255,9 +320,10 @@ async def first_run_selection(request: Request):
         raise HTTPException(422, "Непідтримувана конфігурація перевірки")
     role = payload.get("node_role", "core")
     backend = payload.get("ai_backend", "skip")
-    if not isinstance(role, str) or not isinstance(backend, str) or role not in node_roles() or backend not in {"ollama", "openai", "external", "skip"}:
+    inventory = deployment_services()
+    allowed_roles = {"core", UNASSIGNED_NODE_ROLE} if inventory is not None else node_roles()
+    if not isinstance(role, str) or not isinstance(backend, str) or role not in allowed_roles or backend not in {"ollama", "openai", "external", "skip"}:
         raise HTTPException(422, "Непідтримувана конфігурація перевірки")
-    from urllib.parse import urlsplit
     backend_url = payload.get("backend_url")
     if backend_url:
         if not isinstance(backend_url, str) or len(backend_url) > 2048:
@@ -302,16 +368,21 @@ async def first_run_selection(request: Request):
     model = payload.get("backend_model") or "llama3.2"
     if not isinstance(model, str) or not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z._:/+-]{0,127}", model):
         raise HTTPException(422, "Invalid Ollama model name")
+    if role == UNASSIGNED_NODE_ROLE:
+        # Keep the onboarding UI alive until completion has persisted credentials.
+        return {"accepted": True}
     plan = create_plan(node_roles(), role, os.getenv("VERTEP_VERSION", application_version()),
-                       sorted(extras), inventory=deployment_services())
+                       sorted(extras), inventory=inventory)
     # Provenance is separate from the signed plan hash.
     _write("setup-selection.json", {"role": role, "additional_roles": sorted(extras),
            "ai_backend": backend, "backend_url": payload.get("backend_url"), "managed_text": managed_text_added})
     if previous.get("sha256") != plan["sha256"] or previous_selection.get("ai_backend") != backend or not (config_root() / "runtime-inventory.json").exists():
-        _write("deployment-request.json", {"schema": 1, "role": role, "version": plan["version"],
-                "additional_roles": plan_scope(plan)[1], "ai_backend": backend,
-                "backend_url": payload.get("backend_url"), "ollama_model": model,
-                "core_url": payload.get("core_url"), "plan_sha256": plan["sha256"]})
+        intent = {**deployment_request_fields(plan), "ai_backend": backend,
+                  "backend_url": payload.get("backend_url"), "ollama_model": model,
+                  "core_url": payload.get("core_url")}
+        pending = _read("deployment-request.json")
+        if not pending or any(pending.get(key) != value for key, value in intent.items()):
+            _write("deployment-request.json", {**intent, "request_id": secrets.token_hex(16)})
     return {"accepted": True}
 
 

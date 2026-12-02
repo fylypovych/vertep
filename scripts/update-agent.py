@@ -484,7 +484,10 @@ def rollback_safe_flag(manifest: dict) -> str:
 
 def drain_is_coordinated_elsewhere() -> bool:
     """CORE drains a worker before asking it to update; only a CORE node waits here."""
-    role = _installation_value("ROLE", "NODE_ROLE")
+    from core.deployment_plan import deployed_node_kind
+
+    root = Path(os.getenv("VERTEP_ROOT", Path(__file__).resolve().parents[1]))
+    role = deployed_node_kind(root / "config") or _installation_value("ROLE", "NODE_ROLE")
     return bool(role) and role != "unknown" and not role.startswith("core")
 
 

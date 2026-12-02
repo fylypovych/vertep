@@ -13,6 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from core.release_contract import validate_release_contract
+from core.deployment_plan import deployment_services, execution_profiles
 
 
 FORBIDDEN_BY_ROLE = {
@@ -160,6 +161,15 @@ def _record_cross_artifact_checks(record, contract: dict, artifact_root: Path,
                 if content != contract.get("version"):
                     problems.append(f"bundle={content} manifest={contract.get('version')}")
         record("manifest_version_matches_version_file", not problems, "; ".join(problems))
+    deployment = contract.get("deployment")
+    if isinstance(deployment, dict) and "execution" in deployment:
+        try:
+            expected_deployment = deployment_services(root / "config/node_roles.json")
+        except (OSError, ValueError) as error:
+            record("manifest_deployment_matches_source", False, str(error))
+        else:
+            record("manifest_deployment_matches_source", deployment == expected_deployment,
+                   "signed deployment inventory differs from the source")
     try:
         images_lock = json.loads((artifact_root / "images.json").read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
@@ -305,8 +315,15 @@ def qualify(root: Path, run_compose: bool = False, artifact_root: Path | None = 
     def record(name: str, passed: bool, detail: str = "") -> None:
         checks.append({"name": name, "passed": bool(passed), "detail": detail})
 
+    try:
+        deployment = deployment_services(root / "config/node_roles.json")
+        modern_profiles = execution_profiles(deployment)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        record("deployment_inventory", False, str(error))
+        modern_profiles = None
+    inventory_file = "config/deployment-services.json" if modern_profiles is not None else "config/node_roles.json"
     required = ["bootstrap.sh", "deploy/docker-compose.yml", "deploy/docker-compose.amd.yml",
-                "deploy/docker-compose.nvidia.yml", "config/node_roles.json",
+                "deploy/docker-compose.nvidia.yml", inventory_file,
                 "config/schemas/release-contract.schema.json", "scripts/runtime-contract.py",
                 "scripts/generate-sbom.py",
                 "scripts/apply-deployment.py", "installer/vertep-deployment.service",
@@ -330,7 +347,7 @@ def qualify(root: Path, run_compose: bool = False, artifact_root: Path | None = 
     missing = [name for name in required if not (root / name).is_file()]
     record("required_release_files", not missing, ", ".join(missing))
     try:
-        roles = json.loads((root / "config/node_roles.json").read_text(encoding="utf-8"))
+        roles = modern_profiles or json.loads((root / "config/node_roles.json").read_text(encoding="utf-8"))
         for role, forbidden in FORBIDDEN_BY_ROLE.items():
             services = set(roles[role]["services"])
             unexpected = sorted(services & forbidden)
@@ -421,19 +438,20 @@ def qualify(root: Path, run_compose: bool = False, artifact_root: Path | None = 
         record("docker_compose_config", result.returncode == 0, result.stderr[-1000:])
 
     # Cross-artifact/version/SHA/SBOM consistency checks
-    try:
-        roles = json.loads((root / "config/node_roles.json").read_text(encoding="utf-8"))
-        record("role_catalog_version", "version" in roles, "role catalog missing version field")
-        record("role_catalog_sha256", "catalog_sha256" in roles, "role catalog missing catalog_sha256 field")
-    except (OSError, ValueError, KeyError) as error:
-        record("role_catalog_version", False, str(error))
-        record("role_catalog_sha256", False, str(error))
+    if modern_profiles is None:
+        try:
+            roles = json.loads((root / "config/node_roles.json").read_text(encoding="utf-8"))
+            record("role_catalog_version", "version" in roles, "role catalog missing version field")
+            record("role_catalog_sha256", "catalog_sha256" in roles, "role catalog missing catalog_sha256 field")
+        except (OSError, ValueError, KeyError) as error:
+            record("role_catalog_version", False, str(error))
+            record("role_catalog_sha256", False, str(error))
 
     # Arm64 ComfyUI qualification gate
     arm64_comfyui_issue = False
     arm64_comfyui_detail = ""
     try:
-        roles = json.loads((root / "config/node_roles.json").read_text(encoding="utf-8"))
+        roles = modern_profiles or json.loads((root / "config/node_roles.json").read_text(encoding="utf-8"))
         if ("gpu" in roles and "comfyui" in roles["gpu"].get("services", [])
                 and "comfyui" not in ARM64_EXEMPT_SERVICES):
             arm64_comfyui_issue = True
@@ -483,7 +501,9 @@ def qualify(root: Path, run_compose: bool = False, artifact_root: Path | None = 
             record("manifest_has_version", "version" in contract, "manifest missing version")
             record("manifest_has_release_sequence", "release_sequence" in contract, "manifest missing release_sequence")
             record("manifest_has_compatibility", "compatibility" in contract, "manifest missing compatibility")
-            record("manifest_has_roles", "roles" in contract, "manifest missing roles")
+            record("manifest_has_deployment_inventory", "roles" in contract or
+                   isinstance(contract.get("deployment"), dict) and "execution" in contract["deployment"],
+                   "manifest missing deployment inventory")
             record("manifest_has_sbom", "sbom" in contract, "manifest missing sbom")
             record("manifest_has_files", "files" in contract, "manifest missing files")
             record("manifest_has_images", "images" in contract, "manifest missing images")

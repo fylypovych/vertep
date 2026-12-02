@@ -255,8 +255,6 @@ def test_ac7_docker_compose_config_excludes_core_secrets_from_workers(tmp_path):
     for required_key in (
         "CORE_ADDRESS",
         "NODE_NAME",
-        "NODE_ROLE",
-        "NODE_ADDITIONAL_ROLES",
         "NODE_ENGINE_RUNTIMES",
         "NODE_CONFIG_PATH",
         "WORKFLOWS_ROOT",
@@ -276,7 +274,7 @@ def test_ac7_docker_compose_config_excludes_core_secrets_from_workers(tmp_path):
         assert required_key in worker_env, f"worker missing required env var {required_key}"
     assert worker_env["VERTEP_VERSION"] == "0.0.4.68"
     assert worker_env["NODE_NAME"] == "test-node"
-    assert worker_env["NODE_ADDITIONAL_ROLES"] == "text,voice,publisher"
+    assert {"NODE_ROLE", "NODE_ADDITIONAL_ROLES"}.isdisjoint(worker_env)
     assert worker_env["NODE_ENGINE_RUNTIMES"] == "moneyprinter"
 
     publisher_env = rendered["services"]["publisher-worker"]["environment"]

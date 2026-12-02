@@ -58,18 +58,20 @@ def test_first_install_join_retry_module_placement_readiness_and_revoke(module_r
     url = c["url"]
     # -- AC1: the first central machine installs CORE with the chosen modules --------
     status = httpx.get(url + "/api/setup", headers=SETUP, timeout=30).json()
-    assert "core" in status["roles"] and "text" in status["roles"]
+    assert set(status["roles"]) == {"core", "worker"}
+    assert "text" in status["deployment_modules"]
     chosen = httpx.post(url + "/api/setup/selection", headers=SETUP, timeout=30,
-                        json={"node_role": "core", "ai_backend": "skip", "additional_roles": ["text"]})
+                        json={"node_role": "core", "ai_backend": "skip", "selected_modules": ["text"]})
     assert chosen.status_code == 200, chosen.text
     request = json.loads((c["config"] / "deployment-request.json").read_text())
-    assert request["role"] == "core" and request["additional_roles"] == ["text"]  # no second CORE, no LAB
+    assert request["system_components"] == ["core", "worker"] and request["selected_modules"] == ["text"]  # no second CORE, no LAB
     from tests.test_provider_process_acceptance import PASSWORD
     completed = httpx.post(url + "/api/setup/complete", headers=SETUP, timeout=60, json={
         "node_role": "core", "installation_name": "Перша машина", "username": "admin", "password": PASSWORD,
         "password_confirmation": PASSWORD, "ai_backend": "skip"})
     assert completed.status_code == 200, completed.text
     assert completed.json()["registration_token"]["token"]
+    assert completed.json()["registration_token"]["role"] == "worker"
     again = httpx.post(url + "/api/setup/complete", headers=SETUP, timeout=30, json={"node_role": "core"})
     assert again.status_code in {401, 403, 409}, again.text  # single use: no second install over the first
     api = c["api"]  # the administrator created above
@@ -187,7 +189,7 @@ def test_browser_first_install_module_choice_join_and_placement(module_runtime_e
             page.locator("#nodeRole").select_option("core")
             expect(page.locator("#additionalRoles")).to_be_visible()
             # The selected module's service must pass the health step before completion.
-            page.locator("#setup-role-publisher").check()
+            page.locator("#setup-module-publisher").check()
             page.locator("#next").click()
             page.locator("#name").fill("Перша машина")
             page.locator("#next").click()
@@ -204,7 +206,7 @@ def test_browser_first_install_module_choice_join_and_placement(module_runtime_e
                 page.locator("#next").click()
             assert done.value.status == 200, done.value.text()
             request = json.loads((c["config"] / "deployment-request.json").read_text())
-            assert request["role"] == "core" and request["additional_roles"] == ["publisher"]  # no second CORE/LAB
+            assert request["system_components"] == ["core", "worker"] and request["selected_modules"] == ["publisher"]  # no second CORE/LAB
 
             # -- the administrator signs in and creates the join token in «Вузли» ------
             admin = browser.new_context()

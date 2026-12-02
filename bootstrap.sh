@@ -535,49 +535,96 @@ PY
     (.compatibility.core_api | type == "number" and . >= 1) and
     (.compatibility.worker_api | type == "number" and . >= 1) and
     (.compatibility.database_schema | type == "number" and . >= 1) and
-    (.roles.profiles | type == "object" and length > 0) and
+    ((.deployment.execution | type == "object") or (.roles.profiles | type == "object" and length > 0)) and
     (.sbom.format == "CycloneDX-JSON")
   ' "$manifest_tmp" >/dev/null || fail "runtime manifest contract is invalid"
   version=$(jq -er '.version' "$manifest_tmp")
   refuse_downgrade "$version"
-  compose_sha=$(jq -er '.files["docker-compose.yml"].sha256' "$manifest_tmp")
-  compose_amd_sha=$(jq -er '.files["docker-compose.amd.yml"].sha256' "$manifest_tmp")
-  compose_nvidia_sha=$(jq -er '.files["docker-compose.nvidia.yml"].sha256' "$manifest_tmp")
-  proxy_sha=$(jq -er '.files["proxy.conf"].sha256' "$manifest_tmp")
-  roles_sha=$(jq -er '.files["node_roles.json"].sha256' "$manifest_tmp")
-  planner_sha=$(jq -er '.files["deployment-plan.py"].sha256' "$manifest_tmp")
-  update_agent_sha=$(jq -er '.files["update-agent.py"].sha256' "$manifest_tmp")
-  vertep_cli_sha=$(jq -er '.files["vertep"].sha256' "$manifest_tmp")
-  safe_extract_sha=$(jq -er '.files["safe-extract.py"].sha256' "$manifest_tmp")
-  release_layout_sha=$(jq -er '.files["release-layout.py"].sha256' "$manifest_tmp")
-  deployment_apply_sha=$(jq -er '.files["apply-deployment.py"].sha256' "$manifest_tmp")
-  sbom_file=$(jq -er '.sbom.file' "$manifest_tmp")
-  sbom_sha=$(jq -er '.sbom.sha256' "$manifest_tmp")
-  [[ $sbom_file != /* && $sbom_file != *..* ]] || fail "runtime manifest contains an unsafe SBOM path"
-  curl -fsS "$DOWNLOAD_ORIGIN/v1/runtime/$version/docker-compose.yml" -o "$INSTALL_ROOT/docker-compose.yml"
-  curl -fsS "$DOWNLOAD_ORIGIN/v1/runtime/$version/docker-compose.amd.yml" -o "$INSTALL_ROOT/docker-compose.amd.yml"
-  curl -fsS "$DOWNLOAD_ORIGIN/v1/runtime/$version/docker-compose.nvidia.yml" -o "$INSTALL_ROOT/docker-compose.nvidia.yml"
-  curl -fsS "$DOWNLOAD_ORIGIN/v1/runtime/$version/proxy.conf" -o "$INSTALL_ROOT/runtime/proxy.conf"
-  curl -fsS "$DOWNLOAD_ORIGIN/v1/runtime/$version/node_roles.json" -o "$INSTALL_ROOT/config/node_roles.json"
-  install -d -m 0750 "$INSTALL_ROOT/scripts"
-  curl -fsS "$DOWNLOAD_ORIGIN/v1/runtime/$version/update-agent.py" -o "$INSTALL_ROOT/scripts/update-agent.py"
-  curl -fsS "$DOWNLOAD_ORIGIN/v1/runtime/$version/vertep" -o "$INSTALL_ROOT/scripts/vertep"
-  curl -fsS "$DOWNLOAD_ORIGIN/v1/runtime/$version/safe-extract.py" -o "$INSTALL_ROOT/scripts/safe-extract.py"
-  curl -fsS "$DOWNLOAD_ORIGIN/v1/runtime/$version/release-layout.py" -o "$INSTALL_ROOT/scripts/release-layout.py"
-  curl -fsS "$DOWNLOAD_ORIGIN/v1/runtime/$version/apply-deployment.py" -o "$INSTALL_ROOT/scripts/apply-deployment.py"
-  curl -fsS "$DOWNLOAD_ORIGIN/v1/runtime/$version/$sbom_file" -o "$INSTALL_ROOT/config/release-sbom.cdx.json"
-  [[ $(sha256sum "$INSTALL_ROOT/config/node_roles.json" | awk '{print $1}') == "$roles_sha" ]] || fail "role catalog is inconsistent with the signed runtime contract"
-  printf '%s  %s\n' "$compose_sha" "$INSTALL_ROOT/docker-compose.yml" | sha256sum -c - >/dev/null
-  printf '%s  %s\n' "$compose_amd_sha" "$INSTALL_ROOT/docker-compose.amd.yml" | sha256sum -c - >/dev/null
-  printf '%s  %s\n' "$compose_nvidia_sha" "$INSTALL_ROOT/docker-compose.nvidia.yml" | sha256sum -c - >/dev/null
-  printf '%s  %s\n' "$proxy_sha" "$INSTALL_ROOT/runtime/proxy.conf" | sha256sum -c - >/dev/null
-  printf '%s  %s\n' "$roles_sha" "$INSTALL_ROOT/config/node_roles.json" | sha256sum -c - >/dev/null
-  printf '%s  %s\n' "$update_agent_sha" "$INSTALL_ROOT/scripts/update-agent.py" | sha256sum -c - >/dev/null
-  printf '%s  %s\n' "$vertep_cli_sha" "$INSTALL_ROOT/scripts/vertep" | sha256sum -c - >/dev/null
-  printf '%s  %s\n' "$safe_extract_sha" "$INSTALL_ROOT/scripts/safe-extract.py" | sha256sum -c - >/dev/null
-  printf '%s  %s\n' "$release_layout_sha" "$INSTALL_ROOT/scripts/release-layout.py" | sha256sum -c - >/dev/null
-  printf '%s  %s\n' "$deployment_apply_sha" "$INSTALL_ROOT/scripts/apply-deployment.py" | sha256sum -c - >/dev/null
-  printf '%s  %s\n' "$sbom_sha" "$INSTALL_ROOT/config/release-sbom.cdx.json" | sha256sum -c - >/dev/null
+  if jq -e '.deployment.execution | type == "object"' "$manifest_tmp" >/dev/null; then
+    mirror_root=$(mktemp -d)
+    mirror_index=$(mktemp)
+    trap 'rm -rf "$mirror_root"; rm -f "$mirror_index" "$manifest_tmp" "$public_key_tmp" "$canonical_tmp" "$signature_tmp"' EXIT
+    python3 - "$manifest_tmp" > "$mirror_index" <<'PYTHON'
+import json
+import re
+import sys
+from pathlib import Path
+
+contract = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+files = contract["files"]
+if "config/deployment-services.json" not in files:
+    raise SystemExit("signed deployment inventory is missing")
+for name, entry in sorted(files.items()):
+    sha = entry.get("sha256")
+    size = entry.get("size")
+    if (name == "manifest.json" or not re.fullmatch(r"[A-Za-z0-9._/-]+", name)
+            or any(part in {"", ".", ".."} for part in name.split("/"))
+            or not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha)
+            or type(size) is not int or size < 0):
+        raise SystemExit("invalid signed mirror artifact")
+    print(f"{sha}\t{size}\t{name}")
+PYTHON
+    while IFS=$'\t' read -r sha size relative; do
+      destination="$mirror_root/$relative"
+      install -d -m 0750 "$(dirname "$destination")"
+      curl -fsS "$DOWNLOAD_ORIGIN/v1/runtime/$version/$relative" -o "$destination"
+      [[ $(wc -c < "$destination") == "$size" ]] || fail "runtime artifact size mismatch: $relative"
+      printf '%s  %s\n' "$sha" "$destination" | sha256sum -c - >/dev/null
+    done < "$mirror_index"
+    for executable in "$mirror_root/scripts/vertep" "$mirror_root/scripts/"*.py; do
+      [[ ! -f $executable ]] || chmod 0750 "$executable"
+    done
+    install -m 0640 "$manifest_tmp" "$mirror_root/manifest.json"
+    snapshot_installed_system "$version"
+    cp -a "$mirror_root"/. "$INSTALL_ROOT/"
+    activate_installed_release "$mirror_root" "$version"
+  else
+    compose_sha=$(jq -er '.files["docker-compose.yml"].sha256' "$manifest_tmp")
+    compose_amd_sha=$(jq -er '.files["docker-compose.amd.yml"].sha256' "$manifest_tmp")
+    compose_nvidia_sha=$(jq -er '.files["docker-compose.nvidia.yml"].sha256' "$manifest_tmp")
+    proxy_sha=$(jq -er '.files["proxy.conf"].sha256' "$manifest_tmp")
+    planner_sha=$(jq -er '.files["deployment-plan.py"].sha256' "$manifest_tmp")
+    update_agent_sha=$(jq -er '.files["update-agent.py"].sha256' "$manifest_tmp")
+    vertep_cli_sha=$(jq -er '.files["vertep"].sha256' "$manifest_tmp")
+    safe_extract_sha=$(jq -er '.files["safe-extract.py"].sha256' "$manifest_tmp")
+    release_layout_sha=$(jq -er '.files["release-layout.py"].sha256' "$manifest_tmp")
+    deployment_apply_sha=$(jq -er '.files["apply-deployment.py"].sha256' "$manifest_tmp")
+    sbom_file=$(jq -er '.sbom.file' "$manifest_tmp")
+    sbom_sha=$(jq -er '.sbom.sha256' "$manifest_tmp")
+    [[ $sbom_file != /* && $sbom_file != *..* ]] || fail "runtime manifest contains an unsafe SBOM path"
+    curl -fsS "$DOWNLOAD_ORIGIN/v1/runtime/$version/docker-compose.yml" -o "$INSTALL_ROOT/docker-compose.yml"
+    curl -fsS "$DOWNLOAD_ORIGIN/v1/runtime/$version/docker-compose.amd.yml" -o "$INSTALL_ROOT/docker-compose.amd.yml"
+    curl -fsS "$DOWNLOAD_ORIGIN/v1/runtime/$version/docker-compose.nvidia.yml" -o "$INSTALL_ROOT/docker-compose.nvidia.yml"
+    curl -fsS "$DOWNLOAD_ORIGIN/v1/runtime/$version/proxy.conf" -o "$INSTALL_ROOT/runtime/proxy.conf"
+    if jq -e 'has("roles")' "$manifest_tmp" >/dev/null; then
+      roles_file=$(jq -er '.roles.catalog_file | select(. == "node_roles.json" or . == "config/node_roles.json")' "$manifest_tmp")
+      roles_sha=$(jq -er --arg name "$roles_file" '.files[$name].sha256' "$manifest_tmp")
+      curl -fsS "$DOWNLOAD_ORIGIN/v1/runtime/$version/$roles_file" -o "$INSTALL_ROOT/config/node_roles.json"
+      printf '%s  %s\n' "$roles_sha" "$INSTALL_ROOT/config/node_roles.json" | sha256sum -c - >/dev/null
+    fi
+    if jq -e '.files["config/deployment-services.json"]' "$manifest_tmp" >/dev/null; then
+      deployment_sha=$(jq -er '.files["config/deployment-services.json"].sha256' "$manifest_tmp")
+      curl -fsS "$DOWNLOAD_ORIGIN/v1/runtime/$version/config/deployment-services.json" -o "$INSTALL_ROOT/config/deployment-services.json"
+      printf '%s  %s\n' "$deployment_sha" "$INSTALL_ROOT/config/deployment-services.json" | sha256sum -c - >/dev/null
+    fi
+    install -d -m 0750 "$INSTALL_ROOT/scripts"
+    curl -fsS "$DOWNLOAD_ORIGIN/v1/runtime/$version/update-agent.py" -o "$INSTALL_ROOT/scripts/update-agent.py"
+    curl -fsS "$DOWNLOAD_ORIGIN/v1/runtime/$version/vertep" -o "$INSTALL_ROOT/scripts/vertep"
+    curl -fsS "$DOWNLOAD_ORIGIN/v1/runtime/$version/safe-extract.py" -o "$INSTALL_ROOT/scripts/safe-extract.py"
+    curl -fsS "$DOWNLOAD_ORIGIN/v1/runtime/$version/release-layout.py" -o "$INSTALL_ROOT/scripts/release-layout.py"
+    curl -fsS "$DOWNLOAD_ORIGIN/v1/runtime/$version/apply-deployment.py" -o "$INSTALL_ROOT/scripts/apply-deployment.py"
+    curl -fsS "$DOWNLOAD_ORIGIN/v1/runtime/$version/$sbom_file" -o "$INSTALL_ROOT/config/release-sbom.cdx.json"
+    printf '%s  %s\n' "$compose_sha" "$INSTALL_ROOT/docker-compose.yml" | sha256sum -c - >/dev/null
+    printf '%s  %s\n' "$compose_amd_sha" "$INSTALL_ROOT/docker-compose.amd.yml" | sha256sum -c - >/dev/null
+    printf '%s  %s\n' "$compose_nvidia_sha" "$INSTALL_ROOT/docker-compose.nvidia.yml" | sha256sum -c - >/dev/null
+    printf '%s  %s\n' "$proxy_sha" "$INSTALL_ROOT/runtime/proxy.conf" | sha256sum -c - >/dev/null
+    printf '%s  %s\n' "$update_agent_sha" "$INSTALL_ROOT/scripts/update-agent.py" | sha256sum -c - >/dev/null
+    printf '%s  %s\n' "$vertep_cli_sha" "$INSTALL_ROOT/scripts/vertep" | sha256sum -c - >/dev/null
+    printf '%s  %s\n' "$safe_extract_sha" "$INSTALL_ROOT/scripts/safe-extract.py" | sha256sum -c - >/dev/null
+    printf '%s  %s\n' "$release_layout_sha" "$INSTALL_ROOT/scripts/release-layout.py" | sha256sum -c - >/dev/null
+    printf '%s  %s\n' "$deployment_apply_sha" "$INSTALL_ROOT/scripts/apply-deployment.py" | sha256sum -c - >/dev/null
+    printf '%s  %s\n' "$sbom_sha" "$INSTALL_ROOT/config/release-sbom.cdx.json" | sha256sum -c - >/dev/null
+  fi
 fi
 chmod 0750 "$INSTALL_ROOT/scripts/vertep" "$INSTALL_ROOT/scripts/"*.py
 ln -sfn "$INSTALL_ROOT/scripts/vertep" /usr/local/bin/vertep
@@ -727,7 +774,7 @@ if [[ -f $applied_plan ]]; then
     if .schema != 2 then .role // empty
     elif .setup_pending then empty
     elif (.system_components | index("core")) then "core"
-    else .selected_modules[0] | if . == "image" then "gpu" elif . == "audio" then "voice" else . end
+    else (.selected_modules[0] // "worker") | if . == "image" then "gpu" elif . == "audio" then "voice" else . end
     end
   ' "$applied_plan" 2>/dev/null || true)
   plan_additional_roles=$(jq -r '
@@ -772,13 +819,39 @@ if jq -e 'has("deployment")' "$manifest_tmp" >/dev/null; then
   signed_deployment=true
 fi
 
+deployment_module(){
+  case "$1" in
+    gpu) printf '%s' image ;;
+    voice) printf '%s' audio ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+signed_execution=false
+if jq -e '.deployment.execution | type == "object"' "$manifest_tmp" >/dev/null; then
+  jq -e --slurpfile inventory "$INSTALL_ROOT/config/deployment-services.json" '
+    .deployment == $inventory[0] and
+    (.files["config/deployment-services.json"].sha256 | test("^[0-9a-f]{64}$")) and
+    ((.deployment.execution | keys) == ([ "core", (.deployment.modules | keys[]) ] | sort))
+  ' "$manifest_tmp" >/dev/null || fail "signed execution definitions are inconsistent"
+  signed_execution=true
+fi
+
 gpu_role_disabled=false
 if [[ $gpu_vendor == none && ",${ADDITIONAL_ROLES// /}," == *",gpu,"* ]]; then
   ADDITIONAL_ROLES=$(printf '%s\n' ${ADDITIONAL_ROLES//,/ } | grep -vx gpu | paste -sd, - || true)
   gpu_role_disabled=true
   printf 'VERTEP: no NVIDIA or AMD GPU detected; the additional role gpu (ComfyUI) is switched off\n' >&2
 fi
-if [[ "$NODE_ROLE" != "unassigned" ]]; then
+if [[ $NODE_ROLE == worker && $signed_deployment == true ]]; then
+  mapfile -t role_services < <(jq -r '.deployment.worker[]' "$manifest_tmp")
+elif [[ $NODE_ROLE == core && $signed_deployment == true ]]; then
+  mapfile -t role_services < <(jq -r '.deployment.core[], .deployment.worker[]' "$manifest_tmp")
+elif [[ $NODE_ROLE != unassigned && $signed_execution == true ]]; then
+  module=$(deployment_module "$NODE_ROLE")
+  module_services=$(jq -er --arg module "$module" '.deployment.worker[], .deployment.modules[$module][]' "$manifest_tmp") \
+    || fail "module $module is absent from the signed deployment inventory"
+  mapfile -t role_services <<< "$module_services"
+elif [[ "$NODE_ROLE" != "unassigned" ]]; then
   jq -e --arg role "$NODE_ROLE" 'has($role)' "$INSTALL_ROOT/config/node_roles.json" >/dev/null \
     || fail "node role $NODE_ROLE is absent from the signed role catalog"
   mapfile -t role_services < <(jq -r --arg role "$NODE_ROLE" '.[$role].services[]' \
@@ -790,14 +863,8 @@ if [[ -n "$ADDITIONAL_ROLES" ]]; then
   for extra_role in "${extra_role_list[@]}"; do
     extra_role=$(echo "$extra_role" | tr -d ' ')
     [[ -z "$extra_role" ]] && continue
-    jq -e --arg role "$extra_role" 'has($role)' "$INSTALL_ROOT/config/node_roles.json" >/dev/null \
-      || fail "additional role $extra_role is absent from the signed role catalog"
     if $signed_deployment; then
-      module=$extra_role
-      case "$extra_role" in
-        gpu) module=image ;;
-        voice) module=audio ;;
-      esac
+      module=$(deployment_module "$extra_role")
       module_services=$(jq -er --arg module "$module" '
         .deployment.worker[], .deployment.modules[$module][]
       ' "$manifest_tmp") || fail "module $module is absent from the signed deployment inventory"
@@ -809,23 +876,44 @@ if [[ -n "$ADDITIONAL_ROLES" ]]; then
     done <<< "$module_services"
   done
 fi
-role_services=("${BOOTSTRAP_SERVICES[@]}" "${role_services[@]}" "${additional_services[@]}")
+if [[ $NODE_ROLE != worker ]]; then
+  role_services=("${BOOTSTRAP_SERVICES[@]}" "${role_services[@]}" "${additional_services[@]}")
+fi
 mapfile -t role_services < <(printf '%s\n' "${role_services[@]}" | awk '!seen[$0]++')
-node_capabilities=$(jq -r --arg role "$NODE_ROLE" '.[$role].capabilities[]?' \
-  "$INSTALL_ROOT/config/node_roles.json" 2>/dev/null | paste -sd, - || true)
-if [[ -n "$ADDITIONAL_ROLES" ]]; then
+node_capabilities=""
+if $signed_execution; then
+  selected=()
+  [[ $NODE_ROLE == core || $NODE_ROLE == worker || $NODE_ROLE == unassigned ]] \
+    || selected+=("$(deployment_module "$NODE_ROLE")")
   IFS=',' read -ra extra_role_list <<< "$ADDITIONAL_ROLES"
   for extra_role in "${extra_role_list[@]}"; do
-    extra_role=$(echo "$extra_role" | tr -d ' ')
-    [[ -z "$extra_role" ]] && continue
-    extra_caps=$(jq -r --arg role "$extra_role" '.[$role].capabilities[]?' \
-      "$INSTALL_ROOT/config/node_roles.json" 2>/dev/null | paste -sd, - || true)
-    if [[ -n "$extra_caps" ]]; then
-      node_capabilities="${node_capabilities:+$node_capabilities,}$extra_caps"
-    fi
+    [[ -z $extra_role ]] || selected+=("$(deployment_module "$extra_role")")
   done
+  if (( ${#selected[@]} )); then
+    node_capabilities=$(printf '%s\n' "${selected[@]}" | jq -Rsr --slurpfile manifest "$manifest_tmp" '
+      split("\n") | map(select(length > 0)) |
+      map(. as $module | $manifest[0].deployment.execution[$module].capabilities[]) |
+      unique | join(",")
+    ')
+  fi
+else
+  node_capabilities=$(jq -r --arg role "$NODE_ROLE" '.[$role].capabilities[]?' \
+    "$INSTALL_ROOT/config/node_roles.json" 2>/dev/null | paste -sd, - || true)
+  if [[ -n "$ADDITIONAL_ROLES" ]]; then
+    IFS=',' read -ra extra_role_list <<< "$ADDITIONAL_ROLES"
+    for extra_role in "${extra_role_list[@]}"; do
+      extra_role=$(echo "$extra_role" | tr -d ' ')
+      [[ -z "$extra_role" ]] && continue
+      extra_caps=$(jq -r --arg role "$extra_role" '.[$role].capabilities[]?' \
+        "$INSTALL_ROOT/config/node_roles.json" 2>/dev/null | paste -sd, - || true)
+      if [[ -n "$extra_caps" ]]; then
+        node_capabilities="${node_capabilities:+$node_capabilities,}$extra_caps"
+      fi
+    done
+  fi
 fi
 platform="linux/$arch"
+if ! $signed_execution; then
 jq -e --slurpfile catalog "$INSTALL_ROOT/config/node_roles.json" '
   . as $manifest |
   $manifest.roles.catalog_sha256 == $manifest.files[$manifest.roles.catalog_file].sha256 and
@@ -837,6 +925,7 @@ jq -e --slurpfile catalog "$INSTALL_ROOT/config/node_roles.json" '
     all($manifest.roles.profiles[$role].services[]; . as $service |
         ($manifest.images[$service].digest | test("^sha256:[0-9a-f]{64}$"))))
 ' "$manifest_tmp" >/dev/null || fail "role catalog is inconsistent with the signed runtime contract"
+fi
 # #504: the separate panel container exists from 0.0.4.11 on. A release without
 # a signed web-ui image still serves its panel from CORE, so the service is
 # simply not part of that installation (never a failure, never an unsigned image).
@@ -972,14 +1061,15 @@ SESSION_SECRET=$session_secret
 SECRET_STORE_PASSPHRASE_FILE=/run/secrets/secret_store_passphrase
 REQUIRE_SECRET_KEY_SEALING=true
 NODE_API_TOKEN=$node_api_token
-NODE_ROLE=$NODE_ROLE
-NODE_ADDITIONAL_ROLES=$ADDITIONAL_ROLES
+$(if [[ $signed_deployment == false ]]; then
+  printf 'NODE_ROLE=%s\nNODE_ADDITIONAL_ROLES=%s' "$NODE_ROLE" "$ADDITIONAL_ROLES"
+fi)
 NODE_CAPABILITIES=$node_capabilities
-NODE_NAME=$(hostname -s | tr '[:upper:]_' '[:lower:]-')
-CORE_URL=${VERTEP_CORE_URL:-}
+NODE_NAME=$(if [[ $NODE_ROLE == worker ]]; then env_value NODE_NAME; else hostname -s | tr '[:upper:]_' '[:lower:]-'; fi)
+CORE_URL=${VERTEP_CORE_URL:-$(if [[ $NODE_ROLE == worker ]]; then env_value CORE_URL; fi)}
 LAB_PANEL_URL=${VERTEP_LAB_PANEL_URL:-$(env_value LAB_PANEL_URL)}
 REGISTRATION_TOKEN=${VERTEP_NODE_TOKEN:-}
-CORE_CA_PATH=
+CORE_CA_PATH=$(if [[ $NODE_ROLE == worker ]]; then env_value CORE_CA_PATH; fi)
 DEMO_MODE=false
 SETUP_TOKEN_HASH=$setup_token_hash
 SETUP_TOKEN_EXPIRES_AT=$setup_token_expires_at
@@ -1002,13 +1092,15 @@ BACKUP_URL=http://backup-service:8092
 OLLAMA_URL=http://ollama:11434
 ${DEFAULT_CHARACTER:+DEFAULT_CHARACTER=$DEFAULT_CHARACTER}
 EOF
-python3 - "$existing_env_tmp" "$env_tmp" <<'PY'
+python3 - "$existing_env_tmp" "$env_tmp" "$signed_deployment" <<'PY'
 import sys
 from pathlib import Path
 
-existing_path, managed_path = map(Path, sys.argv[1:])
+existing_path, managed_path = map(Path, sys.argv[1:3])
 managed = managed_path.read_text(encoding="utf-8").splitlines()
 managed_keys = {line.split("=", 1)[0] for line in managed if "=" in line}
+if sys.argv[3] == "true":
+    managed_keys.update({"NODE_ROLE", "NODE_ADDITIONAL_ROLES"})
 existing = existing_path.read_text(encoding="utf-8").splitlines() if existing_path.exists() else []
 preserved = [line for line in existing
              if not ("=" in line and line.split("=", 1)[0] in managed_keys)]
@@ -1066,7 +1158,9 @@ if hasattr(planner, "deployment_services"):
 scope = (planner.plan_scope(plan) if hasattr(planner, "plan_scope") else
          (plan.get("role"), plan.get("additional_roles", [])))
 if scope[0] != role or sorted(scope[1]) != extras or (options.get("inventory") and plan.get("schema") != 2):
-    catalog = json.load(open(catalog_path, encoding="utf-8"))
+    catalog = (planner.execution_profiles(options.get("inventory")) if hasattr(planner, "execution_profiles") else None)
+    if catalog is None:
+        catalog = json.load(open(catalog_path, encoding="utf-8"))
     synced = planner.create_plan(catalog, role, plan.get("version") or "", extras,
                                  plan.get("engine_runtimes") or [], **options)
     open(path, "w", encoding="utf-8").write(json.dumps(synced, ensure_ascii=False, indent=2) + "\n")
@@ -1203,9 +1297,11 @@ while read -r running_service; do
   printf 'VERTEP: removing service %s; no selected role runs it\n' "$running_service" >&2
   "${compose[@]}" rm -sf "$running_service" >/dev/null
 done < <("${compose[@]}" ps -a --services 2>/dev/null || true)
-migrate_id=$("${compose[@]}" ps -aq migrate)
-[[ -n $migrate_id && $(docker inspect -f '{{.State.ExitCode}}' "$migrate_id") -eq 0 ]] \
-  || fail "database migration did not complete successfully"
+if [[ $NODE_ROLE != worker ]]; then
+  migrate_id=$("${compose[@]}" ps -aq migrate)
+  [[ -n $migrate_id && $(docker inspect -f '{{.State.ExitCode}}' "$migrate_id") -eq 0 ]] \
+    || fail "database migration did not complete successfully"
+fi
 deadline=$((SECONDS+600))
 next_health_report=$((SECONDS+30))
 progress "Waiting for runtime health checks"
@@ -1232,7 +1328,7 @@ required_services_healthy(){
   done
 }
 until required_services_healthy \
-  && curl -kfsS "https://127.0.0.1:8443$bootstrap_health_path" >/dev/null; do
+  && { [[ $NODE_ROLE == worker ]] || curl -kfsS "https://127.0.0.1:8443$bootstrap_health_path" >/dev/null; }; do
   (( SECONDS < deadline )) || { "${compose[@]}" ps; fail "runtime health check timed out"; }
   if (( SECONDS >= next_health_report )); then
     "${compose[@]}" ps

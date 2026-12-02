@@ -134,7 +134,7 @@ def test_wizard_selection_changes_and_preserves_additional_gpu(client, monkeypat
         response = api.post('/api/setup/selection', json={'node_role': 'core', 'ai_backend': backend})
         assert response.status_code == 200
         request = json.loads((root / 'deployment-request.json').read_text())
-        assert 'gpu' in request['additional_roles']
+        assert 'image' in request['selected_modules']
         report = api.get('/api/setup/health', params={'backend': backend}).json()
         assert ('ollama' in report['required']) is (backend == 'ollama')
         assert report['ready'] is (backend != 'ollama')
@@ -296,7 +296,10 @@ def test_setup_selects_modules_from_the_packaged_inventory(client, monkeypatch):
     assert api.post("/api/setup/selection", json={**payload, "selected_modules": ["core"]}).status_code == 422
     assert api.post("/api/setup/selection", json={**payload, "selected_modules": ["text"]}).status_code == 200
     request = json.loads((root / "deployment-request.json").read_text(encoding="utf-8"))
-    assert request["additional_roles"] == ["text"]
+    assert request["selected_modules"] == ["text"]
+    assert request["request_id"]
+    assert api.post("/api/setup/selection", json={**payload, "selected_modules": ["text"]}).status_code == 200
+    assert json.loads((root / "deployment-request.json").read_text()) == request
     response = api.get("/api/setup/health", params={"role": "core", "backend": "skip",
                                                    "selected_modules": "text"})
     assert response.status_code == 200 and "ollama" in response.json()["required"]
@@ -480,4 +483,81 @@ def test_explicit_text_role_not_dropped_after_managed_text_selection(client):
     saved = json.loads((root / 'setup-selection.json').read_text())
     assert saved['additional_roles'] == ['backup', 'publisher', 'text', 'voice']
     req = json.loads((root / 'deployment-request.json').read_text())
-    assert req['additional_roles'] == ['backup', 'publisher', 'text', 'voice']
+    assert req['selected_modules'] == ['audio', 'backup', 'publisher', 'text']
+
+
+def test_universal_worker_wizard_preflights_without_stopping_setup(client, monkeypatch):
+    from core import deployment_plan
+
+    monkeypatch.setenv("NODE_ROLE", "unassigned")
+    api, root, _ = client
+    inventory = json.loads((ROOT / "config/deployment-services.json").read_text(encoding="utf-8"))
+    monkeypatch.setattr(deployment_plan, "deployment_services", lambda: inventory)
+    assert set(api.get("/api/setup").json()["roles"]) == {"core", "worker"}
+    selection = {"node_role": "worker", "ai_backend": "skip", "core_url": "https://core.example"}
+    assert api.post("/api/setup/selection", json={**selection, "selected_modules": ["text"]}).status_code == 422
+    assert api.post("/api/setup/selection", json={**selection, "selected_modules": []}).status_code == 200
+    assert not (root / "deployment-request.json").exists()
+    response = api.get("/api/setup/health", params={"role": "worker", "selected_modules": ""})
+    assert response.status_code == 200
+    assert response.json()["required"] == ["docker"]
+
+
+def test_universal_worker_wizard_saves_credentials_before_deployment(client, monkeypatch):
+    import asyncio
+
+    from core import deployment_plan, first_run
+    from core.api import setup
+
+    api, root, _ = client
+    monkeypatch.setenv("NODE_ROLE", "unassigned")
+    inventory = json.loads((ROOT / "config/deployment-services.json").read_text(encoding="utf-8"))
+    monkeypatch.setattr(deployment_plan, "deployment_services", lambda: inventory)
+    monkeypatch.setattr(first_run, "deployment_services", lambda: inventory)
+    monkeypatch.setattr(first_run, "ensure_secret_store", lambda: {})
+    monkeypatch.setattr(setup, "create_node_csr", lambda _: "csr")
+    monkeypatch.setattr(setup, "_ensure_enrollment_id", lambda _: "onboarding-0123456789abcdef")
+    (root / "pki").mkdir()
+    tls = object()
+    monkeypatch.setattr(setup.ssl, "create_default_context", lambda *, cadata: tls)
+    certificate = "-----BEGIN CERTIFICATE-----\nPEM fixture\n-----END CERTIFICATE-----"
+    credentials = {"worker_id": "node-01-0123456789abcdef", "role": "worker", "jwt": "enrolled-token",
+                   "certificate": certificate, "core_certificate": certificate}
+    calls = []
+
+    async def enroll(url, body, verify):
+        calls.append(body)
+        assert url == "https://core.example"
+        assert verify is tls
+        return setup.httpx.Response(200, json=credentials)
+
+    monkeypatch.setattr(setup, "_enroll_with_retry", enroll)
+    monkeypatch.setattr(setup, "_setup_completion_lock", asyncio.Lock())
+    password = "T3mp0rary-Strong-Key!"
+    payload = {"node_role": "worker", "installation_name": "Node 01", "username": "operator",
+               "password": password, "password_confirmation": password, "core_url": "https://core.example",
+               "core_certificate": certificate, "registration_token": "one-time", "ai_backend": "skip"}
+    assert api.post("/api/setup/complete", json={**payload, "password_confirmation": ""}).status_code == 422
+    assert not calls
+    assert not (root / "deployment-request.json").exists()
+
+    async def submit_twice():
+        transport = setup.httpx.ASGITransport(app=api.app)
+        async with setup.httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            return await asyncio.gather(*(client.post("/api/setup/complete", json=payload) for _ in range(2)))
+
+    responses = asyncio.run(submit_twice())
+    assert sorted(response.status_code for response in responses) == [200, 409]
+    response = next(response for response in responses if response.status_code == 200)
+    assert calls[0]["unassigned_only"] is True
+    assert calls[0]["capabilities"] == []
+    assert json.loads((root / "node-credentials.json").read_text()) == credentials
+    assert (root / "pki/node.crt").read_text() == certificate
+    assert (root / "core-onboarding.crt").read_text() == certificate
+    request = json.loads((root / "deployment-request.json").read_text())
+    assert request["system_components"] == ["worker"]
+    assert request["selected_modules"] == []
+    assert {"role", "additional_roles"}.isdisjoint(request)
+    assert request["plan_sha256"] == deployment_plan.create_plan({}, "worker", request["version"], inventory=inventory)["sha256"]
+    assert "enrolled-token" not in response.text
+    assert len(calls) == 1

@@ -98,9 +98,10 @@ def test_role_blocks_dispatch_for_offline_degraded(monkeypatch, tmp_path):
     assert chosen["node_name"] == "gpu-01"
 
 
-def test_seven_roles_dispatch_each_with_own_capability(monkeypatch):
+def test_seven_roles_dispatch_each_with_own_capability(monkeypatch, tmp_path):
     """#172.2: each of the seven roles dispatches with its own capability."""
     from core.dispatcher import available_worker
+    monkeypatch.setenv("CONFIG_ROOT", str(tmp_path))
     monkeypatch.setenv("REQUIRE_WORKER_SELF_TEST", "true")
     now = datetime.now(timezone.utc).isoformat()
     # task_type → required capability mapping, matching available_worker()
@@ -194,3 +195,20 @@ def test_stale_heartbeat_not_dispatchable(monkeypatch):
     worker = _make_worker("gpu", "image_generation", stale.isoformat(),
                           runtime_status="ONLINE")
     assert available_worker([worker], job) is None
+
+
+def test_system_worker_cannot_claim_tasks_with_requested_capabilities(monkeypatch):
+    from core.api import tasks, workflow_execution
+    from core.models import TaskClaim
+
+    worker = {"node_name": "system-worker", "system_only": True, "status": "READY"}
+    monkeypatch.setitem(tasks.store.workers, worker["node_name"], worker)
+    monkeypatch.setattr(tasks, "worker_incompatibility", lambda _: None)
+    monkeypatch.setattr(tasks, "dispatch_allowed", lambda: True)
+    monkeypatch.setattr(tasks.task_queue, "claim", lambda: pytest.fail("system node reached the queue"))
+    request = TaskClaim(node_name=worker["node_name"], supported_tasks=["text"],
+                        capabilities=["text_generation"])
+    assert tasks._claim_task(request) == {"task": None}
+
+    monkeypatch.setattr(workflow_execution, "worker_transport", lambda *_: (None, None))
+    assert workflow_execution.claim_workflow(request, None) == {"task": None}

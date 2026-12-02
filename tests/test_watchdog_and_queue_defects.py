@@ -51,6 +51,19 @@ def test_stopped_container_restarts_except_during_an_update(watchdog, monkeypatc
     assert restarts == ["core"]
 
 
+def test_worker_keeps_running_during_core_connection_failure(watchdog, monkeypatch):
+    module, restarts, root = watchdog
+    monkeypatch.setattr(module, "check_role", lambda: "worker")
+    monkeypatch.setattr(module, "check_containers", lambda _: {"worker": True})
+    monkeypatch.setattr(module, "check_core_api", lambda _: {"core_api": False})
+    monkeypatch.setattr(module, "report_to_core", lambda _: "unreachable")
+    module.main()
+    assert restarts == []
+    state = json.loads((root / "config/watchdog-state.json").read_text())
+    assert state["checks"]["core_api"] is False
+    assert state["restarted"] is False
+
+
 def test_task_of_a_deleted_job_is_dropped_and_does_not_crash_claim(monkeypatch):
     monkeypatch.setattr(tasks_api, "_valid_worker_request", lambda node, request: True)
     store.workers["n"] = {"node_name": "n", "status": "READY"}

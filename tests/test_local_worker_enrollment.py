@@ -141,3 +141,45 @@ def test_the_local_worker_trusts_exactly_the_pinned_certificate_whatever_the_add
         with httpx.Client(timeout=5, **core_tls(str(other))) as client:
             client.get(url)
     listener.close()
+
+
+def test_remote_worker_tls_keeps_hostname_verification_and_loads_client_chain(tmp_path, monkeypatch):
+    import http.server
+    import ssl
+    import subprocess
+    import threading
+
+    import httpx
+
+    from worker.enrollment import core_tls
+
+    monkeypatch.delenv("VERTEP_CORE_TLS_PINNED", raising=False)
+
+    def certificate(name):
+        key, crt = tmp_path / f"{name}.key", tmp_path / f"{name}.crt"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                        "-subj", f"/CN={name}", "-addext", "subjectAltName=IP:127.0.0.1",
+                        "-keyout", str(key), "-out", str(crt)], check=True, capture_output=True)
+        return str(crt), str(key)
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+
+    ca, server_key = certificate("core")
+    client_certificate = certificate("worker")
+    server_tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_tls.load_cert_chain(ca, server_key)
+    server_tls.load_verify_locations(cafile=client_certificate[0])
+    server_tls.verify_mode = ssl.CERT_REQUIRED
+    with http.server.HTTPServer(("127.0.0.1", 0), Handler) as server:
+        server.socket = server_tls.wrap_socket(server.socket, server_side=True)
+        thread = threading.Thread(target=server.handle_request, daemon=True)
+        thread.start()
+        options = core_tls(ca, client_certificate)
+        assert options["verify"].check_hostname
+        with httpx.Client(timeout=5, **options) as client:
+            response = client.get(f"https://127.0.0.1:{server.server_port}/api/health")
+        assert response.status_code == 200
+        thread.join(timeout=5)

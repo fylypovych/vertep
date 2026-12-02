@@ -1,4 +1,6 @@
 import json
+import os
+import stat
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -162,3 +164,31 @@ def test_claim_guard_excludes_disabled_restarting_revoked(monkeypatch):
                   "tested_capabilities": ["image_generation"], "supported_workflows": ["*"],
                   "self_test": attestation, "desired_state": state}
         assert available_worker([worker], job()) is None
+
+
+def test_worker_keeps_last_confirmed_provider_config(monkeypatch, tmp_path):
+    from core.provider_switch import provider_config_revision
+    from worker import service
+
+    monkeypatch.setenv("VERTEP_LLM_PROVIDER", "ollama")
+    monkeypatch.setattr(service, "_PROVIDER_CONFIG_REVISION", "")
+    monkeypatch.setattr(service, "_PROVIDER_ACTIVATION_ERROR", False)
+    monkeypatch.setattr(service, "_executor_resolves", lambda _, value: value != "unsupported")
+    snapshot = tmp_path / "worker-provider-config.json"
+
+    def update(config):
+        service._sync_provider_config({"provider_config": config,
+                                       "provider_config_revision": provider_config_revision(config)}, snapshot)
+
+    accepted = {"VERTEP_LLM_PROVIDER": "openai"}
+    update(accepted)
+    assert service._provider_snapshot(snapshot) == {"config": accepted, "revision": provider_config_revision(accepted)}
+    if os.name == "posix":
+        assert stat.S_IMODE(snapshot.stat().st_mode) == 0o600
+
+    update({"VERTEP_LLM_PROVIDER": "unsupported"})
+    assert service._provider_snapshot(snapshot)["config"] == accepted
+    assert service.executor_provider_config()["VERTEP_LLM_PROVIDER"] == "openai"
+
+    snapshot.write_text(json.dumps({"config": accepted, "revision": "invalid"}))
+    assert service._provider_snapshot(snapshot) == {}

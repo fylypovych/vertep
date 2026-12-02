@@ -375,7 +375,9 @@ def main(argv: list[str] | None = None) -> int:
     output = restart_containers(root)
     print(f"{now()} STARTUP-RECOVERY: {output}", file=sys.stderr)
     recovery_failed = output.startswith("ERROR")
-    role = os.getenv("ROLE") or os.getenv("NODE_ROLE") or ""
+    from core.deployment_plan import deployed_node_kind
+
+    role = deployed_node_kind(root / "config") or os.getenv("ROLE") or os.getenv("NODE_ROLE") or ""
     on_core = not role or role == "unknown" or role.startswith("core")
     if rolled_back and on_core and (recovery_failed or not core_is_healthy()):
         mark_emergency(state_dir, "Rolled back release did not become healthy")

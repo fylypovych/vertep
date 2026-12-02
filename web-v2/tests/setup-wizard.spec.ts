@@ -227,3 +227,50 @@ test('поки служби розгортаються, кожна вибран�
   await expect(health.getByRole('progressbar')).toHaveCount(2);
   await page.screenshot({ path: testInfo.outputPath('health-deploying.png') });
 });
+
+test('універсальний вузол передає одноразовий токен на завершенні', async ({ page }) => {
+  let selection: Record<string, unknown> = {};
+  let completion: Record<string, unknown> = {};
+  await page.route('**/api/setup', route => route.fulfill({ json: {
+    ...status, deployment_modules: ['text'], selected_modules: [], roles: {
+      core: status.roles.core, worker: { label: 'Приєднати вузол', modules: [], capabilities: [] },
+    },
+  } }));
+  await page.route('**/api/setup/health*', route => route.fulfill({
+    json: { ready: true, required: ['docker'], checks: { docker: 'OK' } },
+  }));
+  await page.route('**/api/setup/selection', route => {
+    selection = route.request().postDataJSON();
+    return route.fulfill({ json: { accepted: true } });
+  });
+  await page.route('**/api/setup/complete', route => {
+    completion = route.request().postDataJSON();
+    return route.fulfill({ json: {
+      installation_id: 'node-01', node_role: 'worker',
+      core_url: 'https://core.example', installation_name: 'Node 01',
+    } });
+  });
+  await page.goto('/setup?token=abc');
+  await page.selectOption('#nodeRole', 'worker');
+  await page.fill('#coreUrl', 'https://core.example');
+  await page.fill('#coreCertificate', 'PEM');
+  await page.fill('#registrationToken', 'VT-ONE-TIME');
+  const next = page.locator('#next');
+  await next.click();
+  await page.fill('#name', 'Node 01');
+  await next.click();
+  await page.fill('#username', 'operator');
+  await page.fill('#password', 'long-enough-password');
+  await page.fill('#confirmation', 'long-enough-password');
+  for (let step = 0; step < 3; step++) await next.click();
+  await expect(page.locator('#health')).toBeVisible();
+  await expect(next).toBeEnabled();
+  expect(selection).toMatchObject({ node_role: 'worker', selected_modules: [], ai_backend: 'skip' });
+  expect(selection).not.toHaveProperty('registration_token');
+  await next.click();
+  await expect(page.locator('#manifest')).toBeVisible();
+  expect(completion).toMatchObject({
+    node_role: 'worker', core_url: 'https://core.example',
+    core_certificate: 'PEM', registration_token: 'VT-ONE-TIME', ai_backend: 'skip',
+  });
+});

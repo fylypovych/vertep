@@ -47,7 +47,11 @@ def test_packaged_service_inventory_writes_plans_without_role_fields():
     for role, extras in selections:
         expected = planner.create_plan(roles, role, "1.2.3", extras)
         actual = planner.create_plan(roles, role, "1.2.3", extras, inventory=inventory)
-        assert actual["services"] == expected["services"]
+        if role == "core" and not extras:
+            assert actual["services"] == list(dict.fromkeys(expected["services"] + inventory["worker"]))
+            assert actual["system_components"] == ["core", "worker"]
+        else:
+            assert actual["services"] == expected["services"]
         assert actual["capabilities"] == expected["capabilities"]
         assert actual["schema"] == 2 and planner.verify_plan(actual)
         assert {"role", "additional_roles"}.isdisjoint(actual)
@@ -112,3 +116,32 @@ def test_appliance_images_can_be_pinned_by_signed_contract():
                      "VERTEP_DISPATCHER_IMAGE", "VERTEP_SCHEDULER_IMAGE",
                      "VERTEP_CERTIFICATE_MANAGER_IMAGE"):
         assert "${" + variable in compose
+
+
+def test_host_identity_comes_from_applied_system_components(tmp_path):
+    from core.deployment_plan import deployed_node_kind
+
+    path = tmp_path / "deployment-plan.json"
+    assert deployed_node_kind(tmp_path) is None
+    path.write_text(json.dumps({"role": "gpu"}))
+    assert deployed_node_kind(tmp_path) is None
+    path.write_text(json.dumps({"schema": 2, "system_components": ["worker"], "selected_modules": ["image"]}))
+    assert deployed_node_kind(tmp_path) == "worker"
+    path.write_text(json.dumps({"schema": 2, "system_components": ["core", "worker"]}))
+    assert deployed_node_kind(tmp_path) == "core"
+
+
+def test_packaged_execution_profiles_operate_without_legacy_role_catalog(tmp_path, monkeypatch):
+    from core.deployment_plan import create_plan
+    from core.node_registry import node_roles
+
+    location = tmp_path / "signed-deployment.json"
+    inventory = json.loads(Path("config/deployment-services.json").read_text())
+    location.write_text(json.dumps(inventory))
+    monkeypatch.setenv("NODE_ROLES_FILE", str(tmp_path / "missing-catalog.json"))
+    monkeypatch.setenv("VERTEP_DEPLOYMENT_FILE", str(location))
+    assert node_roles()["gpu"]["capabilities"] == inventory["execution"]["image"]["capabilities"]
+    plan = create_plan({}, "core", "1.2.3", ["text", "voice"], inventory=inventory)
+    assert plan["selected_modules"] == ["audio", "text"]
+    assert {"text_generation", "speech_synthesis"} <= set(plan["capabilities"])
+    assert "worker" in plan["services"]

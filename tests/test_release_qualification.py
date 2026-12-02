@@ -106,6 +106,10 @@ def test_actual_bundle_builder_to_qualification_fail_closed(tmp_path, mutation):
     spec.loader.exec_module(builder)
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     bundle = builder.build(ROOT, tmp_path / "actual-built", version, sequence, lock, private, sha)
+    manifest = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))
+    assert not (bundle / "config/node_roles.json").exists()
+    assert "roles" not in manifest
+    assert "execution" in manifest["deployment"]
     if mutation == "missing-runtime":
         # Preserve the generated file while making its required signed path absent.
         (bundle / "scripts/update-agent.py").rename(bundle / "saved-update-agent.py")

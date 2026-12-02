@@ -156,9 +156,10 @@ def test_setup_browser_deployment_manifest_enrollment_and_reload(config_contour,
             assert completed.value.status == 200, completed.value.text()
             manifest = completed.value.json()
             request = json.loads((c["config"] / "deployment-request.json").read_text())
-            assert request["role"] == "core" and request["ai_backend"] == "skip"
+            assert request["system_components"] == ["core", "worker"] and request["ai_backend"] == "skip"
             root = c["root"]
-            shutil.copyfile(ROOT / "config/node_roles.json", root / "config/node_roles.json")
+            for filename in ("node_roles.json", "deployment-services.json"):
+                shutil.copyfile(ROOT / "config" / filename, root / "config" / filename)
             shutil.copyfile(ROOT / "docker-compose.yml", root / "docker-compose.yml")
             (root / ".env").write_text("VERTEP_VERSION=" + (ROOT / "VERSION").read_text().strip() + "\nNODE_ROLE=unassigned\n")
             spec = importlib.util.spec_from_file_location("actual_deployment_acceptance", ROOT / "scripts/apply-deployment.py")
@@ -172,22 +173,25 @@ def test_setup_browser_deployment_manifest_enrollment_and_reload(config_contour,
             public = json.loads((root / "config/installation-manifest.json").read_text())
             assert public["node_role"] == "core" and public["ai_backend"]["type"] == "skip"
             c["restart"]("core")
-            measured = api.get("/api/system/roles").json()
-            assert measured["role_runtime_status"]["core"] == "READY", measured
+            readiness = api.get("/api/health/ready")
+            assert readiness.status_code == 503
+            assert readiness.json()["checks"]["local_worker"][0] is False
             from core.node_registry import create_node_csr
-            csr = create_node_csr("setup-gpu", c["worker"] / "pki")
+            csr = create_node_csr("setup-worker", c["worker"] / "pki")
             registered = api.post("/api/nodes/register", json={"registration_token": manifest["registration_token"]["token"],
-                "node_id": "setup-gpu", "csr": csr, "capabilities": ["image_generation"], "hardware": {}, "version": "test",
+                "node_id": "setup-worker", "csr": csr, "capabilities": [], "hardware": {}, "version": "test", "unassigned_only": True,
                 "enrollment_id": "setup-enrollment-proof"})
             assert registered.status_code == 200, registered.text
+            assert registered.json()["role"] == "worker"
+            assert registered.json()["configuration"]["capabilities"] == []
             page.goto(c["url"] + "/login")
             # Use the canonical session; the tested setup mutation above remains UI-driven.
             response = page.context.request.post(c["url"] + "/api/session", headers={"Authorization": "Basic " + base64.b64encode(f"admin:{PASSWORD}".encode()).decode()})
             assert response.status == 200
             page.goto(c["url"] + "/workers")
             page.reload()
-            expect(page.get_by_test_id("workers-page")).to_contain_text("setup-gpu")
-            assert any(n["node_id"] == "setup-gpu" for n in api.get("/api/nodes").json())
+            expect(page.get_by_test_id("workers-page")).to_contain_text("setup-worker")
+            assert any(n["node_id"] == "setup-worker" for n in api.get("/api/nodes").json())
             assert json.loads((c["config"] / "installation.json").read_text())["ai_backend"]["type"] == "skip"
             assert errors == []
             page.screenshot(path=str(c["root"] / "setup-fleet.png"), full_page=True)

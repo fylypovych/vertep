@@ -36,22 +36,22 @@ def compose_command(root: Path) -> list[str]:
 
 
 def check_role() -> str:
-    try:
-        return Path(os.getenv("NODE_ROLE_FILE", "/etc/vertep/node.conf")).read_text(encoding="utf-8").split("ROLE=", 1)[1].splitlines()[0].strip()
-    except (OSError, IndexError, ValueError):
-        pass
-    # #442 D3: installations no longer write node.conf; the role is in the applied deployment plan.
-    # As "unknown" the CORE host polled http://localhost:8080 (only 8443 listens) and restarted its Worker.
     root = Path(os.getenv("VERTEP_ROOT", Path(__file__).resolve().parent.parent))
     try:
         plan = json.loads((root / "config" / "deployment-plan.json").read_text(encoding="utf-8"))
-        if plan.get("schema") != 2:
-            return plan.get("role") or "unknown"
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-        from core.deployment_plan import plan_scope
-        return plan_scope(plan)[0] or "unknown"
-    except (OSError, AttributeError, ImportError, KeyError, TypeError, ValueError):
-        return "unknown"
+    except (OSError, ValueError):
+        plan = {}
+    if isinstance(plan, dict) and plan.get("schema") == 2:
+        try:
+            sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+            from core.deployment_plan import plan_scope
+            return "core" if plan.get("setup_pending") else plan_scope(plan)[0] or "unknown"
+        except (ImportError, TypeError, ValueError):
+            return "unknown"
+    try:
+        return Path(os.getenv("NODE_ROLE_FILE", "/etc/vertep/node.conf")).read_text(encoding="utf-8").split("ROLE=", 1)[1].splitlines()[0].strip()
+    except (OSError, IndexError, ValueError):
+        return plan.get("role") or "unknown" if isinstance(plan, dict) else "unknown"
 
 
 def check_containers(role: str) -> dict:
@@ -226,7 +226,8 @@ def report_to_core(checks: dict) -> str:
 def main() -> None:
     role = check_role()
     root = Path(os.getenv("VERTEP_ROOT", Path(__file__).resolve().parent.parent))
-    core_url = os.getenv("CORE_ADDRESS", os.getenv("VERTEP_CORE_URL", "http://localhost:8080"))
+    core_url = (os.getenv("CORE_ADDRESS") or os.getenv("VERTEP_CORE_URL")
+                or (os.getenv("CORE_URL") if role == "worker" else None) or "http://localhost:8080")
     checks = {"role": role, "checked_at": now()}
     checks.update(check_containers(role))
     if role == "gpu":
@@ -236,7 +237,11 @@ def main() -> None:
     checks.update(check_update_agent())
     checks.update(check_agent_slot(root))
     # A failed update is reported, not healed: restarting cannot fix it and would undo a rollback.
-    failed = [name for name, ok in checks.items() if ok is False and name != "update_agent"]
+    report_only = {"update_agent"}
+    if role == "worker":
+        # A network outage cannot be repaired by restarting a healthy Worker.
+        report_only.add("core_api")
+    failed = [name for name, ok in checks.items() if ok is False and name not in report_only]
     if update_in_progress():
         print(f"{now()} WATCHDOG: update in progress, no restart", file=sys.stderr)
         failed = []

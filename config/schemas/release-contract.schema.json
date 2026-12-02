@@ -3,7 +3,7 @@
   "$id": "https://schemas.vertep.ai/release-contract-v2.json",
   "title": "Контракт runtime-релізу Vertep",
   "type": "object",
-  "required": ["schema", "product", "version", "release_sequence", "source_commit_sha", "channel", "issued_at", "expires_at", "compatibility", "files", "images", "roles", "sbom", "signature"],
+  "required": ["schema", "product", "version", "release_sequence", "source_commit_sha", "channel", "issued_at", "expires_at", "compatibility", "files", "images", "sbom", "signature"],
   "properties": {
     "schema": {"const": 2},
     "product": {"const": "vertep"},
@@ -24,11 +24,16 @@
         "rollback_safe": {"type": "boolean"},
         "minimum_version": {"type": "string"}
       },
-      "additionalProperties": false
+      "anyOf": [
+    {"required": ["roles"]},
+    {"required": ["deployment"], "properties": {"deployment": {"required": ["execution"]}}}
+  ],
+  "additionalProperties": false
     },
     "files": {"type": "object", "minProperties": 1},
     "images": {"type": "object", "minProperties": 1},
     "roles": {"type": "object"},
+    "deployment": {"type": "object"},
     "sbom": {"type": "object"},
     "signature": {"type": "string", "contentEncoding": "base64"}
   },

@@ -174,7 +174,7 @@
 
       <section [class.hidden]="step() !== lastStep">
         <h2 class="wizard-title">{{ 'Готово' | t }}</h2>
-        <p class="text-sm text-slate-600 mb-4">{{ 'Vertep налаштовано та готовий до роботи.' | t }}</p>
+        <p class="text-sm text-slate-600 mb-4">{{ (role() === 'worker' ? 'Вузол зареєстровано. Стан запуску Worker відображається в панелі CORE.' : 'Vertep налаштовано та готовий до роботи.') | t }}</p>
         <dl id="result" class="rounded-xl bg-slate-50 p-4 divide-y divide-slate-200">
           @for (row of resultRows(); track row.label) {
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-1 sm:gap-4 py-3 first:pt-0 last:pb-0">

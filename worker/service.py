@@ -28,6 +28,7 @@ from worker.node_role import (  # noqa: F401
     node_capabilities,
     requires_gpu,
     supported_tasks as role_supported_tasks,
+    system_worker_only,
 )
 from worker.model_commands import (  # noqa: F401
     _MODEL_CATALOG_CACHE,
@@ -90,7 +91,9 @@ def role_self_test(role: str, metrics: dict, adapter: ComputeProvider | None = N
     started = time.monotonic()
     evidence = {}
     try:
-        if role == "core":
+        if role == "worker" or (role == "core" and system_worker_only()):
+            evidence["runtime"] = "worker"
+        elif role == "core":
             additional = set(execution_scope()[1])
             runtimes = {item.strip() for item in os.getenv("NODE_ENGINE_RUNTIMES", "").split(",") if item.strip()}
             if not additional and not runtimes:
@@ -427,6 +430,62 @@ def apply_provider_config(config: dict | None, revision: str = "") -> dict[str, 
     return applied
 
 
+def _provider_snapshot(path: Path) -> dict:
+    from core.provider_switch import _PROVIDER_EXECUTOR_ENV_ALLOWLIST, provider_config_revision
+
+    try:
+        snapshot = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(snapshot, dict):
+        return {}
+    config = snapshot.get("config")
+    if (not isinstance(config, dict)
+            or any(key not in _PROVIDER_EXECUTOR_ENV_ALLOWLIST or not isinstance(value, str)
+                   for key, value in config.items())
+            or snapshot.get("revision") != provider_config_revision(config)):
+        return {}
+    return snapshot
+
+
+def _sync_provider_config(control: dict, snapshot_path: Path) -> None:
+    from core.provider_switch import provider_config_revision
+    from urllib.parse import urlsplit
+
+    config = control.get("provider_config")
+    revision = control.get("provider_config_revision", "")
+    applied = apply_provider_config(config, revision)
+    if _PROVIDER_ACTIVATION_ERROR or applied != config or provider_config_revision(applied) != revision:
+        return
+    try:
+        for key, value in applied.items():
+            if key.endswith("_URL"):
+                endpoint = urlsplit(value)
+                if endpoint.username or endpoint.password or endpoint.query or endpoint.fragment:
+                    return
+    except ValueError:
+        return
+    snapshot = {"config": applied, "revision": revision}
+    if _provider_snapshot(snapshot_path) == snapshot:
+        return
+    temporary = None
+    try:
+        snapshot_path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=snapshot_path.parent,
+                                         prefix=".provider-config-", delete=False) as handle:
+            temporary = Path(handle.name)
+            json.dump(snapshot, handle)
+        temporary.replace(snapshot_path)
+    except OSError:
+        logger.warning("Could not save confirmed provider configuration")
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                logger.warning("Could not remove temporary provider configuration")
+
+
 def executor_provider_config() -> dict[str, str]:
     """Effective non-secret provider selection of this executor (Issue i.0.0.1.17).
 
@@ -757,7 +816,14 @@ def main() -> None:
     core = os.getenv("CORE_ADDRESS", "http://localhost:8080")
     from worker.enrollment import local_core_connection
     core = local_core_connection(core)
+    config_path = Path(os.getenv("NODE_CONFIG_PATH", "/data/config/node-credentials.json"))
+    snapshot_path = config_path.with_name("worker-provider-config.json")
+    snapshot = _provider_snapshot(snapshot_path)
+    if snapshot:
+        apply_provider_config(snapshot["config"], snapshot["revision"])
     supported_tasks = role_supported_tasks()
+    role = configured_role()
+    workload_enabled = role != "worker" and not system_worker_only()
     supported_workflows = [item.strip() for item in os.getenv("SUPPORTED_WORKFLOWS", "*").split(",") if item.strip()]
     metrics = gpu_info()
     require_gpu = requires_gpu()
@@ -766,7 +832,7 @@ def main() -> None:
                "runtime_instance_id": uuid.uuid4().hex, **metrics, **host_metrics(),
                "status": worker_status(metrics, require_gpu),
                "supported_tasks": supported_tasks, "supported_workflows": supported_workflows,
-               "role": configured_role(), "capabilities": capabilities,
+               "role": role, "capabilities": capabilities,
                "scheduler_tags": [tag.strip() for tag in os.getenv("SCHEDULER_TAGS", "").split(",") if tag.strip()],
                "voice_catalog": voice_catalog() if "speech_synthesis" in capabilities else {},
                "version": os.getenv("VERTEP_VERSION"), "worker_api": WORKER_API}
@@ -784,8 +850,7 @@ def main() -> None:
     from worker.enrollment import core_tls
     with httpx.Client(timeout=5, **core_tls(enrollment_verify or True)) as enrollment_client:
         credential = enroll(enrollment_client, core, payload["node_name"], metrics, capabilities)
-    pki = Path(os.getenv("NODE_CONFIG_PATH", "/data/config/node-credentials.json")).parent / "pki"
-    config_path = Path(os.getenv("NODE_CONFIG_PATH", "/data/config/node-credentials.json"))
+    pki = config_path.parent / "pki"
     credential = renew_if_needed(core, payload["node_name"], credential, enrollment_verify or True,
                                  pki, config_path)
     client_options = {"timeout": 5, "headers": {"X-Vertep-Token": credential} if credential else {}}
@@ -836,7 +901,7 @@ def main() -> None:
                     response = client.post(f"{core}/api/workers/heartbeat", json=payload)
                     response.raise_for_status()
                     control = response.json()
-                    apply_provider_config(control.get("provider_config"), control.get("provider_config_revision", ""))
+                    _sync_provider_config(control, snapshot_path)
                     adapter = providers.compute()
                     time.sleep(15)
                     continue
@@ -856,7 +921,8 @@ def main() -> None:
                     payload["current_task"] = None
                     future = None
                     active_task = None
-                if future is None and desired_state not in {"DRAINING", "QUARANTINED", "UPDATING", "ROLLBACK", "DISABLED", "RESTARTING", "REVOKED"}:
+                if (workload_enabled and future is None
+                        and desired_state not in {"DRAINING", "QUARANTINED", "UPDATING", "ROLLBACK", "DISABLED", "RESTARTING", "REVOKED"}):
                     # Also check node status to prevent claims on DISABLED/RESTARTING/REVOKED
                     if payload.get("status") in {"DISABLED", "RESTARTING", "REVOKED", "OFFLINE", "ERROR", "QUARANTINED"}:
                         # Don't claim tasks in these states
@@ -929,7 +995,7 @@ def main() -> None:
                     # Issue i.0.0.1.17: the persisted switch reaches the executor
                     # that actually runs the task through the stock heartbeat
                     # channel — no new provider integration, no secret travels.
-                    apply_provider_config(control.get("provider_config"), control.get("provider_config_revision", ""))
+                    _sync_provider_config(control, snapshot_path)
                     adapter = providers.compute()
                     payload["provider_config"] = executor_provider_config()
                 if control.get("model_command"):

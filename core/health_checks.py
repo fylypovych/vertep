@@ -12,6 +12,7 @@ _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 REQUIRED_HEALTH_CHECKS = {
     "core": frozenset({"docker", "postgres", "redis", "core_api"}),
+    "worker": frozenset({"docker"}),
     "gpu": frozenset({"docker", "gpu", "cuda", "comfyui"}),
     "text": frozenset({"docker", "ollama"}),
     "voice": frozenset({"docker", "tts"}),
@@ -324,9 +325,10 @@ def run_checks(role: str | None = None, *, backend: str | None = None,
             if provider == "ollama":
                 backend_url = selected_backend.get("url") or pending.get("backend_url")
         checks["ollama"] = check_ollama(backend_url)
-    if role == "core" and roles - {"core", "gpu"} and "gpu_worker" not in checks:
-        from .first_run import is_configured
-        if is_configured():  # roles of the CORE host run on its own Worker
+    if role == "core" and "gpu_worker" not in checks:
+        from .deployment_plan import is_core_system_worker
+        from .first_run import _read, is_configured
+        if is_configured() and (roles - {"core", "gpu"} or is_core_system_worker(_read("deployment-plan.json"))):
             required.add("local_worker")
             checks["required"] = sorted(required)
             checks["local_worker"] = check_local_worker()

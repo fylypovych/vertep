@@ -1,3 +1,9 @@
+## ПРАВИЛЬНА НАЗВА: 0.0.4.88
+- Додано підтримку підписаної секції `deployment.execution` у release contract, `config/deployment-services.json` та `bootstrap.sh` без залежності від `node_roles.json` (#567).
+- Інтегровано універсальне приєднання вузла (`worker`) через First Run Wizard (`core/api/setup.py`, `web-v2/`) із перевіркою HTTPS-адреси, сертифіката CORE, токена та збереженням mTLS-сертифіката вузла.
+- Додано підтримку локального системного воркера CORE (`system_only`) без capabilities та визначення типу вузла з модульного плану (`deployed_node_kind`, `execution_profiles`) у `core/`, `worker/` і `scripts/`.
+- Оновлено CLI `vertep`, `watchdog.py`, `apply-deployment.py`, документацію (`AGENTS.md`, `docs/`) та відповідні модульні й E2E-тести.
+
 ## ПРАВИЛЬНА НАЗВА: 0.0.4.87
 - Почато retirement deployment-ролей за #567. Прибрано параметри автоматичного вибору ролей із bootstrap і preflight.
 - Додано підписаний перелік сервісів для CORE, Worker і модулів. Новий план розгортання зберігає системні компоненти й вибрані модулі.

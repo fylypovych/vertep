@@ -25,7 +25,10 @@ def plan_scope(plan: dict) -> tuple[str | None, list[str]]:
     if plan.get("setup_pending"):
         return "unassigned", []
     systems = plan.get("system_components") or []
-    selected = [MODULE_ROLES.get(module, module) for module in (plan.get("selected_modules") or [])]
+    modules = plan.get("selected_modules") or []
+    if not isinstance(systems, list) or not isinstance(modules, list) or any(not isinstance(module, str) for module in modules):
+        return None, []
+    selected = [MODULE_ROLES.get(module, module) for module in modules]
     if "core" in systems:
         return "core", sorted(selected)
     if "worker" in systems:
@@ -33,13 +36,53 @@ def plan_scope(plan: dict) -> tuple[str | None, list[str]]:
     return None, []
 
 
+def deployed_node_kind(config: Path) -> str | None:
+    """Read the system component identity from an applied modular plan."""
+    try:
+        plan = json.loads((config / "deployment-plan.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(plan, dict) or plan.get("schema") != 2:
+        return None
+    components = plan.get("system_components")
+    if not isinstance(components, list):
+        return None
+    if "core" in components:
+        return "core"
+    if "worker" in components:
+        return "worker"
+    return None
+
+
+def is_core_system_worker(plan: dict) -> bool:
+    """Whether CORE's applied plan runs a Worker with only system duties."""
+    return (plan.get("schema") == 2 and not plan.get("setup_pending")
+            and plan.get("system_components") == ["core", "worker"]
+            and not plan.get("selected_modules") and not plan.get("engine_runtimes"))
+
+
 def deployment_services(catalog_path: Path | None = None) -> dict | None:
+    configured = os.getenv("VERTEP_DEPLOYMENT_FILE") if catalog_path is None else None
     if catalog_path is None:
         catalog_path = Path(os.getenv("NODE_ROLES_FILE", "config/node_roles.json"))
+    path = Path(configured) if configured else catalog_path.with_name("deployment-services.json")
     try:
-        return json.loads(catalog_path.with_name("deployment-services.json").read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None
+
+
+def execution_profiles(inventory: dict | None) -> dict | None:
+    """Compatibility view for callers that still use role identifiers."""
+    if inventory is None or "execution" not in inventory:
+        return None
+    profiles = {}
+    for component, definition in inventory["execution"].items():
+        role = MODULE_ROLES.get(component, component)
+        services = inventory["core"] if component == "core" else list(dict.fromkeys(
+            inventory["worker"][:1] + inventory["modules"][component] + inventory["worker"][1:]))
+        profiles[role] = {**definition, "services": services}
+    return profiles
 
 
 def create_plan(roles: dict, role: str, version: str,
@@ -53,6 +96,9 @@ def create_plan(roles: dict, role: str, version: str,
                 "selected_modules": [], "services": inventory["worker"], "modules": [], "capabilities": []}
         plan["sha256"] = _plan_digest(plan)
         return plan
+    profiles = execution_profiles(inventory)
+    if profiles is not None:
+        roles = profiles
     if role not in roles:
         raise ValueError(f"Unsupported node role: {role}")
     definition = roles[role]
@@ -69,7 +115,7 @@ def create_plan(roles: dict, role: str, version: str,
         # Keep the service order of single-node plans and the existing sorted
         # order of combined plans, so equivalent requests retain their digest.
         if role == "core":
-            services = inventory["core"]
+            services = list(dict.fromkeys(inventory["core"] + inventory["worker"]))
         else:
             services = list(dict.fromkeys(inventory["worker"][:1] +
                             inventory["modules"][ROLE_MODULES.get(role, role)] + inventory["worker"][1:]))
@@ -109,6 +155,17 @@ def create_plan(roles: dict, role: str, version: str,
         plan["system_components"].append("worker")
     plan["sha256"] = _plan_digest(plan)
     return plan
+
+
+def deployment_request_fields(plan: dict) -> dict:
+    """Project the plan identity and selection onto a host deployment request."""
+    fields = {"schema": plan["schema"], "version": plan["version"], "plan_sha256": plan["sha256"]}
+    if plan["schema"] == 2:
+        fields.update(system_components=plan["system_components"], selected_modules=plan["selected_modules"])
+    else:
+        role, additional_roles = plan_scope(plan)
+        fields.update(role=role, additional_roles=additional_roles)
+    return fields
 
 
 def _plan_digest(plan: dict) -> str:

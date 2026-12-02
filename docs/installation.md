@@ -16,19 +16,21 @@ curl -fsSL https://raw.githubusercontent.com/fylypovych/vertep/main/bootstrap.sh
 
 Далі для Vertep: preflight-перевірки → директорії `/opt/vertep/{data,config,logs,backups,storage,models,runtime,tls}` → завантаження runtime з GitHub Release (перевірка підпису manifest і SHA-256) → генерація секретів (`openssl rand -hex`, `/opt/vertep/config/`, `0600`) → запуск базових служб без ролі → `docker compose up` → очікування HEALTHY → міграція БД → health check відповідного підписаного runtime. CORE management/control readiness та готовність вибраних ролей мають різний scope; endpoint HTTP 200 сам по собі не доводить готовності всіх ролей. Фінал: адреса UI (`https://<адреса>:8443/` або `…/setup?token=…` для First Run Wizard) і Installation Manifest. Адресу визначає налаштований `PUBLIC_URL` у `/opt/vertep/.env`, далі явно заданий `WEB_DOMAIN` (`VERTEP_WEB_DOMAIN`); без них bootstrap показує всі глобальні адреси хоста (без Docker-мостів), а не лише першу — на multi-NIC сервері задайте `PUBLIC_URL`, щоб показувалась одна (#507). Повторний запуск безпечний: перевикористовує volumes/секрети, замінює лише release-керовані файли.
 
-## Ролі вузлів
+## Розгортання вузлів
 
-Core / GPU / Text / Voice / Publisher / Backup / Monitoring (склад — `nodes-and-capabilities.md`). Базова роль вузла та додаткові ролі Core задаються під час First Run Wizard; bootstrap про них не питає. До завершення #567 застосований набір сумісності зберігається в `NODE_ROLE`, `NODE_ADDITIONAL_ROLES` і `config/deployment-plan.json`. Це legacy/runtime конфігурація вузла, не паралельний каталог модулів. Адміністратор встановлює модулі, погоджує їхні права та задає node placement у Web UI → «Модулі»; readiness показується окремо від вибраного placement. Підключення нового non-Core вузла виконується через Core URL, Certificate і одноразовий Registration Token у Workers → Add Worker. Персонаж за замовчуванням (варіант «За замовчуванням» у Web, API без `character_id`, Telegram) задається `DEFAULT_CHARACTER` — id наявного каталогу `characters/<id>/`: для автоматизованого встановлення передайте `DEFAULT_CHARACTER` у bootstrap або впишіть його в `.env`; значення, задане в `.env`, зберігається при оновленнях. Без нього job потребує явного вибору персонажа (див. `characters-and-workflows.md`).
+Склад системних служб і модулів визначає підписаний runtime manifest. Адміністратор встановлює модулі, погоджує їхні права та задає node placement у Web UI → «Модулі». Панель показує стан готовності окремо від вибраного placement. Запит розгортання і застосований план підписаної інсталяції передають системні компоненти й вибрані модулі. CLI, Update Agent, startup recovery і watchdog визначають тип вузла за застосованим планом у `config/deployment-plan.json`. Внутрішні споживачі рольового каталогу лишаються предметом #567.
 
-Роль GPU запускає ComfyUI і потребує NVIDIA або AMD GPU. Якщо на Core додаткову роль `gpu` активовано, а GPU під час встановлення чи оновлення не знайдено (наприклад, Hyper-V VM без passthrough), bootstrap вимикає цю роль: прибирає її з `NODE_ADDITIONAL_ROLES` і `config/deployment-plan.json` і продовжує з рештою ролей. Повернути роль можна на хості з GPU. Окремий GPU-вузол (`NODE_ROLE=gpu`) без GPU одразу завершується помилкою.
+Персонаж за замовчуванням (варіант «За замовчуванням» у Web, API без `character_id`, Telegram) задається `DEFAULT_CHARACTER` — id наявного каталогу `characters/<id>/`: для автоматизованого встановлення передайте `DEFAULT_CHARACTER` у bootstrap або впишіть його в `.env`; значення, задане в `.env`, зберігається при оновленнях. Без нього job потребує явного вибору персонажа (див. `characters-and-workflows.md`).
 
-## First Run Wizard (9 кроків)
+Модуль image запускає ComfyUI і потребує NVIDIA або AMD GPU. Якщо bootstrap при повторному запуску не виявить GPU, він прибере image зі списку активних модулів. Налаштувати модуль можна на хості з GPU.
 
-Роль вузла (non-Core: Core URL + Certificate + Registration Token) → назва інсталяції → адміністратор → секрети (автогенерація) → обладнання (автодетект) → AI Backend (Ollama / External OpenAI / External API / Skip) → Health Check → Installation Manifest → Готово (Installation ID, Core URL/Certificate/Token).
+## First Run Wizard
+
+На чистій інсталяції Wizard пропонує встановити CORE або приєднати універсальний вузол. На CORE можна вибрати модулі й налаштувати AI Backend та Telegram. Системний Worker входить до плану CORE навіть без вибраних модулів. Для приєднання потрібні дані CORE, перевірка Docker і завершення реєстрації. Після старту Worker підтверджує готовність через heartbeat.
 
 ## Підключення Worker
 
-Core генерує одноразовий Registration Token (`VT-XXXX-…`, TTL 15 хв, **Workers → Add Worker**). Worker вводить його з Core URL і сертифікатом у Wizard, шле `/api/nodes/register` (CSR, capabilities, hardware) і отримує JWT + Worker Secret + конфігурацію.
+У панелі CORE відкрийте **Вузли → Додати вузол**, виберіть «Універсальний вузол» і згенеруйте одноразовий токен. У First Run Wizard на новому сервері виберіть «Приєднати вузол» і введіть базову HTTPS-адресу CORE, його сертифікат і токен. Токен діє 15 хвилин. Після реєстрації хост запускає системні служби Worker із підписаного переліку. Стан Worker видно в панелі CORE. Реєстрація сама по собі не надає дозволу виконувати задачі.
 
 ## Інші режими
 

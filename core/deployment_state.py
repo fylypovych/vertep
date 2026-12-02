@@ -2,16 +2,21 @@
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .deployment_plan import plan_scope
+
 
 def operation_state(request: dict, status: dict, path: Path) -> dict:
     correlated = bool(request) and status.get("request_id") == request.get("request_id")
     # Legacy requests had no id: their plan/role set is the correlation key.
     if request and not request.get("request_id"):
-        correlated = (status.get("role") == request.get("role") and
-                      status.get("additional_roles") == request.get("additional_roles"))
+        if request.get("schema") == 2:
+            correlated = bool(request.get("plan_sha256") and status.get("plan_sha256") == request["plan_sha256"])
+        else:
+            correlated = (status.get("role") == request.get("role") and
+                          status.get("additional_roles") == request.get("additional_roles"))
     value = dict(status) if not request or correlated else {
         "state": "QUEUED", "phase": "QUEUED", "request_id": request.get("request_id"),
-        "additional_roles": request.get("additional_roles", []),
+        "additional_roles": plan_scope(request)[1],
         "updated_at": request.get("requested_at"),
     }
     if value.get("state") in {"QUEUED", "APPLYING"}:

@@ -27,10 +27,10 @@ def test_first_run_creates_manifest_and_secret_store(monkeypatch, tmp_path):
     assert result["runtime"]["deployment_plan_sha256"] != "a" * 64
     assert "core" in result["runtime"]["services"]
     deployment_request = json.loads((tmp_path / "deployment-request.json").read_text())
-    assert deployment_request["role"] == "core"
+    assert deployment_request["system_components"] == ["core", "worker"]
     assert deployment_request["ai_backend"] == "ollama"
     assert deployment_request["backend_url"] is None
-    assert deployment_request["additional_roles"] == ["text"]
+    assert deployment_request["selected_modules"] == ["text"]
     assert "ollama" in result["runtime"]["services"]
     assert deployment_request["plan_sha256"] == result["runtime"]["deployment_plan_sha256"]
     assert is_configured()

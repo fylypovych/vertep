@@ -122,6 +122,7 @@ import { RemoteState } from '../core/state/remote-state';
           <div class="space-y-4">
             <div>
               <select [(ngModel)]="wizard.role" data-testid="worker-role-select" class="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                <option value="worker">{{ 'Універсальний вузол' | t }}</option>
                 <option value="gpu">{{ 'GPU-вузол' | t }}</option>
                 <option value="text">{{ 'Текстовий вузол' | t }}</option>
                 <option value="voice">{{ 'Голосовий вузол' | t }}</option>
@@ -168,7 +169,7 @@ import { RemoteState } from '../core/state/remote-state';
               <p><span class="font-medium">{{ 'Токен:' | t }}</span> {{ tokenResult()!.token }}</p>
               <p><span class="font-medium">{{ 'Діє до:' | t }}</span> {{ tokenResult()!.expires_at | vertepDate }}</p>
               <p><span class="font-medium">{{ 'Роль:' | t }}</span> {{ tokenResult()!.role }}</p>
-              <p><span class="font-medium">Core URL:</span> {{ locationOrigin }}/api/nodes/register</p>
+              <p><span class="font-medium">Core URL:</span> {{ locationOrigin }}</p>
             </div>
             <div class="flex justify-end gap-2 mt-6">
               <button (click)="showWizard = false" class="px-4 py-2 text-slate-600 hover:text-slate-800 text-sm font-medium">{{ 'Закрити' | t }}</button>
@@ -213,7 +214,7 @@ export class WorkersComponent implements OnInit {
   selectedWorker: Worker | null = null;
   creating = false;
   actioning = false;
-  wizard: WizardState = { role: 'gpu' };
+  wizard: WizardState = { role: 'worker' };
   workerAction = '';
   search = '';
   page = 1;
@@ -296,7 +297,7 @@ export class WorkersComponent implements OnInit {
   }
 
   openWizard(): void {
-    this.wizard = { role: 'gpu' };
+    this.wizard = { role: 'worker' };
     this.tokenResult.set(null);
     this.pollingNode.set(false);
     this.registeredNode.set(null);

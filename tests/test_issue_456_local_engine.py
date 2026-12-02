@@ -61,7 +61,7 @@ def test_local_switch_first_deploys_the_runtime_through_the_executor(api):
     assert response.status_code == 202 and response.json()["state"] == "RUNTIME_DEPLOYING"
     request = json.loads((root / "deployment-request.json").read_text())
     # No URL or token from the operator; the roles already applied stay.
-    assert request["engine_runtimes"] == ["moneyprinter"] and request["additional_roles"] == ["voice"]
+    assert request["engine_runtimes"] == ["moneyprinter"] and request["selected_modules"] == ["audio"]
     assert "endpoint" not in request and "token" not in json.dumps(request).lower()
     assert response.json()["local_runtime"]["deploying"] is True
     # A repeated click while it deploys does not queue a conflicting request.
@@ -102,7 +102,7 @@ def test_role_change_keeps_the_engine_runtime(api):
     _save_plan(root, [], ["moneyprinter"])
     assert client.post("/api/system/roles", json={"roles": ["text"]}).json()["state"] == "QUEUED"
     request = json.loads((root / "deployment-request.json").read_text())
-    assert request["engine_runtimes"] == ["moneyprinter"] and request["additional_roles"] == ["text"]
+    assert request["engine_runtimes"] == ["moneyprinter"] and request["selected_modules"] == ["text"]
 
 
 def test_executor_gives_the_local_worker_the_assembly_of_the_runtime(tmp_path, monkeypatch):

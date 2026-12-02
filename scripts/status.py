@@ -16,7 +16,7 @@ try:
     status = json.load(sys.stdin)
 except ValueError:
     status = {}
-role = (config.get("ROLE") or os.getenv("NODE_ROLE") or "unknown").upper()
+role = (os.getenv("VERTEP_NODE_KIND") or config.get("ROLE") or os.getenv("NODE_ROLE") or "unknown").upper()
 node_name = config.get("NODE_NAME") or os.getenv("NODE_NAME") or "unknown"
 print(f"VERTEP {role}\nNode: {node_name}")
 if status.get("version"):

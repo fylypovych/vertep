@@ -299,3 +299,86 @@ def test_dropped_services_are_removed_after_the_selected_services_start():
     position = REMOVE_DROPPED.search(BOOTSTRAP).start()
     assert BOOTSTRAP.index('"${compose[@]}" up -d --remove-orphans "${role_services[@]}"') < position
     assert position < BOOTSTRAP.index("deadline=$((SECONDS+600))")
+
+
+@pytest.mark.skipif(shutil.which("jq") is None or shutil.which("bash") is None,
+                    reason="jq and bash are required")
+def test_signed_execution_bootstrap_resolves_modules_without_role_catalog(tmp_path):
+    import json
+
+    inventory = json.loads((ROOT / "config/deployment-services.json").read_text())
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / "deployment-services.json").write_text(json.dumps(inventory))
+    services = set(inventory["core"]) | set(inventory["worker"]) | {
+        service for module_services in inventory["modules"].values() for service in module_services
+    }
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps({
+        "deployment": inventory, "images": dict.fromkeys(services, {}),
+        "files": {"config/deployment-services.json": {"sha256": "a" * 64}},
+    }))
+    start = BOOTSTRAP.index("signed_deployment=false\n")
+    finish = BOOTSTRAP.index('platform="linux/$arch"', start)
+    result = subprocess.run(["bash", "-euc", '''
+INSTALL_ROOT=$1
+manifest_tmp=$2
+gpu_vendor=none
+NODE_ROLE=core
+ADDITIONAL_ROLES=text,voice
+role_services=()
+fail(){ echo "$*" >&2; exit 1; }
+''' + BOOTSTRAP[start:finish] + '''
+printf '%s\n' "$node_capabilities"
+printf '%s\n' "${role_services[@]}"
+''', "bootstrap-test", str(tmp_path), str(manifest)], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    capabilities, *configured_services = result.stdout.splitlines()
+    assert set(capabilities.split(",")) == {"text_generation", "speech_synthesis", "video_assembly"}
+    assert set(configured_services) == set(inventory["core"] + inventory["worker"] + ["ollama", "tts"])
+
+
+@pytest.mark.parametrize("corrupted", [False, True])
+@pytest.mark.skipif(shutil.which("jq") is None or shutil.which("bash") is None,
+                    reason="jq and bash are required")
+def test_modular_mirror_installs_only_verified_artifacts(tmp_path, corrupted):
+    import hashlib
+    import json
+
+    source = tmp_path / "mirror"
+    installed = tmp_path / "installed"
+    installed.mkdir()
+    content = b'{"execution":{}}'
+    relative = "config/deployment-services.json"
+    destination = source / relative
+    destination.parent.mkdir(parents=True)
+    destination.write_bytes(content if not corrupted else b"x" * len(content))
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps({
+        "deployment": {"execution": {}},
+        "files": {relative: {"size": len(content), "sha256": hashlib.sha256(content).hexdigest()}},
+    }))
+    start = BOOTSTRAP.index("  if jq -e '.deployment.execution",
+                             BOOTSTRAP.index("/v1/runtime/stable/manifest.json"))
+    finish = BOOTSTRAP.index('\n  else\n    compose_sha=', start)
+    script = '''
+manifest_tmp=$1
+mirror_source=$2
+INSTALL_ROOT=$3
+public_key_tmp= canonical_tmp= signature_tmp=
+DOWNLOAD_ORIGIN=https://mirror.example
+version=0.0.4.99
+curl(){ cp "$mirror_source/${2#*/v1/runtime/$version/}" "$4"; }
+snapshot_installed_system(){ :; }
+activate_installed_release(){ :; }
+fail(){ echo "$*" >&2; exit 1; }
+''' + BOOTSTRAP[start:finish] + "\n  fi\n"
+    result = subprocess.run(["bash", "-euc", script, "mirror-test",
+                             str(manifest), str(source), str(installed)],
+                            capture_output=True, text=True, timeout=30)
+    if corrupted:
+        assert result.returncode != 0
+        assert not (installed / relative).exists()
+    else:
+        assert result.returncode == 0, result.stderr
+        assert (installed / relative).read_bytes() == content

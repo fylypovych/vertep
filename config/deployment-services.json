@@ -8,5 +8,14 @@
     "publisher": ["publisher-worker"],
     "backup": ["backup-service"],
     "monitoring": ["monitoring", "node-exporter", "log-store", "log-collector", "grafana"]
+  },
+  "execution": {
+    "core": {"label": "Core Node", "capabilities": ["orchestration", "scheduling", "license_management"], "modules": ["core", "api", "dispatcher", "scheduler", "redis", "postgresql", "web_ui", "license_manager", "certificate_manager", "update_agent"]},
+    "image": {"label": "GPU Node", "capabilities": ["image_generation", "image_upscale", "controlnet", "inpainting", "video_generation", "video_assembly"], "modules": ["worker", "comfyui", "cuda_runtime", "update_agent"]},
+    "text": {"label": "Text Node", "capabilities": ["text_generation", "video_assembly"], "modules": ["worker", "ollama", "llm_runtime", "update_agent"]},
+    "audio": {"label": "Voice Node", "capabilities": ["speech_synthesis"], "modules": ["worker", "tts_runtime", "voice_models", "update_agent"]},
+    "publisher": {"label": "Publisher Node", "capabilities": ["publishing", "telegram", "youtube", "facebook", "tiktok"], "modules": ["publisher_worker", "publishing_adapters", "update_agent"]},
+    "backup": {"label": "Backup Node", "capabilities": ["backup", "snapshot", "archive"], "modules": ["backup_service", "snapshot_manager", "archive_service", "update_agent"]},
+    "monitoring": {"label": "Monitoring Node", "capabilities": ["metrics", "logs", "alerting"], "modules": ["grafana", "prometheus", "log_store", "log_collector", "alert_rules", "update_agent"]}
   }
 }

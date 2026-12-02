@@ -125,9 +125,11 @@ def validate_release_contract(contract: dict, artifact_root: Path | None = None,
                 platform not in {"linux/amd64", "linux/arm64"} for platform in platforms):
             raise ValueError(f"Image platforms are invalid: {service}")
 
+    deployment = contract.get("deployment")
     if "deployment" in contract:
-        deployment = contract["deployment"]
-        if not isinstance(deployment, dict) or set(deployment) != {"core", "worker", "modules"}:
+        if (not isinstance(deployment, dict)
+                or set(deployment) - {"core", "worker", "modules", "execution"}
+                or not {"core", "worker", "modules"} <= deployment.keys()):
             raise ValueError("Invalid deployment service inventory")
         modules = deployment["modules"]
         if not isinstance(modules, dict) or not modules or any(
@@ -137,46 +139,60 @@ def validate_release_contract(contract: dict, artifact_root: Path | None = None,
             if not isinstance(services, list) or not services or any(
                     not isinstance(service, str) or service not in images for service in services):
                 raise ValueError("Deployment references a service without a pinned image")
+        if "execution" in deployment:
+            execution = deployment["execution"]
+            if not isinstance(execution, dict) or set(execution) != {"core", *modules}:
+                raise ValueError("Execution definitions do not match deployment components")
+            for component, definition in execution.items():
+                if (not isinstance(definition, dict) or set(definition) != {"label", "capabilities", "modules"}
+                        or not isinstance(definition["label"], str) or not definition["label"]
+                        or any(not isinstance(definition[key], list)
+                               or any(not isinstance(item, str) or not NAME_RE.fullmatch(item) for item in definition[key])
+                               for key in ("capabilities", "modules"))):
+                    raise ValueError(f"Invalid execution definition: {component}")
         deployment_file = "config/deployment-services.json"
+        if "execution" in deployment and deployment_file not in normalized_files:
+            raise ValueError("Deployment inventory is not bound to the file inventory")
         if deployment_file in normalized_files and artifact_root is not None:
             packaged = json.loads((artifact_root / deployment_file).read_text(encoding="utf-8"))
             if packaged != deployment:
                 raise RuntimeError("Signed deployment inventory does not match the packaged file")
 
-    roles = contract.get("roles")
-    if not isinstance(roles, dict):
-        raise ValueError("Release role inventory is required")
-    catalog_file = _artifact_path(roles.get("catalog_file"), "role catalog file")
-    if catalog_file not in normalized_files or roles.get("catalog_sha256") != normalized_files[catalog_file]["sha256"]:
-        raise ValueError("Role catalog digest is not bound to the file inventory")
-    profiles = roles.get("profiles")
-    if not isinstance(profiles, dict) or not profiles:
-        raise ValueError("Release contract has no role profiles")
-    for role, profile in profiles.items():
-        if not isinstance(role, str) or not NAME_RE.fullmatch(role) or not isinstance(profile, dict):
-            raise ValueError("Release contract contains an invalid role")
-        services = profile.get("services")
-        if not isinstance(services, list) or not services or any(service not in images for service in services):
-            raise ValueError(f"Role references a service without a pinned image: {role}")
-        for field in ("capabilities", "modules"):
-            values = profile.get(field)
-            if not isinstance(values, list) or any(not isinstance(value, str) for value in values):
-                raise ValueError(f"Role {field} is invalid: {role}")
-    if artifact_root is not None:
-        try:
-            catalog = json.loads((artifact_root / catalog_file).read_text(encoding="utf-8"))
-        except (OSError, ValueError) as error:
-            raise RuntimeError("Role catalog is unreadable") from error
-        if isinstance(catalog, dict):
-            catalog = {name: value for name, value in catalog.items()
-                       if name not in {"version", "catalog_sha256"}}
-        if not isinstance(catalog, dict) or set(catalog) != set(profiles):
-            raise RuntimeError("Signed role inventory does not match the role catalog")
-        for role, definition in catalog.items():
-            expected = {field: definition.get(field, [])
-                        for field in ("services", "capabilities", "modules")}
-            if profiles[role] != expected:
-                raise RuntimeError(f"Signed role profile does not match the role catalog: {role}")
+    if "roles" in contract or not (deployment and "execution" in deployment):
+        roles = contract.get("roles")
+        if not isinstance(roles, dict):
+            raise ValueError("Release role inventory is required")
+        catalog_file = _artifact_path(roles.get("catalog_file"), "role catalog file")
+        if catalog_file not in normalized_files or roles.get("catalog_sha256") != normalized_files[catalog_file]["sha256"]:
+            raise ValueError("Role catalog digest is not bound to the file inventory")
+        profiles = roles.get("profiles")
+        if not isinstance(profiles, dict) or not profiles:
+            raise ValueError("Release contract has no role profiles")
+        for role, profile in profiles.items():
+            if not isinstance(role, str) or not NAME_RE.fullmatch(role) or not isinstance(profile, dict):
+                raise ValueError("Release contract contains an invalid role")
+            services = profile.get("services")
+            if not isinstance(services, list) or not services or any(service not in images for service in services):
+                raise ValueError(f"Role references a service without a pinned image: {role}")
+            for field in ("capabilities", "modules"):
+                values = profile.get(field)
+                if not isinstance(values, list) or any(not isinstance(value, str) for value in values):
+                    raise ValueError(f"Role {field} is invalid: {role}")
+        if artifact_root is not None:
+            try:
+                catalog = json.loads((artifact_root / catalog_file).read_text(encoding="utf-8"))
+            except (OSError, ValueError) as error:
+                raise RuntimeError("Role catalog is unreadable") from error
+            if isinstance(catalog, dict):
+                catalog = {name: value for name, value in catalog.items()
+                           if name not in {"version", "catalog_sha256"}}
+            if not isinstance(catalog, dict) or set(catalog) != set(profiles):
+                raise RuntimeError("Signed role inventory does not match the role catalog")
+            for role, definition in catalog.items():
+                expected = {field: definition.get(field, [])
+                            for field in ("services", "capabilities", "modules")}
+                if profiles[role] != expected:
+                    raise RuntimeError(f"Signed role profile does not match the role catalog: {role}")
 
     sbom = contract.get("sbom")
     if not isinstance(sbom, dict):

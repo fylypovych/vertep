@@ -581,7 +581,7 @@ Runtime bundle повинен містити необхідні runtime-файл
 - `docker-compose.amd.yml`;
 - `docker-compose.nvidia.yml`;
 - `manifest.json`;
-- `node_roles.json`;
+- `config/deployment-services.json` із системними компонентами, модулями й профілями виконання;
 - `deployment-plan.py`;
 - `update-agent.py`;
 - `vertep` CLI;
@@ -966,7 +966,7 @@ CORE і кожен офіційний модуль мають незалежні
 
 - Місія та продукт — [огляд](docs/overview.md).
 - Життєвий цикл Job і глобальні стани — [lifecycle](docs/job-lifecycle.md), фактичні переходи — `core/models.py`.
-- Ролі, capabilities і реєстрація — [вузли](docs/nodes-and-capabilities.md), каталог — `config/node_roles.json`.
+- Ролі, capabilities і реєстрація — [вузли](docs/nodes-and-capabilities.md), підписаний каталог — `config/deployment-services.json`.
 - Стійкість і сховища — [архітектура](docs/architecture.md), [backup/restore](docs/backup-restore.md).
 - Provider / Adapter Layer і конвеєр — [providers](docs/providers.md), [content pipeline](docs/content-pipeline.md).
 - Встановлення та оновлення — [installation](docs/installation.md), [update system](docs/update-system.md).
@@ -1014,7 +1014,7 @@ CORE і кожен офіційний модуль мають незалежні
 - Фінальний FFmpeg-монтаж виконується через `assembly` task на Worker із `video_assembly`; capability доступна CPU Text Worker і не вимагає GPU. CORE лише формує snapshot/inputs, dispatch-ить task, перевіряє та імпортує результат. Не запускати фінальний `VideoEngine.render()` у CORE й не додавати CORE fallback (#498).
 - GPU dispatch — за вимогами задачі та capabilities. Вузол забирає задачу сам; між вільними ідентичними вузлами діє черговість `core/turns.py`, без пріоритетів вузлів. При відмові GPU-провайдера не додавати автоматичного перемикання: оператор отримує потребу перезапуску. Підтримуються NVIDIA/AMD; потрібна пам’ять задається вимогами задачі, а не універсальним припущенням для всіх workflow.
 - Production-сервіси виконуються в контейнерах; користувацькі дані мають бути персистентними. Фактичні named volumes і bind mounts визначає підписаний production Compose; не підміняти його вигаданим списком volumes. Адміністрування — через Web UI (§13), без прямого користувацького керування контейнерами.
-- До переходу #567 bootstrap і Wizard використовують рольовий контракт, а Worker читає capabilities із конфігурації. #566 затвердив універсальні вузли, системні CORE і Worker та керування модулями й capabilities. Для #567 власник окремо дозволив видалення погодженого legacy і підтвердив порядок: аудит, видалення на початку реалізації, автоматизовані перевірки та регресія #568 на одному CORE без GPU. Попередній gate #441/#442 не є передумовою локального видалення в #567. Реальна GPU-перевірка залишається критерієм відповідного GPU issue. RBAC зберігається. Персонажі задаються через `characters/<id>/`, платформи підключаються через `publishers/<platform>/`.
+- За #566 універсальний вузол запускає системний Worker і отримує права на capabilities під керуванням CORE. У підписаній інсталяції Wizard пропонує встановити CORE або приєднати універсальний вузол. Підписаний runtime постачає `deployment-services.json`. Внутрішні рольові ідентифікатори й сумісні API залишаються до повного retirement у #567. Для #567 власник окремо дозволив видалення погодженого legacy і підтвердив порядок: аудит, видалення на початку реалізації, автоматизовані перевірки та регресія #568 на одному CORE без GPU. Попередній gate #441/#442 не є передумовою локального видалення в #567. Реальна GPU-перевірка залишається критерієм відповідного GPU issue. RBAC зберігається. Персонажі задаються через `characters/<id>/`, платформи підключаються через `publishers/<platform>/`.
 
 ---
 
@@ -1023,7 +1023,7 @@ CORE і кожен офіційний модуль мають незалежні
 - Production споживає лише підписані GitHub Releases `fylypovych/vertep` (§2). Mirror `VERTEP_UPDATE_SERVER` має надавати ті самі підписані артефакти; збірка з довільної гілки чи commit не є production-оновленням.
 - Bootstrap перевіряє підпис manifest і SHA256 артефактів; секрети генеруються криптографічно стійко й зберігаються з permissions `0600` (§12).
 - До завершення #567 застосований набір зберігається у `deployment-plan.json`. Bootstrap читає цей план, а на чистій інсталяції запускає базові сервіси для First Run Wizard.
-- Підключення non-Core — через Core URL, Core Certificate і одноразовий Registration Token; видача JWT / Worker Secret / configuration не замінює self-test і підтвердження готовності.
+- Приєднання універсального вузла потребує HTTPS-адреси CORE, його сертифіката й одноразового токена. Після реєстрації Worker підтверджує готовність через self-test та автентифікований heartbeat. Набір прав на виконання задач порожній до окремого налаштування.
 - Оновлення: maintenance → drain → backup → застосування → health/self-test; нові задачі очікують систему, активні завершуються. Потрібні невдалі перевірки блокують READY; невибрані ролі не стають обов’язковими залежностями.
 - При невдалому оновленні потрібне відновлення попереднього runtime, БД і конфігурації з перевіркою стану. Rolling update — one-node-at-a-time, canary promotion або rollback; помилки й таймаути не підміняються успіхом.
 - Процедури, шляхи, endpoints, склад служб і журналів — у [встановленні](docs/installation.md), [вузлах](docs/nodes-and-capabilities.md), [оновленні](docs/update-system.md) та [backup/restore](docs/backup-restore.md). Ці описи не є дозволом на production-дії, push чи release.

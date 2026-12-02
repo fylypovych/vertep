@@ -582,7 +582,12 @@ def gpu_only_capabilities() -> set[str]:
 
 
 def node_roles() -> dict:
+    from .deployment_plan import deployment_services, execution_profiles
+
     path = Path(os.getenv("NODE_ROLES_FILE", "config/node_roles.json"))
+    profiles = execution_profiles(deployment_services())
+    if profiles is not None:
+        return profiles
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
         return {name: definition for name, definition in value.items()

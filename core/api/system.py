@@ -23,7 +23,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from ..certificates import list_certificates
 from ._internal import _internal_api
-from ..deployment_plan import create_plan, deployment_services, plan_scope
+from ..deployment_plan import create_plan, deployment_request_fields, deployment_services, plan_scope
 from ..first_run import config_root, installation
 from ..models import (JobStatus, RollingUpdateRequest, CoordinatorUpdateRequest,
                       StageStatus, utc_now)
@@ -146,7 +146,7 @@ def local_roles_status():
         "node_role_evidence": (runtime.get(node_role) or {}).get("evidence", {}),
         "deployment": deployment,
         "queued": queued,
-        "requested_roles": request.get("additional_roles") if request else None,
+        "requested_roles": plan_scope(request)[1] if request else None,
     }
 
 
@@ -180,11 +180,9 @@ def request_core_deployment(additional_roles: list[str], engine_runtimes: list[s
     setup = installation()
     backend = setup.get("ai_backend", {})
     request_value = {
-        "schema": 1, "request_id": uuid.uuid4().hex, "requested_at": utc_now(),
-        "role": "core", "additional_roles": plan_scope(plan)[1],
+        **deployment_request_fields(plan), "request_id": uuid.uuid4().hex, "requested_at": utc_now(),
         "engine_runtimes": plan.get("engine_runtimes", []),
-        "version": application_version(), "ai_backend": backend.get("type") or "ollama",
-        "core_url": None, "plan_sha256": plan["sha256"],
+        "ai_backend": backend.get("type") or "ollama", "core_url": None,
         "ollama_model": backend.get("model") or os.getenv("OLLAMA_MODEL", "llama3.2"),
     }
     path.parent.mkdir(parents=True, exist_ok=True)

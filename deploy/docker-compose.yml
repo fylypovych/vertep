@@ -107,7 +107,7 @@ services:
       NODE_MTLS_REQUIRED: "true"
       NODE_CRL_PATH: /data/config/node-ca.crl
       STORAGE_BACKEND: postgres
-      NODE_ROLES_FILE: /data/config/node_roles.json
+      VERTEP_DEPLOYMENT_FILE: /data/config/deployment-services.json
       NODE_REGISTRY_BACKEND: postgres
       REQUIRE_WORKER_SELF_TEST: "true"
       WORKER_SELF_TEST_MAX_AGE_SECONDS: "900"

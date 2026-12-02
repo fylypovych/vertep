@@ -46,3 +46,20 @@ def test_role_comes_from_the_deployment_plan_without_node_conf(tmp_path, monkeyp
     (tmp_path / "node.conf").write_text("ROLE=text\n")
     monkeypatch.setenv("NODE_ROLE_FILE", str(tmp_path / "node.conf"))
     assert watchdog.check_role() == "text"  # an explicit node.conf still wins
+
+
+def test_modular_plan_takes_precedence_over_a_legacy_watchdog_profile(tmp_path, monkeypatch):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("watchdog_modular", Path(__file__).parents[1] / "scripts/watchdog.py")
+    watchdog = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(watchdog)
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / "deployment-plan.json").write_text(json.dumps({
+        "schema": 2, "system_components": ["worker"], "services": ["worker"], "selected_modules": [],
+    }))
+    old_profile = tmp_path / "node.conf"
+    old_profile.write_text("ROLE=gpu\n")
+    monkeypatch.setenv("NODE_ROLE_FILE", str(old_profile))
+    monkeypatch.setenv("VERTEP_ROOT", str(tmp_path))
+    assert watchdog.check_role() == "worker"

@@ -105,6 +105,12 @@ export class SetupComponent implements OnInit, OnDestroy {
   keyDownloaded = signal(false);
   keySaved = signal(false);
 
+  private get deploymentForm() {
+    return this.role() === 'worker'
+      ? { ...this.form, backend: 'skip', backend_url: '', backend_model: '', backend_api_key: '' }
+      : this.form;
+  }
+
   selectedRole = computed(() => this.roles().find(entry => entry.id === this.role()));
   /** #496: the administrator chooses modules; the legacy role id stays the compatible deployment detail. */
   moduleLabel(roleId: string): string {
@@ -114,6 +120,7 @@ export class SetupComponent implements OnInit, OnDestroy {
               publisher: 'Публікація', backup: 'Резервні копії', monitoring: 'Моніторинг' } as Record<string, string>)[roleId] || roleId;
   }
   installOption(roleId: string): string {
+    if (roleId === 'worker') return 'Приєднати вузол';
     return roleId === 'core' ? 'Vertep із CORE (центральна машина)' : `Приєднати вузол: ${this.moduleLabel(roleId)}`;
   }
   manifestRows = computed(() => {
@@ -213,7 +220,10 @@ export class SetupComponent implements OnInit, OnDestroy {
     window.location.replace(target);
   }
 
-  back(): void { this.error.set(null); this.go(this.step() - 1); }
+  back(): void {
+    this.error.set(null);
+    this.go(this.role() === 'worker' && this.step() === HEALTH_STEP ? 4 : this.step() - 1);
+  }
 
   next(): void {
     this.error.set(null);
@@ -222,8 +232,11 @@ export class SetupComponent implements OnInit, OnDestroy {
       return;
     }
     if (this.step() === HEALTH_STEP && !this.result()) { void this.complete(); return; }
-    if (this.step() === LAST_STEP) { window.location.href = '/'; return; }
-    this.go(this.step() + 1);
+    if (this.step() === LAST_STEP) {
+      window.location.href = this.role() === 'worker' ? this.result()?.core_url || '/' : '/';
+      return;
+    }
+    this.go(this.role() === 'worker' && this.step() === 4 ? HEALTH_STEP : this.step() + 1);
   }
 
   downloadManifest(): void {
@@ -260,7 +273,7 @@ export class SetupComponent implements OnInit, OnDestroy {
     this.healthReady.set(false);
     if (!retrying) { this.healthRows.set([]); this.healthText.set('Перевірка…'); }
     try {
-      const form = this.form;
+      const form = this.deploymentForm;
       const response = await fetch('/api/setup/selection', {
         signal: AbortSignal.timeout(15000),
         method: 'POST', headers: { 'Content-Type': 'application/json', ...this.headers() },
@@ -298,13 +311,13 @@ export class SetupComponent implements OnInit, OnDestroy {
     this.loadingHealth = true;
     try {
       const extras = this.role() === 'core' ? this.selectedModules().join(',') : '';
-      const selection = new URLSearchParams({ role: this.role(), backend: this.form.backend,
+      const selection = new URLSearchParams({ role: this.role(), backend: this.deploymentForm.backend,
         [this.deploymentModules() ? 'selected_modules' : 'additional_roles']: extras });
       const response = await fetch(`/api/setup/health?${selection}`, { headers: this.headers(), signal: AbortSignal.timeout(15000) });
       if ([502, 503, 504].includes(response.status)) return;  // CORE restarting: keep the last rows, the timer asks again
       if (!response.ok) throw new Error('Перевірка недоступна');
       const health = await response.json();
-      if (this.step() !== HEALTH_STEP || selection.get('role') !== this.role() || selection.get('backend') !== this.form.backend
+      if (this.step() !== HEALTH_STEP || selection.get('role') !== this.role() || selection.get('backend') !== this.deploymentForm.backend
         || extras !== (this.role() === 'core' ? this.selectedModules().join(',') : '')) return;
       const deployment = health.deployment as { state?: string; phase?: string; error?: string } | null;
       // While the host still deploys the selected services, a service that is not up yet is
@@ -341,7 +354,7 @@ export class SetupComponent implements OnInit, OnDestroy {
 
   private async complete(): Promise<void> {
     this.submitting.set(true);
-    const form = this.form;
+    const form = this.deploymentForm;
     try {
       const response = await fetch('/api/setup/complete', {
         method: 'POST',
@@ -361,7 +374,11 @@ export class SetupComponent implements OnInit, OnDestroy {
         this.error.set(typeof failure.detail === 'string' ? failure.detail : JSON.stringify(failure.detail));
         return;
       }
-      this.result.set(await response.json());
+      const result = await response.json() as SetupCompleteResult & Record<string, unknown>;
+      if (this.deploymentModules() && this.role() === 'core') {
+        result.core_url = window.location.origin;
+      }
+      this.result.set(result);
       this.step.set(MANIFEST_STEP);
     } catch (error) {
       this.error.set((error as Error).message);

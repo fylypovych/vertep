@@ -102,6 +102,8 @@ def _claim_task(payload: TaskClaim):
     registered_worker = store.workers.get(payload.node_name)
     if not registered_worker:
         return {"task": None, "worker_state": "HEARTBEAT_REQUIRED"}
+    if registered_worker.get("system_only"):
+        return {"task": None}
     if hold_gpu_for_laboratory(registered_worker):
         return {"task": None, "worker_state": "WAITING_FOR_LAB_RELEASE"}
     worker_data = dict(registered_worker)

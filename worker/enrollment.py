@@ -238,10 +238,11 @@ def core_tls(verify, cert: tuple[str, str] | None = None):
     certificate: it trusts exactly the pinned CORE certificate (the only trust anchor)
     without the host name check. Every other node keeps ordinary verification.
     """
-    if os.getenv("VERTEP_CORE_TLS_PINNED") == "1" and isinstance(verify, str) and verify:
+    pinned = os.getenv("VERTEP_CORE_TLS_PINNED") == "1"
+    if isinstance(verify, str) and verify and (cert or pinned):
         import ssl
         context = ssl.create_default_context(cafile=verify)
-        context.check_hostname = False
+        context.check_hostname = not pinned
         if cert:
             context.load_cert_chain(*cert)
         return {"verify": context}

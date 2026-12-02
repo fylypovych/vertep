@@ -221,3 +221,15 @@ Mapping за main 0.0.3.89 (`config/node_roles.json`, `worker/role_executor.py`,
 | `tests/test_role_module_routing.py` | Image/Video, Voice, Publisher, Backup: bundled install/placement/activate/deactivate/uninstall і прив'язка за видом задачі; той самий виконавець через модульний шлях, один owner на attempt; shadow без другої публікації |
 
 **Retirement за [#566](https://github.com/Fylypovych/vertep/issues/566).** У [#567](https://github.com/Fylypovych/vertep/issues/567) після аудиту та прямого дозволу власника вилучають погоджені елементи deployment-ролей на початку реалізації. Чинні виконавці, lifecycle, readiness і RBAC використовуються в новій моделі. Після адаптації виконують автоматизовані перевірки та реальну регресію на одному CORE без GPU в [#568](https://github.com/Fylypovych/vertep/issues/568). Історичні вимоги [#441](https://github.com/fylypovych/vertep/issues/441)/[#442](https://github.com/fylypovych/vertep/issues/442) щодо міграції та попереднього стендового gate замінені в межах #567. Висновок про реальну працездатність GPU потребує окремих стендових доказів.
+
+| Попередня deployment-роль | Цільовий компонент | Чинні механізми |
+| --- | --- | --- |
+| Core | Системний CORE і локальний Worker | `core/local_node.py`, DAG, Worker dispatch, RBAC |
+| GPU | Апаратний ресурс, capabilities і модуль image | `worker/role_executor.py`, ComfyUI, перевірка GPU runtime |
+| Text | Модуль text | Виконавці Text і CPU assembly, `modules/text/manifest.yaml` |
+| Voice | Модуль audio | Виконавці TTS і voice preview, `modules/audio/manifest.yaml` |
+| Publisher | Модуль publisher | `publishers/`, lifecycle і виконавець публікації |
+| Backup | Базове резервне копіювання і модуль backup | `scripts/vertep`, виконавець backup, `modules/backup/manifest.yaml` |
+| Monitoring | Базові health checks і модуль monitoring | `core/health_checks.py`, watchdog, `modules/monitoring/manifest.yaml` |
+
+Приєднання універсального вузла використовує чинний enrollment, PKI та Worker heartbeat. Підписаний `deployment-services.json` визначає склад служб і профілі виконання, а `deployment-plan.json` зберігає застосовані компоненти. Новий runtime bundle і його Bootstrap використовують цей перелік. До повного retirement лишаються рольові ідентифікатори у внутрішніх API, readiness і dispatch та перехід до політик capabilities. Поточні перевірки enrollment, readiness, lifecycle і RBAC залишаються основою регресії. Рольові перевірки Wizard, планувальника та release bundle підлягають адаптації разом із відповідними шляхами.

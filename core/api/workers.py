@@ -45,12 +45,22 @@ def heartbeat(payload: WorkerHeartbeat, request: Request):
         data["status"] = "READY"
     from ..node_registry import (OPTIONAL_MEDIA_CAPABILITIES, UNASSIGNED_NODE_ROLE,
                                  _node_record, registration_capabilities)
-    if _node_record(payload.node_name).get("role") == UNASSIGNED_NODE_ROLE:
-        if data["role"] != UNASSIGNED_NODE_ROLE:
-            raise HTTPException(422, "Node identity does not match the enrollment")
+    registered_role = _node_record(payload.node_name).get("role")
+    system_only = registered_role == UNASSIGNED_NODE_ROLE
+    if registered_role == "core":
+        from ..deployment_plan import is_core_system_worker
+        from ..first_run import _read
+        from ..local_node import local_node_id
+
+        system_only = payload.node_name == local_node_id() and is_core_system_worker(_read("deployment-plan.json"))
+    if system_only and data["role"] != registered_role:
+        raise HTTPException(422, "Node identity does not match the enrollment")
+    data["system_only"] = system_only
+    if system_only:
         # A registered but unconfigured node cannot acquire dispatch rights by
         # advertising a list of tasks without a capability.
         data["supported_tasks"] = []
+        data["capabilities"] = []
     declared = set(data.get("capabilities", [])) & registration_capabilities(data["role"])
     self_test = data.get("self_test") or {}
     data["capabilities"] = sorted(declared)
@@ -73,7 +83,8 @@ def heartbeat(payload: WorkerHeartbeat, request: Request):
     data["runtime_status"] = ("ONLINE" if self_test.get("status") == "PASSED"
                               and self_test.get("role") == data["role"] else "PENDING_SELF_TEST")
     if (os.getenv("REQUIRE_WORKER_SELF_TEST", "false").lower() == "true"
-            and data["status"] == "READY" and not data["tested_capabilities"]):
+            and data["status"] == "READY" and not data["tested_capabilities"]
+            and not (system_only and data["runtime_status"] == "ONLINE")):
         data["status"] = "ERROR"
     previous = next((worker for worker in store.load_workers()
                      if worker.get("node_name") == payload.node_name), None)
@@ -174,10 +185,11 @@ def heartbeat(payload: WorkerHeartbeat, request: Request):
         if registered and not registered.get("revoked_at"):
             from ..dispatcher import current_tested_capabilities
             attested = current_tested_capabilities(data)
-            runtime_status = "ONLINE" if attested else "OFFLINE"
+            passed = bool(attested) or (system_only and data["runtime_status"] == "ONLINE")
+            runtime_status = "ONLINE" if passed else "OFFLINE"
             if (registered.get("runtime_status") != runtime_status or
                     (previous or {}).get("self_test", {}).get("checked_at") != self_test.get("checked_at")):
-                record_self_test(payload.node_name, "passed" if attested else "failed", sorted(attested))
+                record_self_test(payload.node_name, "passed" if passed else "failed", sorted(attested))
     store.workers[payload.node_name] = data
     store.save_worker(data)
     reconcile_provider_activation(payload.node_name, data)

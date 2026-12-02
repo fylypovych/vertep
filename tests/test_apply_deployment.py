@@ -123,7 +123,11 @@ def test_apply_deployment_uses_only_selected_services_and_erases_token(tmp_path,
         assert {"role", "additional_roles"}.isdisjoint(applied)
     assert not (root / "config/deployment-request.json").exists()
     environment = (root / ".env").read_text(encoding="utf-8")
-    assert "NODE_ROLE=gpu" in environment
+    if packaged_inventory:
+        assert "NODE_ROLE=" not in environment
+        assert "NODE_ADDITIONAL_ROLES=" not in environment
+    else:
+        assert "NODE_ROLE=gpu" in environment
     assert "CORE_URL=https://core.example" in environment
     assert "REGISTRATION_TOKEN=\n" in environment
     pull = next(c for c in commands if c[:2] == ["docker", "compose"] and "pull" in c)
@@ -834,3 +838,62 @@ def test_apply_migrates_rescued_roots_into_host_storage_without_env(tmp_path, mo
     assert result["state"] == "SUCCEEDED"
     assert (root / "storage" / "characters" / "hero.json").read_text(encoding="utf-8") == "rescued"
     assert "STORAGE_ROOT" not in __import__("os").environ
+
+
+def test_universal_worker_deploys_with_enrolled_identity(tmp_path):
+    from types import SimpleNamespace
+
+    deployment = module()
+    root = fixture(tmp_path)
+    config = root / "config"
+    catalog = json.loads((config / "node_roles.json").read_text())
+    inventory = {"core": catalog["core"]["services"], "worker": ["worker", "update-agent"], "modules": {}}
+    (config / "deployment-services.json").write_text(json.dumps(inventory))
+    (config / "node-credentials.json").write_text(json.dumps({
+        "role": "worker", "worker_id": "node-01", "jwt": "test-token",
+    }))
+    request = config / "deployment-request.json"
+    payload = json.loads(request.read_text())
+    plan = deployment.create_plan(catalog, "worker", payload["version"], inventory=inventory)
+    request.write_text(json.dumps({**deployment.deployment_request_fields(plan),
+                                   "core_url": payload["core_url"], "ai_backend": "skip"}))
+
+    def runner(command, **_kwargs):
+        if "ps" in command:
+            return SimpleNamespace(stdout="\n".join(
+                json.dumps({"Service": service, "State": "running", "Health": "healthy"})
+                for service in inventory["worker"]))
+        return SimpleNamespace(stdout="")
+
+    (config / "node_roles.json").rename(config / "legacy-catalog.json")
+    deployment.apply(root, runner)
+    env = (root / ".env").read_text()
+    assert "NODE_ROLE=" not in env
+    assert "NODE_ADDITIONAL_ROLES=" not in env
+    assert "NODE_NAME=node-01\n" in env
+    assert "CORE_CA_PATH=/data/config/core-onboarding.crt\n" in env
+    assert "NODE_CAPABILITIES=\n" in env
+    assert "test-token" not in env
+    assert json.loads((config / "deployment-plan.json").read_text()) == plan
+
+
+def test_modular_request_rejects_mixed_selection_and_preserves_applied_plan(tmp_path):
+    root = fixture(tmp_path)
+    config = root / "config"
+    catalog = json.loads((config / "node_roles.json").read_text())
+    inventory = {"core": catalog["core"]["services"], "worker": ["worker", "update-agent"],
+                 "modules": {"image": ["comfyui"]}}
+    (config / "deployment-services.json").write_text(json.dumps(inventory))
+    deployment = module()
+    plan = deployment.create_plan(catalog, "core", "0.0.0.20", inventory=inventory)
+    original_plan = json.dumps(plan)
+    (config / "deployment-plan.json").write_text(original_plan)
+    request_path = config / "deployment-request.json"
+    request_path.write_text(json.dumps({**deployment.deployment_request_fields(plan), "role": "gpu"}))
+    calls = []
+
+    with pytest.raises(ValueError, match="системних компонентів"):
+        deployment.apply(root, lambda *args, **kwargs: calls.append(args))
+    assert calls == []
+    assert (config / "deployment-plan.json").read_text() == original_plan
+    assert json.loads((config / "deployment-status.json").read_text())["state"] == "FAILED"

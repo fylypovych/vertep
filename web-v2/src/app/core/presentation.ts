@@ -33,7 +33,7 @@ const STATUS_LABELS: Record<string, string> = {
 };
 
 const ROLE_LABELS: Record<string, string> = {
-  core: 'Основний вузол', gpu: 'GPU-вузол', text: 'Текстовий вузол', voice: 'Голосовий вузол',
+  core: 'Основний вузол', worker: 'Універсальний вузол', gpu: 'GPU-вузол', text: 'Текстовий вузол', voice: 'Голосовий вузол',
   publisher: 'Вузол публікації', backup: 'Вузол резервного копіювання', monitoring: 'Вузол моніторингу',
 };
 

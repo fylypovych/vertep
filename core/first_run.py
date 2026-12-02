@@ -456,7 +456,7 @@ def _runtime_inventory() -> dict:
             "update_channel": os.getenv("UPDATE_CHANNEL", "stable")}
 
 
-from .deployment_plan import create_plan, deployment_services, plan_scope
+from .deployment_plan import create_plan, deployment_request_fields, deployment_services
 
 
 def public_installation() -> dict:
@@ -486,12 +486,8 @@ def setup_status(*, authenticated_admin: bool = True) -> dict:
             "selected_role": os.getenv("NODE_ROLE") if os.getenv("NODE_ROLE") not in {None, "unassigned"} else None}
 
 
-def complete_setup(name: str, username: str, password: str, confirmation: str,
-                   backend: str, backend_url: str | None = None, node_role: str = "core",
-                   core_url: str | None = None, node_credentials: dict | None = None,
-                   web_domain: str | None = None, backend_model: str | None = None) -> dict:
-    if is_configured():
-        raise FileExistsError("First-run setup has already been completed")
+def validate_setup_identity(name: str, username: str, password: str, confirmation: str,
+                            web_domain: str | None) -> str | None:
     if not name.strip() or len(name.strip()) > 120:
         raise ValueError("Installation name must contain 1-120 characters")
     if not username.replace("_", "").replace("-", "").isalnum() or not 3 <= len(username) <= 64:
@@ -510,11 +506,21 @@ def complete_setup(name: str, username: str, password: str, confirmation: str,
                 or any(ch in domain_value for ch in ";{}'\"$`\\/")
                 or not re.fullmatch(r"[A-Za-z0-9.\-:]+", domain_value)):
             raise ValueError("Invalid web_domain")
+    return domain_value
+
+
+def complete_setup(name: str, username: str, password: str, confirmation: str,
+                   backend: str, backend_url: str | None = None, node_role: str = "core",
+                   core_url: str | None = None, node_credentials: dict | None = None,
+                   web_domain: str | None = None, backend_model: str | None = None) -> dict:
+    if is_configured():
+        raise FileExistsError("First-run setup has already been completed")
+    domain_value = validate_setup_identity(name, username, password, confirmation, web_domain)
     if backend not in {"ollama", "openai", "external", "skip"}:
         raise ValueError("Unsupported AI backend")
     from .node_registry import node_roles
     roles = node_roles()
-    if node_role not in roles:
+    if node_role not in roles and not (node_role == "worker" and deployment_services() is not None):
         raise ValueError("Unsupported node role")
     selected_role = os.getenv("NODE_ROLE")
     if selected_role not in {None, "unassigned", node_role}:
@@ -530,7 +536,8 @@ def complete_setup(name: str, username: str, password: str, confirmation: str,
     if node_role == "core" and backend == "ollama" and not backend_url:
         additional_roles.append("text")
     plan = create_plan(roles, node_role, version, additional_roles, inventory=deployment_services())
-    _write("deployment-plan.json", plan)
+    if node_role != "worker":
+        _write("deployment-plan.json", plan)
     value = {"installation_id": secrets.token_hex(16), "installation_name": name.strip(),
              "version": version, "created_at": datetime.now(timezone.utc).isoformat(),
              "completed_at": datetime.now(timezone.utc).isoformat(), "hardware": runtime_hardware(),
@@ -541,6 +548,8 @@ def complete_setup(name: str, username: str, password: str, confirmation: str,
              "worker_count": int(os.getenv("BOOTSTRAP_WORKER_COUNT", "0")),
              "ai_backend": {"type": backend, "url": backend_url, "model": backend_model},
              "administrator": {"username": username, "password_hash": password_hash(password), "role": "admin"}}
+    if node_credentials:
+        _write("node-credentials.json", node_credentials)
     _write("installation.json", value)
     if domain_value is not None:
         env_path = config_root() / ".env"
@@ -555,15 +564,12 @@ def complete_setup(name: str, username: str, password: str, confirmation: str,
             env_path.write_text(text, encoding="utf-8")
         else:
             env_path.write_text(row, encoding="utf-8")
-    if node_credentials:
-        _write("node-credentials.json", node_credentials)
-    _write("deployment-request.json", {"schema": 1, "role": node_role, "version": version,
-                                        "additional_roles": plan_scope(plan)[1],
+    _write("deployment-request.json", {**deployment_request_fields(plan),
+                                        "request_id": secrets.token_hex(16),
                                         "ai_backend": backend,
                                         "backend_url": backend_url,
                                         "core_url": core_url if node_role != "core" else None,
                                         "ollama_model": backend_model or os.getenv("OLLAMA_MODEL", "llama3.2"),
-                                        "plan_sha256": plan["sha256"],
                                         "requested_at": datetime.now(timezone.utc).isoformat()})
     manifest = {key: item for key, item in value.items() if key != "administrator"} | {
         "administrator": {"username": username, "role": "admin"},
