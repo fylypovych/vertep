@@ -83,6 +83,7 @@ OPTIONAL_ROLE_CAPABILITIES = {
     "gpu": {"lora_training", "avatar_lipsync"},
 }
 OPTIONAL_MEDIA_CAPABILITIES = set().union(*OPTIONAL_ROLE_CAPABILITIES.values())
+UNASSIGNED_NODE_ROLE = "worker"
 
 
 def registration_capabilities(role: str) -> set[str]:
@@ -91,6 +92,8 @@ def registration_capabilities(role: str) -> set[str]:
     The CORE host's own Worker runs the roles of its deployment plan next to CORE
     (heartbeat applies the same rule), so its registration allows those too.
     """
+    if role == UNASSIGNED_NODE_ROLE:
+        return set()
     allowed = set(node_roles().get(role, {}).get("capabilities", []))
     allowed.update(OPTIONAL_ROLE_CAPABILITIES.get(role, ()))
     if role == "core":
@@ -99,7 +102,8 @@ def registration_capabilities(role: str) -> set[str]:
             plan = json.loads((config_root() / "deployment-plan.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             plan = {}
-        for additional in plan.get("additional_roles", []):
+        from .deployment_plan import plan_scope
+        for additional in plan_scope(plan)[1]:
             allowed.update(node_roles().get(additional, {}).get("capabilities", []))
             allowed.update(OPTIONAL_ROLE_CAPABILITIES.get(additional, ()))
         from .deployment_plan import ENGINE_RUNTIMES
@@ -112,7 +116,7 @@ def create_registration_token(role: str, ttl_seconds: int = 900, push_token: boo
                               *, local_core: bool = False) -> dict:
     # "core" is never offered through the API: only CORE itself issues it, for the
     # Worker on its own host (core.local_node).
-    if role not in node_roles() or (role == "core" and not local_core):
+    if (role != UNASSIGNED_NODE_ROLE and role not in node_roles()) or (role == "core" and not local_core):
         raise ValueError("Unsupported registration role")
     if not 60 <= ttl_seconds <= 3600:
         raise ValueError("Registration token lifetime must be between 60 and 3600 seconds")
@@ -209,7 +213,8 @@ def _certificate_expired(value) -> bool:
 
 
 def enroll_node(token: str, requested_id: str, capabilities: list[str], hardware: dict,
-                version: str, csr: str, enrollment_id: str | None = None) -> dict:
+                version: str, csr: str, enrollment_id: str | None = None, *,
+                unassigned_only: bool = False) -> dict:
     """Enroll a node with a disposable, single-use registration token.
 
     ``enrollment_id`` is an optional client-supplied idempotency key.  A node
@@ -230,11 +235,15 @@ def enroll_node(token: str, requested_id: str, capabilities: list[str], hardware
     enrollment_hash = _enrollment_hash(enrollment_key) if enrollment_key else None
     if _postgres_enabled():
         return _enroll_postgres(token, node_id, clean_capabilities, hardware, version, csr,
-                                enrollment_hash)
+                                enrollment_hash, unassigned_only=unassigned_only)
     with _lock:
         registry = _load()
         token_key = _token_hash(token)
         token_record = registry["tokens"].get(token_key)
+        if unassigned_only:
+            identity = token_record or registry["nodes"].get(node_id, {})
+            if identity.get("role") != UNASSIGNED_NODE_ROLE:
+                raise PermissionError("Registration token is not valid for an unassigned node")
         if not token_record or token_record["expires_at"] < time.time():
             # Lost-response retry: the token was already burned by a committed
             # enrollment.  Re-issue only for the same node id and the same
@@ -249,7 +258,7 @@ def enroll_node(token: str, requested_id: str, capabilities: list[str], hardware
         role = token_record["role"]
         allowed = registration_capabilities(role)
         effective = sorted(set(clean_capabilities) & allowed) if clean_capabilities else sorted(allowed)
-        if not effective:
+        if not effective and role != UNASSIGNED_NODE_ROLE:
             raise ValueError("Node did not report any capability allowed for its registration role")
         node_secret = secrets.token_urlsafe(48)
         certificate, core_certificate, certificate_serial, certificate_expires_at = _issue_certificate(node_id, csr)
@@ -566,7 +575,8 @@ def gpu_only_capabilities() -> set[str]:
     except (OSError, ValueError):
         plan = {}
     roles = node_roles()
-    others = {capability for role in plan.get("additional_roles", []) if role != "gpu"
+    from .deployment_plan import plan_scope
+    others = {capability for role in plan_scope(plan)[1] if role != "gpu"
               for capability in roles.get(role, {}).get("capabilities", [])}
     return set(roles.get("gpu", {}).get("capabilities", [])) - others
 
@@ -587,20 +597,22 @@ def _node_record(node_id: str) -> dict:
     from psycopg.rows import dict_row
     with _connect() as connection:
         with connection.cursor(row_factory=dict_row) as cursor:
-            row = cursor.execute("""SELECT node_id,status,credential_generation,secret_hash,
+            row = cursor.execute("""SELECT node_id,role,status,credential_generation,secret_hash,
                 certificate_serial,certificate_expires_at
                 FROM registered_nodes WHERE node_id=%s""", (node_id,)).fetchone()
     return dict(row) if row else {}
 
 
 def _enroll_postgres(token: str, node_id: str, clean_capabilities: list[str], hardware: dict,
-                     version: str, csr: str, enrollment_hash: str | None = None) -> dict:
+                     version: str, csr: str, enrollment_hash: str | None = None, *,
+                     unassigned_only: bool = False) -> dict:
     import json as json_module
     reissued_response = None
     revoked_previous = False
     with _connect() as connection:
         token_record = connection.execute("""DELETE FROM node_registration_tokens
-            WHERE token_hash=%s AND expires_at>now() RETURNING role""", (_token_hash(token),)).fetchone()
+            WHERE token_hash=%s AND expires_at>now() AND (NOT %s OR role=%s) RETURNING role""",
+            (_token_hash(token), unassigned_only, UNASSIGNED_NODE_ROLE)).fetchone()
         if not token_record:
             # Lost-response retry: token already burned by a committed enrollment.
             row = None
@@ -608,7 +620,8 @@ def _enroll_postgres(token: str, node_id: str, clean_capabilities: list[str], ha
                 row = connection.execute("""SELECT node_id,role,capabilities,registered_at FROM registered_nodes
                     WHERE node_id=%s AND enrollment_hash=%s AND status<>'REVOKED'""",
                     (node_id, enrollment_hash)).fetchone()
-            if not row or not _within_reissue_window(row[3]):
+            if (not row or not _within_reissue_window(row[3])
+                    or (unassigned_only and row[1] != UNASSIGNED_NODE_ROLE)):
                 raise PermissionError("Registration token is invalid, expired, or already used")
             previous = connection.execute(
                 "SELECT certificate_serial FROM registered_nodes WHERE node_id=%s", (node_id,)).fetchone()
@@ -640,7 +653,7 @@ def _enroll_postgres(token: str, node_id: str, clean_capabilities: list[str], ha
             role = token_record[0]
             allowed = registration_capabilities(role)
             effective = sorted(set(clean_capabilities) & allowed) if clean_capabilities else sorted(allowed)
-            if not effective:
+            if not effective and role != UNASSIGNED_NODE_ROLE:
                 raise ValueError("Node did not report any capability allowed for its registration role")
             node_secret = secrets.token_urlsafe(48)
             certificate, core_certificate, serial, expires = _issue_certificate(node_id, csr)

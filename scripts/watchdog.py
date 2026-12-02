@@ -8,7 +8,6 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-
 def now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -45,8 +44,13 @@ def check_role() -> str:
     # As "unknown" the CORE host polled http://localhost:8080 (only 8443 listens) and restarted its Worker.
     root = Path(os.getenv("VERTEP_ROOT", Path(__file__).resolve().parent.parent))
     try:
-        return str(json.loads((root / "config" / "deployment-plan.json").read_text(encoding="utf-8"))["role"]) or "unknown"
-    except (OSError, KeyError, TypeError, ValueError):
+        plan = json.loads((root / "config" / "deployment-plan.json").read_text(encoding="utf-8"))
+        if plan.get("schema") != 2:
+            return plan.get("role") or "unknown"
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from core.deployment_plan import plan_scope
+        return plan_scope(plan)[0] or "unknown"
+    except (OSError, AttributeError, ImportError, KeyError, TypeError, ValueError):
         return "unknown"
 
 

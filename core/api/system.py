@@ -23,7 +23,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from ..certificates import list_certificates
 from ._internal import _internal_api
-from ..deployment_plan import create_plan
+from ..deployment_plan import create_plan, deployment_services, plan_scope
 from ..first_run import config_root, installation
 from ..models import (JobStatus, RollingUpdateRequest, CoordinatorUpdateRequest,
                       StageStatus, utc_now)
@@ -120,7 +120,8 @@ def local_roles_status():
     if not request and stale_failure(deployment):
         deployment = {}
     deployment = operation_state(request, deployment, config_root() / "deployment-request.json")
-    active = plan.get("additional_roles", []) if plan.get("role") == "core" else []
+    applied_role, active = plan_scope(plan)
+    node_role = applied_role or installation().get("node_role") or "core"
     if deployment.get("state") == "APPLYING":
         active = deployment.get("previous_roles", [])
     queued = bool(request)
@@ -128,7 +129,7 @@ def local_roles_status():
     from ..role_runtime import role_runtime_matrix
     runtime = {item["role"]: item for item in role_runtime_matrix()}
     return {
-        "node_role": plan.get("role") or installation().get("node_role") or "core",
+        "node_role": node_role,
         "active_roles": active,
         "available_roles": [
             {"id": role, "label": definition.get("label", role),
@@ -142,7 +143,7 @@ def local_roles_status():
             and isinstance(definition, dict)
         ],
         "role_runtime_status": {role: item["runtime_status"] for role, item in runtime.items()},
-        "node_role_evidence": (runtime.get(plan.get("role") or installation().get("node_role") or "core") or {}).get("evidence", {}),
+        "node_role_evidence": (runtime.get(node_role) or {}).get("evidence", {}),
         "deployment": deployment,
         "queued": queued,
         "requested_roles": request.get("additional_roles") if request else None,
@@ -157,14 +158,15 @@ def request_core_deployment(additional_roles: list[str], engine_runtimes: list[s
     current = _read_optional_json(config_root() / "deployment-plan.json")
     runtimes = current.get("engine_runtimes", []) if engine_runtimes is None else engine_runtimes
     try:
-        plan = create_plan(node_roles(), "core", application_version(), additional_roles, runtimes)
+        plan = create_plan(node_roles(), "core", application_version(), additional_roles, runtimes,
+                           inventory=deployment_services())
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     path = config_root() / "deployment-request.json"
     pending = _read_optional_json(path)
     if pending:
         if pending.get("plan_sha256") == plan["sha256"]:
-            return {"state": "QUEUED", "requested_roles": plan.get("additional_roles", []),
+            return {"state": "QUEUED", "requested_roles": plan_scope(plan)[1],
                     "engine_runtimes": plan.get("engine_runtimes", []),
                     "message": "Зміни передано системному виконавцю"}
         raise HTTPException(409, "Попередня зміна ролей ще не завершена")
@@ -172,14 +174,14 @@ def request_core_deployment(additional_roles: list[str], engine_runtimes: list[s
     if update.get("state") in {"PENDING", "RUNNING"} or update.get("pending"):
         raise HTTPException(409, "Триває оновлення системи; зміна ролей недоступна")
     if current.get("sha256") == plan["sha256"]:
-        return {"state": "UNCHANGED", "active_roles": plan.get("additional_roles", []),
+        return {"state": "UNCHANGED", "active_roles": plan_scope(plan)[1],
                 "engine_runtimes": plan.get("engine_runtimes", []),
                 "message": "Вибрані ролі вже активні"}
     setup = installation()
     backend = setup.get("ai_backend", {})
     request_value = {
         "schema": 1, "request_id": uuid.uuid4().hex, "requested_at": utc_now(),
-        "role": "core", "additional_roles": plan.get("additional_roles", []),
+        "role": "core", "additional_roles": plan_scope(plan)[1],
         "engine_runtimes": plan.get("engine_runtimes", []),
         "version": application_version(), "ai_backend": backend.get("type") or "ollama",
         "core_url": None, "plan_sha256": plan["sha256"],
@@ -196,8 +198,8 @@ def request_core_deployment(additional_roles: list[str], engine_runtimes: list[s
         raise HTTPException(409, "Попередня зміна ролей ще не завершена")
     finally:
         temporary.unlink(missing_ok=True)
-    return {"state": "QUEUED", "active_roles": current.get("additional_roles", []),
-            "requested_roles": plan.get("additional_roles", []),
+    return {"state": "QUEUED", "active_roles": plan_scope(current)[1],
+            "requested_roles": plan_scope(plan)[1],
             "engine_runtimes": plan.get("engine_runtimes", []),
             "message": "Зміни передано системному виконавцю"}
 

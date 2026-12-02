@@ -402,6 +402,8 @@ export interface UpdateOperation {
 
 export interface SetupStatus {
   selected_additional_roles?: string[];
+  deployment_modules?: string[];
+  selected_modules?: string[];
   configured: boolean;
   installation: string | null;
   hardware: Record<string, unknown>;

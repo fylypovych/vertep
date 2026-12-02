@@ -215,10 +215,11 @@ def _roles(tmp_path, env_roles, plan=None, override_role="", override_extra=""):
     (tmp_path / "config").mkdir(exist_ok=True)
     if plan is not None:
         (tmp_path / "config/deployment-plan.json").write_text(json.dumps(plan), encoding="utf-8")
-    script = (f"INSTALL_ROOT={tmp_path}\nexisting_node_role=core; existing_additional_roles='{env_roles}'\n"
+    script = (f'INSTALL_ROOT="$1"\nexisting_node_role=core; existing_additional_roles=\'{env_roles}\'\n'
               f"VERTEP_ROLE='{override_role}'; VERTEP_ADDITIONAL_ROLES='{override_extra}'\n"
               + ROLE_SOURCE.search(BOOTSTRAP).group(0) + 'printf "%s|%s" "$NODE_ROLE" "$ADDITIONAL_ROLES"\n')
-    result = subprocess.run([shutil.which("bash"), "-c", script], capture_output=True, text=True, timeout=30)
+    result = subprocess.run([shutil.which("bash"), "-c", script, "_", tmp_path.as_posix()],
+                            capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
     return result.stdout, result.stderr
 
@@ -236,8 +237,14 @@ def test_the_applied_plan_wins_over_a_stale_env(tmp_path):
 @pytest.mark.parametrize("plan,override_extra,expected", [
     (None, "", "core|text,voice"),                                           # no plan yet: .env
     ({"role": "unassigned", "services": []}, "", "core|text,voice"),         # bootstrap placeholder plan
-    ({"role": "core", "additional_roles": ["text"]}, "backup", "core|backup"),  # automation override
+    ({"role": "core", "additional_roles": ["text"]}, "backup", "core|text"),  # retired override
     ({"role": "core"}, "", "core|"),                                          # plan without extras
+    ({"schema": 2, "system_components": ["core", "worker"],
+      "selected_modules": ["audio", "image", "text"]}, "", "core|gpu,text,voice"),
+    ({"schema": 2, "system_components": ["worker"],
+      "selected_modules": ["audio"]}, "", "voice|"),
+    ({"schema": 2, "system_components": ["core"], "selected_modules": [],
+      "setup_pending": True}, "", "core|text,voice"),
 ])
 def test_role_source_order(tmp_path, plan, override_extra, expected):
     out, _ = _roles(tmp_path, "text,voice", plan, override_extra=override_extra)

@@ -4,9 +4,26 @@ import json
 import os
 from pathlib import Path
 
+from core.deployment_plan import plan_scope
+
+
+def execution_scope() -> tuple[str | None, list[str]]:
+    config = Path(os.getenv("NODE_CONFIG_PATH", "/data/config/node-credentials.json")).parent
+    try:
+        plan = json.loads((config / "deployment-plan.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        plan = {}
+    if isinstance(plan, dict):
+        role, modules = plan_scope(plan)
+        if role and role != "unassigned":
+            return role, modules
+    return os.getenv("NODE_ROLE"), [
+        item.strip() for item in os.getenv("NODE_ADDITIONAL_ROLES", "").split(",") if item.strip()
+    ]
+
 
 def configured_role() -> str:
-    role = os.getenv("NODE_ROLE", "gpu")
+    role = execution_scope()[0] or "gpu"
     if role != "unassigned":
         return role
     try:

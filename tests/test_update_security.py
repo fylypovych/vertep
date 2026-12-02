@@ -229,7 +229,6 @@ def test_bootstrap_preflight_and_text_model_provisioning_contract():
     assert "unsupported /opt filesystem" in bootstrap
     deployment = (Path(__file__).parents[1] / "scripts/apply-deployment.py").read_text()
     assert '"ollama", "pull", model' in deployment
-    assert "VERTEP_ROLE" in bootstrap
     assert "vertep-deployment.path" in bootstrap
     assert "database migration did not complete successfully" in bootstrap
     assert '"${compose[@]}" wait migrate' not in bootstrap

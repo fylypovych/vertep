@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
-role=${VERTEP_ROLE:-}
-if [[ -z "$role" && -r /etc/vertep/node.conf ]]; then
+role=
+if [[ -r /etc/vertep/node.conf ]]; then
   role=$(awk -F= '$1=="ROLE"{print $2}' /etc/vertep/node.conf)
 fi
 role=${role:-core}

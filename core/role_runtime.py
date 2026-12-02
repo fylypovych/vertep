@@ -69,11 +69,11 @@ def locally_deployed_roles() -> set[str]:
         plan = json.loads((Path(config_root()) / "deployment-plan.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return set()
-    if not isinstance(plan, dict) or not plan.get("role"):
+    if not isinstance(plan, dict):
         return set()
-    roles = {str(plan["role"])}
-    roles.update(str(item) for item in plan.get("additional_roles", []) if isinstance(item, str))
-    return roles
+    from .deployment_plan import plan_scope
+    role, extras = plan_scope(plan)
+    return {role, *extras} if role else set()
 
 
 def role_blocks_dispatch(role: str, node_id: str | None = None) -> bool:

@@ -59,10 +59,18 @@ def test_release_contract_binds_roles_images_files_and_sbom(tmp_path):
          "database_strategy": "expand", "rollback_safe": True,
          "minimum_version": "0.0.0.5"},
         "a" * 40,
+        deployment={"core": ["core", "postgres"], "worker": ["worker"],
+                    "modules": {"image": ["comfyui"]}},
     )
     signed = sign_release_contract(contract, private_key)
     assert validate_release_contract(signed, bundle, public_key)["release_sequence"] == 12
     assert signed["roles"]["profiles"]["gpu"]["services"] == ["worker", "comfyui"]
+    assert signed["deployment"]["modules"]["image"] == ["comfyui"]
+
+    unpinned = json.loads(json.dumps(contract))
+    unpinned["deployment"]["modules"]["image"].append("unpinned")
+    with pytest.raises(ValueError, match="without a pinned image"):
+        validate_release_contract(unpinned, bundle)
 
     altered_profile = json.loads(json.dumps(signed))
     altered_profile["roles"]["profiles"]["gpu"]["services"] = ["worker"]

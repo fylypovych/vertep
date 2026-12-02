@@ -37,6 +37,37 @@ def test_plan_tampering_and_unknown_roles_fail():
         planner.create_plan(roles, "unknown", "1.2.3")
 
 
+def test_packaged_service_inventory_writes_plans_without_role_fields():
+    from core.deployment_plan import plan_scope
+    planner = module()
+    roles = json.loads(Path("config/node_roles.json").read_text())
+    inventory = json.loads(Path("config/deployment-services.json").read_text())
+    selections = [(role, []) for role, definition in roles.items() if isinstance(definition, dict)]
+    selections.append(("core", ["gpu", "text", "voice", "backup", "monitoring", "publisher"]))
+    for role, extras in selections:
+        expected = planner.create_plan(roles, role, "1.2.3", extras)
+        actual = planner.create_plan(roles, role, "1.2.3", extras, inventory=inventory)
+        assert actual["services"] == expected["services"]
+        assert actual["capabilities"] == expected["capabilities"]
+        assert actual["schema"] == 2 and planner.verify_plan(actual)
+        assert {"role", "additional_roles"}.isdisjoint(actual)
+        assert plan_scope(actual) == (role, sorted(extras))
+
+
+def test_unassigned_worker_plan_has_only_system_services():
+    from core.deployment_plan import plan_scope
+
+    planner = module()
+    inventory = json.loads(Path("config/deployment-services.json").read_text())
+    plan = planner.create_plan({}, "worker", "1.2.3", inventory=inventory)
+    assert plan_scope(plan) == ("worker", [])
+    assert plan["services"] == inventory["worker"]
+    assert plan["selected_modules"] == plan["capabilities"] == []
+    assert planner.verify_plan(plan)
+    with pytest.raises(ValueError, match="unassigned node"):
+        planner.create_plan({}, "worker", "1.2.3", ["image"], inventory=inventory)
+
+
 def test_core_plan_can_combine_additional_roles_deterministically():
     planner = module()
     roles = json.loads(Path("config/node_roles.json").read_text())

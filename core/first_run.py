@@ -456,7 +456,7 @@ def _runtime_inventory() -> dict:
             "update_channel": os.getenv("UPDATE_CHANNEL", "stable")}
 
 
-from .deployment_plan import create_plan
+from .deployment_plan import create_plan, deployment_services, plan_scope
 
 
 def public_installation() -> dict:
@@ -529,7 +529,7 @@ def complete_setup(name: str, username: str, password: str, confirmation: str,
     additional_roles = sorted(selected_roles - {node_role})
     if node_role == "core" and backend == "ollama" and not backend_url:
         additional_roles.append("text")
-    plan = create_plan(roles, node_role, version, additional_roles)
+    plan = create_plan(roles, node_role, version, additional_roles, inventory=deployment_services())
     _write("deployment-plan.json", plan)
     value = {"installation_id": secrets.token_hex(16), "installation_name": name.strip(),
              "version": version, "created_at": datetime.now(timezone.utc).isoformat(),
@@ -558,7 +558,7 @@ def complete_setup(name: str, username: str, password: str, confirmation: str,
     if node_credentials:
         _write("node-credentials.json", node_credentials)
     _write("deployment-request.json", {"schema": 1, "role": node_role, "version": version,
-                                        "additional_roles": plan.get("additional_roles", []),
+                                        "additional_roles": plan_scope(plan)[1],
                                         "ai_backend": backend,
                                         "backend_url": backend_url,
                                         "core_url": core_url if node_role != "core" else None,

@@ -133,7 +133,9 @@ def _gpu_stand() -> bool:
         plan = json.loads((config_root() / "deployment-plan.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
-    return (plan.get("role") == "gpu" or "gpu" in (plan.get("additional_roles") or [])
+    from ..deployment_plan import plan_scope
+    role, extras = plan_scope(plan)
+    return (role == "gpu" or "gpu" in extras
             or "comfyui" in (plan.get("engine_runtimes") or []))
 
 

@@ -9,7 +9,7 @@ umask 077
 
 DOWNLOAD_ORIGIN=${VERTEP_DOWNLOAD_ORIGIN:-https://api.github.com/repos/fylypovych/vertep/releases/latest}
 INSTALL_ROOT=${VERTEP_INSTALL_ROOT:-/opt/vertep}
-NODE_ROLE=${VERTEP_ROLE:-unassigned}
+NODE_ROLE=unassigned
 CORE_URL=${VERTEP_CORE_URL:-}
 REGISTRATION_TOKEN=${VERTEP_NODE_TOKEN:-}
 BOOTSTRAP_SERVICES=(proxy web-ui core license-manager dispatcher scheduler certificate-manager migrate postgres redis update-agent)
@@ -719,18 +719,27 @@ existing_node_role=$(env_value NODE_ROLE)
 existing_additional_roles=$(env_value NODE_ADDITIONAL_ROLES)
 # Owner decision 16.11.2026: on an existing installation the applied deployment plan
 # (written by the First Run Wizard and Settings -> Roles) is the source of the roles;
-# .env follows it. VERTEP_ROLE / VERTEP_ADDITIONAL_ROLES still override for automation.
+# .env follows the applied deployment plan.
 applied_plan="$INSTALL_ROOT/config/deployment-plan.json"
 plan_role=""; plan_additional_roles=""
 if [[ -f $applied_plan ]]; then
-  plan_role=$(jq -r '.role // empty' "$applied_plan" 2>/dev/null || true)
-  plan_additional_roles=$(jq -r '(.additional_roles // []) | join(",")' "$applied_plan" 2>/dev/null || true)
+  plan_role=$(jq -r '
+    if .schema != 2 then .role // empty
+    elif .setup_pending then empty
+    elif (.system_components | index("core")) then "core"
+    else .selected_modules[0] | if . == "image" then "gpu" elif . == "audio" then "voice" else . end
+    end
+  ' "$applied_plan" 2>/dev/null || true)
+  plan_additional_roles=$(jq -r '
+    if .schema != 2 then .additional_roles // []
+    elif (.setup_pending | not) and (.system_components | index("core")) then
+      [.selected_modules[] | if . == "image" then "gpu" elif . == "audio" then "voice" else . end] | sort
+    else [] end | join(",")
+  ' "$applied_plan" 2>/dev/null || true)
   [[ $plan_role == unassigned ]] && plan_role=""
 fi
-NODE_ROLE=${VERTEP_ROLE:-${plan_role:-${existing_node_role:-unassigned}}}
-if [[ -n ${VERTEP_ADDITIONAL_ROLES:-} ]]; then
-  ADDITIONAL_ROLES=$VERTEP_ADDITIONAL_ROLES
-elif [[ -n $plan_role && $plan_role == "$NODE_ROLE" ]]; then
+NODE_ROLE=${plan_role:-${existing_node_role:-unassigned}}
+if [[ -n $plan_role ]]; then
   ADDITIONAL_ROLES=$plan_additional_roles
 else
   ADDITIONAL_ROLES=${existing_additional_roles:-}
@@ -741,13 +750,28 @@ if [[ -n $plan_role && ( $plan_role != "${existing_node_role:-}" || $plan_additi
     "${existing_node_role:-none}" "${existing_additional_roles:+ +$existing_additional_roles}" >&2
 fi
 # The role and additional roles are chosen in the First Run Wizard; bootstrap starts
-# only the base services. VERTEP_ROLE / VERTEP_ADDITIONAL_ROLES remain for automation.
+# only the base services on a fresh installation.
 if [[ "$NODE_ROLE" != "core" ]]; then
   ADDITIONAL_ROLES=""
 fi
 # Owner decision 16.11.2026: an install or update goes through on a host without a GPU;
 # an active additional gpu role (it runs ComfyUI) is switched off there and stays off
 # until it is enabled again on a host with a GPU. A dedicated gpu node still fails below.
+signed_deployment=false
+if jq -e 'has("deployment")' "$manifest_tmp" >/dev/null; then
+  jq -e '
+    def services($images):
+      type == "array" and length > 0 and
+      all(.[]; type == "string" and (. as $service | $images | has($service)));
+    .images as $images |
+    .deployment | type == "object" and
+    (.core | services($images)) and (.worker | services($images)) and
+    (.modules | type == "object" and length > 0 and all(.[]; services($images)))
+  ' "$manifest_tmp" >/dev/null || fail "signed deployment service inventory is invalid"
+  mapfile -t BOOTSTRAP_SERVICES < <(jq -r '.deployment.core[]' "$manifest_tmp")
+  signed_deployment=true
+fi
+
 gpu_role_disabled=false
 if [[ $gpu_vendor == none && ",${ADDITIONAL_ROLES// /}," == *",gpu,"* ]]; then
   ADDITIONAL_ROLES=$(printf '%s\n' ${ADDITIONAL_ROLES//,/ } | grep -vx gpu | paste -sd, - || true)
@@ -768,9 +792,21 @@ if [[ -n "$ADDITIONAL_ROLES" ]]; then
     [[ -z "$extra_role" ]] && continue
     jq -e --arg role "$extra_role" 'has($role)' "$INSTALL_ROOT/config/node_roles.json" >/dev/null \
       || fail "additional role $extra_role is absent from the signed role catalog"
+    if $signed_deployment; then
+      module=$extra_role
+      case "$extra_role" in
+        gpu) module=image ;;
+        voice) module=audio ;;
+      esac
+      module_services=$(jq -er --arg module "$module" '
+        .deployment.worker[], .deployment.modules[$module][]
+      ' "$manifest_tmp") || fail "module $module is absent from the signed deployment inventory"
+    else
+      module_services=$(jq -er --arg role "$extra_role" '.[$role].services[]' "$INSTALL_ROOT/config/node_roles.json")
+    fi
     while IFS= read -r svc; do
       additional_services+=("$svc")
-    done < <(jq -r --arg role "$extra_role" '.[$role].services[]' "$INSTALL_ROOT/config/node_roles.json")
+    done <<< "$module_services"
   done
 fi
 role_services=("${BOOTSTRAP_SERVICES[@]}" "${role_services[@]}" "${additional_services[@]}")
@@ -998,19 +1034,21 @@ chmod 0600 "$INSTALL_ROOT/config/secret-store.passphrase" "$INSTALL_ROOT/config/
   || curl -fsS "$DOWNLOAD_ORIGIN/v1/runtime/$version/deployment-plan.py" -o "$INSTALL_ROOT/runtime/deployment-plan.py"
 printf '%s  %s\n' "$planner_sha" "$INSTALL_ROOT/runtime/deployment-plan.py" | sha256sum -c - >/dev/null
 if [[ ! -f "$INSTALL_ROOT/config/deployment-plan.json" ]]; then
-python3 - "$version" "$INSTALL_ROOT/config/deployment-plan.json" "$NODE_ROLE" "$ADDITIONAL_ROLES" "${role_services[@]}" <<'PY'
+python3 - "$version" "$INSTALL_ROOT/config/deployment-plan.json" "$signed_deployment" "$NODE_ROLE" "$ADDITIONAL_ROLES" "${role_services[@]}" <<'PY'
 import hashlib, json, sys
-version, output, role, additional, *services = sys.argv[1:]
+version, output, signed, role, additional, *services = sys.argv[1:]
 plan = {"schema": 1, "role": role, "version": version, "services": services,
         "modules": ["setup_runtime"], "capabilities": []}
 if additional:
     plan["additional_roles"] = [r for r in additional.split(",") if r]
+if signed == "true" and role == "unassigned":
+    del plan["role"]
+    plan.update(schema=2, setup_pending=True, system_components=["core"], selected_modules=[])
 plan["sha256"] = hashlib.sha256(json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 open(output, "w", encoding="utf-8").write(json.dumps(plan, ensure_ascii=False, indent=2) + "\n")
 PY
 fi
-# The applied plan must list exactly the roles that run: an explicit automation override
-# or a switched-off gpu role is written back with the signed planner (create_plan).
+# Keep the applied plan aligned when hardware disables a selected module.
 if [[ $NODE_ROLE != unassigned ]]; then
 python3 - "$applied_plan" "$INSTALL_ROOT/config/node_roles.json" "$INSTALL_ROOT/runtime/deployment-plan.py" \
   "$NODE_ROLE" "$ADDITIONAL_ROLES" <<'PY' || fail "the deployment plan could not be synchronised with the node roles"
@@ -1018,13 +1056,19 @@ import importlib.util, json, sys
 path, catalog_path, planner_path, role, additional = sys.argv[1:]
 plan = json.load(open(path, encoding="utf-8"))
 extras = sorted({item.strip() for item in additional.split(",") if item.strip()})
-if plan.get("role") != role or sorted(plan.get("additional_roles", [])) != extras:
-    spec = importlib.util.spec_from_file_location("vertep_deployment_plan", planner_path)
-    planner = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(planner)
+spec = importlib.util.spec_from_file_location("vertep_deployment_plan", planner_path)
+planner = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(planner)
+options = {}
+if hasattr(planner, "deployment_services"):
+    from pathlib import Path
+    options["inventory"] = planner.deployment_services(Path(catalog_path))
+scope = (planner.plan_scope(plan) if hasattr(planner, "plan_scope") else
+         (plan.get("role"), plan.get("additional_roles", [])))
+if scope[0] != role or sorted(scope[1]) != extras or (options.get("inventory") and plan.get("schema") != 2):
     catalog = json.load(open(catalog_path, encoding="utf-8"))
     synced = planner.create_plan(catalog, role, plan.get("version") or "", extras,
-                                 plan.get("engine_runtimes") or [])
+                                 plan.get("engine_runtimes") or [], **options)
     open(path, "w", encoding="utf-8").write(json.dumps(synced, ensure_ascii=False, indent=2) + "\n")
 PY
 fi

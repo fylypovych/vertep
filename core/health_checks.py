@@ -28,6 +28,7 @@ def health_selection(role: str, backend: str | None = None,
     An explicit wizard backend replaces the saved backend. Explicit additional
     roles replace the saved extras, rather than accumulating stale choices.
     """
+    from .deployment_plan import plan_scope
     from .first_run import config_root
     def document(name):
         try:
@@ -39,7 +40,8 @@ def health_selection(role: str, backend: str | None = None,
     installation = document("installation.json")
     selection = {} if installation.get("completed_at") else document("setup-selection.json")
     if additional_roles is None:
-        extras = (set(plan.get("additional_roles", [])) if plan.get("role") == role else
+        applied_role, applied_extras = plan_scope(plan)
+        extras = (set(applied_extras) if applied_role == role else
                   {item.strip() for item in os.getenv("NODE_ADDITIONAL_ROLES", "").split(",") if item.strip()})
         if selection.get("role") == role:
             extras = set(selection.get("additional_roles", []))

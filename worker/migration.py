@@ -89,12 +89,13 @@ def overview():
 
 
 def inventory():
+    from worker.node_role import execution_scope
+
     result = []
-    # The Worker on CORE runs NODE_ROLE=core plus its additional roles (backup, text, ...):
-    # those bundled modules are reported too, or their self-test never finds an instance.
-    roles = {os.getenv("NODE_ROLE", "")} | {item.strip() for item in os.getenv("NODE_ADDITIONAL_ROLES", "").split(",")}
+    primary, selected = execution_scope()
+    roles = {primary, *selected}
     for role, (name, _, _) in ROUTES.items():
-        if os.getenv("NODE_ROLE") and role not in roles:
+        if primary and role not in roles:
             continue
         flagged = enabled(name) or enabled(name, "SHADOW")
         from pathlib import Path

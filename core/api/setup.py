@@ -70,6 +70,7 @@ async def _enroll_with_retry(core_url: str, body: dict, verify, attempts: int = 
 
 @router.get("/api/setup")
 def first_run_status(request: Request = None):
+    from ..deployment_plan import ROLE_MODULES, deployment_services
     from ..first_run import is_configured
     from ..health_checks import effective_health_role, health_selection
     identity = getattr(getattr(request, "state", None), "vertep_identity", None)
@@ -78,13 +79,28 @@ def first_run_status(request: Request = None):
         return setup_status(authenticated_admin=False)
     role = effective_health_role()
     roles, _ = health_selection(role)
-    return {**setup_status(authenticated_admin=True), "roles": node_roles(),
-            "selected_additional_roles": sorted(roles - {role})}
+    result = {**setup_status(authenticated_admin=True), "roles": node_roles(),
+              "selected_additional_roles": sorted(roles - {role})}
+    inventory = deployment_services()
+    if inventory is not None:
+        result["deployment_modules"] = sorted(inventory["modules"])
+        result["selected_modules"] = sorted(ROLE_MODULES.get(item, item) for item in roles - {role})
+    return result
+
+
+def _selected_module_roles(modules: object) -> list[str]:
+    from ..deployment_plan import MODULE_ROLES, deployment_services
+
+    inventory = deployment_services()
+    if (inventory is None or not isinstance(modules, list)
+            or any(not isinstance(item, str) or item not in inventory["modules"] for item in modules)):
+        raise HTTPException(422, "Непідтримуваний набір модулів")
+    return [MODULE_ROLES.get(item, item) for item in modules]
 
 
 @router.get("/api/setup/health")
 def first_run_health(role: str | None = None, backend: str | None = None,
-                     additional_roles: str | None = None):
+                     additional_roles: str | None = None, selected_modules: str | None = None):
     """Role-aware readiness report for the First Run Wizard.
 
     Shared selection-aware probes: native Docker or fresh host observation,
@@ -96,6 +112,10 @@ def first_run_health(role: str | None = None, backend: str | None = None,
     role = role or effective_health_role()
     if role not in REQUIRED_HEALTH_CHECKS:
         raise HTTPException(422, "Непідтримувана роль вузла")
+    if selected_modules is not None:
+        if additional_roles is not None or (role != "core" and selected_modules):
+            raise HTTPException(422, "Непідтримувана конфігурація перевірки")
+        additional_roles = ",".join(_selected_module_roles(selected_modules.split(",") if selected_modules else []))
     try:
         raw = run_checks(role) if backend is None and additional_roles is None else run_checks(
             role, backend=backend,
@@ -227,7 +247,7 @@ async def first_run_selection(request: Request):
     The wizard can keep its entered values while deployment starts services.
     """
     from ..first_run import _read, _write, is_configured
-    from ..deployment_plan import create_plan
+    from ..deployment_plan import create_plan, deployment_services, plan_scope
     if is_configured():
         raise HTTPException(409, "First-run setup has already been completed")
     payload = await request.json()
@@ -253,11 +273,15 @@ async def first_run_selection(request: Request):
         raise HTTPException(422, "Непідтримувана роль вузла")
     previous = _read("deployment-plan.json")
     previous_selection = _read("setup-selection.json")
-    extras = (set(previous.get("additional_roles", [])) if previous.get("role") == role else
+    previous_role, previous_extras = plan_scope(previous)
+    extras = (set(previous_extras) if previous_role == role else
               {item.strip() for item in os.getenv("NODE_ADDITIONAL_ROLES", "").split(",") if item.strip()}) if role == "core" else set()
     # Explicit manual selection replaces bootstrap roles, including an empty list.
-    if "additional_roles" in payload:
-        chosen = payload["additional_roles"]
+    if "selected_modules" in payload and "additional_roles" in payload:
+        raise HTTPException(422, "Вкажіть один набір модулів")
+    if "selected_modules" in payload or "additional_roles" in payload:
+        chosen = (_selected_module_roles(payload["selected_modules"]) if "selected_modules" in payload
+                  else payload["additional_roles"])
         if (not isinstance(chosen, list)
                 or any(not isinstance(item, str) or item == "core" or item not in node_roles() for item in chosen)
                 or (role != "core" and chosen)):
@@ -278,13 +302,14 @@ async def first_run_selection(request: Request):
     model = payload.get("backend_model") or "llama3.2"
     if not isinstance(model, str) or not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z._:/+-]{0,127}", model):
         raise HTTPException(422, "Invalid Ollama model name")
-    plan = create_plan(node_roles(), role, os.getenv("VERTEP_VERSION", application_version()), sorted(extras))
+    plan = create_plan(node_roles(), role, os.getenv("VERTEP_VERSION", application_version()),
+                       sorted(extras), inventory=deployment_services())
     # Provenance is separate from the signed plan hash.
     _write("setup-selection.json", {"role": role, "additional_roles": sorted(extras),
            "ai_backend": backend, "backend_url": payload.get("backend_url"), "managed_text": managed_text_added})
     if previous.get("sha256") != plan["sha256"] or previous_selection.get("ai_backend") != backend or not (config_root() / "runtime-inventory.json").exists():
         _write("deployment-request.json", {"schema": 1, "role": role, "version": plan["version"],
-                "additional_roles": plan.get("additional_roles", []), "ai_backend": backend,
+                "additional_roles": plan_scope(plan)[1], "ai_backend": backend,
                 "backend_url": payload.get("backend_url"), "ollama_model": model,
                 "core_url": payload.get("core_url"), "plan_sha256": plan["sha256"]})
     return {"accepted": True}

@@ -17,6 +17,43 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+def test_unassigned_node_enrolls_without_implicit_workload_permissions(monkeypatch, tmp_path):
+    monkeypatch.setenv("CONFIG_ROOT", str(tmp_path))
+    token = create_registration_token("worker")
+    csr = create_node_csr("node-01", tmp_path / "client-pki")
+    result = enroll_node(token["token"], "node-01", ["image_generation"], {}, "1.5.0", csr,
+                         unassigned_only=True)
+    assert result["role"] == "worker"
+    assert result["configuration"]["capabilities"] == []
+    assert registered_nodes()[0]["capabilities"] == []
+    assert verify_node_token(result["jwt"], "node-01")
+
+
+def test_unassigned_enrollment_cannot_consume_a_role_specific_token(monkeypatch, tmp_path):
+    monkeypatch.setenv("CONFIG_ROOT", str(tmp_path))
+    token = create_registration_token("text")["token"]
+    csr = create_node_csr("node-01", tmp_path / "client-pki")
+    with pytest.raises(PermissionError):
+        enroll_node(token, "node-01", [], {}, "1.5.0", csr, unassigned_only=True)
+    assert enroll_node(token, "node-01", [], {}, "1.5.0", csr)["role"] == "text"
+
+
+def test_unassigned_node_cannot_change_identity_through_heartbeat(monkeypatch, tmp_path):
+    from fastapi import HTTPException
+    from core.api import workers as worker_routes
+    from core.models import WorkerHeartbeat
+
+    monkeypatch.setenv("CONFIG_ROOT", str(tmp_path))
+    token = create_registration_token("worker")["token"]
+    csr = create_node_csr("node-01", tmp_path / "client-pki")
+    enroll_node(token, "node-01", [], {}, "1.5.0", csr, unassigned_only=True)
+    monkeypatch.setattr(worker_routes, "_valid_worker_request", lambda *_args: True)
+    payload = WorkerHeartbeat(node_name="node-01", role="gpu", capabilities=["image_generation"])
+    with pytest.raises(HTTPException, match="identity") as error:
+        worker_routes.heartbeat(payload, None)
+    assert error.value.status_code == 422
+
+
 def test_registration_token_is_one_time_and_issues_bound_credentials(monkeypatch, tmp_path):
     monkeypatch.setenv("CONFIG_ROOT", str(tmp_path))
     token = create_registration_token("gpu", 900)

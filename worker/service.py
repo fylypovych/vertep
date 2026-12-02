@@ -24,6 +24,7 @@ from core.logging_config import configure_logging
 from worker.role_executor import execute_role_task
 from worker.node_role import (  # noqa: F401
     configured_role,
+    execution_scope,
     node_capabilities,
     requires_gpu,
     supported_tasks as role_supported_tasks,
@@ -90,7 +91,7 @@ def role_self_test(role: str, metrics: dict, adapter: ComputeProvider | None = N
     evidence = {}
     try:
         if role == "core":
-            additional = {item.strip() for item in os.getenv("NODE_ADDITIONAL_ROLES", "").split(",") if item.strip()}
+            additional = set(execution_scope()[1])
             runtimes = {item.strip() for item in os.getenv("NODE_ENGINE_RUNTIMES", "").split(",") if item.strip()}
             if not additional and not runtimes:
                 raise RuntimeError("Core has no local worker roles")

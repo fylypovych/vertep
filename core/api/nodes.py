@@ -6,7 +6,7 @@ from fastapi import APIRouter, Body, HTTPException, Request
 from ..models import NodeAction, utc_now
 from ..node_registry import (create_registration_token, enroll_node, registered_nodes,
                              renew_node, record_self_test, revoke_node, verify_node_certificate, node_roles,
-                             rotate_node_credentials)
+                             rotate_node_credentials, UNASSIGNED_NODE_ROLE)
 from ..security import _valid_worker_request
 from ..state import store
 from ..version import worker_incompatibility
@@ -56,7 +56,10 @@ def _node_context(node: dict) -> dict:
 async def registration_token(request: Request):
     payload = await request.json()
     try:
-        return create_registration_token(str(payload.get("role", "")), int(payload.get("ttl_seconds", 900)),
+        if not isinstance(payload, dict):
+            raise ValueError("Invalid registration token request")
+        return create_registration_token(str(payload.get("role", UNASSIGNED_NODE_ROLE)),
+                                         int(payload.get("ttl_seconds", 900)),
                                          push_token=bool(payload.get("push_token", False)))
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
@@ -79,7 +82,7 @@ async def register_node(request: Request):
         return enroll_node(str(payload.get("registration_token", "")), str(payload.get("node_id", "")),
                            payload.get("capabilities") or [], payload.get("hardware") or {},
                            str(payload.get("version", "unknown")), str(payload.get("csr", "")),
-                           payload.get("enrollment_id"))
+                           payload.get("enrollment_id"), unassigned_only=payload.get("unassigned_only") is True)
     except PermissionError as error:
         raise HTTPException(401, str(error)) from error
     except ValueError as error:

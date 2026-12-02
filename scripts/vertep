@@ -54,6 +54,10 @@ sync_host_runtime(){
   if [[ ! "$release_root/config/node_roles.json" -ef "$ROOT/config/node_roles.json" ]]; then
     install -m 0640 "$release_root/config/node_roles.json" "$ROOT/config/node_roles.json"
   fi
+  if [[ -f "$release_root/config/deployment-services.json" &&
+        ! "$release_root/config/deployment-services.json" -ef "$ROOT/config/deployment-services.json" ]]; then
+    install -m 0640 "$release_root/config/deployment-services.json" "$ROOT/config/deployment-services.json"
+  fi
   install -m 0640 "$release_root/VERSION" "$ROOT/VERSION"
   if [[ -f "$ROOT/scripts/remove-vertep.py" ]]; then
     python3 "$ROOT/scripts/remove-vertep.py" --root "$ROOT" --record

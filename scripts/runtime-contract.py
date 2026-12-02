@@ -61,7 +61,8 @@ def database_compatibility(db_dir: Path) -> dict:
 def build_contract(artifact_root: Path, version: str, sequence: int, channel: str,
                    role_catalog: str, image_lock: Path, sbom: str,
                    issued_at: datetime, validity_days: int,
-                   compatibility: dict, source_commit_sha: str) -> dict:
+                   compatibility: dict, source_commit_sha: str, *,
+                   deployment: dict | None = None) -> dict:
     catalog_path = artifact_root / role_catalog
     sbom_path = artifact_root / sbom
     roles = json.loads(catalog_path.read_text(encoding="utf-8"))
@@ -106,6 +107,8 @@ def build_contract(artifact_root: Path, version: str, sequence: int, channel: st
         "sbom": {"format": "CycloneDX-JSON", "file": sbom,
                  "sha256": files[sbom]["sha256"]},
     }
+    if deployment is not None:
+        contract["deployment"] = deployment
     validate_release_contract(contract, artifact_root=artifact_root,
                               now=issued_at + timedelta(seconds=1))
     return contract

@@ -10,6 +10,7 @@ import time as _time
 import uuid
 from pathlib import Path
 import httpx
+from worker.node_role import execution_scope
 from worker.migration_trace import post as migration_post, stream as migration_stream, external as migration_external
 from adapters import media_integrity
 from adapters.providers import providers
@@ -1080,7 +1081,7 @@ def execute_role_task(role: str, task: dict, *, _routing: bool = False, _migrati
     task_type = task.get("task", role)
     allowed = set(ROLE_TASKS.get(role, set()))
     if role == "core":
-        local_roles = {item.strip() for item in os.getenv("NODE_ADDITIONAL_ROLES", "").split(",")}
+        local_roles = execution_scope()[1]
         allowed = {task for local_role in local_roles for task in ROLE_TASKS.get(local_role, set())}
         runtimes = {item.strip().lower() for item in os.getenv("NODE_ENGINE_RUNTIMES", "").split(",") if item.strip()}
         if "moneyprinter" in runtimes:

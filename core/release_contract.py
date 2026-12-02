@@ -125,6 +125,24 @@ def validate_release_contract(contract: dict, artifact_root: Path | None = None,
                 platform not in {"linux/amd64", "linux/arm64"} for platform in platforms):
             raise ValueError(f"Image platforms are invalid: {service}")
 
+    if "deployment" in contract:
+        deployment = contract["deployment"]
+        if not isinstance(deployment, dict) or set(deployment) != {"core", "worker", "modules"}:
+            raise ValueError("Invalid deployment service inventory")
+        modules = deployment["modules"]
+        if not isinstance(modules, dict) or not modules or any(
+                not isinstance(name, str) or not NAME_RE.fullmatch(name) for name in modules):
+            raise ValueError("Invalid deployment module inventory")
+        for services in (deployment["core"], deployment["worker"], *modules.values()):
+            if not isinstance(services, list) or not services or any(
+                    not isinstance(service, str) or service not in images for service in services):
+                raise ValueError("Deployment references a service without a pinned image")
+        deployment_file = "config/deployment-services.json"
+        if deployment_file in normalized_files and artifact_root is not None:
+            packaged = json.loads((artifact_root / deployment_file).read_text(encoding="utf-8"))
+            if packaged != deployment:
+                raise RuntimeError("Signed deployment inventory does not match the packaged file")
+
     roles = contract.get("roles")
     if not isinstance(roles, dict):
         raise ValueError("Release role inventory is required")

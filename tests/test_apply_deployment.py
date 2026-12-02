@@ -87,8 +87,19 @@ def fixture(tmp_path, role="gpu"):
     return root
 
 
-def test_apply_deployment_uses_only_catalog_services_and_erases_token(tmp_path):
+@pytest.mark.parametrize("packaged_inventory", [False, True])
+def test_apply_deployment_uses_only_selected_services_and_erases_token(tmp_path, packaged_inventory):
     root = fixture(tmp_path)
+    if packaged_inventory:
+        catalog = json.loads((root / "config/node_roles.json").read_text(encoding="utf-8"))
+        inventory = {"core": catalog["core"]["services"], "worker": ["worker", "update-agent"],
+                     "modules": {"image": ["comfyui"], "text": ["ollama"]}}
+        (root / "config/deployment-services.json").write_text(json.dumps(inventory), encoding="utf-8")
+        request_path = root / "config/deployment-request.json"
+        request = json.loads(request_path.read_text(encoding="utf-8"))
+        plan = module().create_plan(catalog, "gpu", request["version"], inventory=inventory)
+        request["plan_sha256"] = plan["sha256"]
+        request_path.write_text(json.dumps(request), encoding="utf-8")
     commands = []
     selected = {"comfyui", "update-agent", "worker"}
 
@@ -105,6 +116,11 @@ def test_apply_deployment_uses_only_catalog_services_and_erases_token(tmp_path):
     result = module().apply(root, runner=runner)
     assert result["state"] == "SUCCEEDED"
     assert result["services"] == ["comfyui", "update-agent", "worker"]
+    applied = json.loads((root / "config/deployment-plan.json").read_text(encoding="utf-8"))
+    if packaged_inventory:
+        assert applied["system_components"] == ["worker"]
+        assert applied["selected_modules"] == ["image"]
+        assert {"role", "additional_roles"}.isdisjoint(applied)
     assert not (root / "config/deployment-request.json").exists()
     environment = (root / ".env").read_text(encoding="utf-8")
     assert "NODE_ROLE=gpu" in environment

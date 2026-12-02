@@ -74,7 +74,7 @@ def compose(*arguments: str, check: bool = True) -> subprocess.CompletedProcess:
 
 
 def bootstrap(log: Path, overrides: dict[str, str] | None = None, *, expect_failure: bool = False) -> dict:
-    environment = {**os.environ, "VERTEP_ROLE": "core", "VERTEP_WEB_DOMAIN": "vertep.ci",
+    environment = {**os.environ, "VERTEP_WEB_DOMAIN": "vertep.ci",
                    "DEBIAN_FRONTEND": "noninteractive", **(overrides or {})}
     # bootstrap refuses to interrupt the watchdog, which a rollback or restart may have just woken.
     run("systemctl", "stop", "vertep-watchdog.timer", check=False)
@@ -284,9 +284,22 @@ def bootstrap_failure_rollback(evidence_dir: Path) -> dict:
               "certificate": certificate_sha256(), "markers": markers_present()}
     probe_release = rollback_probe_release(before["release"])
     assert before["release"] != probe_release, "probe release is already active"
-    failed = bootstrap(evidence_dir / "bootstrap-failure.log", {
-        "VERTEP_DOWNLOAD_ORIGIN": f"{RELEASES_API}/tags/{probe_release}", "VERTEP_ALLOW_DOWNGRADE": "1",
-        "VERTEP_ROLE": "ci-role-absent-from-catalog"}, expect_failure=True)
+    plan_path = INSTALL_ROOT / "config" / "deployment-plan.json"
+    original_plan = plan_path.read_bytes()
+    invalid_plan = json.loads(original_plan)
+    if invalid_plan.get("schema") == 2:
+        invalid_plan.pop("setup_pending", None)
+        invalid_plan["selected_modules"] = ["ci-role-absent-from-catalog"]
+    else:
+        invalid_plan["role"] = "ci-role-absent-from-catalog"
+    # Keep the service inventory available to the rollback command.
+    try:
+        plan_path.write_text(json.dumps(invalid_plan), encoding="utf-8")
+        failed = bootstrap(evidence_dir / "bootstrap-failure.log", {
+            "VERTEP_DOWNLOAD_ORIGIN": f"{RELEASES_API}/tags/{probe_release}",
+            "VERTEP_ALLOW_DOWNGRADE": "1"}, expect_failure=True)
+    finally:
+        plan_path.write_bytes(original_plan)
     log = Path(failed["log"]).read_text(encoding="utf-8")
     preflight = {
         "probe_release": probe_release,

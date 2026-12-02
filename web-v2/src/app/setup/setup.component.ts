@@ -61,8 +61,10 @@ export class SetupComponent implements OnInit, OnDestroy {
   roleLocked = signal(false);
   role = signal('core');
   roles = signal<RoleEntry[]>([]);
-  additionalRoles = signal<string[]>([]);
-  additionalRoleOptions = computed(() => this.roles().filter(entry => entry.id !== 'core'));
+  selectedModules = signal<string[]>([]);
+  deploymentModules = signal<string[] | null>(null);
+  moduleOptions = computed(() => this.deploymentModules() ??
+    this.roles().filter(entry => entry.id !== 'core').map(entry => entry.id));
   hardware = signal<Record<string, unknown> | null>(null);
   /** No GPU detected: the GPU module cannot start, and its failed start rolls back the other services. */
   noGpu = computed(() => (this.hardware()?.['gpu'] as Record<string, unknown> | null)?.['vendor'] === 'none');
@@ -106,6 +108,8 @@ export class SetupComponent implements OnInit, OnDestroy {
   selectedRole = computed(() => this.roles().find(entry => entry.id === this.role()));
   /** #496: the administrator chooses modules; the legacy role id stays the compatible deployment detail. */
   moduleLabel(roleId: string): string {
+    if (roleId === 'image') roleId = 'gpu';
+    if (roleId === 'audio') roleId = 'voice';
     return ({ gpu: 'Зображення та відео (потрібен GPU)', text: 'Текст і сценарії', voice: 'Голос',
               publisher: 'Публікація', backup: 'Резервні копії', monitoring: 'Моніторинг' } as Record<string, string>)[roleId] || roleId;
   }
@@ -184,7 +188,9 @@ export class SetupComponent implements OnInit, OnDestroy {
       if (status.configured) { window.location.href = '/'; return; }
       const entries = Object.entries(status.roles).map(([id, role]) => ({ id, ...role }));
       this.roles.set(entries);
-      this.additionalRoles.set(status.selected_additional_roles || []);
+      this.deploymentModules.set(status.deployment_modules ?? null);
+      this.selectedModules.set(status.deployment_modules ? (status.selected_modules ?? [])
+        : (status.selected_additional_roles ?? []));
       if (status.selected_role && status.roles[status.selected_role]) {
         this.role.set(status.selected_role);
         this.roleLocked.set(true);
@@ -192,7 +198,7 @@ export class SetupComponent implements OnInit, OnDestroy {
         this.role.set(entries[0].id);
       }
       this.hardware.set(status.hardware || {});
-      if (this.noGpu()) this.additionalRoles.update(roles => roles.filter(role => role !== 'gpu'));
+      if (this.noGpu()) this.selectedModules.update(modules => modules.filter(id => id !== 'gpu' && id !== 'image'));
     }).catch(error => {
       if (this.token) this.error.set(`Не вдалося відкрити майстер: ${error.message}`);
       else this.askCode.set(true);
@@ -239,8 +245,8 @@ export class SetupComponent implements OnInit, OnDestroy {
     if (step === HEALTH_STEP && !this.result()) void this.prepareHealth();
   }
 
-  toggleAdditionalRole(id: string, enabled: boolean): void {
-    this.additionalRoles.update(roles => enabled ? [...new Set([...roles, id])] : roles.filter(role => role !== id));
+  toggleModule(id: string, enabled: boolean): void {
+    this.selectedModules.update(modules => enabled ? [...new Set([...modules, id])] : modules.filter(module => module !== id));
     this.selectionPrepared = false;
     this.healthReady.set(false);
   }
@@ -259,7 +265,8 @@ export class SetupComponent implements OnInit, OnDestroy {
         signal: AbortSignal.timeout(15000),
         method: 'POST', headers: { 'Content-Type': 'application/json', ...this.headers() },
         body: JSON.stringify({ node_role: this.role(), ai_backend: form.backend,
-          additional_roles: this.role() === 'core' ? this.additionalRoles() : [],
+          [this.deploymentModules() ? 'selected_modules' : 'additional_roles']:
+            this.role() === 'core' ? this.selectedModules() : [],
           backend_url: form.backend_url || null, backend_model: form.backend_model,
           core_url: form.core_url || null }),
       });
@@ -290,14 +297,15 @@ export class SetupComponent implements OnInit, OnDestroy {
     if (this.loadingHealth) return;
     this.loadingHealth = true;
     try {
-      const extras = this.role() === 'core' ? this.additionalRoles().join(',') : '';
-      const selection = new URLSearchParams({ role: this.role(), backend: this.form.backend, additional_roles: extras });
+      const extras = this.role() === 'core' ? this.selectedModules().join(',') : '';
+      const selection = new URLSearchParams({ role: this.role(), backend: this.form.backend,
+        [this.deploymentModules() ? 'selected_modules' : 'additional_roles']: extras });
       const response = await fetch(`/api/setup/health?${selection}`, { headers: this.headers(), signal: AbortSignal.timeout(15000) });
       if ([502, 503, 504].includes(response.status)) return;  // CORE restarting: keep the last rows, the timer asks again
       if (!response.ok) throw new Error('Перевірка недоступна');
       const health = await response.json();
       if (this.step() !== HEALTH_STEP || selection.get('role') !== this.role() || selection.get('backend') !== this.form.backend
-        || extras !== (this.role() === 'core' ? this.additionalRoles().join(',') : '')) return;
+        || extras !== (this.role() === 'core' ? this.selectedModules().join(',') : '')) return;
       const deployment = health.deployment as { state?: string; phase?: string; error?: string } | null;
       // While the host still deploys the selected services, a service that is not up yet is
       // in progress, not failed: its card shows the deployment phase instead of an error.

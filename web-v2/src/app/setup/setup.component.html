@@ -31,14 +31,14 @@
         @if (role() === 'core') {
           <fieldset class="mt-4 space-y-2" id="additionalRoles">
             <legend class="wizard-label">{{ 'Модулі на центральній машині' | t }}</legend>
-            @for (entry of additionalRoleOptions(); track entry.id) {
+            @for (id of moduleOptions(); track id) {
               <label class="flex items-center gap-2 text-sm text-slate-700">
-                <input type="checkbox" [id]="'setup-role-' + entry.id"
-                  [ngModel]="additionalRoles().includes(entry.id)"
-                  [disabled]="entry.id === 'gpu' && noGpu()"
-                  (ngModelChange)="toggleAdditionalRole(entry.id, $event)">
-                {{ moduleLabel(entry.id) | t }}
-                @if (entry.id === 'gpu' && noGpu()) { <span class="text-xs text-slate-500">— {{ 'GPU не виявлено' | t }}</span> }
+                <input type="checkbox" [id]="'setup-' + (deploymentModules() ? 'module-' : 'role-') + id"
+                  [ngModel]="selectedModules().includes(id)"
+                  [disabled]="(id === 'gpu' || id === 'image') && noGpu()"
+                  (ngModelChange)="toggleModule(id, $event)">
+                {{ moduleLabel(id) | t }}
+                @if ((id === 'gpu' || id === 'image') && noGpu()) { <span class="text-xs text-slate-500">— {{ 'GPU не виявлено' | t }}</span> }
               </label>
             }
           </fieldset>

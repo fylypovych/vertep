@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from adapters.comfyui_runtime import (build_expected_inventory, write_expected_inventory)
-from core.deployment_plan import ENGINE_RUNTIME_SERVICES, ENGINE_RUNTIMES, create_plan
+from core.deployment_plan import ENGINE_RUNTIME_SERVICES, ENGINE_RUNTIMES, create_plan, deployment_services, plan_scope
 from core.persistent_data import (
     LEGACY_EPHEMERAL_ROOTS,
     ensure_persistent_user_data_legacy_migration,
@@ -437,7 +437,8 @@ def _apply(root: Path, runner=subprocess.run) -> dict:
     request_path = root / "config/deployment-request.json"
     original_request = request_path.read_bytes()
     request = json.loads(original_request)
-    roles = json.loads((root / "config/node_roles.json").read_text(encoding="utf-8"))
+    catalog_path = root / "config/node_roles.json"
+    roles = json.loads(catalog_path.read_text(encoding="utf-8"))
     role = request.get("role")
     version = request.get("version")
     if not isinstance(version, str) or not SAFE_VERSION.fullmatch(version):
@@ -450,7 +451,8 @@ def _apply(root: Path, runner=subprocess.run) -> dict:
     engine_runtimes = request.get("engine_runtimes", [])
     if not isinstance(engine_runtimes, list) or any(not isinstance(item, str) for item in engine_runtimes):
         raise ValueError("Некоректний список runtime движків")
-    plan = create_plan(roles, role, version, additional_roles, engine_runtimes)
+    plan = create_plan(roles, role, version, additional_roles, engine_runtimes,
+                       inventory=deployment_services(catalog_path))
     if request.get("plan_sha256") != plan["sha256"]:
         raise RuntimeError("Запит на розгортання не відповідає підписаному каталогу ролей")
     core_url = request.get("core_url") or ""
@@ -477,8 +479,8 @@ def _apply(root: Path, runner=subprocess.run) -> dict:
     new_services = set(plan["services"])
     status = {"state": "APPLYING", "phase": "PREPARING", "role": role, "version": version,
               "request_id": request.get("request_id"),
-              "previous_roles": json.loads(previous_plan).get("additional_roles", []) if previous_plan else [],
-              "additional_roles": plan.get("additional_roles", []), "services": sorted(new_services),
+              "previous_roles": plan_scope(json.loads(previous_plan))[1] if previous_plan else [],
+              "additional_roles": plan_scope(plan)[1], "services": sorted(new_services),
               "updated_at": datetime.now(timezone.utc).isoformat()}
 
     def phase(name):
@@ -530,7 +532,7 @@ def _apply(root: Path, runner=subprocess.run) -> dict:
     runtimes = [ENGINE_RUNTIMES[runtime] for runtime in plan.get("engine_runtimes", [])]
     update_env(env_path, {
         "NODE_ROLE": role,
-        "NODE_ADDITIONAL_ROLES": ",".join(plan.get("additional_roles", [])),
+        "NODE_ADDITIONAL_ROLES": ",".join(plan_scope(plan)[1]),
         # The local Worker executes the assembly of an engine runtime in the plan (#456).
         "NODE_ENGINE_RUNTIMES": ",".join(plan.get("engine_runtimes", [])),
         "NODE_CAPABILITIES": ",".join(sorted({capability

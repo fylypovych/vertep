@@ -259,7 +259,7 @@ def test_native_cuda_computes_without_nvcc(monkeypatch):
 def test_host_probe_runs_inside_actual_comfyui_and_publishes_no_secrets(tmp_path, monkeypatch):
     module = load_script('host-health.py')
     (tmp_path / 'config').mkdir()
-    (tmp_path / 'config/deployment-plan.json').write_text(json.dumps({'role': 'core', 'additional_roles': ['gpu']}))
+    (tmp_path / 'config/deployment-plan.json').write_text(json.dumps({'services': ['core', 'worker', 'comfyui']}))
     calls = []
     def runner(cmd, **kwargs):
         calls.append(cmd)
@@ -283,6 +283,23 @@ def test_invalid_selection_does_not_write_request(client):
         assert api.post('/api/setup/selection', json=body).status_code == 422
     assert not (root / 'deployment-request.json').exists()
     assert not (root / 'setup-selection.json').exists()
+
+
+def test_setup_selects_modules_from_the_packaged_inventory(client, monkeypatch):
+    from core import deployment_plan
+
+    api, root, _ = client
+    inventory = json.loads((ROOT / "config/deployment-services.json").read_text(encoding="utf-8"))
+    monkeypatch.setattr(deployment_plan, "deployment_services", lambda: inventory)
+    assert api.get("/api/setup").json()["deployment_modules"] == sorted(inventory["modules"])
+    payload = {"node_role": "core", "ai_backend": "skip"}
+    assert api.post("/api/setup/selection", json={**payload, "selected_modules": ["core"]}).status_code == 422
+    assert api.post("/api/setup/selection", json={**payload, "selected_modules": ["text"]}).status_code == 200
+    request = json.loads((root / "deployment-request.json").read_text(encoding="utf-8"))
+    assert request["additional_roles"] == ["text"]
+    response = api.get("/api/setup/health", params={"role": "core", "backend": "skip",
+                                                   "selected_modules": "text"})
+    assert response.status_code == 200 and "ollama" in response.json()["required"]
 
 
 @pytest.mark.parametrize('fault', ['none', 'http_only', 'stale', 'revoked', 'missing_registration', 'unrelated_node'])

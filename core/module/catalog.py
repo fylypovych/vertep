@@ -29,7 +29,8 @@ def _deployed_roles(node: dict) -> set[str]:
         plan = json.loads((config_root() / "deployment-plan.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         plan = {}
-    return {"core", *plan.get("additional_roles", [])}
+    from ..deployment_plan import plan_scope
+    return {"core", *plan_scope(plan)[1]}
 
 
 def nodes() -> list[dict]:

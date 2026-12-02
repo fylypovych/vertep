@@ -147,11 +147,17 @@ def test_routed_task_cancel_fences_a_stale_module_result(switch_contour):
     assert consistent(switch_contour)["total"]["ready"] == consistent(switch_contour)["total"]["inflight"] == 0
 
 
-def test_the_worker_on_core_reports_the_modules_of_its_additional_roles(monkeypatch):
-    """Stand 22.11.2026: activating Backup on the CORE node failed its self-test because the
-    local Worker (NODE_ROLE=core) never reported the backup module of its additional role."""
-    monkeypatch.setenv("NODE_ROLE", "core")
-    monkeypatch.setenv("NODE_ADDITIONAL_ROLES", "backup, text")
+def test_the_worker_on_core_reports_the_modules_in_its_applied_plan(monkeypatch, tmp_path):
+    from worker.node_role import configured_role
+
+    monkeypatch.setenv("NODE_CONFIG_PATH", str(tmp_path / "node-credentials.json"))
+    monkeypatch.setenv("NODE_ROLE", "gpu")
+    monkeypatch.setenv("NODE_ADDITIONAL_ROLES", "voice")
+    plan = tmp_path / "deployment-plan.json"
+    plan.write_text('{"schema": 2, "system_components": ["core", "worker"], '
+                    '"selected_modules": ["backup", "text"]}', encoding="utf-8")
+    assert configured_role() == "core"
     assert sorted(item["name"] for item in migration.inventory()) == ["backup", "text"]
-    monkeypatch.setenv("NODE_ADDITIONAL_ROLES", "")
+    plan.write_text('{"schema": 2, "system_components": ["core", "worker"], '
+                    '"selected_modules": []}', encoding="utf-8")
     assert migration.inventory() == []

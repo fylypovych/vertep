@@ -43,7 +43,14 @@ def heartbeat(payload: WorkerHeartbeat, request: Request):
     data = payload.model_dump()
     if data["status"] in {"ONLINE", "FREE"}:
         data["status"] = "READY"
-    from ..node_registry import OPTIONAL_MEDIA_CAPABILITIES, registration_capabilities
+    from ..node_registry import (OPTIONAL_MEDIA_CAPABILITIES, UNASSIGNED_NODE_ROLE,
+                                 _node_record, registration_capabilities)
+    if _node_record(payload.node_name).get("role") == UNASSIGNED_NODE_ROLE:
+        if data["role"] != UNASSIGNED_NODE_ROLE:
+            raise HTTPException(422, "Node identity does not match the enrollment")
+        # A registered but unconfigured node cannot acquire dispatch rights by
+        # advertising a list of tasks without a capability.
+        data["supported_tasks"] = []
     declared = set(data.get("capabilities", [])) & registration_capabilities(data["role"])
     self_test = data.get("self_test") or {}
     data["capabilities"] = sorted(declared)

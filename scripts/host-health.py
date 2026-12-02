@@ -38,10 +38,9 @@ def observe(root: Path) -> dict[str, bool]:
     try:
         subprocess.run(["docker", "info"], check=True, capture_output=True, timeout=10)
         checks["docker"] = True
-        # The applied plan owns local roles. No GPU access is requested for a
-        # remote GPU node or an installation that has not selected GPU.
+        # Probe only the ComfyUI service selected on this host.
         plan = json.loads((root / "config/deployment-plan.json").read_text(encoding="utf-8"))
-        if "gpu" in {plan.get("role"), *plan.get("additional_roles", [])}:
+        if "comfyui" in plan.get("services", []):
             import importlib.util
             spec = importlib.util.spec_from_file_location("host_watchdog", Path(__file__).with_name("watchdog.py"))
             module = importlib.util.module_from_spec(spec)

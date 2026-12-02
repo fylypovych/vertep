@@ -42,7 +42,8 @@ def _plan_runs_worker(config: Path) -> bool:
         plan = json.loads((config / "deployment-plan.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
-    return plan.get("role") == "core" and "worker" in (plan.get("services") or [])
+    services = plan.get("services") or []
+    return "core" in services and "worker" in services
 
 
 def ensure_local_worker_enrollment(now: float | None = None) -> dict:
