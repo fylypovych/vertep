@@ -1,3 +1,7 @@
+## ПРАВИЛЬНА НАЗВА: 0.0.4.90
+- Оновлено браузерні тести налаштувань публікації та ключів інтеграцій (`web-v2/tests/issue-453.spec.ts`, `web-v2/tests/settings-panels.spec.ts`) відповідно до актуального інтерфейсу.
+- Підвищено версію модуля `lab` до `0.0.4.42` (`deploy/lab/manifest.yaml`) та модуля `publisher` до `0.0.3.97` (`modules/publisher/manifest.yaml`, `modules/publisher/app/manifest.yaml`) для усунення колізій тегів у `Component releases`.
+
 ## ПРАВИЛЬНА НАЗВА: 0.0.4.89
 - Завершено вилучення deployment-ролей за #567: видалено legacy-каталог `config/node_roles.json` і прибрано залежність від нього в `core/`, `scripts/`, `deploy/docker-compose.yml`, `config/components.json`, документації (`AGENTS.md`, `docs/`) та тестах.
 - Додано керування capabilities універсального вузла під контролем CORE (`PUT /api/nodes/{node_id}/capabilities` з RBAC і аудитом, `core/node_registry.py`, `core/api/nodes.py`, `core/api/workers.py`) та інтерфейс керування capabilities у Web UI (`web-v2/src/app/worker-detail/`).

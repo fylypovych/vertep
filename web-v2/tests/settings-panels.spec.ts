@@ -7,7 +7,8 @@ function mockApi(page: any, update: () => Record<string, unknown>, onCheck = () 
     if (path.endsWith('/status')) return route.fulfill({ json: { system: { state: 'NORMAL', reason: null }, version: '0' } });
     if (path.endsWith('/system/update/check')) { onCheck(); return route.fulfill({ json: { state: 'PENDING' } }); }
     if (path.endsWith('/system/update')) return route.fulfill({ json: update() });
-    if (path.endsWith('/settings/secrets')) return route.fulfill({ json: { secrets: { youtube_client_id: true } } });
+    if (path.endsWith('/settings/publishing')) return route.fulfill({ json: { public_url: 'https://vertep.example.com' } });
+    if (path.endsWith('/settings/secrets')) return route.fulfill({ json: { secrets: { money_printer_token: true, telegram_bot_token: true } } });
     return route.fulfill({ json: {} });
   });
 }
@@ -43,13 +44,17 @@ test('англійською кнопка називається UPDATE', async 
   await expect(page.getByTestId('update-check')).toHaveText('Check for updates');
 });
 
-test('облікові дані соцмереж згруповані плитками за платформою у «Публікації»', async ({ page }) => {
+test('у «Публікації» лише адреса та посилання на бренди, сервісні ключі — плитками у «Ключах інтеграцій», бот — у «Telegram-бот»', async ({ page }) => {
   await mockApi(page, () => ({}));
   await page.goto('/settings?tab=publishing');
-  const youtube = page.getByTestId('secret-group-youtube');
-  await expect(youtube).toContainText('YouTube', { timeout: 20000 });
-  await expect(youtube).toContainText('youtube_client_id');
-  await expect(youtube).toContainText('1/4');
+  await expect(page.getByTestId('publishing-brands-hint')).toContainText('Бренди → Канали', { timeout: 20000 });
+  await expect(page.getByTestId('publishing-public-url')).toBeVisible();
+  await expect(page.getByTestId('secret-group-youtube')).toHaveCount(0);
+  await page.goto('/settings?tab=secrets');
+  const moneyprinter = page.getByTestId('secret-group-moneyprinter');
+  await expect(moneyprinter).toContainText('MoneyPrinterTurbo', { timeout: 20000 });
+  await expect(moneyprinter).toContainText('money_printer_token');
+  await expect(moneyprinter).toContainText('1/1');
   await page.goto('/settings?tab=telegram');
   await expect(page.getByTestId('secret-group-telegram')).toContainText('telegram_bot_token', { timeout: 20000 });
 });
