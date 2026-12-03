@@ -1,6 +1,7 @@
 /** Shared auth/ack contracts, typed action requests and response DTOs of the remaining endpoints. */
 import type { SessionEnvelope } from '../session-identity';
 import type { HealthHistoryEntry } from './operations';
+import type { BrandPublicationPolicy } from './domain';
 
 // ── Shared auth / ack contracts ─────────────────────────────────
 export type SessionResponse = SessionEnvelope;
@@ -198,6 +199,8 @@ export interface NodeRevokeResponse {
 export interface BrandCreateDTO {
   id: string;
   name: string;
+  enabled?: boolean;
+  publication_policy?: BrandPublicationPolicy;
   metadata?: Record<string, unknown>;
   publishing?: Record<string, unknown>;
 }
@@ -205,6 +208,7 @@ export interface BrandCreateDTO {
 export interface BrandUpdateDTO {
   name?: string;
   enabled?: boolean;
+  publication_policy?: BrandPublicationPolicy;
   metadata?: Record<string, unknown>;
   publishing?: Record<string, unknown>;
 }

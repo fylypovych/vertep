@@ -72,7 +72,7 @@ test('посилання дає файл копії з іменем і хеше�
 
 test('сповіщення про збій GPU називає провайдера, причину й перезапуск', async ({ page }) => {
   const message = 'Збій GPU-провайдера primary на вузлі gpu-1: не відповідає. Автоматичного перемикання немає, потрібен перезапуск.';
-  await mockApi(page, 'admin', 'NORMAL', { '/api/alerts': [{ id: '1', severity: 'error', type: 'GPU_PROVIDER_FAILED', source: 'gpu', node_name: 'gpu-1', state: 'firing', message, details: { provider: 'primary' }, created_at: '2026-11-06T10:00:00Z' }] });
+  await mockApi(page, 'admin', 'NORMAL', { '/api/logs': [{ alert_id: '1', level: 'ERROR', alert_type: 'GPU_PROVIDER_FAILED', logger: 'gpu', node_name: 'gpu-1', alert_state: 'firing', message, timestamp: '2026-11-06T10:00:00Z' }] });
   await page.goto('/alerts');
   await expect(page.getByText(message)).toBeVisible({ timeout: 20000 });
   await expect(page.getByText('gpu-1').first()).toBeVisible();

@@ -296,10 +296,12 @@ def plan(host, purge=False):
         if not path.parent.resolve().is_relative_to(root):
             raise RuntimeError("Шлях виходить за installation root")
         if path.exists() or path.is_symlink():
-            if digest(path) != expected:
+            actual = digest(path)
+            # A full removal confirms the current contents of the installation root.
+            if actual != expected and not (purge and not path.is_symlink() and path.is_file()):
                 result["blocked"].append("Змінений файл: " + name)
             else:
-                result["files"][name] = expected
+                result["files"][name] = actual
     for name, expected in ledger["units"].items():
         if name not in UNIT_NAMES:
             raise RuntimeError("Невідомий systemd unit")

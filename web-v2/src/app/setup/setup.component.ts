@@ -2,7 +2,7 @@ import { TPipe } from '../core/i18n/t.pipe';
 import { Component, computed, OnDestroy, OnInit, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { SetupCompleteResult, SetupStatus } from '../core/models';
+import { SetupCompleteResult, SetupOfficialModule, SetupStatus } from '../core/models';
 
 /** Section order in the template: the health check is the last step before completion. */
 const HEALTH_STEP = 7;
@@ -63,6 +63,13 @@ export class SetupComponent implements OnInit, OnDestroy {
   roles = signal<RoleEntry[]>([]);
   selectedModules = signal<string[]>([]);
   deploymentModules = signal<string[] | null>(null);
+  deploymentModulePermissions = signal<Record<string, string[]>>({});
+  otherOfficialModules = signal<SetupOfficialModule[]>([]);
+  readonly moduleAvailability = {
+    catalog: 'Доступний у каталозі модулів',
+    system: 'Встановлюється разом із CORE',
+    separate: 'Встановлюється окремо',
+  };
   moduleOptions = computed(() => this.deploymentModules() ??
     this.roles().filter(entry => entry.id !== 'core').map(entry => entry.id));
   hardware = signal<Record<string, unknown> | null>(null);
@@ -196,6 +203,8 @@ export class SetupComponent implements OnInit, OnDestroy {
       const entries = Object.entries(status.roles).map(([id, role]) => ({ id, ...role }));
       this.roles.set(entries);
       this.deploymentModules.set(status.deployment_modules ?? null);
+      this.deploymentModulePermissions.set(status.deployment_module_permissions ?? {});
+      this.otherOfficialModules.set(status.other_official_modules ?? []);
       this.selectedModules.set(status.selected_modules ?? status.selected_additional_roles ?? []);
       if (status.selected_role && status.roles[status.selected_role]) {
         this.role.set(status.selected_role);

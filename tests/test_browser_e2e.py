@@ -1033,13 +1033,13 @@ def test_alerts_page_loads():
         page_errors, console_errors = _attach_error_collector(page)
         _mock_session(page)
         _mock_status(page)
-        page.route("**/api/alerts**", lambda route: route.fulfill(json=[
-            {"severity": "error", "type": "JOB_FAILED", "message": "Test failure", "job_id": "j-001"},
+        page.route("**/api/logs?*", lambda route: route.fulfill(json=[
+            {"level": "ERROR", "alert_type": "JOB_FAILED", "message": "Test failure", "job_id": "j-001"},
         ]))
         page.goto(f"{BASE_URL}/alerts")
-        expect(page.locator("[data-testid='alerts-page']")).to_be_visible()
-        expect(page.locator("[data-testid='alerts-page']")).to_contain_text("Job завершився помилкою")
-        expect(page.locator("[data-testid='alerts-page']")).to_contain_text("Test failure")
+        expect(page.locator("[data-testid='logs-page']")).to_be_visible()
+        expect(page.locator("[data-testid='logs-page']")).to_contain_text("Job завершився помилкою")
+        expect(page.locator("[data-testid='logs-page']")).to_contain_text("Test failure")
         _assert_no_js_errors(page_errors, console_errors)
         browser.close()
 
@@ -1127,6 +1127,42 @@ def test_worker_detail_page_loads():
         expect(page.locator("[data-testid='worker-detail-page']")).to_contain_text("1.3%")
         expect(page.locator("[data-testid='worker-detail-page']")).not_to_contain_text("1.347")
         _assert_no_js_errors(page_errors, console_errors)
+        browser.close()
+
+
+def test_worker_settings_open_capability_editor_and_save():
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.clock.install()
+        _mock_session(page)
+        _mock_status(page)
+        node = {"node_id": "n1", "node_name": "Test node", "role": "worker", "status": "READY",
+                "capabilities": ["image_generation"], "allowed_capabilities": [], "update_state": {}}
+        page.route("**/api/workers", lambda route: route.fulfill(json=[node]))
+        page.route("**/api/nodes/n1", lambda route: route.fulfill(json=node))
+        page.route("**/api/nodes/n1/capabilities", lambda route: route.fulfill(json={
+            **node, "allowed_capabilities": route.request.post_data_json["allowed_capabilities"],
+        }))
+
+        page.goto(f"{BASE_URL}/workers")
+        page.get_by_role("button", name="Дії з вузлом").click()
+        dialog = page.get_by_role("dialog", name="Дії з вузлом · Test node")
+        expect(dialog.get_by_role("combobox")).to_be_visible()
+        dialog.get_by_role("button", name="Закрити").click()
+
+        page.get_by_role("link", name="Налаштування", exact=True).click()
+        expect(page).to_have_url(f"{BASE_URL}/workers/n1")
+        editor = page.get_by_test_id("node-capabilities-control")
+        capability = editor.get_by_role("checkbox", name="image_generation", exact=True)
+        capability.check()
+        with page.expect_response(lambda response: response.url.endswith("/api/nodes/n1")):
+            page.clock.fast_forward(10_000)
+        expect(capability).to_be_checked()
+        with page.expect_request(lambda request: request.method == "PUT" and
+                                 request.url.endswith("/api/nodes/n1/capabilities")) as saved:
+            editor.get_by_test_id("node-capabilities-save").click()
+        assert saved.value.post_data_json == {"allowed_capabilities": ["image_generation"]}
         browser.close()
 
 

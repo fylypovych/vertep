@@ -12,13 +12,13 @@ import { LoadingStateComponent } from '../shared/loading-state.component';
 import { ErrorStateComponent } from '../shared/error-state.component';
 import { EmptyStateComponent } from '../shared/empty-state.component';
 
-const TYPE_LABELS: Record<string, string> = {
+export const ALERT_TYPE_LABELS: Record<string, string> = {
   ROLE_DEPLOYMENT_FAILED: 'Не вдалося розгорнути роль', UPDATE_FAILED: 'Оновлення не вдалося',
   JOB_FAILED: 'Job завершився помилкою', WORKER_OFFLINE: 'Вузол недоступний',
   DEAD_LETTER_TASK: 'Задача в черзі невдалих', SYSTEM_STATE: 'Стан системи',
 };
 
-const STATE_LABELS: Record<string, string> = {
+export const ALERT_STATE_LABELS: Record<string, string> = {
   firing: 'активне', acknowledged: 'підтверджене', resolved: 'вирішене',
 };
 
@@ -121,7 +121,7 @@ export class AlertsComponent implements OnInit, OnDestroy {
 
   severityLabel(severity?: string): string { return SEVERITY_LABELS[severity || ''] || severity || '—'; }
 
-  typeLabel(type?: string): string { return TYPE_LABELS[type || ''] || type || '—'; }
+  typeLabel(type?: string): string { return ALERT_TYPE_LABELS[type || ''] || type || '—'; }
 
-  stateLabel(state?: string): string { return STATE_LABELS[state || ''] || state || '—'; }
+  stateLabel(state?: string): string { return ALERT_STATE_LABELS[state || ''] || state || '—'; }
 }

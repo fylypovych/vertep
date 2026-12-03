@@ -539,6 +539,7 @@ def complete_setup(name: str, username: str, password: str, confirmation: str,
     plan = create_plan(roles, node_role, version, additional_roles, inventory=deployment_services())
     if node_role != "worker":
         _write("deployment-plan.json", plan)
+    deployment_request_id = secrets.token_hex(16)
     value = {"installation_id": secrets.token_hex(16), "installation_name": name.strip(),
              "version": version, "created_at": datetime.now(timezone.utc).isoformat(),
              "completed_at": datetime.now(timezone.utc).isoformat(), "hardware": runtime_hardware(),
@@ -549,6 +550,12 @@ def complete_setup(name: str, username: str, password: str, confirmation: str,
              "worker_count": int(os.getenv("BOOTSTRAP_WORKER_COUNT", "0")),
              "ai_backend": {"type": backend, "url": backend_url, "model": backend_model},
              "administrator": {"username": username, "password_hash": password_hash(password), "role": "admin"}}
+    selection = _read("setup-selection.json")
+    if node_role == "core" and selection.get("role") == "core":
+        permissions = selection.get("module_permissions") or {}
+        selected = {item: permissions[item] for item in plan.get("selected_modules", []) if item in permissions}
+        if selected:
+            value["initial_modules"] = {"deployment_request_id": deployment_request_id, "permissions": selected}
     if node_credentials:
         _write("node-credentials.json", node_credentials)
     _write("installation.json", value)
@@ -566,7 +573,7 @@ def complete_setup(name: str, username: str, password: str, confirmation: str,
         else:
             env_path.write_text(row, encoding="utf-8")
     _write("deployment-request.json", {**deployment_request_fields(plan),
-                                        "request_id": secrets.token_hex(16),
+                                        "request_id": deployment_request_id,
                                         "ai_backend": backend,
                                         "backend_url": backend_url,
                                         "core_url": core_url if node_role != "core" else None,

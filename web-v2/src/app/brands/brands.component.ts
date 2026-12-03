@@ -1,3 +1,4 @@
+import { brandEditorForm, brandEditorPayload } from './brand-editor';
 import { TPipe } from '../core/i18n/t.pipe';
 import { Component, OnInit, signal, ChangeDetectionStrategy } from '@angular/core';
 import { CommonModule } from '@angular/common';
@@ -77,12 +78,15 @@ import { RemoteState } from '../core/state/remote-state';
               <label for="brand-enabled" class="text-sm text-slate-700">{{ 'Бренд активний' | t }}</label>
             </div>
             <div>
-              <label class="block text-sm font-medium text-slate-700 mb-1">{{ 'Метадані (JSON)' | t }}</label>
-              <textarea [(ngModel)]="metadataJson" rows="4" class="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-xs font-mono" spellcheck="false"></textarea>
+              <label for="brand-publication-policy" class="block text-sm font-medium text-slate-700 mb-1">{{ 'Режим публікації' | t }}</label>
+              <select id="brand-publication-policy" [(ngModel)]="editorForm.publicationPolicy" class="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm">
+                <option value="approval_required">{{ 'Після погодження' | t }}</option>
+                <option value="automatic">{{ 'Автоматично' | t }}</option>
+              </select>
             </div>
             <div>
-              <label class="block text-sm font-medium text-slate-700 mb-1">{{ 'Налаштування публікації (JSON)' | t }}</label>
-              <textarea [(ngModel)]="publishingJson" rows="4" class="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-xs font-mono" spellcheck="false"></textarea>
+              <label for="brand-watermark" class="block text-sm font-medium text-slate-700 mb-1">{{ 'Шлях до водяного знака на сервері' | t }}</label>
+              <input id="brand-watermark" [(ngModel)]="editorForm.watermarkPath" class="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm">
             </div>
           </div>
           <div class="flex justify-end gap-2 mt-6">
@@ -100,9 +104,7 @@ export class BrandsComponent implements OnInit {
   error = signal<string | null>(null);
   saving = signal(false);
   showEditor = signal(false);
-  editorForm: { id: string; name: string; enabled: boolean } = { id: '', name: '', enabled: true };
-  metadataJson = '';
-  publishingJson = '';
+  editorForm = brandEditorForm();
   channelStates: Record<string, RemoteState<Channel[]>> = {};
   editingBrand = signal<Brand | null>(null);
 
@@ -146,24 +148,20 @@ export class BrandsComponent implements OnInit {
 
   openEditor(): void {
     this.editingBrand.set(null);
-    this.editorForm = { id: '', name: '', enabled: true };
-    this.metadataJson = '{}';
-    this.publishingJson = '{}';
+    this.editorForm = brandEditorForm();
     this.showEditor.set(true);
   }
 
   editBrand(brand: Brand): void {
     this.editingBrand.set(brand);
-    this.editorForm = { id: brand.id, name: brand.name, enabled: brand.enabled };
-    this.metadataJson = JSON.stringify(brand.metadata || {}, null, 2);
-    this.publishingJson = JSON.stringify(brand.publishing || {}, null, 2);
+    this.editorForm = brandEditorForm(brand);
     this.showEditor.set(true);
   }
 
   closeEditor(): void {
     this.showEditor.set(false);
     this.editingBrand.set(null);
-    this.editorForm = { id: '', name: '', enabled: true };
+    this.editorForm = brandEditorForm();
     this.saving.set(false);
   }
 
@@ -174,13 +172,7 @@ export class BrandsComponent implements OnInit {
       return;
     }
     this.saving.set(true);
-    const payload = {
-      id: this.editorForm.id,
-      name: this.editorForm.name,
-      enabled: this.editorForm.enabled,
-      metadata: this.parseJson(this.metadataJson),
-      publishing: this.parseJson(this.publishingJson),
-    };
+    const payload = brandEditorPayload(this.editorForm, this.editingBrand());
 
     if (this.editingBrand()) {
       this.resources.updateBrand(this.editorForm.id, payload).subscribe({
@@ -219,14 +211,5 @@ export class BrandsComponent implements OnInit {
   onChannelAdded(channel: Channel): void {
     const brandId = channel.brand_id;
     this.loadChannels(brandId);
-  }
-
-  parseJson(text: string): Record<string, unknown> {
-    try {
-      const parsed = JSON.parse(text);
-      return typeof parsed === 'object' && parsed !== null ? parsed : {};
-    } catch {
-      return {};
-    }
   }
 }

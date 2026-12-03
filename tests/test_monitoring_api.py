@@ -4,6 +4,7 @@ Covers the defects raised in Issue #53's Monitoring block: the async
 ``/api/watchdog/report`` handler (valid/invalid body + persistence),
 ``/api/health`` error semantics and ``/api/alerts`` lifecycle behaviour.
 """
+import base64
 import json
 import os
 from pathlib import Path
@@ -318,6 +319,44 @@ def test_read_logs_pages_with_before_cursor(monkeypatch, tmp_path):
     assert page[0]["message"] == "m02"  # strictly older than cursor, newest first
     all_entries = read_logs()
     assert [item["message"] for item in all_entries] == [f"m{i:02d}" for i in range(4, -1, -1)]
+
+
+def test_logs_merge_alerts_before_filtering_and_pagination(monkeypatch, tmp_path):
+    from core.alert_store import AlertStore
+    from core.api import auth, observability
+
+    client, _ = _client(monkeypatch, tmp_path)
+    alerts = AlertStore(tmp_path / "alerts.json")
+    monkeypatch.setattr(observability, "get_alert_store", lambda: alerts)
+    monkeypatch.setattr(observability, "_reconcile_alerts", lambda: None)
+    alert = alerts.record({"type": "WORKER_OFFLINE", "severity": "error", "node_name": "node-1",
+                           "message": "Node offline"})
+    alerts.record({"type": "SYSTEM_STATE", "severity": "critical", "message": "System alert"})
+    ordinary = {"timestamp": alert["created_at"], "level": "ERROR", "node_name": "node-1",
+                "message": "Ordinary log"}
+    monkeypatch.setenv("LOG_ROOT", str(_write_logs(tmp_path, [json.dumps(ordinary)])))
+    assert [entry["message"] for entry in client.get("/api/logs").json()] == ["Ordinary log"]
+
+    params = {"include_alerts": True, "level": "ERROR", "node_name": "node-1", "limit": 1}
+    response = client.get("/api/logs", params=params)
+    assert response.status_code == 200
+    first, = response.json()
+    second, = client.get("/api/logs", params={**params, "before": first["cursor"]}).json()
+    assert {first["message"], second["message"]} == {"Ordinary log", "Node offline"}
+    row = next(entry for entry in (first, second) if entry.get("alert_id") == alert["id"])
+    assert row["alert_state"] == "firing"
+    alerts.acknowledge(alert["id"], "tester")
+    confirmed, = client.get("/api/logs", params={**params, "category": "ALERT"}).json()
+    assert confirmed["cursor"] == row["cursor"] and confirmed["alert_state"] == "acknowledged"
+    critical, = client.get("/api/logs", params={"include_alerts": True, "level": "CRITICAL"}).json()
+    assert critical["message"] == "System alert"
+
+    monkeypatch.setattr(auth, "_authenticate_user", lambda user, _: "moderator" if user == "mod" else None)
+    headers = {"Authorization": "Basic " + base64.b64encode(b"mod:test-password").decode()}
+    assert client.get("/api/logs", headers=headers).status_code == 403
+    response = client.get("/api/logs", params={"include_alerts": True}, headers=headers)
+    assert response.status_code == 200
+    assert {entry["message"] for entry in response.json()} == {"Node offline", "System alert"}
 
 
 def test_log_cursor_preserves_timestamp_ties_and_identical_records(monkeypatch, tmp_path):

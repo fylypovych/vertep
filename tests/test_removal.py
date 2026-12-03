@@ -429,6 +429,25 @@ def test_purge_removes_unrecorded_content_present_at_confirmation(install):
     assert outside.read_text() == "keep"
 
 
+def test_purge_removes_modified_software_using_its_current_hash(install):
+    host, _, journal = install
+    name = "scripts/vertep"
+    path = host.root / name
+    path.write_text("locally modified runtime")
+
+    assert f"Змінений файл: {name}" in r.plan(host)["blocked"]
+    selected = r.plan(host, True)
+    assert selected["blocked"] == []
+    assert selected["files"][name] == r.digest(path)
+
+    path.write_text("modified again after confirmation")
+    with pytest.raises(RuntimeError, match="Перелік змінився"):
+        r.execute(host, selected, journal)
+
+    assert r.execute(host, r.plan(host, True), journal)["state"] == "SUCCEEDED"
+    assert not host.root.exists()
+
+
 def test_cli_resume_finds_the_unfinished_journal(install, monkeypatch, tmp_path):
     host, runtime, _ = install
     base = tmp_path/"journals"

@@ -122,6 +122,7 @@ class ModuleInstance:
     origin: str = "package"
     endpoint: str | None = None
     unflagged: bool = False  # release-bundled role module without its node env flag
+    health_error: str | None = None
     state: str = NOT_READY
     reasons: list[str] = field(default_factory=list)
 
@@ -133,7 +134,8 @@ class ModuleInstance:
         return {"node_id": self.node_id, "module_id": self.module_id, "name": self.manifest.name,
                 "permissions": list(self.manifest.permissions), "endpoint": self.endpoint,
                 "version": self.manifest.version, "kind": self.manifest.kind, "origin": self.origin,
-                "state": self.state, "reasons": list(self.reasons)}
+                "state": self.state, "reasons": list(self.reasons),
+                **({"health_error": self.health_error} if self.health_error else {})}
 
 
 class ModuleInstanceRegistry:
@@ -156,6 +158,8 @@ class ModuleInstanceRegistry:
         Invalid manifests raise before any state changes; a duplicate module on
         one node is rejected. Other nodes' instances are untouched.
         """
+        from core.logging_config import secret_redact
+
         parsed: dict[str, ModuleInstance] = {}
         for item in inventory:
             manifest = ModuleManifest.from_dict(item)
@@ -164,9 +168,13 @@ class ModuleInstanceRegistry:
             endpoint = item.get("endpoint")
             if endpoint is not None and (not isinstance(endpoint, str) or not re.fullmatch(r"https?://[A-Za-z0-9.:\[\]-]+(?::\d+)?", endpoint)):
                 raise ValueError("Invalid module instance endpoint")
-            parsed[manifest.module_id] = ModuleInstance(node_id, manifest, item.get("ready") is True,
-                                                        str(item.get("origin") or "package"), endpoint,
-                                                        unflagged=item.get("origin") == "bundled" and item.get("enabled") is False)
+            ready = item.get("ready") is True
+            health_error = item.get("health_error")
+            parsed[manifest.module_id] = ModuleInstance(
+                node_id, manifest, ready, str(item.get("origin") or "package"), endpoint,
+                unflagged=item.get("origin") == "bundled" and item.get("enabled") is False,
+                health_error=secret_redact(health_error)[:500] if not ready and isinstance(health_error, str) else None,
+            )
         with self._lock:
             candidate = {key: value for key, value in self._instances.items() if key[0] != node_id}
             candidate.update({(node_id, module_id): instance for module_id, instance in parsed.items()})

@@ -114,8 +114,11 @@ def system_health(module_id: str) -> str:
 
 
 def catalog(runtime) -> dict:
+    from .first_run import module_setup_progress
+
     registry, lifecycle = runtime.modules, runtime.lifecycle
     records = lifecycle.records()
+    setup_progress = module_setup_progress()
     entries = {}
     for module_id in BUNDLED:
         entries[module_id] = (ModuleManifest.from_dict(bundled_manifest(module_id)), True)
@@ -149,6 +152,7 @@ def catalog(runtime) -> dict:
             "version": manifest.version, "kind": manifest.kind, "bundled": bundled,
             "runtime_role": role,
             "state": record["state"] if record else "NOT_INSTALLED",
+            **({"initial_setup": setup_progress[module_id]} if module_id in setup_progress else {}),
             "requires_gpu": manifest.placement["requires_gpu"], "target": manifest.placement["target"],
             "scaling": manifest.placement["scaling"], "resources": manifest.resource_requirements,
             "dependencies": manifest.dependencies, "permissions": manifest.permissions,

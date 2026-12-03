@@ -291,7 +291,12 @@ def test_setup_selects_modules_from_the_packaged_inventory(client, monkeypatch):
     api, root, _ = client
     inventory = json.loads((ROOT / "config/deployment-services.json").read_text(encoding="utf-8"))
     monkeypatch.setattr(deployment_plan, "deployment_services", lambda: inventory)
-    assert api.get("/api/setup").json()["deployment_modules"] == sorted(inventory["modules"])
+    status = api.get("/api/setup").json()
+    assert status["deployment_modules"] == sorted(inventory["modules"])
+    assert {item["id"]: item["availability"] for item in status["other_official_modules"]} == {
+        "brands": "catalog", "characters": "catalog", "storyboard": "catalog",
+        "web-ui": "system", "lab": "separate",
+    }
     payload = {"node_role": "core", "ai_backend": "skip"}
     assert api.post("/api/setup/selection", json={**payload, "selected_modules": ["core"]}).status_code == 422
     assert api.post("/api/setup/selection", json={**payload, "selected_modules": ["text"]}).status_code == 200
@@ -303,6 +308,63 @@ def test_setup_selects_modules_from_the_packaged_inventory(client, monkeypatch):
     response = api.get("/api/setup/health", params={"role": "core", "backend": "skip",
                                                    "selected_modules": "text"})
     assert response.status_code == 200 and "ollama" in response.json()["required"]
+
+
+def test_setup_activates_selected_modules_only_after_the_local_worker_is_ready(client, monkeypatch):
+    from core import deployment_plan, node_registry, system_state
+    from core.first_run import _read, _write
+    from core.module.first_run import module_setup_progress, reconcile_initial_modules
+    from core.module.lifecycle import bundled_manifest
+    from core.state import store
+    from core.workflow.runtime import module_runtime
+
+    api, root, _ = client
+    inventory = json.loads((ROOT / "config/deployment-services.json").read_text(encoding="utf-8"))
+    monkeypatch.setattr(deployment_plan, "deployment_services", lambda: inventory)
+    monkeypatch.setenv("WORKFLOW_STATE_ROOT", str(root / "workflow-state"))
+    monkeypatch.setenv("VERTEP_MODULE_LIFECYCLE_ROOT", str(root / "module-lifecycle"))
+    monkeypatch.setenv("VERTEP_MODULE_PLACEMENT_FILE", str(root / "module-placement.json"))
+    monkeypatch.setenv("NODE_NAME", "local-worker")
+    monkeypatch.setattr(system_state, "dispatch_allowed", lambda: True)
+    node = {"node_id": "local-worker", "role": "core"}
+    monkeypatch.setattr(node_registry, "registered_nodes", lambda: [node])
+    monkeypatch.setattr(store, "workers", {"local-worker": {**node, "status": "READY"}})
+
+    response = api.post("/api/setup/selection", json={"node_role": "core", "ai_backend": "skip",
+                                                     "selected_modules": ["text", "monitoring"]})
+    assert response.status_code == 200, response.text
+    password = "Strong-setup-password-2026"
+    response = api.post("/api/setup/complete", json={"node_role": "core", "ai_backend": "skip",
+                        "installation_name": "Test CORE", "username": "admin", "password": password,
+                        "password_confirmation": password})
+    assert response.status_code == 200, response.text
+    request_id = _read("deployment-request.json")["request_id"]
+    assert _read("installation.json")["initial_modules"] == {
+        "deployment_request_id": request_id, "permissions": {"text": [], "monitoring": ["monitoring.read"]},
+    }
+    runtime = module_runtime()
+    reconcile_initial_modules()
+    assert not runtime.lifecycle.records()
+
+    _write("deployment-status.json", {"state": "SUCCEEDED", "request_id": request_id, "runtime_set_verified": True})
+    reconcile_initial_modules()
+    assert set(runtime.lifecycle.records()) == {"text", "monitoring"}
+    assert {state["state"] for state in runtime.lifecycle.records().values()} == {"INSTALLED"}
+    assert runtime.modules.placement.placement == {"text": ["local-worker"], "monitoring": ["local-worker"]}
+    assert runtime.modules.placement.approvals["monitoring"] == ["monitoring.read"]
+
+    report = {**bundled_manifest("text"), "ready": True, "origin": "bundled", "enabled": False}
+    runtime.modules.report_node("other-worker", [report])
+    reconcile_initial_modules()
+    assert runtime.lifecycle.record("text")["state"] == "INSTALLED"
+    runtime.modules.report_node("local-worker", [report])
+    reconcile_initial_modules()
+    assert runtime.lifecycle.record("text")["state"] == "ACTIVE"
+    assert module_setup_progress() == {"text": {"state": "complete"}, "monitoring": {"state": "waiting"}}
+
+    runtime.lifecycle.deactivate("text")
+    reconcile_initial_modules()
+    assert runtime.lifecycle.record("text")["state"] == "INACTIVE"
 
 
 @pytest.mark.parametrize('fault', ['none', 'http_only', 'stale', 'revoked', 'missing_registration', 'unrelated_node'])

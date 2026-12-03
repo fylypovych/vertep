@@ -91,7 +91,9 @@ import { RemoteState } from '../core/state/remote-state';
                   </td>
                   <td class="px-4 py-3">{{ nodeLoad(worker) | t }}{{ worker.temperature != null ? ' · ' + worker.temperature + '°C' : '' }}</td>
                   <td class="px-4 py-3">
-                    <button (click)="openSettings(worker)" class="text-emerald-600 hover:text-emerald-700 text-sm font-medium mr-2">{{ 'Налаштування' | t }}</button>
+                    <a [routerLink]="[routePrefix + '/workers', worker.node_id]"
+                       class="text-emerald-600 hover:text-emerald-700 text-sm font-medium mr-2">{{ 'Налаштування' | t }}</a>
+                    <button (click)="openActions(worker)" class="text-emerald-600 hover:text-emerald-700 text-sm font-medium mr-2">{{ 'Дії з вузлом' | t }}</button>
                     @if (worker.role !== 'core') {
                       <button (click)="deleteWorker(worker)" class="text-red-600 hover:text-red-700 text-sm font-medium">{{ 'Видалити' | t }}</button>
                     }
@@ -174,10 +176,10 @@ import { RemoteState } from '../core/state/remote-state';
       </div>
     </div>
 
-    <!-- Worker Settings Modal -->
-    <div *ngIf="showSettings" class="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
+    <div *ngIf="showActions" class="fixed inset-0 bg-black/50 flex items-center justify-center z-50"
+         role="dialog" aria-modal="true" aria-labelledby="worker-actions-title">
       <div class="bg-white rounded-xl p-6 w-full max-w-md mx-4">
-        <h3 class="text-lg font-semibold text-slate-900 mb-4">{{ 'Налаштування:' | t }} {{ selectedWorker?.node_name }}</h3>
+        <h3 id="worker-actions-title" class="text-lg font-semibold text-slate-900 mb-4">{{ 'Дії з вузлом' | t }} · {{ selectedWorker?.node_name }}</h3>
         <div class="space-y-4">
           <div>
             <label class="block text-sm font-medium text-slate-700 mb-1">{{ 'Дія' | t }}</label>
@@ -191,8 +193,8 @@ import { RemoteState } from '../core/state/remote-state';
           </div>
         </div>
         <div class="flex justify-end gap-2 mt-6">
-          <button (click)="showSettings = false" class="px-4 py-2 text-slate-600 hover:text-slate-800 text-sm font-medium">{{ 'Закрити' | t }}</button>
-          <button (click)="applyAction()" [disabled]="actioning" class="px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 text-sm font-medium disabled:opacity-50">{{ (actioning ? 'Застосування...' : 'Застосувати') | t }}</button>
+          <button (click)="showActions = false" class="px-4 py-2 text-slate-600 hover:text-slate-800 text-sm font-medium">{{ 'Закрити' | t }}</button>
+          <button (click)="applyAction()" [disabled]="actioning || !workerAction" class="px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 text-sm font-medium disabled:opacity-50">{{ (actioning ? 'Застосування...' : 'Застосувати') | t }}</button>
         </div>
       </div>
     </div>
@@ -204,7 +206,7 @@ export class WorkersComponent implements OnInit {
   loading = signal(false);
   error = signal<string | null>(null);
   showWizard = false;
-  showSettings = false;
+  showActions = false;
   selectedWorker: Worker | null = null;
   creating = false;
   actioning = false;
@@ -371,10 +373,10 @@ export class WorkersComponent implements OnInit {
     }, 5000);
   }
 
-  openSettings(worker: Worker): void {
+  openActions(worker: Worker): void {
     this.selectedWorker = worker;
     this.workerAction = '';
-    this.showSettings = true;
+    this.showActions = true;
   }
 
   applyAction(): void {
@@ -382,7 +384,8 @@ export class WorkersComponent implements OnInit {
     this.actioning = true;
     this.workersApi.action(this.selectedWorker.node_id, { action: this.workerAction as NodeActionPayload['action'] }).subscribe({
       next: () => {
-        this.showSettings = false;
+        this.actioning = false;
+        this.showActions = false;
         this.loadWorkers();
         this.toast.show('Дію застосовано', 'success');
       },

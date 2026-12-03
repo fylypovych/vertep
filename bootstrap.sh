@@ -264,7 +264,7 @@ elif grep -qix '0x1002' /sys/bus/pci/devices/*/vendor 2>/dev/null || lspci 2>/de
 progress "Installing container runtime"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq ca-certificates curl gnupg openssl jq pciutils python3-psycopg
+apt-get install -y -qq ca-certificates curl gnupg openssl jq pciutils python3-psycopg python3-cryptography
 if [[ $existing_runtime == false ]]; then
   apt-get install -y -qq docker.io=$DOCKER_APT_VERSION docker-compose-v2=$COMPOSE_APT_VERSION
   systemctl enable --now docker

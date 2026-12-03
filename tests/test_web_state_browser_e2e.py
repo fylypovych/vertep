@@ -18,7 +18,6 @@ CASES = [
     ("fleet", "/workers", "workers-page", "**/api/workers", "app-loading-state", "app-error-state", "Повторити"),
     ("dashboard", "/", "dashboard", "**/api/workers", "app-loading-state", "app-error-state", "Повторити"),
     ("settings", "/settings", "settings-system-info", "**/api/status", "app-loading-state", "app-error-state", "Повторити"),
-    ("alerts", "/alerts", "alerts-page", "**/api/alerts*", "app-loading-state", "app-error-state", "Повторити"),
     ("logs", "/logs", "logs-page", "**/api/logs?*", "app-loading-state", "app-error-state", "Повторити"),
     ("health", "/health", "health-page", "**/api/health", "app-loading-state", "app-error-state", "Повторити"),
 ]
@@ -155,7 +154,7 @@ def test_routes_localized_dates_and_responsive_layout(monitoring_core, monitorin
         page.set_viewport_size({"width": width, "height": 844})
         for path, title in (("/jobs", "Завдання"), ("/queue", "Черга виконання"),
                             ("/workers", "Вузли"), ("/logs", "Журнали"),
-                            ("/alerts", "Алерти"), ("/health", "Стан системи"),
+                            ("/alerts", "Журнали"), ("/health", "Стан системи"),
                             ("/settings?tab=system", "Налаштування"), ("/brands", "Бренди")):
             page.goto(core["url"] + path)
             expect(page.get_by_test_id("header-title")).to_have_text(title)

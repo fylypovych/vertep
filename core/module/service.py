@@ -72,7 +72,8 @@ def attach(runtime) -> ModuleLifecycle:
                 if instance.manifest.version == manifest.version and instance.reported_ready and not others:
                     return True
                 seen.append(f"{instance.node_id}: {instance.manifest.version}, "
-                            f"{'ready' if instance.reported_ready else 'not ready'}{', ' + ', '.join(others) if others else ''}")
+                            f"{'ready' if instance.reported_ready else 'not ready'}{', ' + ', '.join(others) if others else ''}"
+                            f"{': ' + instance.health_error if instance.health_error else ''}")
             time.sleep(0.5)
         # #442: the administrator sees why, e.g. that no online node reported the module at all.
         self_test.reason = "; ".join(seen) or "no online node reported this module (check the Worker and placement)"

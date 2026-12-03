@@ -1,3 +1,4 @@
+import { brandEditorForm, brandEditorPayload } from '../../brands/brand-editor';
 import { ChangeDetectionStrategy, Component, OnInit, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
@@ -145,12 +146,15 @@ interface AccessUserSummary {
                 <span>{{ 'Бренд активний' | t }}</span>
               </label>
               <div>
-                <label class="block text-xs font-semibold uppercase tracking-wide mb-1.5" style="color: var(--v3-text-muted)">{{ 'Метадані (JSON)' | t }}</label>
-                <textarea [(ngModel)]="metadataJson" rows="4" class="v3-input font-mono text-xs" spellcheck="false"></textarea>
+                <label for="brand-publication-policy" class="block text-xs font-semibold uppercase tracking-wide mb-1.5" style="color: var(--v3-text-muted)">{{ 'Режим публікації' | t }}</label>
+                <select id="brand-publication-policy" [(ngModel)]="editorForm.publicationPolicy" class="v3-input">
+                  <option value="approval_required">{{ 'Після погодження' | t }}</option>
+                  <option value="automatic">{{ 'Автоматично' | t }}</option>
+                </select>
               </div>
               <div>
-                <label class="block text-xs font-semibold uppercase tracking-wide mb-1.5" style="color: var(--v3-text-muted)">{{ 'Налаштування публікації (JSON)' | t }}</label>
-                <textarea [(ngModel)]="publishingJson" rows="4" class="v3-input font-mono text-xs" spellcheck="false"></textarea>
+                <label for="brand-watermark" class="block text-xs font-semibold uppercase tracking-wide mb-1.5" style="color: var(--v3-text-muted)">{{ 'Шлях до водяного знака на сервері' | t }}</label>
+                <input id="brand-watermark" [(ngModel)]="editorForm.watermarkPath" class="v3-input">
               </div>
             </div>
             <div class="flex justify-end gap-2 mt-6">
@@ -176,9 +180,7 @@ export class V3BrandsComponent implements OnInit {
   editingBrand = signal<Brand | null>(null);
   useModuleCharacters = signal(false);
 
-  editorForm = { id: '', name: '', enabled: true };
-  metadataJson = '{}';
-  publishingJson = '{}';
+  editorForm = brandEditorForm();
   channelStates: Record<string, RemoteState<Channel[]>> = {};
 
   constructor(
@@ -287,17 +289,13 @@ export class V3BrandsComponent implements OnInit {
 
   openEditor(): void {
     this.editingBrand.set(null);
-    this.editorForm = { id: '', name: '', enabled: true };
-    this.metadataJson = '{}';
-    this.publishingJson = '{}';
+    this.editorForm = brandEditorForm();
     this.showEditor.set(true);
   }
 
   editBrand(brand: Brand): void {
     this.editingBrand.set(brand);
-    this.editorForm = { id: brand.id, name: brand.name, enabled: brand.enabled };
-    this.metadataJson = JSON.stringify(brand.metadata || {}, null, 2);
-    this.publishingJson = JSON.stringify(brand.publishing || {}, null, 2);
+    this.editorForm = brandEditorForm(brand);
     this.showEditor.set(true);
   }
 
@@ -314,13 +312,7 @@ export class V3BrandsComponent implements OnInit {
       return;
     }
     this.saving.set(true);
-    const payload = {
-      id: this.editorForm.id,
-      name: this.editorForm.name,
-      enabled: this.editorForm.enabled,
-      metadata: this.parseJson(this.metadataJson),
-      publishing: this.parseJson(this.publishingJson),
-    };
+    const payload = brandEditorPayload(this.editorForm, this.editingBrand());
     const req = this.editingBrand()
       ? this.resources.updateBrand(this.editorForm.id, payload)
       : this.resources.createBrand(payload);
@@ -346,14 +338,5 @@ export class V3BrandsComponent implements OnInit {
         error: err => this.toast.show(err?.message || 'Помилка видалення', 'error'),
       });
     });
-  }
-
-  private parseJson(text: string): Record<string, unknown> {
-    try {
-      const parsed = JSON.parse(text);
-      return typeof parsed === 'object' && parsed !== null ? parsed : {};
-    } catch {
-      return {};
-    }
   }
 }

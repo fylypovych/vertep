@@ -55,8 +55,7 @@ export class UiVersionService {
     if (path === '/' || path === '') return { path: '/v3', fragment };
     if (path === '/queue') return { path: '/v3/jobs', queryParams: { ...params, tab: 'queue' }, fragment };
     if (path === '/health') return { path: '/v3/monitor', queryParams: { tab: 'health' }, fragment };
-    if (path === '/alerts' || path === '/operations') return { path: '/v3/monitor', queryParams: { tab: 'alerts' }, fragment };
-    if (path === '/logs') return { path: '/v3/monitor', queryParams: { tab: 'logs' }, fragment };
+    if (path === '/logs' || path === '/alerts' || path === '/operations') return { path: '/v3/monitor', queryParams: { tab: 'logs' }, fragment };
     if (path === '/workflows') return { path: '/v3/pipeline', queryParams: { tab: 'workflows' }, fragment };
     if (path === '/modules') return { path: '/v3/modules', queryParams: { tab: 'catalog' }, fragment };
 
@@ -98,8 +97,7 @@ export class UiVersionService {
 
     if (sub === '/monitor') {
       const tab = params['tab'] || 'health';
-      if (tab === 'alerts') return { path: '/alerts', fragment };
-      if (tab === 'logs') return { path: '/logs', fragment };
+      if (tab === 'alerts' || tab === 'logs') return { path: '/logs', fragment };
       if (tab === 'integrations') return { path: '/settings', queryParams: { tab: 'integrations' }, fragment };
       return { path: '/health', fragment };
     }

@@ -31,6 +31,9 @@
         @if (role() === 'core') {
           <fieldset class="mt-4 space-y-2" id="additionalRoles">
             <legend class="wizard-label">{{ 'Модулі на центральній машині' | t }}</legend>
+            @if (deploymentModules()) {
+              <p class="text-sm text-slate-600">{{ 'Вибрані модулі буде встановлено з указаними правами та активовано після перевірки готовності вузла.' | t }}</p>
+            }
             @for (id of moduleOptions(); track id) {
               <label class="flex items-center gap-2 text-sm text-slate-700">
                 <input type="checkbox" [id]="'setup-' + (deploymentModules() ? 'module-' : 'role-') + id"
@@ -38,10 +41,21 @@
                   [disabled]="(id === 'gpu' || id === 'image') && noGpu()"
                   (ngModelChange)="toggleModule(id, $event)">
                 {{ moduleLabel(id) | t }}
+                @if (deploymentModulePermissions()[id]?.length) {
+                  <span class="text-xs text-slate-500">{{ 'Права' | t }}: {{ deploymentModulePermissions()[id].join(', ') }}</span>
+                }
                 @if ((id === 'gpu' || id === 'image') && noGpu()) { <span class="text-xs text-slate-500">— {{ 'GPU не виявлено' | t }}</span> }
               </label>
             }
           </fieldset>
+          @if (otherOfficialModules().length) {
+            <p class="wizard-label">{{ 'Інші офіційні модулі' | t }}</p>
+            <ul class="space-y-2 text-sm text-slate-700">
+              @for (module of otherOfficialModules(); track module.id) {
+                <li>{{ module.label | t }} <span class="text-slate-500">({{ moduleAvailability[module.availability] | t }})</span></li>
+              }
+            </ul>
+          }
         }
         <div id="coreConnection" [style.display]="role() === 'core' ? 'none' : 'block'">
           <label class="wizard-label">Core URL<input id="coreUrl" type="url" class="wizard-input" [(ngModel)]="form.core_url" placeholder="https://core.example.com:8443"></label>

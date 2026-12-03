@@ -342,10 +342,35 @@ def _effective_config_summary() -> dict:
 
 
 @router.get("/api/logs")
-def logs(limit: int = 200, level: str | None = None, job_id: str | None = None,
+def logs(request: Request, limit: int = 200, level: str | None = None, job_id: str | None = None,
          node_name: str | None = None, before: str | None = None, category: str | None = None,
-         operation_id: str | None = None):
-    return read_logs(min(max(limit, 1), 1000), level, job_id, node_name, before, category, operation_id)
+         operation_id: str | None = None, include_alerts: bool = False):
+    _, role = request.state.vertep_identity
+    if not include_alerts and role != "admin":
+        raise HTTPException(403, "Administrator role required")
+    extra_records = ()
+    if include_alerts:
+        _reconcile_alerts()
+        extra_records = (_alert_log_record(alert) for alert in get_alert_store().list())
+    return read_logs(limit, level, job_id, node_name, before, category, operation_id,
+                     extra_records=extra_records, include_file_records=role == "admin")
+
+
+def _alert_log_record(alert: dict) -> dict:
+    level = str(alert.get("severity", "")).upper()
+    if level not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
+        level = "WARNING"
+    return {
+        "timestamp": alert.get("created_at") or alert.get("updated_at") or "",
+        "level": level,
+        "logger": alert.get("source") or "alerts",
+        "category": "ALERT",
+        "message": alert.get("message") or "",
+        "alert_id": alert["id"],
+        "alert_type": alert["type"],
+        "alert_state": alert["state"],
+        **{key: alert[key] for key in ("job_id", "node_name", "task_id", "operation_id") if alert.get(key)},
+    }
 
 
 

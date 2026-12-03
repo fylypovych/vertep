@@ -12,7 +12,7 @@ const fixtures: Record<string, unknown> = {
   '/api/workers': ['READY', 'BUSY', 'OFFLINE', 'DRAINING', 'ERROR', 'QUARANTINED'].map((status, index) => worker(status, `w${index}`)),
   '/api/nodes': ['READY', 'BUSY', 'OFFLINE'].map((status, index) => worker(status, `w${index}`)),
   '/api/nodes/w0': worker('READY', 'w0'),
-  '/api/alerts': ['firing', 'acknowledged', 'resolved'].map((state, index) => ({ id: String(index), severity: ['error', 'warning', 'info'][index], type: ['WORKER_OFFLINE', 'UPDATE_FAILED', 'SYSTEM_STATE'][index], state, message: 'm', created_at: '2026-01-31T15:00:00Z' })),
+  '/api/logs': ['firing', 'acknowledged', 'resolved'].map((state, index) => ({ alert_id: String(index), level: ['ERROR', 'WARNING', 'INFO'][index], alert_type: ['WORKER_OFFLINE', 'UPDATE_FAILED', 'SYSTEM_STATE'][index], alert_state: state, message: 'm', timestamp: '2026-01-31T15:00:00Z' })),
   '/api/modules/characters/v1/characters': [{ id: 'c1', character_id: 'c1', name: 'Name', language: 'uk', enabled: true }, { id: 'c2', character_id: 'c2', name: 'Name 2', language: 'en', enabled: false }],
   '/api/brands': [{ id: 'b1', name: 'Name', enabled: true, active: true }, { id: 'b2', name: 'Name 2', enabled: false, active: false }],
   '/api/security/check': { ok: false, recommendation: 'Облікові дані середовища та сертифікати відповідають політиці', weak_or_missing: ['X'], checks: { secrets_store: { status: 'warning', detail: 'ключ даних збережено без запечатування' }, certificates: { server_certificate: { status: 'expiring', expires_at: '2027-01-31T10:00:00Z' }, node_ca: { status: 'missing' } }, integrations: [{ name: 'youtube', status: 'not_configured' }], effective_config: {} } },

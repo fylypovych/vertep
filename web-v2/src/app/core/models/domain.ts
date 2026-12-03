@@ -316,12 +316,15 @@ export interface Character {
 
 export type ChannelType = string;
 
+export type BrandPublicationPolicy = 'automatic' | 'approval_required';
+
 export interface Brand {
   id: string;
   name: string;
   enabled: boolean;
   metadata: Record<string, unknown>;
   publishing: Record<string, unknown>;
+  publication_policy?: BrandPublicationPolicy;
 }
 
 export interface Channel {

@@ -12,6 +12,9 @@ import stat
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
+import pytest
+
 
 def executor():
     path = Path(__file__).parents[1] / "scripts" / "apply-deployment.py"
@@ -105,7 +108,7 @@ def test_worker_asks_the_host_and_reports_the_module_it_runs(monkeypatch, tmp_pa
                     {"module_id": "brands", "version": "0.0.4.16", "package": {"signed": 1}}]})
             return SimpleNamespace(status_code=200, json=lambda: {"token": "t-brands"})
 
-    monkeypatch.setattr("httpx.get", lambda *a, **k: SimpleNamespace(json=lambda: {"ready": True}))
+    monkeypatch.setattr("httpx.get", lambda *a, **k: httpx.Response(200, json={"ready": True}))
     inventory = supervisor.reconcile(Client(), "https://proxy:8443", "vertep")
     assert inventory[0]["ready"] is False  # the host has not started it yet
     request = json.loads((tmp_path / "request.json").read_text())
@@ -122,6 +125,30 @@ def test_worker_asks_the_host_and_reports_the_module_it_runs(monkeypatch, tmp_pa
     assert inventory[0]["ready"] is True and inventory[0]["endpoint"] == "http://vertep-mod-brands:8080"
     assert not (tmp_path / "request.json").exists()
     assert supervisor.local_module("brands") == ("http://vertep-mod-brands:8080", "t-brands")
+
+    monkeypatch.setattr("httpx.get", lambda *a, **k: httpx.Response(503, json={"ready": True}))
+    failed, = supervisor.reconcile(Client(), "https://proxy:8443", "vertep")
+    assert failed["ready"] is False and "HTTP 503" in failed["health_error"]
+    assert supervisor.local_module("brands") is None
+
+
+def test_module_network_failure_is_not_reported_as_connected():
+    apply = executor()
+
+    def runner(command, **_):
+        if command[1] == "network":
+            return SimpleNamespace(returncode=1, stderr="network connection refused")
+        return SimpleNamespace(returncode=0, stdout="null")
+
+    with pytest.raises(ValueError, match="network connection refused"):
+        apply._connect_module_network("vertep-mod-monitoring", "worker-container", None, runner)
+
+    def already_connected(command, **options):
+        if command[1] == "inspect":
+            return SimpleNamespace(returncode=0, stdout='{"EndpointID":"present","Aliases":["core"]}')
+        return runner(command, **options)
+
+    apply._connect_module_network("vertep-mod-monitoring", "core-container", "core", already_connected)
 
 
 def test_production_worker_uses_the_host_executor_and_the_path_unit_watches_its_request():

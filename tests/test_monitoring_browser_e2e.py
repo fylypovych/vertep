@@ -129,7 +129,7 @@ while True:
         evidence = {"firing": alert}
         assert len(node_alerts()) == 1
         page.goto(core["url"] + "/alerts")
-        expect(page.get_by_test_id("alerts-page")).to_contain_text(NODE)
+        expect(page.get_by_test_id("logs-table")).to_contain_text(NODE)
         page.get_by_test_id("alert-ack-" + alert["id"]).click()
         _wait_until(lambda: node_alerts()[0]["state"] == "acknowledged", message="Browser acknowledgement")
         evidence["acknowledged"] = node_alerts()[0]
@@ -144,7 +144,7 @@ while True:
         assert node_alerts()[0]["state"] == "resolved"
         evidence["after_restart_resolved"] = node_alerts()[0]
         page.reload()
-        expect(page.get_by_test_id("alerts-page")).to_contain_text("Стан: вирішене")
+        expect(page.get_by_test_id("logs-table")).to_contain_text("Стан: вирішене")
         page.screenshot(path=str(core["root"] / "monitoring-recovery.png"), full_page=True)
         (core["root"] / "monitoring-evidence.json").write_text(json.dumps(evidence, indent=2), encoding="utf-8")
     finally:
@@ -164,6 +164,7 @@ def test_actual_logs_cursor_entity_and_empty(monitoring_core, monitoring_page):
         {"level": "INFO", "message": f"cursor-proof-{i:03d}"} for i in range(205)]})
     assert response.status_code == 200, response.text
     page.goto(core["url"] + "/logs")
+    page.locator('select[name="level"]').select_option("INFO")
     page.locator('input[name="nodeName"]').fill(NODE)
     page.get_by_role("button", name="Оновити", exact=True).click()
     expect(page.get_by_test_id("logs-table").locator("tbody tr")).to_have_count(200)
@@ -180,15 +181,15 @@ def test_actual_logs_cursor_entity_and_empty(monitoring_core, monitoring_page):
     expect(page.locator("app-empty-state")).to_be_visible()
 
 
-@pytest.mark.parametrize("surface", ["logs", "alerts"])
-def test_loading_and_network_error(monitoring_core, monitoring_page, surface):
+@pytest.mark.parametrize("surface,path", [("logs", "/logs"), ("alerts", "/v3/monitor?tab=alerts")])
+def test_loading_and_network_error(monitoring_core, monitoring_page, surface, path):
     page = monitoring_page
     pending = []
     # Hold the real request to observe loading, then continue to the real API.
     pattern = "**/api/" + surface + "*"
     view = page.get_by_test_id(surface + "-page")
     page.route(pattern, lambda route: pending.append(route))
-    page.goto(monitoring_core["url"] + "/" + surface)
+    page.goto(monitoring_core["url"] + path)
     expect(view.locator("app-loading-state")).to_be_visible()
     for route in list(pending):
         route.continue_()

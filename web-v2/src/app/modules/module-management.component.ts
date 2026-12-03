@@ -51,9 +51,19 @@ const REASON_TEXT: Record<string, string> = {
           <h2 class="text-lg font-semibold">{{ module.label | t }}</h2>
           <span class="text-xs text-slate-500">{{ module.module_id }} · {{ module.version }}</span>
           <span class="text-xs rounded px-2 py-0.5 bg-slate-100 dark:bg-slate-700" [attr.data-testid]="'module-state-' + module.module_id">{{ stateText(module.state) | t }}</span>
-          @if (module.requires_gpu) { <span class="text-xs rounded px-2 py-0.5 bg-amber-100 text-amber-800">{{ 'Потрібен GPU' | t }}</span> }
+          @if (module.requires_gpu) {
+            <span class="text-xs rounded px-2 py-0.5" [class]="hasGpu() ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-800'"
+                  [attr.data-testid]="'module-gpu-' + module.module_id">
+              {{ (hasGpu() ? 'GPU виявлено' : 'GPU не виявлено') | t }}
+            </span>
+          }
           @if (module.target === 'isolated_lab') { <span class="text-xs rounded px-2 py-0.5 bg-sky-100 text-sky-800">{{ 'Лише окрема nonproduction VM' | t }}</span> }
         </div>
+        @if (initialSetupPending(module)) {
+          <p class="text-sm text-slate-600">{{ 'Встановлення після першого запуску триває' | t }}</p>
+        } @else if (module.initial_setup?.state === 'failed' && module.state !== 'ACTIVE') {
+          <p class="text-sm text-red-700" role="alert">{{ 'Не вдалося активувати модуль під час першого запуску' | t }}: {{ module.initial_setup.error }}</p>
+        }
         @if (module.system) {
           <p class="text-sm" [attr.data-testid]="'system-health-' + module.module_id">
             {{ (module.health === 'RUNNING' ? 'Працює' : 'Недоступний') | t }} ·
@@ -90,6 +100,7 @@ const REASON_TEXT: Record<string, string> = {
                 @if (entry.instance; as instance) {
                   {{ (instance.state === 'READY' ? 'Готовий' : 'Не готовий') | t }}
                   @for (reason of instance.reasons; track reason) { <div class="text-xs text-slate-500">{{ reasonText(reason) | t }}</div> }
+                  @if (instance.health_error) { <div class="text-xs text-red-700">{{ instance.health_error }}</div> }
                 } @else { <span class="text-slate-400">{{ 'Вузол не повідомляв модуль' | t }}</span> }
               </td>
             </tr>
@@ -168,6 +179,7 @@ const REASON_TEXT: Record<string, string> = {
 export class ModuleManagementComponent implements OnInit, OnDestroy {
   modules = signal<CatalogModule[]>([]);
   nodes = signal<CatalogNode[]>([]);
+  hasGpu = computed(() => this.nodes().some(node => node.gpu_available === true));
   core = signal<CoreRuntimeState | null>(null);
   error = signal<string | null>(null);
   busy = signal(false);
@@ -186,11 +198,17 @@ export class ModuleManagementComponent implements OnInit, OnDestroy {
   private refreshRuntime(): void {
     this.runtime.state().pipe(catchError(() => of(null))).subscribe(core => this.core.set(core));
     // While a node is starting a module, keep its bar moving without a manual reload.
-    if (!this.busy() && this.modules().some(module => !module.system && this.progress(module).waiting)) {
+    if (!this.busy() && this.modules().some(module => this.initialSetupPending(module) ||
+        (!module.system && this.progress(module).waiting))) {
       this.api.catalog().pipe(catchError(() => of(null))).subscribe(catalog => {
         if (catalog) { this.modules.set(catalog.modules); this.nodes.set(catalog.nodes); }
       });
     }
+  }
+
+  initialSetupPending(module: CatalogModule): boolean {
+    const state = module.initial_setup?.state;
+    return state === 'pending' || state === 'installing' || state === 'waiting';
   }
 
   load(): void {
@@ -232,10 +250,10 @@ export class ModuleManagementComponent implements OnInit, OnDestroy {
     const current = module.placement.filter(item => item !== nodeId);
     this.act(this.api.placement(module.module_id, on ? [...current, nodeId] : current), module.module_id);
   }
-  /** A placed node has reported the module (step 4): the node runs it only once it is placed and its
-   *  permissions are approved; activation runs the self-test against that report. */
+  /** A placed node passed its self-test. The lifecycle alone may still be blocking the instance. */
   reported(module: CatalogModule): boolean {
-    return module.nodes.some(entry => module.placement.includes(entry.node_id) && !!entry.instance);
+    return module.nodes.some(entry => module.placement.includes(entry.node_id) &&
+      entry.instance?.version === module.version && entry.instance.reasons.every(reason => reason.startsWith('lifecycle_')));
   }
   /** Why «Активувати» is not available yet: the first unfinished step. */
   activationBlocker(module: CatalogModule): string | null {

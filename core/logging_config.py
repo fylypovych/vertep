@@ -4,6 +4,8 @@ import hashlib
 import logging
 import os
 import re
+from collections.abc import Iterable, Iterator
+from itertools import chain
 from typing import Any
 from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
@@ -189,9 +191,25 @@ def _rotation_order(path: Path) -> tuple[int, str]:
     return (10_000, name)
 
 
+def _file_log_records() -> Iterator[dict]:
+    root = Path(os.getenv("LOG_ROOT", "logs"))
+    files = sorted(root.glob("*.jsonl*"), key=_rotation_order)
+    for path in files:
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            try:
+                yield json.loads(line)
+            except ValueError:
+                continue
+
+
 def read_logs(limit: int = 200, level: str | None = None, job_id: str | None = None,
               node_name: str | None = None, before: str | None = None, category: str | None = None,
-              operation_id: str | None = None) -> list[dict]:
+              operation_id: str | None = None, *, extra_records: Iterable[dict] = (),
+              include_file_records: bool = True) -> list[dict]:
     """Return structured log records newest-first.
 
     Reads both the active ``*.jsonl`` files and their size-rotated backups
@@ -201,8 +219,6 @@ def read_logs(limit: int = 200, level: str | None = None, job_id: str | None = N
     ``before`` accepts a returned cursor (including timestamp ties), or a
     legacy ISO timestamp to select records strictly older than it.
     """
-    root = Path(os.getenv("LOG_ROOT", "logs"))
-    files = sorted(root.glob("*.jsonl*"), key=_rotation_order)
     result = []
     boundary = None
     if before and before.startswith("log:"):
@@ -214,40 +230,35 @@ def read_logs(limit: int = 200, level: str | None = None, job_id: str | None = N
         except (ValueError, TypeError, UnicodeDecodeError):
             return []
     occurrences = {}
-    for path in files:
-        try:
-            lines = path.read_text(encoding="utf-8").splitlines()
-        except OSError:
+    file_records = _file_log_records() if include_file_records else ()
+    for item in chain(file_records, extra_records):
+        if not isinstance(item, dict):
             continue
-        for line in lines:
-            try:
-                item = json.loads(line)
-            except ValueError:
-                continue
-            # Redact secrets from the raw log line before returning structured data
-            item = _redact_log_item(item)
-            if level and item.get("level") != level.upper():
-                continue
-            if job_id and item.get("job_id") != job_id:
-                continue
-            if node_name and item.get("node_name") != node_name:
-                continue
-            if category and item.get("category") != category.upper():
-                continue
-            if operation_id and item.get("operation_id") != operation_id:
-                continue
-            timestamp = item.get("timestamp", "")
-            digest = hashlib.sha256(json.dumps(item, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-            identity = (timestamp, digest)
-            occurrence = occurrences.get(identity, 0)
-            occurrences[identity] = occurrence + 1
-            key = (timestamp, digest, occurrence)
-            if boundary is not None and key >= boundary:
-                continue
-            if boundary is None and before and timestamp and timestamp >= before:
-                continue
-            item["cursor"] = "log:" + base64.urlsafe_b64encode(json.dumps(key).encode()).decode()
-            result.append((key, item))
+        # Redact secrets from the raw log line before returning structured data
+        item = _redact_log_item(item)
+        if level and item.get("level") != level.upper():
+            continue
+        if job_id and item.get("job_id") != job_id:
+            continue
+        if node_name and item.get("node_name") != node_name:
+            continue
+        if category and item.get("category") != category.upper():
+            continue
+        if operation_id and item.get("operation_id") != operation_id:
+            continue
+        timestamp = item.get("timestamp", "")
+        digest = (f"alert:{item['alert_id']}" if item.get("alert_id") else
+                  hashlib.sha256(json.dumps(item, sort_keys=True, ensure_ascii=False).encode()).hexdigest())
+        identity = (timestamp, digest)
+        occurrence = occurrences.get(identity, 0)
+        occurrences[identity] = occurrence + 1
+        key = (timestamp, digest, occurrence)
+        if boundary is not None and key >= boundary:
+            continue
+        if boundary is None and before and timestamp and timestamp >= before:
+            continue
+        item["cursor"] = "log:" + base64.urlsafe_b64encode(json.dumps(key).encode()).decode()
+        result.append((key, item))
     result.sort(key=lambda entry: entry[0], reverse=True)
     return [item for _, item in result[:min(max(limit, 1), 1000)]]
 

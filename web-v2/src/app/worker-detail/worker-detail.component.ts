@@ -39,6 +39,47 @@ import { VertepDatePipe } from '../shared/vertep-date.pipe';
       } @else if (node()) {
         <div class="grid grid-cols-1 lg:grid-cols-3 gap-5">
           <div class="lg:col-span-2 space-y-5">
+            @if (!node()!.revoked_at) {
+              <div class="bg-white rounded-xl border border-slate-200 p-5" data-testid="node-capabilities-control">
+                <h3 class="text-sm font-medium text-slate-500 mb-3">{{ 'Керування capabilities вузла' | t }}</h3>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  @for (capability of knownCapabilities(); track capability) {
+                    <label class="flex items-center gap-2 rounded border border-slate-200 p-2 text-sm">
+                      <input type="checkbox"
+                             [checked]="allowedCapabilities().includes(capability)"
+                             [disabled]="capabilitiesSaving() || !policy.can('update_worker').allowed"
+                             (change)="toggleCapability(capability, $event)">
+                      <span>{{ capability }}</span>
+                    </label>
+                  }
+                </div>
+                <button (click)="saveCapabilities()"
+                        [disabled]="capabilitiesSaving() || !policy.can('update_worker').allowed"
+                        class="mt-3 px-3 py-2 bg-emerald-600 text-white rounded-lg text-sm disabled:opacity-50"
+                        data-testid="node-capabilities-save">
+                  {{ (capabilitiesSaving() ? 'Збереження…' : 'Зберегти capabilities') | t }}
+                </button>
+              </div>
+            }
+
+            @if (node()!.role === 'core') {
+              <div class="bg-white rounded-xl border border-slate-200 p-5" data-testid="node-roles">
+                <h3 class="text-sm font-medium text-slate-500 mb-3">{{ 'Ролі цього вузла' | t }}</h3>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  @for (role of availableRoles(); track role.id) {
+                    <label class="flex items-start gap-2 rounded border border-slate-200 p-3 text-sm">
+                      <input type="checkbox" [checked]="selectedRoles().includes(role.id)"
+                             [disabled]="rolesSaving()" (change)="toggleRole(role.id, $event)">
+                      <span><strong>{{ (roleName(role.id)) | t }}</strong><small class="block text-slate-500">{{ (role.capabilities || []).join(', ') }}</small></span>
+                    </label>
+                  }
+                </div>
+                <button (click)="saveRoles()" [disabled]="rolesSaving()" class="mt-3 px-3 py-2 bg-emerald-600 text-white rounded-lg text-sm disabled:opacity-50" data-testid="node-roles-save">
+                  {{ (rolesSaving() ? 'Застосування…' : 'Застосувати ролі') | t }}
+                </button>
+              </div>
+            }
+
             <div class="bg-white rounded-xl border border-slate-200 p-5">
               <h3 class="text-sm font-medium text-slate-500 mb-3">{{ 'Інформація про вузол' | t }}</h3>
               <dl class="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
@@ -81,46 +122,6 @@ import { VertepDatePipe } from '../shared/vertep-date.pipe';
                 <div class="flex justify-between gap-4 py-1 text-sm"><span>{{ entry.capability }}</span><span class="font-medium">{{ entry.backend }}</span></div>
               } @empty { <p class="text-sm text-slate-500">{{ 'Немає даних' | t }}</p> }
             </div>
-
-            @if (!node()!.revoked_at) {
-              <div class="bg-white rounded-xl border border-slate-200 p-5" data-testid="node-capabilities-control">
-                <h3 class="text-sm font-medium text-slate-500 mb-3">{{ 'Керування capabilities вузла' | t }}</h3>
-                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  @for (capability of knownCapabilities(); track capability) {
-                    <label class="flex items-center gap-2 rounded border border-slate-200 p-2 text-sm">
-                      <input type="checkbox"
-                             [checked]="allowedCapabilities().includes(capability)"
-                             [disabled]="!policy.can('update_worker').allowed"
-                             (change)="toggleCapability(capability, $event)">
-                      <span>{{ capability }}</span>
-                    </label>
-                  }
-                </div>
-                <button (click)="saveCapabilities()"
-                        [disabled]="capabilitiesSaving() || !policy.can('update_worker').allowed"
-                        class="mt-3 px-3 py-2 bg-emerald-600 text-white rounded-lg text-sm disabled:opacity-50"
-                        data-testid="node-capabilities-save">
-                  {{ (capabilitiesSaving() ? 'Збереження…' : 'Зберегти capabilities') | t }}
-                </button>
-              </div>
-            }
-
-            @if (node()!.role === 'core') {
-              <div class="bg-white rounded-xl border border-slate-200 p-5" data-testid="node-roles">
-                <h3 class="text-sm font-medium text-slate-500 mb-3">{{ 'Ролі цього вузла' | t }}</h3>
-                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  @for (role of availableRoles(); track role.id) {
-                    <label class="flex items-start gap-2 rounded border border-slate-200 p-3 text-sm">
-                      <input type="checkbox" [checked]="selectedRoles().includes(role.id)" (change)="toggleRole(role.id, $event)">
-                      <span><strong>{{ (roleName(role.id)) | t }}</strong><small class="block text-slate-500">{{ (role.capabilities || []).join(', ') }}</small></span>
-                    </label>
-                  }
-                </div>
-                <button (click)="saveRoles()" [disabled]="rolesSaving()" class="mt-3 px-3 py-2 bg-emerald-600 text-white rounded-lg text-sm disabled:opacity-50" data-testid="node-roles-save">
-                  {{ (rolesSaving() ? 'Застосування…' : 'Застосувати ролі') | t }}
-                </button>
-              </div>
-            }
 
             <div class="bg-white rounded-xl border border-slate-200 p-5">
               <h3 class="text-sm font-medium text-slate-500 mb-3">{{ 'Самодіагностика (self-test)' | t }}</h3>
@@ -199,6 +200,8 @@ export class WorkerDetailComponent implements OnInit, OnDestroy {
   allowedCapabilities = signal<string[]>([]);
   capabilitiesSaving = signal(false);
   private pollSub: Subscription | null = null;
+  private editingCapabilities = false;
+  private editingRoles = false;
 
   readonly defaultCapabilities: string[] = [
     'image_generation', 'image_upscale', 'controlnet', 'inpainting', 'video_generation',
@@ -230,7 +233,7 @@ export class WorkerDetailComponent implements OnInit, OnDestroy {
 
   ngOnInit(): void {
     this.loadNode();
-    this.pollSub = timer(0, 10000).subscribe(() => this.loadNode());
+    this.pollSub = timer(10000, 10000).subscribe(() => this.loadNode(true));
   }
 
   ngOnDestroy(): void {
@@ -315,17 +318,22 @@ export class WorkerDetailComponent implements OnInit, OnDestroy {
     });
   });
 
-  loadNode(): void {
-    this.loading.set(true);
+  loadNode(background = false): void {
+    this.loading.set(!background || !this.node());
     this.error.set(null);
     this.workersApi.getNode(this.route.snapshot.paramMap.get('id') || '').subscribe({
       next: (n) => {
         this.node.set(n);
-        this.allowedCapabilities.set([...(n.allowed_capabilities ?? n.capabilities ?? [])]);
+        if (!this.editingCapabilities && !this.capabilitiesSaving()) {
+          this.allowedCapabilities.set([...(n.allowed_capabilities ?? n.capabilities ?? [])]);
+        }
         this.loading.set(false);
-        if (n.role === 'core') this.loadRoles();
+        if (n.role === 'core' && !this.editingRoles && !this.rolesSaving()) this.loadRoles();
       },
-      error: (err) => { this.error.set(err.message || 'Не вдалося завантажити вузол'); this.loading.set(false); },
+      error: (err) => {
+        if (!background || !this.node()) this.error.set(err.message || 'Не вдалося завантажити вузол');
+        this.loading.set(false);
+      },
     });
   }
 
@@ -337,6 +345,7 @@ export class WorkerDetailComponent implements OnInit, OnDestroy {
   }
 
   toggleCapability(capability: string, event: Event): void {
+    this.editingCapabilities = true;
     const checked = (event.target as HTMLInputElement).checked;
     this.allowedCapabilities.update(current => checked
       ? Array.from(new Set([...current, capability]))
@@ -349,6 +358,7 @@ export class WorkerDetailComponent implements OnInit, OnDestroy {
     this.capabilitiesSaving.set(true);
     this.workersApi.updateCapabilities(current.node_id, this.allowedCapabilities()).subscribe({
       next: (updated) => {
+        this.editingCapabilities = false;
         this.capabilitiesSaving.set(false);
         this.node.set(updated);
         this.allowedCapabilities.set([...(updated.allowed_capabilities ?? updated.capabilities ?? [])]);
@@ -365,13 +375,14 @@ export class WorkerDetailComponent implements OnInit, OnDestroy {
     this.workersApi.systemRoles().subscribe({
       next: (response: SystemRolesResponse) => {
         this.availableRoles.set(response.available_roles || []);
-        this.selectedRoles.set(response.active_roles || []);
+        if (!this.editingRoles && !this.rolesSaving()) this.selectedRoles.set(response.active_roles || []);
       },
       error: (err) => this.toast.show(err.message || 'Не вдалося завантажити ролі вузла', 'error'),
     });
   }
 
   toggleRole(role: string, event: Event): void {
+    this.editingRoles = true;
     const checked = (event.target as HTMLInputElement).checked;
     this.selectedRoles.update(current => checked
       ? Array.from(new Set([...current, role]))
@@ -382,6 +393,7 @@ export class WorkerDetailComponent implements OnInit, OnDestroy {
     this.rolesSaving.set(true);
     this.workersApi.updateSystemRoles(this.selectedRoles()).subscribe({
       next: () => {
+        this.editingRoles = false;
         this.rolesSaving.set(false);
         this.toast.show('Зміни ролей передано системному виконавцю', 'success');
         this.loadRoles();

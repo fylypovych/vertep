@@ -338,7 +338,7 @@ test('втрата сесії при переході між розділами 
   await expect(page.locator('app-header')).toBeVisible();
   await page.waitForLoadState('networkidle');
   active = false;
-  await page.locator('nav a[href="/alerts"]').click();
+  await page.locator('nav a[href="/logs"]').click();
   await expect(page).toHaveURL(/\/login$/);
   await expect(page.locator('app-header')).toHaveCount(0);
 });

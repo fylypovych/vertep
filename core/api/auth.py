@@ -358,7 +358,9 @@ class AdminAuthMiddleware(BaseHTTPMiddleware):
             return Response("Administrator role required", 403)
         if request.method != "GET" and request.url.path.startswith("/api/settings") and role != "admin":
             return Response("Administrator role required", 403)
-        if request.method == "GET" and request.url.path.startswith(("/api/logs", "/api/security/check", "/api/settings/secrets")) and role != "admin":
+        # The exact logs endpoint can return alert-only rows to non-admins.
+        if (request.method == "GET" and role != "admin" and request.url.path != "/api/logs"
+                and request.url.path.startswith(("/api/logs", "/api/security/check", "/api/settings/secrets"))):
             return Response("Administrator role required", 403)
         if request.url.path.startswith("/api/setup") and request.url.path not in {"/api/setup", "/api/setup/status"} and role != "admin":
             return Response("Administrator role required", 403)

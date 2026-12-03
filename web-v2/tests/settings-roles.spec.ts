@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 
-async function openModules(page: import('@playwright/test').Page) {
+async function openModules(page: import('@playwright/test').Page, gpuInstance: () => unknown = () => null, gpuAvailable = true) {
   const placements: string[][] = [];
   let placement: string[] = [];
   await page.route('**/api/**', route => {
@@ -16,12 +16,12 @@ async function openModules(page: import('@playwright/test').Page) {
       modules: [{ module_id: 'image', label: 'GPU Node', version: '1.0.0', bundled: true,
         state: 'INSTALLED', requires_gpu: true, placement, permissions: [],
         nodes: [
-          { node_id: 'gpu', compatible_reasons: [], runtime_missing: false, instance: null },
+          { node_id: 'gpu', compatible_reasons: [], runtime_missing: false, instance: gpuInstance() },
           { node_id: 'cpu', compatible_reasons: ['Потрібен GPU'], runtime_missing: false,
             instance: { state: 'NOT_READY', reasons: ['self_test_not_passed'], version: '1.0.0' } },
         ],
       }],
-      nodes: [{ node_id: 'gpu', role: 'gpu' }, { node_id: 'cpu', role: 'core' }],
+      nodes: [{ node_id: 'gpu', role: 'gpu', gpu_available: gpuAvailable }, { node_id: 'cpu', role: 'core' }],
     } });
     if (path.endsWith('/system/roles')) return route.fulfill({ json: { active_roles: [], queued: false, deployment: null } });
     return route.fulfill({ json: {} });
@@ -49,9 +49,33 @@ test('«Розмістити тут» одразу зберігає вузол, 
   await expect.poll(() => placements).toEqual([['gpu'], []]);
 });
 
+for (const available of [true, false]) {
+  test(`індикатор GPU в каталозі показує фактичну наявність (${available})`, async ({ page }) => {
+    await openModules(page, () => null, available);
+    const indicator = page.getByTestId('module-gpu-image');
+    await expect(indicator).toHaveText(available ? 'GPU виявлено' : 'GPU не виявлено');
+    await expect(indicator).toHaveClass(available ? /bg-emerald-100/ : /bg-red-100/);
+  });
+}
+
 test('несумісний вузол показує причину й не приймає модуль', async ({ page }) => {
   await openModules(page);
   await expect(page.getByTestId('place-image-cpu')).toBeDisabled();
   await expect(page.getByTestId('incompatible-image-cpu')).toHaveText('Потрібен GPU');
   await expect(page.getByTestId('ready-image-cpu')).toContainText('Самоперевірка не пройдена');
+});
+
+test('активація чекає на успішну самоперевірку та показує причину відмови', async ({ page }) => {
+  let ready = false;
+  await openModules(page, () => ({
+    state: 'NOT_READY', version: '1.0.0',
+    reasons: ready ? ['lifecycle_installed'] : ['lifecycle_installed', 'self_test_not_passed'],
+    health_error: ready ? undefined : 'Перевірка /health повернула HTTP 503',
+  }));
+  await page.getByTestId('place-image-gpu').click();
+  await expect(page.getByTestId('ready-image-gpu')).toContainText('HTTP 503');
+  await expect(page.getByTestId('activate-image')).toBeDisabled();
+  ready = true;
+  await expect(page.getByTestId('activate-image')).toBeEnabled();
+  await expect(page.getByTestId('ready-image-gpu')).not.toContainText('HTTP 503');
 });

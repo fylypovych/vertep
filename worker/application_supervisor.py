@@ -111,10 +111,7 @@ def local_module(module_id: str) -> tuple[str, str] | None:
         endpoint = f"http://{os.getenv('VERTEP_NODE_ADDRESS', '127.0.0.1')}:{port}" if port else None
     if not endpoint or not token:
         return None
-    try:
-        if httpx.get(f"{endpoint}/health", timeout=3).json().get("ready") is not True:
-            return None
-    except (httpx.HTTPError, ValueError):
+    if _health_error(endpoint):
         return None
     return endpoint, token
 
@@ -176,22 +173,28 @@ def reconcile(client: httpx.Client, core_url: str, node_name: str) -> list[dict]
                              host_port=ports[module_id], bind_address=bind_address)
             _save_token(module_id, token.json()["token"])
         endpoint = f"http://{node_address}:{ports[module_id]}"
-        try:
-            ready = httpx.get(f"{endpoint}/health", timeout=3).json().get("ready") is True
-        except (httpx.HTTPError, ValueError):
-            ready = False
-        inventory.append({**manifest.to_dict(), "ready": ready, "endpoint": endpoint, "origin": "application"})
+        error = _health_error(endpoint)
+        inventory.append({**manifest.to_dict(), "ready": error is None, "health_error": error,
+                          "endpoint": endpoint, "origin": "application"})
     return inventory
 
 
 HOST_RETRY_SECONDS = 300
 
 
-def _ready(endpoint: str) -> bool:
+def _health_error(endpoint: str) -> str | None:
     try:
-        return httpx.get(f"{endpoint}/health", timeout=3).json().get("ready") is True
-    except (httpx.HTTPError, ValueError):
-        return False
+        response = httpx.get(f"{endpoint}/health", timeout=3, trust_env=False)
+        if not response.is_success:
+            return f"Перевірка /health повернула HTTP {response.status_code}"
+        body = response.json()
+    except httpx.HTTPError as error:
+        return f"Перевірка /health недоступна ({type(error).__name__})"
+    except ValueError:
+        return "Перевірка /health повернула некоректний JSON"
+    if not isinstance(body, dict) or body.get("ready") is not True:
+        return "Перевірка /health не підтвердила готовність"
+    return None
 
 
 def _reconcile_on_host(client: httpx.Client, core_url: str, node_name: str, desired: dict,
@@ -205,13 +208,18 @@ def _reconcile_on_host(client: httpx.Client, core_url: str, node_name: str, desi
     from datetime import datetime
     state = _host_state()
     started = state.get("modules", {}) if isinstance(state.get("modules"), dict) else {}
+    errors = state.get("errors", {}) if isinstance(state.get("errors"), dict) else {}
     wanted = {module_id: manifest.version for module_id, manifest in desired.items()}
     inventory = []
     for module_id, manifest in sorted(desired.items()):
         info = started.get(module_id) or {}
         endpoint = info.get("endpoint") or f"http://{containers.resource_name(module_id)}:{int(manifest.container['port'])}"
-        ready = info.get("version") == manifest.version and _ready(endpoint)
-        inventory.append({**manifest.to_dict(), "ready": ready, "endpoint": endpoint, "origin": "application"})
+        if info.get("version") == manifest.version:
+            error = _health_error(endpoint)
+        else:
+            error = errors.get(module_id) or errors.get("*") or "Виконавець ще не підтвердив запуск модуля"
+        inventory.append({**manifest.to_dict(), "ready": error is None, "health_error": error,
+                          "endpoint": endpoint, "origin": "application"})
     try:
         age = time.time() - datetime.fromisoformat(state["updated_at"]).timestamp()
     except (KeyError, TypeError, ValueError):

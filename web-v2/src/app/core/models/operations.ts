@@ -20,6 +20,9 @@ export interface Alert {
 
 export interface LogEntry {
   cursor?: string;
+  alert_id?: string;
+  alert_type?: string;
+  alert_state?: string;
   level: string;
   message: string;
   timestamp?: string;
@@ -400,10 +403,18 @@ export interface UpdateOperation {
   error?: string;
 }
 
+export interface SetupOfficialModule {
+  id: string;
+  label: string;
+  availability: 'catalog' | 'system' | 'separate';
+}
+
 export interface SetupStatus {
   selected_additional_roles?: string[];
   deployment_modules?: string[];
+  deployment_module_permissions?: Record<string, string[]>;
   selected_modules?: string[];
+  other_official_modules?: SetupOfficialModule[];
   configured: boolean;
   installation: string | null;
   hardware: Record<string, unknown>;

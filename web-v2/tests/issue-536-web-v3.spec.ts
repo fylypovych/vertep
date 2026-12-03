@@ -166,17 +166,18 @@ async function setupApiMocks(page: any, opts: MockOptions = {}) {
 test('#536: перемикач v2 ↔ v3 зберігає стан у localStorage і коректно мапить маршрути та deep-links', async ({ page }) => {
   await setupApiMocks(page, { role: 'admin' });
   await page.goto('/alerts');
+  await expect(page).toHaveURL(/\/logs$/);
   await expect(page.getByTestId('switch-to-v3')).toBeVisible({ timeout: 20000 });
 
   await page.getByTestId('switch-to-v3').click();
-  await expect(page).toHaveURL(/\/v3\/monitor\?tab=alerts$/);
+  await expect(page).toHaveURL(/\/v3\/monitor\?tab=logs$/);
   await expect(page.getByTestId('v3-layout')).toBeVisible();
-  await expect(page.getByTestId('v3-tab-alerts')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByTestId('v3-tab-logs')).toHaveAttribute('aria-selected', 'true');
   expect(await page.evaluate(() => localStorage.getItem('vertep_ui_version'))).toBe('v3');
 
   // Switch back to v2 from v3 navbar
   await page.getByTestId('switch-to-v2').click();
-  await expect(page).toHaveURL(/\/alerts$/);
+  await expect(page).toHaveURL(/\/logs$/);
   expect(await page.evaluate(() => localStorage.getItem('vertep_ui_version'))).toBe('v2');
 
   await page.goto('/v3/settings?tab=integrations');

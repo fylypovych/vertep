@@ -75,6 +75,8 @@ async def _enroll_with_retry(core_url: str, body: dict, verify, attempts: int = 
 def first_run_status(request: Request = None):
     from ..deployment_plan import ROLE_MODULES, deployment_services
     from ..health_checks import effective_health_role, health_selection
+    from ..module.catalog import BUNDLED_LABELS, SYSTEM_COMPONENTS
+    from ..module.lifecycle import BUNDLED, bundled_manifest
     identity = getattr(getattr(request, "state", None), "vertep_identity", None)
     configured = is_configured()
     if configured and (not identity or identity[1] != "admin"):
@@ -90,6 +92,18 @@ def first_run_status(request: Request = None):
                                                   "modules": [], "services": inventory["worker"]}}
         result["deployment_modules"] = sorted(inventory["modules"])
         result["selected_modules"] = sorted(ROLE_MODULES.get(item, item) for item in roles - {role})
+        result["deployment_module_permissions"] = {
+            item: bundled_manifest(item).get("permissions", []) for item in result["deployment_modules"] if item in BUNDLED
+        }
+    selectable = (set(inventory["modules"]) if inventory is not None else
+                  {ROLE_MODULES.get(item, item) for item in result["roles"] if item != "core"})
+    result["other_official_modules"] = [
+        {"id": item, "label": BUNDLED_LABELS[item],
+         "availability": "system" if item in SYSTEM_COMPONENTS else "catalog"}
+        for item in sorted(set(BUNDLED) - selectable)
+    ]
+    result["other_official_modules"].append({"id": "lab", "label": "Лабораторія Vertep (LAB)",
+                                             "availability": "separate"})
     return result
 
 
@@ -375,8 +389,15 @@ async def first_run_selection(request: Request):
     plan = create_plan(node_roles(), role, os.getenv("VERTEP_VERSION", application_version()),
                        sorted(extras), inventory=inventory)
     # Provenance is separate from the signed plan hash.
-    _write("setup-selection.json", {"role": role, "additional_roles": sorted(extras),
-           "ai_backend": backend, "backend_url": payload.get("backend_url"), "managed_text": managed_text_added})
+    selection = {"role": role, "additional_roles": sorted(extras), "ai_backend": backend,
+                 "backend_url": payload.get("backend_url"), "managed_text": managed_text_added}
+    if "selected_modules" in payload:
+        from ..module.lifecycle import BUNDLED, bundled_manifest
+        selection["module_permissions"] = {
+            item: bundled_manifest(item).get("permissions", []) for item in sorted(set(payload["selected_modules"]))
+            if item in BUNDLED
+        }
+    _write("setup-selection.json", selection)
     if previous.get("sha256") != plan["sha256"] or previous_selection.get("ai_backend") != backend or not (config_root() / "runtime-inventory.json").exists():
         intent = {**deployment_request_fields(plan), "ai_backend": backend,
                   "backend_url": payload.get("backend_url"), "ollama_model": model,

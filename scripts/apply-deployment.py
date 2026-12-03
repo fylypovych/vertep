@@ -716,6 +716,26 @@ def _compose_container(root: Path, service: str, runner=subprocess.run) -> str:
     return (result.stdout or "").strip().splitlines()[0] if (result.stdout or "").strip() else ""
 
 
+def _connect_module_network(network: str, container: str, alias: str | None, runner) -> None:
+    options = ["--alias", alias] if alias else []
+    result = runner(["docker", "network", "connect", *options, network, container],
+                    capture_output=True, text=True, timeout=120, check=False)
+    if result.returncode == 0:
+        return
+    # Docker also reports failure for a container already connected to this network.
+    inspected = runner(["docker", "inspect", "-f", f'{{{{json (index .NetworkSettings.Networks "{network}")}}}}',
+                        container], capture_output=True, text=True, timeout=120, check=False)
+    try:
+        attached = json.loads(inspected.stdout)
+    except (TypeError, ValueError):
+        attached = None
+    if inspected.returncode == 0 and isinstance(attached, dict) and attached.get("EndpointID"):
+        if not alias or alias in (attached.get("Aliases") or []):
+            return
+    detail = (result.stderr or "").strip() or f"docker network connect завершився з кодом {result.returncode}"
+    raise ValueError(f"Не вдалося підключити контейнер до мережі {network}: {detail}")
+
+
 def _attach_module_network(root: Path, module_id: str, runner=subprocess.run,
                            database: bool = False) -> None:
     """Only CORE (alias ``core``) and the Worker join the module's own network: the module
@@ -724,11 +744,10 @@ def _attach_module_network(root: Path, module_id: str, runner=subprocess.run,
     module's own role log in from the module's network (fail closed)."""
     from worker.application_container import resource_name
     network = resource_name(module_id)
-    for service, alias in (("core", ["--alias", "core"]), ("worker", [])):
+    for service, alias in (("core", "core"), ("worker", None)):
         container = _compose_container(root, service, runner)
-        if container:  # an already connected container answers with an error; that is the goal state
-            runner(["docker", "network", "connect", *alias, network, container],
-                   capture_output=True, text=True, timeout=120, check=False)
+        if container:
+            _connect_module_network(network, container, alias, runner)
     if not database:
         return
     postgres = _compose_container(root, "postgres", runner)
@@ -741,8 +760,7 @@ def _attach_module_network(root: Path, module_id: str, runner=subprocess.run,
         if '"postgres"' in (aliases.stdout or ""):  # joined by an older release under the CORE name
             runner(["docker", "network", "disconnect", network, postgres],
                    capture_output=True, text=True, timeout=120, check=False)
-        runner(["docker", "network", "connect", "--alias", MODULE_DATABASE_ALIAS, network, postgres],
-               capture_output=True, text=True, timeout=120, check=False)
+        _connect_module_network(network, postgres, MODULE_DATABASE_ALIAS, runner)
 
 
 MODULE_DATABASE_ALIAS = "module-postgres"  # = VERTEP_MODULE_DATABASE_HOST of core in deploy/docker-compose.yml
@@ -825,9 +843,7 @@ def apply_modules(root: Path, runner=subprocess.run) -> dict:
     The Worker has no Docker access; it writes the signed packages and module tokens
     CORE gave it. Every package is verified again here against the host's own trust
     root and started with the fixed hardened argument list (no host port)."""
-    from core.module.packages import verify_package
-    from core.module.trust import TrustStore
-    from worker import application_container as containers
+    from core.logging_config import secret_redact
     request_path = root / MODULE_REQUEST
     # The Worker can write this directory: never follow a link it planted (root writes here).
     if request_path.parent.is_symlink() or request_path.is_symlink():
@@ -835,6 +851,10 @@ def apply_modules(root: Path, runner=subprocess.run) -> dict:
     original = request_path.read_bytes()
     state = {"modules": {}, "errors": {}, "requested": {}}
     try:
+        from core.module.packages import verify_package
+        from core.module.trust import TrustStore
+        from worker import application_container as containers
+
         request = json.loads(original)
         trust = TrustStore.from_root(root / "runtime/module-trust")
         try:  # manifests (with pinned images) of the modules shipped inside this signed release
@@ -875,13 +895,22 @@ def apply_modules(root: Path, runner=subprocess.run) -> dict:
                     containers.start(manifest, core_url=MODULE_CORE_URL, module_token=token, host_port=None)
                 _attach_module_network(root, module_id, runner, database=bool(manifest.migrations))
             except (subprocess.SubprocessError, OSError, ValueError) as error:
-                detail = getattr(error, "stderr", "") or str(error)
-                state["errors"][module_id] = str(detail).strip()[-500:]
+                # Subprocess exceptions can include the Docker argv and module token.
+                if isinstance(error, subprocess.SubprocessError):
+                    detail = getattr(error, "stderr", "") or type(error).__name__
+                else:
+                    detail = str(error)
+                detail = str(detail).replace(token, "[REDACTED]") if token else str(detail)
+                state["errors"][module_id] = secret_redact(detail).strip()[-500:]
                 continue
             state["modules"][module_id] = {
                 "version": manifest.version, "database": bool(manifest.migrations),
                 "endpoint": f"http://{containers.resource_name(module_id)}:{int(manifest.container['port'])}"}
         return state
+    except Exception as error:
+        detail = type(error).__name__ if isinstance(error, subprocess.SubprocessError) else str(error)
+        state["errors"]["*"] = secret_redact(detail).strip()[-500:]
+        raise
     finally:
         state["updated_at"] = datetime.now(timezone.utc).isoformat()
         _private_json(root / MODULE_STATE, state)

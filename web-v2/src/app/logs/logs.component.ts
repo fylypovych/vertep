@@ -4,7 +4,10 @@ import { FormsModule } from '@angular/forms';
 import { Router, RouterModule } from '@angular/router';
 import { finalize } from 'rxjs';
 import { LogsApiService } from '../core/api/logs.api';
+import { OperationsApiService } from '../core/api/operations.api';
+import { ToastService } from '../core/services/toast.service';
 import { LogEntry } from '../core/models';
+import { ALERT_STATE_LABELS, ALERT_TYPE_LABELS } from '../alerts/alerts.component';
 import { EmptyStateComponent } from '../shared/empty-state.component';
 import { ErrorStateComponent } from '../shared/error-state.component';
 import { LoadingStateComponent } from '../shared/loading-state.component';
@@ -94,6 +97,9 @@ import { RemoteState } from '../core/state/remote-state';
                     @if (entry.actor) { <div class="text-slate-500">{{ 'Користувач:' | t }} {{ entry.actor }}</div> }
                   </td>
                   <td class="min-w-80 px-4 py-3 text-slate-800">
+                    @if (entry.alert_type; as type) {
+                      <div class="font-medium" [attr.title]="type">{{ (alertTypeLabels[type] || type) | t }}</div>
+                    }
                     <div class="whitespace-pre-wrap break-words">{{ (entry.message) | t }}</div>
                     @if (entry.exception) {
                       <pre class="mt-2 max-h-48 overflow-auto whitespace-pre-wrap rounded bg-red-50 p-2 text-xs text-red-800">{{ entry.exception }}</pre>
@@ -104,6 +110,16 @@ import { RemoteState } from '../core/state/remote-state';
                       <a [routerLink]="[routePrefix + '/jobs', entry.job_id]" class="block text-emerald-700 hover:underline">Job {{ entry.job_id }}</a>
                     }
                     @if (entry.action) { <div class="text-slate-500">{{ entry.action }}</div> }
+                    @if (entry.alert_state; as state) {
+                      <div class="text-slate-500">{{ 'Стан:' | t }} {{ (alertStateLabels[state] || state) | t }}</div>
+                    }
+                    @if (entry.alert_id && entry.alert_state === 'firing') {
+                      <button type="button" (click)="acknowledge(entry.alert_id)" [disabled]="acknowledging() !== null"
+                              [attr.data-testid]="'alert-ack-' + entry.alert_id"
+                              class="mt-1 rounded-md border border-slate-300 px-2 py-1 font-medium hover:bg-slate-50 disabled:opacity-50">
+                        {{ 'Підтвердити' | t }}
+                      </button>
+                    }
                   </td>
                 </tr>
               }
@@ -129,6 +145,11 @@ export class LogsComponent implements OnInit {
   readonly logsState = new RemoteState<LogEntry[]>([]);
   readonly loadingOlder = signal(false);
   readonly hasMore = signal(false);
+  readonly acknowledging = signal<string | null>(null);
+  readonly alertStateLabels = ALERT_STATE_LABELS;
+  readonly alertTypeLabels = ALERT_TYPE_LABELS;
+  private readonly operations = inject(OperationsApiService);
+  private readonly toast = inject(ToastService);
 
   level = '';
   jobId = '';
@@ -173,6 +194,15 @@ export class LogsComponent implements OnInit {
     });
   }
 
+  acknowledge(id: string): void {
+    this.acknowledging.set(id);
+    this.operations.acknowledgeAlert(id).pipe(finalize(() => this.acknowledging.set(null))).subscribe({
+      next: (alert) => this.logsState.data.update(entries => entries.map(entry =>
+        entry.alert_id === id ? { ...entry, alert_state: alert.state } : entry)),
+      error: () => this.toast.show('Не вдалося підтвердити алерт', 'error'),
+    });
+  }
+
   private errorMessage(error: unknown, fallback: string): string {
     if (typeof error === 'string') {
       return error || fallback;
@@ -201,12 +231,13 @@ export class LogsComponent implements OnInit {
     return fallback;
   }
 
-  private query(): { limit: number; level?: string; job_id?: string; node_name?: string } {
+  private query() {
     return {
       limit: this.limit,
       level: this.level || undefined,
       job_id: this.jobId.trim() || undefined,
       node_name: this.nodeName.trim() || undefined,
+      include_alerts: this.routePrefix === '',
     };
   }
 

@@ -112,6 +112,8 @@ async def lifespan(_app):
         store.repository.record_task(task, "RELEASED", owner, error="task interrupted by CORE restart")
     _redispatch_after_restart()
     watchdog_task = asyncio.create_task(_watchdog())
+    from .module.first_run import provision_initial_modules
+    module_setup_task = asyncio.create_task(provision_initial_modules())
     # Issue #174.3: an update operation whose host request was lost must reach
     # a terminal state after a restart, otherwise every retry is refused.
     try:
@@ -142,5 +144,6 @@ async def lifespan(_app):
     _start_telegram_polling()
     yield
     watchdog_task.cancel()
+    module_setup_task.cancel()
     _stop_telegram_polling()
 

@@ -51,7 +51,7 @@ export interface CatalogNodeEntry {
   node_id: string;
   compatible_reasons: string[];
   runtime_missing: boolean;
-  instance: { state: string; reasons: string[]; version: string } | null;
+  instance: { state: string; reasons: string[]; version: string; health_error?: string } | null;
 }
 
 export interface CatalogModule {
@@ -61,6 +61,7 @@ export interface CatalogModule {
   nodes: CatalogNodeEntry[];
   /** Deployed and updated with the Vertep release (Web UI); no lifecycle actions. */
   system?: boolean; health?: 'RUNNING' | 'UNAVAILABLE';
+  initial_setup?: { state: 'pending' | 'installing' | 'waiting' | 'complete' | 'skipped' | 'failed'; error?: string };
 }
 
 export interface CatalogNode { node_id: string; role?: string; gpu_available?: boolean; vram_mb?: number; environment: string; isolation: string; }
