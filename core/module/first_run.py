@@ -24,13 +24,17 @@ def module_setup_progress() -> dict:
         deployment = _read("deployment-status.json")
         if deployment.get("request_id") == selection.get("deployment_request_id") and deployment.get("state") == "FAILED":
             default = {"state": "failed", "error": secret_redact(deployment.get("error") or "Не вдалося розгорнути служби")}
-    return {name: states.get(name, default) for name in selection.get("permissions", {})}
+    return {
+        name: (default if default["state"] == "failed" and states.get(name, {}).get("state") not in TERMINAL
+               else states.get(name, default))
+        for name in selection.get("permissions", {})
+    }
 
 
 def reconcile_initial_modules() -> None:
     from core.local_node import local_node_id
     from core.node_registry import registered_nodes
-    from core.state import store
+    from core.health_checks import check_local_worker
     from core.system_state import dispatch_allowed
     from core.workflow.runtime import module_runtime
     from .catalog import check_placement
@@ -45,15 +49,13 @@ def reconcile_initial_modules() -> None:
         return
 
     deployment = _read("deployment-status.json")
-    if (deployment.get("state") != "SUCCEEDED" or not deployment.get("runtime_set_verified")
-            or deployment.get("request_id") != selection.get("deployment_request_id")):
-        return
+    deployed = (deployment.get("state") == "SUCCEEDED" and deployment.get("runtime_set_verified")
+                and deployment.get("request_id") == selection.get("deployment_request_id"))
     node_id = local_node_id()
-    if not node_id or not any(node["node_id"] == node_id and node.get("role") == "core"
-                              and not node.get("revoked_at") for node in registered_nodes()):
-        return
-    if store.workers.get(node_id, {}).get("status") not in {"READY", "FREE", "ONLINE", "BUSY"}:
-        return
+    node_ready = (deployed and node_id
+                  and any(node["node_id"] == node_id and node.get("role") == "core"
+                          and not node.get("revoked_at") for node in registered_nodes())
+                  and check_local_worker()[0])
 
     runtime = module_runtime()
     lifecycle, registry = runtime.lifecycle, runtime.modules
@@ -84,7 +86,7 @@ def reconcile_initial_modules() -> None:
                                            or placement != [node_id] or set(grants or []) != set(approved)):
                     save(name, "skipped")
                     continue
-                if state == "installing" and (placement not in (None, [node_id])
+                if state in {"installing", "installed"} and (placement not in (None, [node_id])
                                              or (grants is not None and set(grants) != set(approved))
                                              or (record and (record["state"] != INSTALLED
                                                              or record["package"].get("bundled") != name))):
@@ -93,22 +95,32 @@ def reconcile_initial_modules() -> None:
                 manifest = bundled_manifest(name)
                 if set(manifest.get("permissions", [])) != set(approved):
                     raise LifecycleError("Дозволи модуля змінилися після першого запуску")
+                if state == "pending":
+                    save(name, "installing")
+                if record is None:
+                    lifecycle.install_bundled(name)
+                if not node_ready:
+                    if state in {"pending", "installing"}:
+                        save(name, "installed")
+                    continue
                 if state != "waiting":
                     check_placement(registry, name, [node_id])
-                    save(name, "installing")
-                    if record is None:
-                        lifecycle.install_bundled(name)
                     if placement is None:
                         registry.set_placement(name, [node_id])
                     if grants is None:
                         registry.approve_permissions(name, approved)
                     save(name, "waiting")
                     continue
-                if any(instance.node_id == node_id and instance.manifest.version == manifest["version"]
-                       and instance.reported_ready and all(reason.startswith("lifecycle_") for reason in instance.reasons)
-                       for instance in registry.instances(name)):
+                instances = [instance for instance in registry.instances(name) if instance.node_id == node_id]
+                if any(instance.manifest.version == manifest["version"] and instance.reported_ready
+                       and all(reason.startswith("lifecycle_") for reason in instance.reasons)
+                       for instance in instances):
                     lifecycle.activate(name)
                     save(name, "complete")
+                else:
+                    error = next((instance.health_error for instance in instances if instance.health_error), None)
+                    if error != progress[name].get("error"):
+                        save(name, "waiting", secret_redact(error) if error else None)
         except (LifecycleError, ValueError, OSError) as error:
             save(name, "failed", secret_redact(str(error)))
 

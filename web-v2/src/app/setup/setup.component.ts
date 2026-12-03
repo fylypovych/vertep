@@ -40,6 +40,13 @@ const DEPLOYMENT_PHASES: Record<string, { label: string; percent: number }> = {
   STARTING: { label: 'Запуск служби', percent: 70 },
   VERIFYING: { label: 'Перевірка готовності', percent: 90 },
 };
+type ModuleSetupProgress = { state: 'pending' | 'installing' | 'installed' | 'waiting' | 'complete' | 'failed' | 'skipped'; error?: string };
+const MODULE_SETUP_LABELS: Record<ModuleSetupProgress['state'], string> = {
+  pending: 'Очікує встановлення', installing: 'Встановлюється', waiting: 'Очікує готовності на вузлі',
+  installed: 'Встановлено, очікує вузол',
+  complete: 'Активовано', failed: 'Помилка встановлення', skipped: 'Автовстановлення пропущено',
+};
+
 type HealthRow = { name: string; status: string; required: boolean; code: string; stage: string; percent: number | null };
 
 @Component({
@@ -109,6 +116,15 @@ export class SetupComponent implements OnInit, OnDestroy {
   private selectionPrepared = false;
   submitting = signal(false);
   result = signal<(SetupCompleteResult & Record<string, unknown>) | null>(null);
+  moduleProgress = signal<Record<string, ModuleSetupProgress>>({});
+  moduleProgressUnavailable = signal(false);
+  moduleProgressRows = computed(() => Object.entries(this.moduleProgress()).map(([id, progress]) => ({
+    id, ...progress, label: MODULE_SETUP_LABELS[progress.state],
+  })));
+  modulesPending = computed(() => this.moduleProgressRows().some(row =>
+    ['pending', 'installing', 'installed', 'waiting'].includes(row.state)));
+  moduleSetupNeedsAttention = computed(() => this.moduleProgressUnavailable() ||
+    this.moduleProgressRows().some(row => row.state === 'failed' || row.state === 'skipped'));
   keyDownloaded = signal(false);
   keySaved = signal(false);
 
@@ -124,7 +140,8 @@ export class SetupComponent implements OnInit, OnDestroy {
     if (roleId === 'image') roleId = 'gpu';
     if (roleId === 'audio') roleId = 'voice';
     return ({ gpu: 'Зображення та відео (потрібен GPU)', text: 'Текст і сценарії', voice: 'Голос',
-              publisher: 'Публікація', backup: 'Резервні копії', monitoring: 'Моніторинг' } as Record<string, string>)[roleId] || roleId;
+              publisher: 'Публікація', backup: 'Резервні копії', monitoring: 'Моніторинг',
+              brands: 'Бренди', characters: 'Персонажі', storyboard: 'Сторіборд' } as Record<string, string>)[roleId] || roleId;
   }
   installOption(roleId: string): string {
     if (roleId === 'worker') return 'Приєднати вузол';
@@ -173,11 +190,12 @@ export class SetupComponent implements OnInit, OnDestroy {
     }
     return rows;
   });
-  nextLabel = computed(() => this.step() === LAST_STEP ? 'Відкрити Dashboard'
+  nextLabel = computed(() => this.step() === LAST_STEP ? (this.moduleSetupNeedsAttention() ? 'Відкрити модулі' : 'Відкрити Dashboard')
     : this.step() === HEALTH_STEP && !this.result() ? 'Завершити налаштування' : 'Далі');
   nextDisabled = computed(() => {
     if (this.submitting()) return true;
     if (this.step() === HEALTH_STEP && !this.result()) return !this.healthReady();
+    if (this.step() === LAST_STEP) return this.modulesPending() && !this.moduleProgressUnavailable();
     return this.step() === BACKUP_KEY_STEP && !!this.result()?.['backup_key'] && !this.keySaved();
   });
 
@@ -191,7 +209,11 @@ export class SetupComponent implements OnInit, OnDestroy {
 
   ngOnInit(): void {
     this.healthTimer = setInterval(() => {
-      if (this.step() !== HEALTH_STEP || this.result() || this.submitting() || this.preparingHealth) return;
+      if (this.result()) {
+        if (this.modulesPending()) void this.loadModuleProgress();
+        return;
+      }
+      if (this.step() !== HEALTH_STEP || this.submitting() || this.preparingHealth) return;
       if (this.selectionPrepared) void this.loadHealth();
       else if (this.retrySelection) void this.prepareHealth();
     }, 5000);
@@ -241,7 +263,8 @@ export class SetupComponent implements OnInit, OnDestroy {
     }
     if (this.step() === HEALTH_STEP && !this.result()) { void this.complete(); return; }
     if (this.step() === LAST_STEP) {
-      window.location.href = this.role() === 'worker' ? this.result()?.core_url || '/' : '/';
+      if (this.modulesPending() && !this.moduleProgressUnavailable()) return;
+      window.location.href = this.role() === 'worker' ? this.result()?.core_url || '/' : this.moduleSetupNeedsAttention() ? '/modules' : '/';
       return;
     }
     this.go(this.role() === 'worker' && this.step() === 4 ? HEALTH_STEP : this.step() + 1);
@@ -346,7 +369,7 @@ export class SetupComponent implements OnInit, OnDestroy {
           stage: deployment?.state === 'FAILED' ? 'Розгортання не вдалося' : 'Не відповідає', percent: 100 };
       }));
       this.healthText.set(Object.entries(health.checks).map(([name, value]) => `${name} … ${value}`).join('\n'));
-      this.healthReady.set(!!health.ready);
+      this.healthReady.set(!!health.ready && !deploying && deployment?.state !== 'FAILED');
       this.deploymentText.set(!deployment || health.ready || deployment.state === 'SUCCEEDED' ? ''
         : deployment.state === 'FAILED' ? `Розгортання вибраних служб не вдалося: ${deployment.error || 'невідома помилка'}`
         : `Розгортання вибраних служб триває (${phase.label.toLowerCase()}). Перевірка оновлюється автоматично.`);
@@ -386,12 +409,31 @@ export class SetupComponent implements OnInit, OnDestroy {
       if (this.deploymentModules() && this.role() === 'core') {
         result.core_url = window.location.origin;
       }
+      const initial = result['initial_modules'] as { permissions?: Record<string, string[]> } | undefined;
+      this.moduleProgress.set(Object.fromEntries(
+        Object.keys(initial?.permissions ?? {}).map(id => [id, { state: 'pending' as const }])));
       this.result.set(result);
       this.step.set(MANIFEST_STEP);
+      if (this.modulesPending()) void this.loadModuleProgress();
     } catch (error) {
       this.error.set((error as Error).message);
     } finally {
       this.submitting.set(false);
+    }
+  }
+
+  private async loadModuleProgress(): Promise<void> {
+    try {
+      const response = await fetch('/api/setup/module-progress',
+        { headers: this.headers(), signal: AbortSignal.timeout(4500), cache: 'no-store' });
+      if ([502, 503, 504].includes(response.status)) return;
+      if (!response.ok) throw new Error();
+      const { modules } = await response.json() as { modules: Record<string, ModuleSetupProgress> };
+      this.moduleProgress.update(previous => Object.fromEntries(
+        Object.entries(previous).map(([id, progress]) => [id, modules[id] ?? progress])));
+      this.moduleProgressUnavailable.set(false);
+    } catch {
+      this.moduleProgressUnavailable.set(true);
     }
   }
 

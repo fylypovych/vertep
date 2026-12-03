@@ -16,7 +16,7 @@ const REASON_TEXT: Record<string, string> = {
   self_test_not_passed: 'Самоперевірка не пройдена', core_incompatible: 'Несумісна версія CORE',
   placement_required: 'Не вибрано вузол', not_placed_on_node: 'Не розміщено на цьому вузлі',
   permission_approval_required: 'Права не погоджено', lifecycle_installed: 'Ще не активовано',
-  lifecycle_inactive: 'Вимкнено', lifecycle_failed: 'Збій модуля', bundled_not_managed: 'Працює як роль (не модуль)',
+  lifecycle_inactive: 'Вимкнено', lifecycle_failed: 'Збій модуля', bundled_not_managed: 'Служба доступна. Модуль ще не зареєстровано',
   interface_conflict: 'Конфлікт інтерфейсів', endpoint_missing: 'Немає адреси екземпляра', dependency_cycle: 'Циклічна залежність',
 };
 
@@ -60,7 +60,8 @@ const REASON_TEXT: Record<string, string> = {
           @if (module.target === 'isolated_lab') { <span class="text-xs rounded px-2 py-0.5 bg-sky-100 text-sky-800">{{ 'Лише окрема nonproduction VM' | t }}</span> }
         </div>
         @if (initialSetupPending(module)) {
-          <p class="text-sm text-slate-600">{{ 'Встановлення після першого запуску триває' | t }}</p>
+          <p class="text-sm text-slate-600">{{ (module.initial_setup?.state === 'installed' ? 'Встановлено, очікує вузол' : 'Встановлення після першого запуску триває') | t }}</p>
+          @if (module.initial_setup?.error; as error) { <p class="text-sm text-amber-700">{{ error }}</p> }
         } @else if (module.initial_setup?.state === 'failed' && module.state !== 'ACTIVE') {
           <p class="text-sm text-red-700" role="alert">{{ 'Не вдалося активувати модуль під час першого запуску' | t }}: {{ module.initial_setup.error }}</p>
         }
@@ -208,7 +209,7 @@ export class ModuleManagementComponent implements OnInit, OnDestroy {
 
   initialSetupPending(module: CatalogModule): boolean {
     const state = module.initial_setup?.state;
-    return state === 'pending' || state === 'installing' || state === 'waiting';
+    return state === 'pending' || state === 'installing' || state === 'installed' || state === 'waiting';
   }
 
   load(): void {

@@ -137,7 +137,7 @@ def test_wizard_selection_changes_and_preserves_additional_gpu(client, monkeypat
         assert 'image' in request['selected_modules']
         report = api.get('/api/setup/health', params={'backend': backend}).json()
         assert ('ollama' in report['required']) is (backend == 'ollama')
-        assert report['ready'] is (backend != 'ollama')
+        assert report['deployment']['state'] == 'PENDING' and report['ready'] is False
         assert not (root / 'installation.json').exists()
     # The pending selection does not overwrite the executor's applied plan.
     assert json.loads((root / 'deployment-plan.json').read_text()) == plan
@@ -292,9 +292,9 @@ def test_setup_selects_modules_from_the_packaged_inventory(client, monkeypatch):
     inventory = json.loads((ROOT / "config/deployment-services.json").read_text(encoding="utf-8"))
     monkeypatch.setattr(deployment_plan, "deployment_services", lambda: inventory)
     status = api.get("/api/setup").json()
-    assert status["deployment_modules"] == sorted(inventory["modules"])
+    assert set(status["deployment_modules"]) == set(inventory["modules"]) | {"brands", "characters", "storyboard"}
+    assert status["deployment_module_permissions"]["characters"]
     assert {item["id"]: item["availability"] for item in status["other_official_modules"]} == {
-        "brands": "catalog", "characters": "catalog", "storyboard": "catalog",
         "web-ui": "system", "lab": "separate",
     }
     payload = {"node_role": "core", "ai_backend": "skip"}
@@ -306,7 +306,7 @@ def test_setup_selects_modules_from_the_packaged_inventory(client, monkeypatch):
     assert api.post("/api/setup/selection", json={**payload, "selected_modules": ["text"]}).status_code == 200
     assert json.loads((root / "deployment-request.json").read_text()) == request
     response = api.get("/api/setup/health", params={"role": "core", "backend": "skip",
-                                                   "selected_modules": "text"})
+                                                   "selected_modules": "text,brands,characters,storyboard"})
     assert response.status_code == 200 and "ollama" in response.json()["required"]
 
 
@@ -328,11 +328,14 @@ def test_setup_activates_selected_modules_only_after_the_local_worker_is_ready(c
     monkeypatch.setattr(system_state, "dispatch_allowed", lambda: True)
     node = {"node_id": "local-worker", "role": "core"}
     monkeypatch.setattr(node_registry, "registered_nodes", lambda: [node])
-    monkeypatch.setattr(store, "workers", {"local-worker": {**node, "status": "READY"}})
+    worker = {**node, "node_name": "local-worker", "status": "READY"}
+    monkeypatch.setattr(store, "load_workers", lambda: [worker])
 
     response = api.post("/api/setup/selection", json={"node_role": "core", "ai_backend": "skip",
-                                                     "selected_modules": ["text", "monitoring"]})
+                                                     "selected_modules": ["text", "monitoring", "brands"]})
     assert response.status_code == 200, response.text
+    assert "brands" in api.get("/api/setup").json()["selected_modules"]
+    assert "brands" not in _read("deployment-request.json")["selected_modules"]
     password = "Strong-setup-password-2026"
     response = api.post("/api/setup/complete", json={"node_role": "core", "ai_backend": "skip",
                         "installation_name": "Test CORE", "username": "admin", "password": password,
@@ -340,17 +343,34 @@ def test_setup_activates_selected_modules_only_after_the_local_worker_is_ready(c
     assert response.status_code == 200, response.text
     request_id = _read("deployment-request.json")["request_id"]
     assert _read("installation.json")["initial_modules"] == {
-        "deployment_request_id": request_id, "permissions": {"text": [], "monitoring": ["monitoring.read"]},
+        "deployment_request_id": request_id, "permissions": {"text": [], "monitoring": ["monitoring.read"], "brands": []},
     }
+    from hashlib import sha256
+    from core.api.auth import AdminAuthMiddleware
+    monkeypatch.setenv("SETUP_TOKEN_HASH", sha256(b"setup-test-code").hexdigest())
+    app = FastAPI()
+    from core.api.setup import router
+    app.include_router(router)
+    app.add_middleware(AdminAuthMiddleware)
+    secured = TestClient(app, headers={"Authorization": ""})
+    assert secured.get("/api/setup/module-progress").status_code == 401
+    assert secured.post("/api/setup/selection", headers={"X-Vertep-Setup-Token": "setup-test-code"},
+                        json={}).status_code == 401
+    assert secured.get("/api/setup/module-progress", headers={"X-Vertep-Setup-Token": "setup-test-code"}).json()[
+        "modules"]["brands"] == {"state": "pending"}
     runtime = module_runtime()
     reconcile_initial_modules()
-    assert not runtime.lifecycle.records()
+    assert set(runtime.lifecycle.records()) == {"text", "monitoring", "brands"}
+    assert {state["state"] for state in runtime.lifecycle.records().values()} == {"INSTALLED"}
+    assert not runtime.modules.placement.placement
 
     _write("deployment-status.json", {"state": "SUCCEEDED", "request_id": request_id, "runtime_set_verified": True})
     reconcile_initial_modules()
-    assert set(runtime.lifecycle.records()) == {"text", "monitoring"}
-    assert {state["state"] for state in runtime.lifecycle.records().values()} == {"INSTALLED"}
-    assert runtime.modules.placement.placement == {"text": ["local-worker"], "monitoring": ["local-worker"]}
+    assert not runtime.modules.placement.placement
+    from datetime import datetime, timezone
+    worker["last_seen"] = datetime.now(timezone.utc).isoformat()
+    reconcile_initial_modules()
+    assert runtime.modules.placement.placement == {name: ["local-worker"] for name in ("text", "monitoring", "brands")}
     assert runtime.modules.placement.approvals["monitoring"] == ["monitoring.read"]
 
     report = {**bundled_manifest("text"), "ready": True, "origin": "bundled", "enabled": False}
@@ -360,7 +380,8 @@ def test_setup_activates_selected_modules_only_after_the_local_worker_is_ready(c
     runtime.modules.report_node("local-worker", [report])
     reconcile_initial_modules()
     assert runtime.lifecycle.record("text")["state"] == "ACTIVE"
-    assert module_setup_progress() == {"text": {"state": "complete"}, "monitoring": {"state": "waiting"}}
+    assert module_setup_progress() == {"text": {"state": "complete"}, "monitoring": {"state": "waiting"},
+                                       "brands": {"state": "waiting"}}
 
     runtime.lifecycle.deactivate("text")
     reconcile_initial_modules()

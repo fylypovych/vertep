@@ -121,12 +121,16 @@ class AdminAuthMiddleware(BaseHTTPMiddleware):
                        request.url.path.startswith(("/api/setup", "/api/health")) or
                        (request.method == "GET" and not request.url.path.startswith("/api/")
                         and "." in request.url.path.rsplit("/", 1)[-1]))
-        if not is_configured() and not setup_route:
+        configured = is_configured()
+        setup_progress = (request.method == "GET" and request.url.path == "/api/setup/module-progress"
+                          and bool(request.headers.get("x-vertep-setup-token"))
+                          and bool(os.getenv("SETUP_TOKEN_HASH")))
+        if not configured and not setup_route:
             if request.url.path == "/":
                 return Response(status_code=307, headers={"Location": "/setup"})
             return Response("Complete the First Run Wizard", 503,
                             {"Retry-After": "30", "X-Vertep-Setup": "required"})
-        if not is_configured() and setup_route:
+        if (not configured and setup_route) or setup_progress:
             expected_setup = os.getenv("SETUP_TOKEN_HASH", "")
             if expected_setup and request.url.path.startswith("/api/setup"):
                 # i.0.0.4.82: attempts are counted per real client (trusted proxy

@@ -9,10 +9,15 @@ const completed = { installation_id: 'id-1', installation_name: 'Vertep', manife
 test('майстер проходить усі кроки, а ключ не потрапляє в маніфест', async ({ page }) => {
   let sent: Record<string, unknown> = {};
   let token = '';
+  let moduleReady = false;
   await page.route('**/api/setup', route => { token = route.request().headers()['x-vertep-setup-token']; return route.fulfill({ json: status }); });
   await page.route('**/api/setup/health*', route => route.fulfill({ json: { ready: true, checks: { core: 'OK' } } }));
   await page.route('**/api/setup/selection', route => route.fulfill({ json: { accepted: true } }));
-  await page.route('**/api/setup/complete', route => { sent = route.request().postDataJSON(); return route.fulfill({ json: completed }); });
+  await page.route('**/api/setup/complete', route => { sent = route.request().postDataJSON(); return route.fulfill({ json: { ...completed,
+    initial_modules: { permissions: { brands: [] } } } }); });
+  await page.route('**/api/setup/module-progress', route => route.fulfill({ json: {
+    modules: { brands: { state: moduleReady ? 'complete' : 'waiting' } },
+  } }));
   await page.goto('/setup?token=abc');
   const next = page.locator('#next');
   await expect(page.locator('#coreConnection')).toBeHidden();
@@ -60,6 +65,11 @@ test('майстер проходить усі кроки, а ключ не по
   await page.getByText('Сертифікат CORE', { exact: true }).click();
   await expect(page.locator('#certificate')).toContainText('CERT');
   await expect(next).toHaveText('Відкрити Dashboard');
+  await expect(page.getByText('Очікує готовності на вузлі', { exact: false })).toBeVisible();
+  await expect(next).toBeDisabled();
+  moduleReady = true;
+  await expect(next).toBeEnabled({ timeout: 10000 });
+  await expect(page.getByText('Активовано', { exact: false })).toBeVisible();
 });
 
 test('без токена майстер просить одноразовий код', async ({ page }) => {
@@ -178,7 +188,7 @@ test('без виявленого GPU модуль зображень вимкн
   let selected: string[] = [];
   await page.route('**/api/setup', route => route.fulfill({ json: {
     ...status, hardware: { architecture: 'x86_64', gpu: { vendor: 'none' } },
-    selected_role: 'core', deployment_modules: ['image', 'text'], selected_modules: ['image'],
+    selected_role: 'core', deployment_modules: ['image', 'text', 'brands', 'characters', 'storyboard'], selected_modules: ['image'],
   } }));
   await page.route('**/api/setup/selection', route => {
     selected = route.request().postDataJSON()['selected_modules'];
@@ -191,6 +201,9 @@ test('без виявленого GPU модуль зображень вимкн
   await page.goto('/setup?token=abc');
   await expect(page.locator('#setup-module-image')).toBeDisabled();
   await expect(page.locator('#setup-module-image')).not.toBeChecked();
+  await page.getByRole('checkbox', { name: 'Бренди' }).check();
+  await expect(page.getByRole('checkbox', { name: 'Персонажі' })).not.toBeChecked();
+  await expect(page.getByRole('checkbox', { name: 'Сторіборд' })).not.toBeChecked();
   const next = page.locator('#next');
   await next.click();
   await next.click();
@@ -199,7 +212,7 @@ test('без виявленого GPU модуль зображень вимкн
   await page.fill('#confirmation', 'long-enough-password');
   for (let i = 0; i < 5; i++) await next.click();
   await expect(page.locator('#setup-deployment-status')).toContainText('не в робочому стані: tts');
-  expect(selected).toEqual([]);
+  expect(selected).toEqual(['brands']);
 });
 
 test('поки служби розгортаються, кожна вибрана служба показує етап і прогрес, а не помилку', async ({ page }, testInfo) => {

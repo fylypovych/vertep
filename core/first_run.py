@@ -553,9 +553,8 @@ def complete_setup(name: str, username: str, password: str, confirmation: str,
     selection = _read("setup-selection.json")
     if node_role == "core" and selection.get("role") == "core":
         permissions = selection.get("module_permissions") or {}
-        selected = {item: permissions[item] for item in plan.get("selected_modules", []) if item in permissions}
-        if selected:
-            value["initial_modules"] = {"deployment_request_id": deployment_request_id, "permissions": selected}
+        if permissions:
+            value["initial_modules"] = {"deployment_request_id": deployment_request_id, "permissions": permissions}
     if node_credentials:
         _write("node-credentials.json", node_credentials)
     _write("installation.json", value)

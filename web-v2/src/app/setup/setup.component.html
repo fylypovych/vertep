@@ -126,7 +126,17 @@
       </section>
 
       <section [class.hidden]="step() !== healthStep">
-        <h2 class="wizard-title">Health Check</h2>
+        <h2 class="wizard-title">{{ 'Перевірка вузла' | t }}</h2>
+        @if (role() === 'core' && selectedModules().length) {
+          <h3 class="text-sm font-medium">{{ 'Вибрані модулі' | t }}</h3>
+          <ul class="flex flex-wrap gap-2 my-2">
+            @for (id of selectedModules(); track id) {
+              <li class="rounded bg-slate-100 px-2 py-1 text-sm">{{ moduleLabel(id) | t }}</li>
+            }
+          </ul>
+          <p class="text-sm text-slate-600 mb-3">{{ 'Вибрані модулі встановлюються після підтвердження налаштувань.' | t }}</p>
+        }
+        <h3 class="text-sm font-medium mb-2">{{ 'Системні перевірки вузла' | t }}</h3>
         <div id="health" class="rounded-xl bg-slate-50 p-4 space-y-3" aria-live="polite">
           @for (row of healthRows(); track row.name) {
             <div class="text-sm">
@@ -187,8 +197,26 @@
       </section>
 
       <section [class.hidden]="step() !== lastStep">
-        <h2 class="wizard-title">{{ 'Готово' | t }}</h2>
-        <p class="text-sm text-slate-600 mb-4">{{ (role() === 'worker' ? 'Вузол зареєстровано. Стан запуску Worker відображається в панелі CORE.' : 'Vertep налаштовано та готовий до роботи.') | t }}</p>
+        <h2 class="wizard-title">{{ 'Підсумок першого запуску' | t }}</h2>
+        <p class="text-sm text-slate-600 mb-4">{{ (role() === 'worker' ? 'Вузол зареєстровано. Стан запуску Worker відображається в панелі CORE.' : 'Налаштування CORE збережено.') | t }}</p>
+        @if (moduleProgressRows().length) {
+          <h3 class="font-medium">{{ 'Модулі на центральній машині' | t }}</h3>
+          <ul class="mb-4 space-y-2 text-sm" aria-live="polite">
+            @for (module of moduleProgressRows(); track module.id) {
+              <li>
+                <span class="font-medium">{{ moduleLabel(module.id) | t }}</span>
+                <span [class.text-emerald-700]="module.state === 'complete'"
+                  [class.text-red-700]="module.state === 'failed'"> · {{ module.label | t }}</span>
+                @if (module.error) { <p class="text-red-700">{{ module.error }}</p> }
+              </li>
+            }
+          </ul>
+          @if (moduleProgressUnavailable()) {
+            <p class="text-sm text-amber-700 mb-3">{{ 'Не вдалося отримати стан встановлення модулів.' | t }}</p>
+          } @else if (modulesPending()) {
+            <a href="/modules" class="inline-block text-emerald-700 text-sm mb-3">{{ 'Відкрити модулі' | t }}</a>
+          }
+        }
         <dl id="result" class="rounded-xl bg-slate-50 p-4 divide-y divide-slate-200">
           @for (row of resultRows(); track row.label) {
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-1 sm:gap-4 py-3 first:pt-0 last:pb-0">

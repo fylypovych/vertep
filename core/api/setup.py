@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 import httpx
 from fastapi import APIRouter, HTTPException, Request
 
-from ..first_run import (complete_setup, config_root, is_configured, set_integration_secret,
+from ..first_run import (_read, complete_setup, config_root, is_configured, set_integration_secret,
                         setup_status, validate_setup_identity)
 from ..node_registry import UNASSIGNED_NODE_ROLE, create_node_csr, create_registration_token, node_roles
 from ..state import store, task_queue
@@ -71,6 +71,9 @@ async def _enroll_with_retry(core_url: str, body: dict, verify, attempts: int = 
     raise last_error if last_error else RuntimeError("enrollment produced no response")  # pragma: no cover
 
 
+FIRST_RUN_APPLICATION_MODULES = frozenset({"brands", "characters", "storyboard"})
+
+
 @router.get("/api/setup")
 def first_run_status(request: Request = None):
     from ..deployment_plan import ROLE_MODULES, deployment_services
@@ -90,12 +93,16 @@ def first_run_status(request: Request = None):
         result["roles"] = {"core": result["roles"]["core"],
                            UNASSIGNED_NODE_ROLE: {"label": "Приєднати вузол", "capabilities": [],
                                                   "modules": [], "services": inventory["worker"]}}
-        result["deployment_modules"] = sorted(inventory["modules"])
-        result["selected_modules"] = sorted(ROLE_MODULES.get(item, item) for item in roles - {role})
+        result["deployment_modules"] = sorted(set(inventory["modules"]) | FIRST_RUN_APPLICATION_MODULES)
+        selection = _read("setup-selection.json")
+        selected = {ROLE_MODULES.get(item, item) for item in roles - {role}}
+        if selection.get("role") == "core":
+            selected.update(FIRST_RUN_APPLICATION_MODULES & set(selection.get("module_permissions") or {}))
+        result["selected_modules"] = sorted(selected)
         result["deployment_module_permissions"] = {
             item: bundled_manifest(item).get("permissions", []) for item in result["deployment_modules"] if item in BUNDLED
         }
-    selectable = (set(inventory["modules"]) if inventory is not None else
+    selectable = (set(result["deployment_modules"]) if inventory is not None else
                   {ROLE_MODULES.get(item, item) for item in result["roles"] if item != "core"})
     result["other_official_modules"] = [
         {"id": item, "label": BUNDLED_LABELS[item],
@@ -111,10 +118,12 @@ def _selected_module_roles(modules: object) -> list[str]:
     from ..deployment_plan import MODULE_ROLES, deployment_services
 
     inventory = deployment_services()
-    if (inventory is None or not isinstance(modules, list)
-            or any(not isinstance(item, str) or item not in inventory["modules"] for item in modules)):
+    if inventory is None or not isinstance(modules, list):
         raise HTTPException(422, "Непідтримуваний набір модулів")
-    return [MODULE_ROLES.get(item, item) for item in modules]
+    selectable = set(inventory["modules"]) | FIRST_RUN_APPLICATION_MODULES
+    if any(not isinstance(item, str) or item not in selectable for item in modules):
+        raise HTTPException(422, "Непідтримуваний набір модулів")
+    return [MODULE_ROLES.get(item, item) for item in modules if item in inventory["modules"]]
 
 
 @router.get("/api/setup/health")
@@ -167,6 +176,8 @@ def first_run_health(role: str | None = None, backend: str | None = None,
     deployment = {key: status.get(key) for key in ("state", "phase", "error")} if status.get("state") else None
     if (config_root() / "deployment-request.json").is_file() and (deployment or {}).get("state") != "APPLYING":
         deployment = {"state": "PENDING", "phase": "PENDING", "error": None}  # a new request awaits the host
+    if deployment and deployment["state"] in {"PENDING", "APPLYING", "FAILED"}:
+        ready = False
     return {"ready": ready, "checks": checks, "required": sorted(required), "deployment": deployment,
             "details": {name: {"required": name in required,
                                "code": value[1] if isinstance(value, tuple) else "health_probe_failed"}
@@ -183,6 +194,13 @@ def _persist_worker_certificate(credentials: dict) -> None:
         path = pki / filename
         path.write_text(certificate, encoding="utf-8")
         path.chmod(0o600)
+
+
+@router.get("/api/setup/module-progress")
+def first_run_module_progress():
+    from ..module.first_run import module_setup_progress
+
+    return {"modules": module_setup_progress()}
 
 
 @router.post("/api/setup/complete")
@@ -365,7 +383,7 @@ async def first_run_selection(request: Request):
                   else payload["additional_roles"])
         if (not isinstance(chosen, list)
                 or any(not isinstance(item, str) or item == "core" or item not in node_roles() for item in chosen)
-                or (role != "core" and chosen)):
+                or (role != "core" and (chosen or payload.get("selected_modules")))):
             raise HTTPException(422, "Непідтримувана конфігурація перевірки")
         extras = set(chosen)
     elif previous_selection.get("managed_text"):
