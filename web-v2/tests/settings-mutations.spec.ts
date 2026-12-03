@@ -101,3 +101,80 @@ test.describe('Settings — side reads', () => {
     await expect(page).toHaveURL(/\/settings\?tab=backup/);
   });
 });
+
+test('v3 дозволяє призначити бренди вже створеному модератору', async ({ page }) => {
+  await mockApi(page);
+  let user = { user: 'anna', role: 'moderator', brands: [] as string[], editable: true };
+  const writes: unknown[] = [];
+  let brandsAvailable = false;
+  await page.route('**/api/settings/users', route => route.fulfill({ json: { users: [user] } }));
+  await page.route('**/api/settings/users/anna', route => {
+    const body = route.request().postDataJSON();
+    writes.push(body);
+    user = { ...user, ...body };
+    return route.fulfill({ json: user });
+  });
+  await page.route('**/api/brands', route => brandsAvailable
+    ? route.fulfill({ json: [{ id: 'brand-a', name: 'Перший бренд' }, { id: 'brand-b', name: 'Другий бренд' }] })
+    : route.fulfill({ status: 503, json: { detail: 'Brands module unavailable' } }));
+  await page.goto('/v3/settings?tab=users');
+  const row = page.getByTestId('user-anna');
+  await row.getByRole('button', { name: 'Редагувати', exact: true }).click();
+  const editor = page.getByTestId('user-edit');
+  await expect(editor.getByText('Не вдалося завантажити бренди', { exact: false })).toBeVisible();
+  expect(writes).toEqual([]);
+
+  brandsAvailable = true;
+  await editor.getByRole('button', { name: 'Повторити' }).click();
+  await editor.getByRole('checkbox', { name: 'Перший бренд' }).check();
+  await editor.getByRole('checkbox', { name: 'Другий бренд' }).check();
+  expect(writes).toEqual([]);
+  await editor.getByTestId('user-edit-save').click();
+  await expect(row).toContainText('Перший бренд, Другий бренд');
+  expect(writes).toEqual([{ role: 'moderator', brands: ['brand-a', 'brand-b'] }]);
+
+  await page.reload();
+  await row.getByRole('button', { name: 'Редагувати', exact: true }).click();
+  await expect(editor.getByRole('checkbox', { name: 'Перший бренд' })).toBeChecked();
+  await expect(editor.getByRole('checkbox', { name: 'Другий бренд' })).toBeChecked();
+});
+
+test('у налаштуваннях v3 OK зелений, а помилки системних перевірок червоні', async ({ page }) => {
+  await mockApi(page, { status: {
+    system: { state: 'NORMAL' }, version: '0.0.4.95', core: 'OK', postgres: 'OFFLINE', redis: 'ERROR',
+  } });
+  await page.goto('/v3/settings');
+  const system = page.getByTestId('system-info');
+  await expect(system.getByText('Нормальний', { exact: true })).toHaveClass(/text-emerald-700/);
+  await expect(system.getByText('OK', { exact: true })).toHaveClass(/text-emerald-700/);
+  await expect(system.locator('p').filter({ hasText: 'База даних:' }).locator('span')).toHaveClass(/text-red-700/);
+  await expect(system.locator('p').filter({ hasText: 'Redis:' }).locator('span')).toHaveClass(/text-red-700/);
+});
+
+test('налаштування моделей є біля бекендів Ollama і ComfyUI', async ({ page }) => {
+  await mockApi(page, { status: {
+    system: { state: 'NORMAL' },
+    providers: { llm: { backend: 'ollama', configured: true }, image: { backend: 'vertep-worker', configured: true } },
+  } });
+  let size = 0;
+  await page.route('**/api/system/models/comfyui-checkpoint*', route => {
+    if (route.request().method() === 'GET') {
+      return route.fulfill({ json: { available: true, filename: 'model.safetensors', installed: false } });
+    }
+    const query = new URL(route.request().url()).searchParams;
+    size = route.request().postDataBuffer()?.length || 0;
+    expect(query.get('offset')).toBe('0');
+    expect(query.get('total')).toBe(String(size));
+    return route.fulfill({ json: { received: size, installed: true } });
+  });
+  await page.goto('/v3/settings');
+  await expect(page.getByTestId('backend-row-llm').getByTestId('ollama-models-link'))
+    .toHaveAttribute('href', '/v3/pipeline?tab=models');
+  const model = page.getByTestId('backend-row-image').getByTestId('comfyui-checkpoint');
+  await model.locator('input[type=file]').setInputFiles({
+    name: 'checkpoint.safetensors', mimeType: 'application/octet-stream', buffer: Buffer.from([1, 2, 3]),
+  });
+  await model.getByRole('button', { name: 'Завантажити модель ComfyUI' }).click();
+  await expect(model).toContainText('Модель встановлено');
+  expect(size).toBe(3);
+});

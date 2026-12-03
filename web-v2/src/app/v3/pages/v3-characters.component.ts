@@ -4,6 +4,7 @@ import { FormsModule } from '@angular/forms';
 import { RouterModule } from '@angular/router';
 import { catchError } from 'rxjs/operators';
 import { TPipe } from '../../core/i18n/t.pipe';
+import { characterAvatarReference } from '../../core/presentation';
 import { ModuleCharacter, ResourcesApiService } from '../../core/api/resources.api';
 import { ToastService } from '../../core/services/toast.service';
 import { ConfirmService } from '../../core/services/confirm.service';
@@ -83,8 +84,9 @@ type CharacterCardItem = Character & { references?: { filename: string }[] };
               <div class="p-5 flex items-start gap-4 flex-1">
                 <div class="w-14 h-14 rounded-2xl overflow-hidden flex items-center justify-center text-base font-bold flex-shrink-0 border"
                      style="background-color: var(--v3-coral-soft); border-color: var(--v3-border); color: #b8512b">
-                  @if (avatarFor(character) && !failedAvatars.has(character.id || '')) {
-                    <img [src]="avatarFor(character)!" [alt]="character.name" (error)="markAvatarFailed(character.id || '')"
+                  @let avatar = avatarFor(character);
+                  @if (avatar && !failedAvatars.has(avatar)) {
+                    <img [src]="avatar" [alt]="character.name" (error)="markAvatarFailed(avatar)"
                          class="w-full h-full object-cover">
                   } @else {
                     <span>{{ initialsFor(character) }}</span>
@@ -212,14 +214,14 @@ export class V3CharactersComponent implements OnInit {
   }
 
   avatarFor(c: CharacterCardItem): string | null {
-    const first = c.references?.[0]?.filename;
-    if (!first || !c.id) return null;
+    const filename = characterAvatarReference(c.references, c.visual?.primary_reference);
+    if (!filename || !c.id) return null;
     return this.useModuleApi()
-      ? this.resources.moduleCharacterReferenceUrl(c.id, first)
-      : this.resources.characterReferenceUrl(c.id, first);
+      ? this.resources.moduleCharacterReferenceUrl(c.id, filename)
+      : this.resources.characterReferenceUrl(c.id, filename);
   }
 
-  markAvatarFailed(id: string): void { this.failedAvatars.add(id); }
+  markAvatarFailed(url: string): void { this.failedAvatars.add(url); }
 
   initialsFor(c: CharacterCardItem): string {
     const parts = (c.name || c.id || 'C').trim().split(/\s+/);

@@ -368,6 +368,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Vertep startup recovery check")
     parser.parse_args(argv)
     root = get_root()
+    os.environ["VERTEP_ROOT"] = str(root)
     state_dir = get_update_state_dir()
     print(f"{now()} STARTUP-RECOVERY: checking system state", file=sys.stderr)
     rolled_back = recover_interrupted_update(root, state_dir)

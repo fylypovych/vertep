@@ -90,6 +90,25 @@ def _get(monitoring, path, role="admin"):
     return response.status, body
 
 
+def test_monitoring_extension_is_served_through_the_core_gateway(monitoring):
+    _place(monitoring)
+    server = monitoring["server"]
+    connection = HTTPConnection("127.0.0.1", server.server_address[1], timeout=10)
+    try:
+        connection.request("GET", "/ui/index.html")
+        assert connection.getresponse().status == 403
+    finally:
+        connection.close()
+
+    api = monitoring["api"]
+    extensions = api.get("/api/modules/ui-extensions").json()["extensions"]
+    extension = next(item for item in extensions if item["module_id"] == "monitoring")
+    response = api.get(extension["url"])
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "text/html; charset=utf-8"
+    assert response.content == (MODULE_DIR / "ui" / "index.html").read_bytes()
+
+
 def test_placed_on_a_non_core_node_it_ingests_metrics_health_and_the_alert_history(monitoring, monkeypatch):
     from core.alert_store import get_alert_store
     from core.state import store

@@ -13,12 +13,13 @@ import { percentLabel, roleLabel, runtimeStatusLabel, workerStatusLabel } from '
 import { VertepDatePipe } from '../shared/vertep-date.pipe';
 import { LoadingStateComponent } from '../shared/loading-state.component';
 import { ErrorStateComponent } from '../shared/error-state.component';
+import { LabConnectionComponent } from '../lab/lab-connection.component';
 import { RemoteState } from '../core/state/remote-state';
 
 @Component({
   selector: 'app-workers',
   standalone: true,
-  imports: [TPipe, CommonModule, FormsModule, RouterModule, VertepDatePipe, LoadingStateComponent, ErrorStateComponent],
+  imports: [TPipe, CommonModule, FormsModule, RouterModule, VertepDatePipe, LoadingStateComponent, ErrorStateComponent, LabConnectionComponent],
   template: `
     <div class="bg-white rounded-xl border border-slate-200 p-5" data-testid="workers-page">
       <div class="flex items-center justify-between mb-4">
@@ -42,7 +43,7 @@ import { RemoteState } from '../core/state/remote-state';
             <thead class="text-xs text-slate-500 uppercase bg-slate-50">
               <tr>
                 <th class="px-4 py-3">{{ 'Назва' | t }}</th>
-                <th class="px-4 py-3">{{ 'Роль' | t }}</th>
+                <th class="px-4 py-3">{{ 'Тип вузла' | t }}</th>
                 <th class="px-4 py-3">{{ 'Можливості' | t }}</th>
                 <th class="px-4 py-3">{{ 'Статус' | t }}</th>
                 <th class="px-4 py-3">Runtime</th>
@@ -120,13 +121,24 @@ import { RemoteState } from '../core/state/remote-state';
       <div class="bg-white rounded-xl p-6 w-full max-w-md mx-4">
         <h3 class="text-lg font-semibold text-slate-900 mb-4">{{ 'Додати вузол' | t }}</h3>
 
-        @if (!tokenResult()) {
+        @if (addingLab()) {
+          <app-lab-connection [showPanelSettings]="false" />
+          <div class="flex justify-end gap-3 mt-4">
+            <button type="button" class="text-emerald-700" (click)="addingLab.set(false)">{{ 'Назад' | t }}</button>
+            <button type="button" (click)="closeWizard()">{{ 'Закрити' | t }}</button>
+          </div>
+        } @else if (!tokenResult()) {
           <div class="space-y-4">
             <div>
               <select [(ngModel)]="wizard.role" data-testid="worker-role-select" class="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500">
                 <option value="worker">{{ 'Універсальний вузол' | t }}</option>
               </select>
             </div>
+            @if (policy.can('update_settings').allowed) {
+              <button type="button" class="text-emerald-700" (click)="addingLab.set(true)" data-testid="add-installed-lab">
+                {{ 'Підключити встановлену LAB' | t }}
+              </button>
+            }
             <div class="flex justify-end gap-2 mt-6">
               <button (click)="showWizard = false" class="px-4 py-2 text-slate-600 hover:text-slate-800 text-sm font-medium">{{ 'Скасувати' | t }}</button>
               <button (click)="generateToken()" [disabled]="creating" data-testid="generate-token-button" class="px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 text-sm font-medium disabled:opacity-50">{{ (creating ? 'Генерація...' : 'Згенерувати токен') | t }}</button>
@@ -142,7 +154,7 @@ import { RemoteState } from '../core/state/remote-state';
             <div class="bg-slate-50 rounded-lg p-3 text-xs space-y-1" data-testid="token-display">
               <p><span class="font-medium">{{ 'Токен:' | t }}</span> {{ tokenResult()!.token }}</p>
               <p><span class="font-medium">{{ 'Діє до:' | t }}</span> {{ tokenResult()!.expires_at | vertepDate }}</p>
-              <p><span class="font-medium">{{ 'Роль:' | t }}</span> {{ tokenResult()!.role }}</p>
+              <p><span class="font-medium">{{ 'Тип вузла' | t }}</span> {{ nodeRoleLabel(tokenResult()!.role) | t }}</p>
             </div>
           </div>
         } @else if (registeredNode()) {
@@ -151,7 +163,7 @@ import { RemoteState } from '../core/state/remote-state';
             <div class="bg-slate-50 rounded-lg p-3 text-xs space-y-1" data-testid="token-display">
               <p><span class="font-medium">ID:</span> {{ registeredNode()!.node_id }}</p>
               <p><span class="font-medium">{{ 'Назва:' | t }}</span> {{ registeredNode()!.node_name }}</p>
-              <p><span class="font-medium">{{ 'Роль:' | t }}</span> {{ registeredNode()!.role }}</p>
+              <p><span class="font-medium">{{ 'Тип вузла' | t }}</span> {{ nodeRoleLabel(registeredNode()!.role) | t }}</p>
               <p><span class="font-medium">{{ 'Статус:' | t }}</span> {{ (registeredNode()!.status) | t }}</p>
             </div>
             <div class="flex justify-end gap-2 mt-6">
@@ -164,7 +176,7 @@ import { RemoteState } from '../core/state/remote-state';
             <div class="bg-slate-50 rounded-lg p-3 text-xs space-y-1" data-testid="token-display">
               <p><span class="font-medium">{{ 'Токен:' | t }}</span> {{ tokenResult()!.token }}</p>
               <p><span class="font-medium">{{ 'Діє до:' | t }}</span> {{ tokenResult()!.expires_at | vertepDate }}</p>
-              <p><span class="font-medium">{{ 'Роль:' | t }}</span> {{ tokenResult()!.role }}</p>
+              <p><span class="font-medium">{{ 'Тип вузла' | t }}</span> {{ nodeRoleLabel(tokenResult()!.role) | t }}</p>
               <p><span class="font-medium">Core URL:</span> {{ locationOrigin }}</p>
             </div>
             <div class="flex justify-end gap-2 mt-6">
@@ -206,6 +218,7 @@ export class WorkersComponent implements OnInit {
   loading = signal(false);
   error = signal<string | null>(null);
   showWizard = false;
+  addingLab = signal(false);
   showActions = false;
   selectedWorker: Worker | null = null;
   creating = false;
@@ -293,6 +306,7 @@ export class WorkersComponent implements OnInit {
   }
 
   openWizard(): void {
+    this.addingLab.set(false);
     this.wizard = { role: 'worker' };
     this.tokenResult.set(null);
     this.pollingNode.set(false);

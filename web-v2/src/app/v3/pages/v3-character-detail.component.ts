@@ -5,6 +5,7 @@ import { ActivatedRoute, Router, RouterModule } from '@angular/router';
 import { forkJoin, Observable, of } from 'rxjs';
 import { catchError } from 'rxjs/operators';
 import { TPipe } from '../../core/i18n/t.pipe';
+import { characterAvatarReference } from '../../core/presentation';
 import { CharacterReference, ResourcesApiService } from '../../core/api/resources.api';
 import { ToastService } from '../../core/services/toast.service';
 import { ConfirmService } from '../../core/services/confirm.service';
@@ -85,13 +86,23 @@ import { ErrorStateComponent } from '../../shared/error-state.component';
               @if (references().length > 0) {
                 <div class="grid grid-cols-3 gap-2 pt-1 mb-3">
                   @for (ref of references(); track ref.filename) {
-                    <div class="relative aspect-square rounded-lg overflow-hidden border" style="border-color: var(--v3-border)" data-testid="v3-character-ref-thumb">
-                      <img [src]="referenceUrl(ref.filename)" [alt]="ref.filename" class="w-full h-full object-cover">
-                      <button type="button" (click)="deleteReference(ref.filename)"
-                              [disabled]="!canSave"
-                              aria-label="{{ 'Видалити референс' | t }}"
-                              class="absolute top-1 right-1 w-5 h-5 rounded-full bg-white/95 border text-xs leading-none flex items-center justify-center"
-                              style="border-color: var(--v3-border-strong); color: var(--v3-text)">×</button>
+                    <div class="min-w-0">
+                      <div class="relative aspect-square rounded-lg overflow-hidden border" style="border-color: var(--v3-border)" data-testid="v3-character-ref-thumb">
+                        <img [src]="referenceUrl(ref.filename)" [alt]="ref.filename" class="w-full h-full object-cover">
+                        <button type="button" (click)="deleteReference(ref.filename)"
+                                [disabled]="!canSave || saving()"
+                                aria-label="{{ 'Видалити референс' | t }}"
+                                class="absolute top-1 right-1 w-5 h-5 rounded-full bg-white/95 border text-xs leading-none flex items-center justify-center"
+                                style="border-color: var(--v3-border-strong); color: var(--v3-text)">×</button>
+                      </div>
+                      @if (primaryReference() === ref.filename) {
+                        <p class="mt-1 text-xs font-medium" style="color: var(--v3-accent)">{{ 'Головне зображення' | t }}</p>
+                      } @else if (canSave) {
+                        <button type="button" class="mt-1 text-xs font-medium hover:underline"
+                                style="color: var(--v3-accent)" [disabled]="saving()"
+                                [attr.data-testid]="'v3-character-primary-' + ref.filename"
+                                (click)="primaryReference.set(ref.filename)">{{ 'Зробити головним' | t }}</button>
+                      }
                     </div>
                   }
                 </div>
@@ -287,6 +298,7 @@ export class V3CharacterDetailComponent implements OnInit, CanComponentDeactivat
   isEdit = signal(false);
   useModuleApi = signal(false);
   references = signal<CharacterReference[]>([]);
+  primaryReference = signal<string | undefined>(undefined);
   /** Picked before the first save: the module accepts references only for an existing character. */
   pendingReferences = signal<File[]>([]);
   brands = signal<Brand[]>([]);
@@ -308,8 +320,8 @@ export class V3CharacterDetailComponent implements OnInit, CanComponentDeactivat
   private originalSnapshot = '';
 
   primaryAvatarUrl = computed(() => {
-    const first = this.references()[0];
-    return first && this.formId ? this.referenceUrl(first.filename) : null;
+    const filename = characterAvatarReference(this.references(), this.primaryReference());
+    return filename && this.formId ? this.referenceUrl(filename) : null;
   });
 
   badges = computed<ProfileBadge[]>(() => {
@@ -388,6 +400,8 @@ export class V3CharacterDetailComponent implements OnInit, CanComponentDeactivat
         this.systemPrompt = c.system_prompt || '';
         this.voice = { provider: 'none', voice: '', ...(c.voice || {}) };
         this.visual = { style: '', aspect_ratio: '16:9', output_preset: 'youtube', ...(c.visual || {}) };
+        const primary = c.visual?.primary_reference;
+        this.primaryReference.set(typeof primary === 'string' ? primary : undefined);
         this.generation = { workflow: 'workflows/image/demo.json', min_vram_mb: 4096, max_retries: 3, ...(c.generation || {}) };
         this.publishing = { enabled: false, channels: '', ...(c.publishing || {}) };
         if ('references' in c && Array.isArray(c.references)) {
@@ -444,7 +458,10 @@ export class V3CharacterDetailComponent implements OnInit, CanComponentDeactivat
       ? this.resources.moduleDeleteCharacterReference(this.formId, filename, this.ownerBrandId || undefined)
       : this.resources.deleteCharacterReference(this.formId, filename);
     req.subscribe({
-      next: () => this.loadReferences(this.formId),
+      next: () => {
+        if (this.primaryReference() === filename) this.primaryReference.set(undefined);
+        this.loadReferences(this.formId);
+      },
       error: err => this.toast.show(err?.error?.detail || err?.message || 'Не вдалося видалити зображення', 'error'),
     });
   }
@@ -465,7 +482,7 @@ export class V3CharacterDetailComponent implements OnInit, CanComponentDeactivat
       workflow: this.workflow || undefined,
       system_prompt: this.systemPrompt,
       voice: this.voice,
-      visual: this.visual,
+      visual: { ...this.visual, primary_reference: this.primaryReference() },
       generation: this.generation,
       publishing: this.publishing,
     };
@@ -550,7 +567,7 @@ export class V3CharacterDetailComponent implements OnInit, CanComponentDeactivat
       workflow: this.workflow,
       systemPrompt: this.systemPrompt,
       voice: this.voice,
-      visual: this.visual,
+      visual: { ...this.visual, primary_reference: this.primaryReference() },
       generation: this.generation,
       publishing: this.publishing,
     });

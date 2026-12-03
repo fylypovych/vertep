@@ -61,7 +61,10 @@ def test_all_method_path_contracts_match_the_before_extraction_snapshot():
         ["PUT", "/api/tasks/{task_id}/secrets"],
         ["GET", "/api/health/control"],  # Management remains reachable without a ready GPU.
         ["POST", "/api/setup/selection"],  # #445 stages the wizard's selected services.
+        ["GET", "/api/setup/module-progress"],
         ["GET", "/api/system/models/catalog"],  # #454 Ollama tags available for download.
+        ["GET", "/api/system/models/comfyui-checkpoint"],
+        ["POST", "/api/system/models/comfyui-checkpoint"],
         ["GET", "/api/nodes/module-registry"],  # #492 node/module/instance registry.
         ["GET", "/api/modules/navigation"],  # owner 23.11.2026: menu entries of READY modules.
         ["POST", "/api/nodes/{node_id}/token"],  # #442 D12: a node renews its 24 h JWT with its secret.

@@ -1,6 +1,8 @@
 import { TPipe } from '../core/i18n/t.pipe';
 import { Component, OnInit, OnDestroy } from '@angular/core';
 import { CommonModule } from '@angular/common';
+import { RouterLink } from '@angular/router';
+import { PolicyService } from '../core/services/policy.service';
 import { Subscription, timer } from 'rxjs';
 import { SystemApiService } from '../core/api/system.api';
 import { VertepDatePipe } from '../shared/vertep-date.pipe';
@@ -13,7 +15,7 @@ import { RemoteState } from '../core/state/remote-state';
 @Component({
   selector: 'app-health',
   standalone: true,
-  imports: [TPipe, CommonModule, VertepDatePipe, LoadingStateComponent, ErrorStateComponent],
+  imports: [TPipe, CommonModule, RouterLink, VertepDatePipe, LoadingStateComponent, ErrorStateComponent],
   template: `
     <div class="space-y-6" data-testid="health-page">
       <div class="flex items-center justify-between">
@@ -49,13 +51,17 @@ import { RemoteState } from '../core/state/remote-state';
                 <span class="text-sm text-slate-700">{{ checkName(check.key) | t }}</span>
                 <div class="flex items-center gap-2">
                   <span class="text-xs text-slate-500" [attr.title]="check.value[1]">{{ checkReason(check.value[1]) | t }}</span>
+                  @if (check.value[1] === 'health_gpu_model_missing' && policy.userRole() === 'admin') {
+                    <a routerLink="/v3/settings" fragment="comfyui-checkpoint" class="text-xs text-emerald-700 hover:underline"
+                       data-testid="health-comfyui-settings">{{ 'Налаштувати модель ComfyUI' | t }}</a>
+                  }
                   @if (check.required === false && check.value[0] !== null) { <span class="text-xs text-slate-500">{{ 'Необов’язкова перевірка' | t }}</span> }
                   <span class="px-2 py-0.5 rounded-full text-xs font-medium"
                         [class.bg-emerald-50]="check.value[0] === true"
                         [class.text-emerald-700]="check.value[0] === true"
                         [class.bg-red-50]="check.value[0] === false"
                         [class.text-red-700]="check.value[0] === false">
-                    {{ checkStatus(check.value[0]) | t }}
+                    {{ (check.value[1] === 'health_gpu_model_missing' ? 'Потрібна модель' : checkStatus(check.value[0])) | t }}
                   </span>
                 </div>
               </div>
@@ -155,7 +161,7 @@ export class HealthComponent implements OnInit, OnDestroy {
 
   private pollTimer: Subscription | null = null;
 
-  constructor(private systemApi: SystemApiService) {}
+  constructor(private systemApi: SystemApiService, readonly policy: PolicyService) {}
 
   ngOnInit(): void {
     this.loadHealth();

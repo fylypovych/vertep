@@ -42,6 +42,10 @@ export function statusLabel(status?: string): string { return STATUS_LABELS[stat
 export function percentLabel(value?: number | null): string | null {
   return value == null ? null : `${Math.round(value * 10) / 10}%`;
 }
+export function characterAvatarReference(references: readonly { filename: string }[] | undefined,
+                                         selected?: string): string | undefined {
+  return references?.find(ref => ref.filename === selected)?.filename ?? references?.[0]?.filename;
+}
 export function roleLabel(role?: string): string { return ROLE_LABELS[role || ''] || role || 'Не визначено'; }
 export function inStatusGroup(status: string, group: keyof typeof JOB_STATUS_GROUPS): boolean {
   return (JOB_STATUS_GROUPS[group] as readonly string[]).includes(status);

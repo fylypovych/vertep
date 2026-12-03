@@ -6,6 +6,7 @@ import { RouterModule } from '@angular/router';
 import { HttpClient, HttpContext } from '@angular/common/http';
 import { catchError, of } from 'rxjs';
 import { TPipe } from '../../core/i18n/t.pipe';
+import { characterAvatarReference } from '../../core/presentation';
 import { ModuleCharacter, ResourcesApiService } from '../../core/api/resources.api';
 import { BaseApiService } from '../../core/api/base-api.service';
 import { ToastService } from '../../core/services/toast.service';
@@ -265,11 +266,11 @@ export class V3BrandsComponent implements OnInit {
       .filter(c => c.owner_brand_id === brandId)
       .map(c => {
         const id = c.id || c.name;
-        const firstRef = c.references?.[0]?.filename;
-        const avatarUrl = firstRef
+        const reference = characterAvatarReference(c.references, c.visual?.primary_reference);
+        const avatarUrl = reference
           ? (this.useModuleCharacters()
-              ? this.resources.moduleCharacterReferenceUrl(id, firstRef)
-              : this.resources.characterReferenceUrl(id, firstRef))
+              ? this.resources.moduleCharacterReferenceUrl(id, reference)
+              : this.resources.characterReferenceUrl(id, reference))
           : null;
         const active = c.active !== undefined ? c.active : c.enabled !== false;
         return {

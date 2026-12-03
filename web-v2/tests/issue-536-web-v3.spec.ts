@@ -533,3 +533,53 @@ test.describe('v3 — панель за замовчуванням', () => {
     await expect(page.getByTestId('switch-to-v3')).toBeVisible({ timeout: 20000 });
   });
 });
+
+test('головний референс зберігається для профілю і каталогу персонажів', async ({ page }) => {
+  const character = {
+    id: 'hero', name: 'Персонаж', owner_brand_id: 'vertep', enabled: true, is_owner: true,
+    voice: { provider: 'none' },
+    visual: { style: 'documentary', primary_reference: undefined as string | undefined },
+    references: [{ filename: 'first.png' }, { filename: 'second.png' }],
+  };
+  await setupApiMocks(page, { characters: [character] });
+  await page.route('**/api/modules/characters/v1/characters/hero?**', route => {
+    if (route.request().method() === 'PUT') character.visual = route.request().postDataJSON().visual;
+    return route.fulfill({ json: character });
+  });
+  await page.goto('/v3/characters/hero');
+  const avatar = page.getByTestId('v3-profile-avatar-img');
+  await expect(avatar).toHaveAttribute('src', /\/first\.png$/);
+  await page.getByTestId('v3-character-primary-second.png').click();
+  await expect(avatar).toHaveAttribute('src', /\/second\.png$/);
+  expect(character.visual.primary_reference).toBeUndefined();
+
+  await page.getByTestId('v3-character-save-btn').click();
+  await expect.poll(() => character.visual.primary_reference).toBe('second.png');
+  expect(character.visual.style).toBe('documentary');
+  expect(character.references.map(ref => ref.filename)).toEqual(['first.png', 'second.png']);
+  await page.reload();
+  await expect(avatar).toHaveAttribute('src', /\/second\.png$/);
+  await page.goto('/v3/characters');
+  const cardAvatar = page.getByTestId('v3-character-card-hero').getByRole('img');
+  await expect(cardAvatar).toHaveAttribute('src', /\/second\.png$/);
+
+  character.references.pop();
+  await page.reload();
+  await expect(cardAvatar).toHaveAttribute('src', /\/first\.png$/);
+});
+
+test('дашборд показує проблему ComfyUI навіть у штатному режимі системи', async ({ page }) => {
+  await setupApiMocks(page);
+  await page.route('**/api/health', route => route.fulfill({ json: {
+    status: 'UNHEALTHY', service: 'core', jobs: 0,
+    checks: { required: ['core_api', 'gpu_worker'], core_api: [true, 'local'],
+      gpu_worker: [false, 'health_gpu_model_missing'] },
+  } }));
+  await page.goto('/v3');
+  const system = page.getByTestId('v3-stat-system-state');
+  await expect(system).toContainText('Система має проблеми');
+  await expect(system).toContainText('Потрібна модель зображень для ComfyUI');
+  await page.goto('/v3/monitor?tab=health');
+  await expect(page.getByTestId('health-page')).toContainText('Потрібна модель');
+  await expect(page.getByTestId('health-comfyui-settings')).toHaveAttribute('href', '/v3/settings#comfyui-checkpoint');
+});

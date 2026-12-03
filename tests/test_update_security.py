@@ -123,6 +123,36 @@ def test_update_lease_uses_postgres_epoch_fence(monkeypatch, tmp_path):
     assert any("pg_advisory_unlock" in query for query, _ in calls)
 
 
+def test_host_update_uses_primary_postgres_network(monkeypatch, tmp_path):
+    from core import update_lease
+
+    (tmp_path / "docker-compose.yml").touch()
+    monkeypatch.setenv("VERTEP_ROOT", str(tmp_path))
+    monkeypatch.setenv("UPDATE_DATABASE_URL", "postgresql://vertep:fixture@127.0.0.1:5432/vertep")
+    commands = []
+
+    def docker(command, **kwargs):
+        commands.append(command)
+        if command[-3:] == ["ps", "-q", "postgres"]:
+            return "postgres-container\n"
+        assert command == ["docker", "inspect", "--type", "container", "postgres-container"]
+        return json.dumps([{
+            "Config": {"Labels": {"com.docker.compose.project": "vertep"}},
+            "NetworkSettings": {"Networks": {
+                "vertep-mod-brands": {"IPAddress": "172.19.0.2"},
+                "vertep_default": {"IPAddress": "172.18.0.2"},
+            }},
+        }])
+
+    monkeypatch.setattr(update_lease.subprocess, "check_output", docker)
+    assert update_lease.update_database_url() == "postgresql://vertep:fixture@172.18.0.2:5432/vertep"
+    assert len(commands) == 2
+
+    monkeypatch.setenv("UPDATE_DATABASE_URL", "postgresql://vertep:fixture@db.example:5432/vertep")
+    assert update_lease.update_database_url() == "postgresql://vertep:fixture@db.example:5432/vertep"
+    assert len(commands) == 2
+
+
 def test_a_lost_lease_database_does_not_mask_the_outcome_or_keep_the_local_lock(monkeypatch, tmp_path):
     """#401 F2: when PostgreSQL is gone, releasing the session lock cannot run (the lock
     died with the connection). Leaving the lease must not raise over the operation's own

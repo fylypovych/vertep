@@ -36,32 +36,57 @@ interface AccessUser {
         @for (item of users(); track item.user) {
           <tr class="border-t border-slate-100" [attr.data-testid]="'user-' + item.user">
             <td class="py-2 font-mono">{{ item.user }}</td>
-            <td>
-              <select class="border rounded px-1 py-0.5" [disabled]="!item.editable" [ngModel]="item.role"
-                      (ngModelChange)="update(item, { role: $event })" [attr.data-testid]="'user-role-' + item.user">
-                <option value="admin">{{ 'Адміністратор' | t }}</option>
-                <option value="moderator">{{ 'Модератор' | t }}</option>
-              </select>
-            </td>
+            <td>{{ (item.role === 'admin' ? 'Адміністратор' : 'Модератор') | t }}</td>
             <td>
               @if (item.role === 'moderator') {
-                <div class="flex flex-wrap gap-2">
-                  @for (brand of brandIds(); track brand) {
-                    <label class="inline-flex items-center gap-1">
-                      <input type="checkbox" [disabled]="!item.editable" [checked]="(item.brands || []).includes(brand)"
-                             (change)="toggleBrand(item, brand)" [attr.data-testid]="'user-brand-' + item.user + '-' + brand">{{ brand }}
-                    </label>
-                  }
-                </div>
+                {{ assignedBrands(item) || ('Немає призначених брендів' | t) }}
               } @else { <span class="text-slate-400">{{ 'усі' | t }}</span> }
             </td>
             <td class="text-right whitespace-nowrap">
               @if (item.editable) {
+                <button type="button" class="text-blue-600 text-xs mr-2" (click)="edit(item)" [disabled]="savingEdit()">{{ 'Редагувати' | t }}</button>
                 <button class="text-blue-600 text-xs mr-2" (click)="resetPassword(item)">{{ 'Новий пароль' | t }}</button>
                 <button class="text-red-600 text-xs" (click)="remove(item)">{{ 'Видалити' | t }}</button>
               }
             </td>
           </tr>
+          @if (editForm; as form) {
+            @if (form.user === item.user) {
+              <tr>
+                <td colspan="4" class="pb-3">
+                  <fieldset class="rounded bg-slate-50 p-3 space-y-3" [disabled]="savingEdit()" data-testid="user-edit">
+                    <legend class="px-1 font-medium">{{ 'Редагувати користувача' | t }} · {{ item.user }}</legend>
+                    <label class="flex items-center gap-2">
+                      {{ 'Роль' | t }}
+                      <select class="border rounded px-2 py-1" [(ngModel)]="form.role" [attr.data-testid]="'user-role-' + item.user">
+                        <option value="admin">{{ 'Адміністратор' | t }}</option>
+                        <option value="moderator">{{ 'Модератор' | t }}</option>
+                      </select>
+                    </label>
+                    @if (form.role === 'moderator') {
+                      <div class="flex flex-wrap gap-2">
+                        <span class="text-slate-500">{{ 'Бренди' | t }}:</span>
+                        @if (brandsState() === 'ready') {
+                          @for (brand of editBrandOptions(item); track brand.id) {
+                            <label class="inline-flex items-center gap-1">
+                              <input type="checkbox" [checked]="form.brands.includes(brand.id)"
+                                     (change)="toggleBrand(form, brand.id)"
+                                     [attr.data-testid]="'user-brand-' + item.user + '-' + brand.id">{{ brand.name }}
+                            </label>
+                          }
+                        }
+                        <ng-container *ngTemplateOutlet="brandAvailability" />
+                      </div>
+                    }
+                    <div class="flex gap-3">
+                      <button type="button" class="px-3 py-1.5 bg-emerald-600 text-white rounded" (click)="saveEdit()" data-testid="user-edit-save">{{ 'Зберегти' | t }}</button>
+                      <button type="button" (click)="editForm = null">{{ 'Скасувати' | t }}</button>
+                    </div>
+                  </fieldset>
+                </td>
+              </tr>
+            }
+          }
         }
       </tbody>
     </table>
@@ -76,19 +101,39 @@ interface AccessUser {
       @if (form.role === 'moderator') {
         <div class="md:col-span-4 flex flex-wrap gap-2 text-sm">
           <span class="text-slate-500">{{ 'Бренди' | t }}:</span>
-          @for (brand of brandIds(); track brand) {
-            <label class="inline-flex items-center gap-1">
-              <input type="checkbox" [checked]="form.brands.includes(brand)" (change)="toggleFormBrand(brand)">{{ brand }}
-            </label>
+          @if (brandsState() === 'ready') {
+            @for (brand of brands(); track brand.id) {
+              <label class="inline-flex items-center gap-1">
+                <input type="checkbox" [checked]="form.brands.includes(brand.id)" (change)="toggleBrand(form, brand.id)">{{ brand.name }}
+              </label>
+            }
           }
+          <ng-container *ngTemplateOutlet="brandAvailability" />
         </div>
       }
     </div>
+    <ng-template #brandAvailability>
+      @switch (brandsState()) {
+        @case ('loading') { <span class="text-slate-500">{{ 'Завантаження…' | t }}</span> }
+        @case ('error') {
+          <span class="text-red-700">{{ 'Не вдалося завантажити бренди. Перевірте, чи активний модуль «Бренди».' | t }}</span>
+          <button type="button" class="text-emerald-700" (click)="loadBrands()">{{ 'Повторити' | t }}</button>
+        }
+        @case ('ready') {
+          @if (!brands().length) {
+            <span class="text-slate-500">{{ 'Щоб призначити бренд, спочатку створіть його.' | t }}</span>
+          }
+        }
+      }
+    </ng-template>
   </div>`,
 })
 export class UsersSectionComponent implements OnInit {
   users = signal<AccessUser[]>([]);
-  brandIds = signal<string[]>([]);
+  brands = signal<{ id: string; name: string }[]>([]);
+  brandsState = signal<'loading' | 'ready' | 'error'>('loading');
+  editForm: { user: string; role: AccessUser['role']; brands: string[] } | null = null;
+  savingEdit = signal(false);
   form = { user: '', role: 'moderator' as 'admin' | 'moderator', password: '', brands: [] as string[] };
 
   constructor(private http: HttpClient, private base: BaseApiService, private resources: ResourcesApiService,
@@ -96,7 +141,7 @@ export class UsersSectionComponent implements OnInit {
 
   ngOnInit(): void {
     this.load();
-    this.resources.brands().subscribe({ next: (items) => this.brandIds.set(items.map((item) => item.id)), error: () => this.brandIds.set([]) });
+    this.loadBrands();
   }
 
   private url(path = ''): string { return `${this.base.url}/settings/users${path}`; }
@@ -106,25 +151,69 @@ export class UsersSectionComponent implements OnInit {
       .subscribe({ next: (data) => this.users.set(data.users), error: (error) => this.toast.show(error?.message || 'Помилка', 'error') });
   }
 
-  update(item: AccessUser, body: Record<string, unknown>): void {
-    this.http.put<AccessUser>(this.url(`/${encodeURIComponent(item.user)}`), body, { headers: this.base.headers() })
-      .pipe(catchError(this.base.handleError))
-      .subscribe({ next: () => this.load(), error: (error) => { this.toast.show(error?.message || 'Помилка', 'error'); this.load(); } });
+  private update(user: string, body: Record<string, unknown>) {
+    return this.http.put<AccessUser>(this.url(`/${encodeURIComponent(user)}`), body, { headers: this.base.headers() })
+      .pipe(catchError(this.base.handleError));
   }
 
-  toggleBrand(item: AccessUser, brand: string): void {
-    const current = new Set(item.brands || []);
-    current.has(brand) ? current.delete(brand) : current.add(brand);
-    this.update(item, { brands: [...current].sort() });
+  loadBrands(): void {
+    this.brandsState.set('loading');
+    this.resources.brands().subscribe({
+      next: (items) => {
+        this.brands.set(items.map(({ id, name }) => ({ id, name: name || id })));
+        this.brandsState.set('ready');
+      },
+      error: () => this.brandsState.set('error'),
+    });
   }
 
-  toggleFormBrand(brand: string): void {
-    this.form.brands = this.form.brands.includes(brand) ? this.form.brands.filter((b) => b !== brand) : [...this.form.brands, brand];
+  assignedBrands(item: AccessUser): string {
+    return (item.brands ?? []).map(id => this.brands().find(brand => brand.id === id)?.name ?? id).join(', ');
+  }
+
+  editBrandOptions(item: AccessUser): { id: string; name: string }[] {
+    const brands = this.brands();
+    return [...brands, ...(item.brands ?? []).filter(id => !brands.some(brand => brand.id === id))
+      .map(id => ({ id, name: id }))];
+  }
+
+  edit(item: AccessUser): void {
+    this.editForm = { user: item.user, role: item.role, brands: [...(item.brands ?? [])] };
+  }
+
+  toggleBrand(form: { brands: string[] }, brand: string): void {
+    form.brands = form.brands.includes(brand) ? form.brands.filter(id => id !== brand) : [...form.brands, brand];
+  }
+
+  saveEdit(): void {
+    const form = this.editForm;
+    if (!form || this.savingEdit()) return;
+    const original = this.users().find(item => item.user === form.user);
+    const changedBrands = form.role === 'moderator' && this.brandsState() === 'ready'
+      && (form.brands.length !== (original?.brands?.length ?? 0)
+          || form.brands.some(id => !original?.brands?.includes(id)));
+    const body = changedBrands ? { role: form.role, brands: form.brands } : { role: form.role };
+    this.savingEdit.set(true);
+    this.update(form.user, body).subscribe({
+      next: (updated) => {
+        this.users.update(items => items.map(item => item.user === updated.user ? updated : item));
+        this.editForm = null;
+        this.savingEdit.set(false);
+        this.toast.show('Збережено', 'success');
+      },
+      error: (error) => {
+        this.savingEdit.set(false);
+        this.toast.show(error?.message || 'Помилка', 'error');
+      },
+    });
   }
 
   resetPassword(item: AccessUser): void {
     const password = prompt('Новий пароль (від 12 символів)');
-    if (password) this.update(item, { password });
+    if (password) this.update(item.user, { password }).subscribe({
+      next: () => this.load(),
+      error: (error) => { this.toast.show(error?.message || 'Помилка', 'error'); this.load(); },
+    });
   }
 
   remove(item: AccessUser): void {

@@ -2,6 +2,7 @@ import os
 import json
 import logging
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 from typing import Dict, Any, Optional
 import pg8000.native
@@ -162,8 +163,10 @@ class MonitoringHandler(BaseHTTPRequestHandler):
         query = parse_qs(parsed.query)
 
         try:
-            if path == "/health":
-                self._json_response({"status": "ok", "ready": True})
+            if path == "/api/v1/ui/index.html":
+                content = (Path(__file__).resolve().parent / "ui" / "index.html").read_bytes()
+                self._set_headers(200, "text/html; charset=utf-8")
+                self.wfile.write(content)
             elif path == "/api/v1/metrics":
                 name = query.get("name", [None])[0]
                 node_id = query.get("node_id", [None])[0]

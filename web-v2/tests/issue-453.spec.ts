@@ -87,3 +87,16 @@ test('старе посилання tab=secrets відкриває «Ключі 
   await page.goto('/settings?tab=telegram');
   await expect(page.getByTestId('settings-telegram')).toContainText('It does not publish to channels: publication channels are set in «Brands → Channels».', { timeout: 20000 });
 });
+
+test('статус Telegram-бота в інтеграціях v3 має колір відповідно до налаштування', async ({ page }) => {
+  let configured = false;
+  await mockApi(page, {}, []);
+  await page.route('**/api/telegram/status', route => route.fulfill({ json: { configured } }));
+  await page.goto('/v3/settings?tab=integrations');
+  const telegram = page.getByTestId('settings-telegram');
+  await expect(telegram.getByText('Не налаштовано', { exact: true })).toHaveClass(/text-red-700/);
+
+  configured = true;
+  await page.reload();
+  await expect(telegram.getByText('Налаштовано', { exact: true })).toHaveClass(/text-emerald-700/);
+});

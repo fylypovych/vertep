@@ -236,6 +236,19 @@ export class SettingsApiService {
     return this.http.get<ModelsResponse>(`${this.baseUrl}/system/models`, { headers: this.getHeaders() }).pipe(catchError(this.handleError));
   }
 
+  comfyuiCheckpoint(): Observable<{ available: boolean; installed: boolean; filename: string | null }> {
+    return this.http.get<{ available: boolean; installed: boolean; filename: string | null }>(
+      `${this.baseUrl}/system/models/comfyui-checkpoint`, { headers: this.getHeaders() }).pipe(catchError(this.handleError));
+  }
+
+  uploadComfyuiChunk(chunk: Blob, uploadId: string, offset: number, total: number): Observable<{ received: number; installed: boolean }> {
+    return this.http.post<{ received: number; installed: boolean }>(
+      `${this.baseUrl}/system/models/comfyui-checkpoint`, chunk, {
+        headers: { ...this.getHeaders(), 'Content-Type': 'application/octet-stream' },
+        params: { upload_id: uploadId, offset, total },
+      }).pipe(catchError(this.handleError));
+  }
+
   /** Ollama library tags available for download, separate from installed models. */
   modelCatalog(): Observable<ModelCatalog> {
     return this.http.get<ModelCatalog>(`${this.baseUrl}/system/models/catalog`, { headers: this.getHeaders() }).pipe(catchError(this.handleError));

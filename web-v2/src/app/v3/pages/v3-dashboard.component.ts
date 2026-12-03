@@ -3,6 +3,7 @@ import { CommonModule } from '@angular/common';
 import { RouterModule } from '@angular/router';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { I18nService } from '../../core/i18n/i18n.service';
+import { serviceChecks } from '../../health/health.presentation';
 import { SystemApiService } from '../../core/api/system.api';
 import { WorkersApiService } from '../../core/api/workers.api';
 import { JobsApiService } from '../../core/api/jobs.api';
@@ -82,7 +83,7 @@ function formatGiB(bytes: number, locale: string): string {
           <app-v3-kpi-card
             label="Стан системи"
             [value]="systemStateLabel()"
-            [footer]="systemReason()"
+            [footer]="operatingModeNormal() && healthProblem() ? healthProblemReason() : systemReason()"
             icon="health"
             [accent]="systemOk() ? 'emerald' : 'coral'"
             [valueColor]="systemOk() ? 'var(--v3-accent)' : 'var(--v3-coral)'"
@@ -227,6 +228,11 @@ export class V3DashboardComponent implements OnInit {
   jobs = signal<Job[]>([]);
   systemState = signal('NORMAL');
   systemReason = signal('Штатний режим');
+  healthProblem = signal(false);
+  missingComfyuiCheckpoint = signal(false);
+  healthProblemReason = computed(() => this.missingComfyuiCheckpoint()
+    ? 'Потрібна модель зображень для ComfyUI'
+    : 'Відкрити системні перевірки');
   resources = signal<ResourceBar[]>([]);
 
   /** CORE sees only its own host; GPUs are reported by online nodes in heartbeats. */
@@ -259,9 +265,11 @@ export class V3DashboardComponent implements OnInit {
 
   recentJobs = computed(() => this.jobs().slice(0, 6));
 
-  systemOk = computed(() => ['OK', 'HEALTHY', 'NORMAL'].includes(this.systemState().toUpperCase()));
+  operatingModeNormal = computed(() => ['OK', 'HEALTHY', 'NORMAL'].includes(this.systemState().toUpperCase()));
+  systemOk = computed(() => this.operatingModeNormal() && !this.healthProblem());
 
   systemStateLabel = computed(() => {
+    if (this.operatingModeNormal() && this.healthProblem()) return 'Система має проблеми';
     const labels: Record<string, string> = {
       OK: 'Працює',
       HEALTHY: 'Працює',
@@ -307,6 +315,15 @@ export class V3DashboardComponent implements OnInit {
   loadData(): void {
     this.loading.set(true);
     this.error.set(null);
+
+    this.systemApi.health().subscribe({
+      next: report => {
+        this.healthProblem.set(report.status === 'UNHEALTHY');
+        const failures = serviceChecks(report.checks || {}).filter(check => check.required !== false && check.value[0] === false);
+        this.missingComfyuiCheckpoint.set(failures.length === 1 && failures[0].value[1] === 'health_gpu_model_missing');
+      },
+      error: () => {},
+    });
 
     this.systemApi.status().subscribe({
       next: status => {

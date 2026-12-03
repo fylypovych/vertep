@@ -64,6 +64,10 @@ Workers; декларація ролі сама по собі не означа�
   `core/outbound_only.py` механічно перевіряє Compose-файли репозиторію
   (`tests/test_outbound_only.py`).
 
+## Модель ComfyUI на CORE
+
+Для локального ComfyUI у «Налаштування → Загальне і брендинг» картка `image` приймає сумісний файл `.safetensors`. Vertep зберігає його в `models/checkpoints` під назвою, яку використовує self-test (`COMFYUI_CHECKPOINT`, типово `model.safetensors`). Неповне завантаження не публікується, а наявний checkpoint не перезаписується. Готовність зображень і відео визначає наступна самоперевірка Worker.
+
 ## Моделі Ollama
 
 - **Встановлені моделі** — фактичний `/api/tags` локальної Ollama CORE і каталоги, які Text-вузли передають у heartbeat.

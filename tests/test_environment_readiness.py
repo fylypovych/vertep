@@ -472,14 +472,19 @@ def test_comfyui_adapter_reads_its_checkpoint_list(monkeypatch):
 
 
 def test_health_names_a_missing_image_model(monkeypatch):
+    from datetime import datetime, timezone
     from core import health_checks as hc, node_registry
     from core.state import store
     worker = {'node_name': 'local-worker', 'role': 'core', 'status': 'READY',
+              'last_seen': datetime.now(timezone.utc).isoformat(),
               'self_test': {'evidence': {'gpu': {'status': 'NOT_READY', 'reason': 'image_model_missing'}}}}
     monkeypatch.setenv('NODE_NAME', 'local-worker')
     monkeypatch.setattr(store, 'load_workers', lambda: [worker])
     monkeypatch.setattr(node_registry, 'registered_nodes', lambda: [{'node_id': 'local-worker'}])
     assert hc.check_gpu_worker() == (False, 'health_gpu_model_missing')
+
+    worker["status"] = "OFFLINE"
+    assert hc.check_gpu_worker() == (False, "health_worker_not_ready")
 
 
 @pytest.mark.parametrize('failure', ['manager', 'daemon', 'compose', 'version'])
@@ -645,3 +650,39 @@ def test_universal_worker_wizard_saves_credentials_before_deployment(client, mon
     assert request["plan_sha256"] == deployment_plan.create_plan({}, "worker", request["version"], inventory=inventory)["sha256"]
     assert "enrolled-token" not in response.text
     assert len(calls) == 1
+
+
+def test_local_comfyui_checkpoint_upload_only_publishes_a_complete_model(client, monkeypatch, tmp_path):
+    import struct
+
+    from core.api import system
+    api, root, _ = client
+    api.app.include_router(system.router)
+    monkeypatch.setattr(system, "dispatch_allowed", lambda: True)
+    checkpoint_dir = tmp_path / "checkpoints"
+    checkpoint_dir.mkdir()
+    monkeypatch.setenv("VERTEP_COMFYUI_CHECKPOINT_ROOT", str(checkpoint_dir))
+    monkeypatch.delenv("COMFYUI_CHECKPOINT", raising=False)
+    (root / "deployment-plan.json").write_text(json.dumps({
+        "schema": 2, "system_components": ["core", "worker"], "selected_modules": ["image"],
+    }))
+
+    url = "/api/system/models/comfyui-checkpoint"
+    assert api.get(url).json() == {"available": True, "filename": "model.safetensors", "installed": False}
+    header = json.dumps({"weight": {"dtype": "U8", "shape": [4], "data_offsets": [0, 4]}}).encode()
+    checkpoint = struct.pack("<Q", len(header)) + header + b"\x00\x01\x02\x03"
+    params = {"upload_id": "a" * 32, "offset": 0, "total": len(checkpoint)}
+    main = checkpoint_dir / "model.safetensors"
+
+    assert api.post(url, params={**params, "total": 3}, content=b"bad").status_code == 422
+    assert not main.exists()
+    partial = api.post(url, params=params, content=checkpoint[:10])
+    assert partial.json() == {"received": 10, "installed": False}
+    assert not main.exists()
+    assert api.post(url, params={**params, "offset": 11}, content=checkpoint[11:]).status_code == 409
+    finished = api.post(url, params={**params, "offset": 10}, content=checkpoint[10:])
+    assert finished.json() == {"received": len(checkpoint), "installed": True}
+    assert main.read_bytes() == checkpoint
+    assert api.get(url).json()["installed"]
+    assert api.post(url, params=params, content=checkpoint).status_code == 409
+    assert main.read_bytes() == checkpoint

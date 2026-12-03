@@ -197,6 +197,50 @@ def test_bootstrap_connects_with_a_local_key_and_writes_the_panel_chain(fake_cor
     assert pinned.fingerprint(hashes.SHA256()).hex() == fingerprint
 
 
+def test_connect_only_reuses_installed_lab_without_install_or_pull(fake_core, tmp_path):
+    url, fingerprint, received = fake_core
+    root = tmp_path / "installed"
+    root.mkdir()
+    (root / "lab.env").write_text("LAB_OWNER_TOKEN=keep-existing-owner\n")
+    (root / "docker-compose.yml").write_text("existing signed compose\n")
+    binaries = tmp_path / "bin"
+    binaries.mkdir()
+    docker = binaries / "docker"
+    docker.write_text("""#!/bin/bash
+printf '%s\n' "$*" >> "$VERTEP_LAB_ROOT/docker.log"
+case "$1" in
+  ps) echo existing-control ;;
+  inspect) echo "$VERTEP_LAB_ROOT/docker-compose.yml" ;;
+esac
+""")
+    docker.chmod(0o755)
+    for name in ("apt-get", "systemctl", "curl", "git"):
+        tool = binaries / name
+        tool.write_text("#!/bin/sh\nexit 99\n")
+        tool.chmod(0o755)
+    chown = binaries / "chown"
+    chown.write_text("#!/bin/sh\nexit 0\n")
+    chown.chmod(0o755)
+    # The fixture runs without host privileges or an Ubuntu dependency.
+    source = (ROOT / "bootstrap-lab.sh").read_text(encoding="utf-8")
+    start = source.index("[[ ${EUID")
+    end = source.index("if [[ $CONNECT_ONLY", start)
+    result = subprocess.run(["bash", "-s", "--", "--connect-only"], input=source[:start] + source[end:],
+                            capture_output=True, text=True, timeout=60, env={
+                                "PATH": f"{binaries}:{Path(sys.executable).parent}:/usr/bin:/bin",
+                                "VERTEP_CORE_URL": url, "VERTEP_LAB_TOKEN": "one-time",
+                                "VERTEP_CORE_PIN": fingerprint, "VERTEP_LAB_ROOT": str(root),
+                            })
+    assert result.returncode == 0, result.stderr
+    assert len(received) == 1
+    assert "LAB_OWNER_TOKEN=keep-existing-owner" in (root / "lab.env").read_text()
+    assert "LAB_RESOURCE_TOKEN=lease-1" in (root / "lab.env").read_text()
+    assert (root / "docker-compose.yml").read_text() == "existing signed compose\n"
+    commands = (root / "docker.log").read_text().splitlines()
+    assert commands[-2].endswith("run --rm --no-deps --pull never -T --entrypoint python3 lab-control -")
+    assert commands[-1].endswith("up -d --no-build --pull never --no-deps --force-recreate --wait lab-control lab-web")
+
+
 def test_bootstrap_points_the_lab_at_vertep_and_no_longer_asks_to_copy_certificates():
     text = (ROOT / "bootstrap-lab.sh").read_text(encoding="utf-8")
     for line in ("set_value LAB_VERTEP_URL", "set_value LAB_RESOURCE_URL \"$core_url/lab-lease/v1\"",

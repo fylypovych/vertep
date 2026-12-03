@@ -582,6 +582,43 @@ def _local_ollama_selected() -> bool:
         return True  # unknown selection: report the failure instead of hiding it
 
 
+@router.get("/api/system/models/comfyui-checkpoint")
+def comfyui_checkpoint_status():
+    from ..comfyui_checkpoint import checkpoint_target
+
+    target = checkpoint_target()
+    return {"available": target is not None, "filename": target.name if target else None,
+            "installed": target.is_file() if target else False}
+
+
+@router.post("/api/system/models/comfyui-checkpoint")
+async def upload_comfyui_checkpoint(request: Request, upload_id: str, offset: int, total: int):
+    from ..comfyui_checkpoint import CHUNK_BYTES, checkpoint_target, upload_chunk
+
+    if not dispatch_allowed():
+        raise HTTPException(409, "System is not ready for checkpoint installation")
+    target = checkpoint_target()
+    if target is None:
+        raise HTTPException(409, "Local ComfyUI checkpoint storage is unavailable")
+    if not re.fullmatch(r"[a-f0-9]{32}", upload_id) or not 0 <= offset < total:
+        raise HTTPException(422, "Invalid checkpoint upload")
+    chunk = bytearray()
+    async for data in request.stream():
+        if len(chunk) + len(data) > CHUNK_BYTES:
+            raise HTTPException(413, "Checkpoint upload chunk is too large")
+        chunk.extend(data)
+    if not chunk or offset + len(chunk) > total:
+        raise HTTPException(422, "Invalid checkpoint upload size")
+    try:
+        return await asyncio.to_thread(upload_chunk, target, upload_id, offset, total, bytes(chunk))
+    except FileExistsError as error:
+        raise HTTPException(409, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, "Invalid or incomplete safetensors checkpoint") from error
+    except OSError as error:
+        raise HTTPException(503, "Checkpoint storage is unavailable") from error
+
+
 @router.get("/api/system/models/catalog")
 async def system_model_catalog():
     """Ollama library tags available for download; distinct from installed models (#454)."""

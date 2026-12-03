@@ -27,17 +27,55 @@ test.describe('Workers', () => {
     await expect(page.getByText('text-worker-1')).toBeVisible();
   });
 
-  test('Деталі воркера', async ({ page }) => {
-    await page.route('**/api/**', async (route: any) => {
-      const p = new URL(route.request().url()).pathname;
-      if (p.endsWith('/session')) return route.fulfill({ json: { authenticated: true, user: 'admin', role: 'admin' } });
-      if (p.endsWith('/status')) return route.fulfill({ json: { system: { state: 'NORMAL' } } });
-      if (p === '/api/nodes/node_1') return route.fulfill({ json: { ...mockWorkers[0], hardware: { cpu_count: 8, ram_total_mb: 16384, hostname: 'gpu-box' }, runtime: {}, self_test: null, update_state: {} } });
-      if (p.endsWith('/system/roles')) return route.fulfill({ json: { active_roles: [], available_roles: [] } });
-      return route.fulfill({ json: [] });
+  for (const prefix of ['', '/v3']) {
+    test(`Деталі основного вузла без керування ролями (${prefix || 'v2'})`, async ({ page }) => {
+      let roleRequests = 0;
+      await page.route('**/api/**', async route => {
+        const path = new URL(route.request().url()).pathname;
+        if (path.endsWith('/session')) return route.fulfill({ json: { authenticated: true, user: 'admin', role: 'admin' } });
+        if (path.endsWith('/status')) return route.fulfill({ json: { system: { state: 'NORMAL' } } });
+        if (path === '/api/nodes/node_1') return route.fulfill({ json: {
+          ...mockWorkers[0], role: 'core', runtime: {}, self_test: null, update_state: {},
+        } });
+        if (path.endsWith('/system/roles')) {
+          roleRequests += 1;
+          return route.fulfill({ json: { active_roles: ['gpu'], available_roles: [{ id: 'gpu' }] } });
+        }
+        return route.fulfill({ json: [] });
+      });
+      await page.goto(`${prefix}/workers/node_1`);
+      const detail = page.getByTestId('worker-detail-page');
+      await expect(detail.getByText('Тип вузла')).toBeVisible();
+      await expect(detail.getByText('Основний вузол')).toBeVisible();
+      await expect(detail.getByTestId('node-capabilities-control')).toBeVisible();
+      await expect(detail.getByTestId('node-roles')).toHaveCount(0);
+      expect(roleRequests).toBe(0);
     });
-    await page.goto('/workers/node_1');
-    await expect(page.getByText('gpu-worker-1')).toBeVisible();
+  }
+
+  test('Додати вузол підключає встановлену LAB окремим токеном', async ({ page }) => {
+    let labTokenRequests = 0;
+    let connected = false;
+    await mockApi(page);
+    await page.route('**/api/lab/connection-token', route => {
+      labTokenRequests += 1;
+      return route.fulfill({ json: { token: 'a'.repeat(64), core_certificate_sha256: 'b'.repeat(64) } });
+    });
+    await page.route('**/api/lab/connection', route => route.fulfill({ json: {
+      connected, panel_url: connected ? 'https://lab.example:8444' : null,
+    } }));
+    await page.route('**/api/nodes/registration-tokens', () => {
+      throw new Error('Встановлена LAB не потребує токена вузла');
+    });
+    await page.goto('/v3/workers');
+    await page.getByTestId('create-worker-button').click();
+    await page.getByTestId('add-installed-lab').click();
+    await page.getByTestId('lab-connect').click();
+    await expect(page.getByTestId('lab-connect-command')).toContainText('--connect-only');
+    expect(labTokenRequests).toBe(1);
+    connected = true;
+    await page.getByRole('button', { name: 'Перевірити підключення LAB' }).click();
+    await expect(page.getByTestId('lab-connected')).toContainText('https://lab.example:8444');
   });
 
   test('Пошук воркерів', async ({ page }) => {

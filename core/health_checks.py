@@ -208,11 +208,12 @@ def check_gpu_worker() -> tuple[bool, str]:
         now = datetime.now(timezone.utc)
         evidence = (worker.get("self_test") or {}).get("evidence") or {}
         gpu_evidence = evidence.get("gpu") if worker.get("role") == "core" else evidence
-        if isinstance(gpu_evidence, dict) and gpu_evidence.get("reason") == "image_model_missing":
+        active = (worker.get("status") in {"READY", "ONLINE", "FREE", "BUSY"}
+                  and worker.get("desired_state") in {None, ""}
+                  and _heartbeat_fresh(worker, now, int(os.getenv("HEARTBEAT_TIMEOUT", "45"))))
+        if active and isinstance(gpu_evidence, dict) and gpu_evidence.get("reason") == "image_model_missing":
             return False, "health_gpu_model_missing"  # the GPU waits for a model; other roles work
-        ready = (worker.get("status") in {"READY", "ONLINE", "FREE", "BUSY"}
-                 and worker.get("desired_state") in {None, ""}
-                 and _heartbeat_fresh(worker, now, int(os.getenv("HEARTBEAT_TIMEOUT", "45")))
+        ready = (active
                  and "image_generation" in current_tested_capabilities(worker, now)
                  and isinstance(gpu_evidence, dict) and gpu_evidence.get("kind") == "image"
                  and isinstance(gpu_evidence.get("bytes"), int) and gpu_evidence["bytes"] >= 16

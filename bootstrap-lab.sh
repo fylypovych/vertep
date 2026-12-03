@@ -21,6 +21,8 @@ LAB_TAG=${VERTEP_LAB_TAG:-}
 TRUST_FILE=${VERTEP_LAB_TRUST_FILE:-}
 BUILD_FROM_SOURCE=${VERTEP_LAB_BUILD_FROM_SOURCE:-0}
 [[ ${1:-} == --build-from-source ]] && BUILD_FROM_SOURCE=1
+CONNECT_ONLY=0
+[[ ${1:-} == --connect-only ]] && CONNECT_ONLY=1
 MIN_RAM_MB=${VERTEP_LAB_MIN_RAM_MB:-4096}  # owner decision 16.11.2026 (was 8192)
 MIN_DISK_MB=${VERTEP_LAB_MIN_DISK_MB:-30720}
 
@@ -34,18 +36,40 @@ progress(){ printf '\n==> %s\n' "$*"; }
   || fail "Ubuntu Server 24.04 or 26.04 LTS is required"
 # The laboratory must stay isolated from production (AGENTS.md §4.6).
 [[ ! -e /opt/vertep/docker-compose.yml ]] || fail "Vertep is installed here; use a separate VM"
-ram_mb=$(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo)
-disk_mb=$(df -Pm / | awk 'NR==2{print $4}')
-(( ram_mb >= MIN_RAM_MB )) || fail "at least ${MIN_RAM_MB} MB RAM is required (found ${ram_mb})"
-(( disk_mb >= MIN_DISK_MB )) || fail "at least ${MIN_DISK_MB} MB free disk is required (found ${disk_mb})"
+if [[ $CONNECT_ONLY == 1 ]]; then
+  [[ -f $LAB_ROOT/lab.env ]] || fail "No installed LAB found in $LAB_ROOT"
+  [[ -n ${VERTEP_CORE_URL:-} && -n ${VERTEP_LAB_TOKEN:-} && -n ${VERTEP_CORE_PIN:-} ]] \
+    || fail "VERTEP_CORE_URL, VERTEP_LAB_TOKEN and VERTEP_CORE_PIN are required to connect to Vertep"
+  lab_compose=(docker compose --env-file "$LAB_ROOT/lab.env" -p vertep-lab-web)
+  # Reuse the Compose files of the existing installation, including its
+  # development override if installed from a checkout.
+  lab_control=$(docker ps -aq --filter label=com.docker.compose.project=vertep-lab-web \
+    --filter label=com.docker.compose.service=lab-control)
+  [[ -n $lab_control ]] || fail "No existing LAB control container"
+  compose_files=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$lab_control")
+  case "$compose_files" in
+    "$LAB_ROOT/docker-compose.yml")
+      lab_compose+=(-f "$LAB_ROOT/docker-compose.yml");;
+    "$LAB_ROOT/src/deploy/lab/docker-compose.web.yml,$LAB_ROOT/src/deploy/lab/docker-compose.web.build.yml")
+      lab_compose+=(-f "$LAB_ROOT/src/deploy/lab/docker-compose.web.yml"
+                    -f "$LAB_ROOT/src/deploy/lab/docker-compose.web.build.yml");;
+    *) fail "Existing LAB Compose configuration does not match $LAB_ROOT";;
+  esac
+  "${lab_compose[@]}" config -q </dev/null
+else
+  ram_mb=$(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo)
+  disk_mb=$(df -Pm / | awk 'NR==2{print $4}')
+  (( ram_mb >= MIN_RAM_MB )) || fail "at least ${MIN_RAM_MB} MB RAM is required (found ${ram_mb})"
+  (( disk_mb >= MIN_DISK_MB )) || fail "at least ${MIN_DISK_MB} MB free disk is required (found ${disk_mb})"
 
-progress "Installing Docker"
-export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq </dev/null
-apt-get install -y -qq ca-certificates curl git openssl python3 python3-cryptography \
-  docker.io docker-compose-v2 </dev/null >/dev/null
-systemctl enable --now docker >/dev/null
-install -d -m 0700 "$LAB_ROOT"
+  progress "Installing Docker"
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -qq </dev/null
+  apt-get install -y -qq ca-certificates curl git openssl python3 python3-cryptography \
+    docker.io docker-compose-v2 </dev/null >/dev/null
+  systemctl enable --now docker >/dev/null
+  install -d -m 0700 "$LAB_ROOT"
+fi
 
 # The newest stable lab.<version>, verified (sha256 + Ed25519 signature of the Vertep
 # publisher) before its compose file and image digests are used. Nothing is built.
@@ -269,9 +293,30 @@ fi
 # nginx in lab-web runs as uid 101; the key stays readable by it alone.
 chown 101:101 "$tls_dir/lab.key" && chmod 0400 "$tls_dir/lab.key" && chmod 0644 "$tls_dir/lab.crt"
 
-if [[ $BUILD_FROM_SOURCE == 1 ]]; then build_from_source; else install_from_release; fi
+if [[ $CONNECT_ONLY == 1 ]]; then
+  progress "Applying the connection to the installed LAB"
+  # Previously saved connection settings override lab.env. Clear only these
+  # four overrides in the existing state volume so the new credentials apply.
+  "${lab_compose[@]}" run --rm --no-deps --pull never -T --entrypoint python3 lab-control - <<'PY'
+import os
+from pathlib import Path
+from lab.policy import PolicyGate
+from lab.settings import LabSettings
 
-printf '\nЛабораторію встановлено (%s).\n' "$release_label"
+state = Path(os.environ["LAB_STATE_DIR"])
+settings = LabSettings(PolicyGate(state), state)
+stored = settings.stored()
+overrides = {key: "" for key in ("vertep_url", "resource_url", "resource_token", "resource_ca_pem")
+             if key in stored}
+if overrides:
+    settings.update(overrides, actor=os.environ.get("LAB_OWNER_IDENTITY", "owner"))
+PY
+  "${lab_compose[@]}" up -d --no-build --pull never --no-deps --force-recreate --wait \
+    lab-control lab-web </dev/null
+else
+  if [[ $BUILD_FROM_SOURCE == 1 ]]; then build_from_source; else install_from_release; fi
+  printf '\nЛабораторію встановлено (%s).\n' "$release_label"
+fi
 printf 'Панель (HTTPS): https://%s:%s\n' "$vm_address" "$web_port"
 if [[ $connected == 1 ]]; then
   printf 'Підключено до Vertep: %s — вхід «Увійти через Vertep»; сертифікат панелі видав Vertep.\n' "$core_url"

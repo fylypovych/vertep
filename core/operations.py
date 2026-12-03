@@ -65,14 +65,15 @@ def _path(state_dir: Path | None = None) -> Path:
 def _database_url() -> str | None:
     if os.getenv("SYSTEM_STATE_BACKEND", "file").lower() != "postgres":
         return None
-    return os.getenv("DATABASE_URL") or os.getenv("UPDATE_DATABASE_URL")
+    from .update_lease import update_database_url
+    return os.getenv("DATABASE_URL") or update_database_url() or None
 
 
 def _database_operations() -> dict[str, dict] | None:
-    dsn = _database_url()
-    if not dsn:
-        return None
     try:
+        dsn = _database_url()
+        if not dsn:
+            return None
         import psycopg
         with psycopg.connect(dsn) as connection:
             rows = connection.execute(
@@ -525,10 +526,10 @@ def sync_lifecycle_operations(state_dir: Path | None = None,
 
 
 def _sync_to_database(operation: dict[str, Any]) -> None:
-    dsn = _database_url()
-    if not dsn:
-        return
     try:
+        dsn = _database_url()
+        if not dsn:
+            return
         import psycopg
         with psycopg.connect(dsn) as connection:
             connection.execute(
@@ -545,10 +546,10 @@ def _sync_to_database(operation: dict[str, Any]) -> None:
 
 
 def _sync_delete_to_database(operation_id: str) -> None:
-    dsn = _database_url()
-    if not dsn:
-        return
     try:
+        dsn = _database_url()
+        if not dsn:
+            return
         import psycopg
         with psycopg.connect(dsn) as connection:
             connection.execute("DELETE FROM system_operations WHERE operation_id=%s", (operation_id,))

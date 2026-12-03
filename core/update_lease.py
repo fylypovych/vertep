@@ -1,14 +1,52 @@
 """Crash-safe local update lease used to fence concurrent update agents."""
 
+import ipaddress
 import json
 import os
+import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 if os.name == "nt":
     import msvcrt
 else:
     import fcntl
+
+
+def update_database_url() -> str:
+    """Route the appliance's host DSN over the Compose database network.
+
+    Docker can forward the published loopback port to a module bridge after
+    PostgreSQL joins it. The module's pg_hba rules must reject the CORE user
+    there. Address the database on its primary Compose bridge directly instead.
+    """
+    dsn = os.getenv("UPDATE_DATABASE_URL", "")
+    root = os.getenv("VERTEP_ROOT")
+    if not root or not dsn.startswith(("postgresql://vertep:", "postgres://vertep:")):
+        return dsn
+    url = urlsplit(dsn)
+    if (url.netloc.rpartition("@")[2] != "127.0.0.1:5432" or url.path != "/vertep"
+            or url.query or not (Path(root) / "docker-compose.yml").is_file()):
+        return dsn
+
+    compose = ["docker", "compose", "--env-file", str(Path(root) / ".env"),
+               "-f", str(Path(root) / "docker-compose.yml")]
+    try:
+        container = subprocess.check_output([*compose, "ps", "-q", "postgres"],
+                                            text=True, timeout=15, stderr=subprocess.PIPE).strip()
+        if not container:
+            raise ValueError("PostgreSQL container is not running")
+        info, = json.loads(subprocess.check_output(
+            ["docker", "inspect", "--type", "container", container],
+            text=True, timeout=15, stderr=subprocess.PIPE))
+        project = info["Config"]["Labels"]["com.docker.compose.project"]
+        network = info["NetworkSettings"]["Networks"][f"{project}_default"]
+        address = str(ipaddress.IPv4Address(network["IPAddress"]))
+    except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError) as error:
+        raise RuntimeError("Не вдалося знайти PostgreSQL в основній мережі Vertep") from error
+    credentials = url.netloc.rpartition("@")[0]
+    return url._replace(netloc=f"{credentials}@{address}:5432").geturl()
 
 
 def _lock(file) -> None:
@@ -43,7 +81,8 @@ class UpdateLease:
         self.fence_epoch = None
 
     def _acquire_distributed(self) -> None:
-        dsn = os.getenv("UPDATE_DATABASE_URL", os.getenv("DATABASE_URL", ""))
+        dsn = (update_database_url() if "UPDATE_DATABASE_URL" in os.environ
+               else os.getenv("DATABASE_URL", ""))
         required = os.getenv("UPDATE_REQUIRE_DISTRIBUTED_FENCE", "").lower() == "true"
         if not dsn:
             if required:

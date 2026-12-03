@@ -1,21 +1,20 @@
 import { TPipe } from '../core/i18n/t.pipe';
 import { Component, OnInit, OnDestroy, signal, computed, ChangeDetectionStrategy } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { FormsModule } from '@angular/forms';
 import { RouterModule } from '@angular/router';
 import { ActivatedRoute, Router } from '@angular/router';
 import { timer, Subscription } from 'rxjs';
 import { WorkersApiService } from '../core/api/workers.api';
 import { ToastService } from '../core/services/toast.service';
 import { PolicyService } from '../core/services/policy.service';
-import { NodeDetail, NodeActionPayload, SelfTestResult, SystemRole, SystemRolesResponse } from '../core/models';
+import { NodeDetail, NodeActionPayload } from '../core/models';
 import { percentLabel, roleLabel, workerStatusLabel } from '../core/presentation';
 import { VertepDatePipe } from '../shared/vertep-date.pipe';
 
 @Component({
   selector: 'app-worker-detail',
   standalone: true,
-  imports: [TPipe, CommonModule, FormsModule, RouterModule, VertepDatePipe],
+  imports: [TPipe, CommonModule, RouterModule, VertepDatePipe],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="space-y-5" data-testid="worker-detail-page">
@@ -62,29 +61,11 @@ import { VertepDatePipe } from '../shared/vertep-date.pipe';
               </div>
             }
 
-            @if (node()!.role === 'core') {
-              <div class="bg-white rounded-xl border border-slate-200 p-5" data-testid="node-roles">
-                <h3 class="text-sm font-medium text-slate-500 mb-3">{{ 'Ролі цього вузла' | t }}</h3>
-                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  @for (role of availableRoles(); track role.id) {
-                    <label class="flex items-start gap-2 rounded border border-slate-200 p-3 text-sm">
-                      <input type="checkbox" [checked]="selectedRoles().includes(role.id)"
-                             [disabled]="rolesSaving()" (change)="toggleRole(role.id, $event)">
-                      <span><strong>{{ (roleName(role.id)) | t }}</strong><small class="block text-slate-500">{{ (role.capabilities || []).join(', ') }}</small></span>
-                    </label>
-                  }
-                </div>
-                <button (click)="saveRoles()" [disabled]="rolesSaving()" class="mt-3 px-3 py-2 bg-emerald-600 text-white rounded-lg text-sm disabled:opacity-50" data-testid="node-roles-save">
-                  {{ (rolesSaving() ? 'Застосування…' : 'Застосувати ролі') | t }}
-                </button>
-              </div>
-            }
-
             <div class="bg-white rounded-xl border border-slate-200 p-5">
               <h3 class="text-sm font-medium text-slate-500 mb-3">{{ 'Інформація про вузол' | t }}</h3>
               <dl class="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
                 <div><dt class="text-slate-500">ID</dt><dd class="font-mono text-xs">{{ node()!.node_id }}</dd></div>
-                <div><dt class="text-slate-500">{{ 'Роль' | t }}</dt><dd>{{ (roleName(node()!.role)) | t }}</dd></div>
+                <div><dt class="text-slate-500">{{ 'Тип вузла' | t }}</dt><dd>{{ (nodeTypeLabel(node()!.role)) | t }}</dd></div>
                 <div><dt class="text-slate-500">{{ 'Статус' | t }}</dt><dd>{{ (nodeStatus(node()!.status)) | t }}</dd></div>
                 <div><dt class="text-slate-500">{{ 'Runtime статус' | t }}</dt><dd>{{ (node()!.runtime_status || '—') | t }}</dd></div>
                 <div><dt class="text-slate-500">{{ 'Runtime версія' | t }}</dt><dd>{{ node()!.runtime_version || node()!.version || '—' }}</dd></div>
@@ -194,14 +175,10 @@ export class WorkerDetailComponent implements OnInit, OnDestroy {
   loading = signal(true);
   error = signal<string | null>(null);
   actioning = signal(false);
-  availableRoles = signal<SystemRole[]>([]);
-  selectedRoles = signal<string[]>([]);
-  rolesSaving = signal(false);
   allowedCapabilities = signal<string[]>([]);
   capabilitiesSaving = signal(false);
   private pollSub: Subscription | null = null;
   private editingCapabilities = false;
-  private editingRoles = false;
 
   readonly defaultCapabilities: string[] = [
     'image_generation', 'image_upscale', 'controlnet', 'inpainting', 'video_generation',
@@ -253,7 +230,7 @@ export class WorkerDetailComponent implements OnInit, OnDestroy {
     return workerStatusLabel(n.status);
   });
 
-  roleName(role: string): string { return roleLabel(role); }
+  nodeTypeLabel(role: string): string { return roleLabel(role); }
   nodeStatus(status: string): string { return workerStatusLabel(status); }
   percent(value?: number | null): string { return percentLabel(value) ?? '—'; }
   capabilityBackends(): Array<{ capability: string; backend: string }> {
@@ -328,7 +305,6 @@ export class WorkerDetailComponent implements OnInit, OnDestroy {
           this.allowedCapabilities.set([...(n.allowed_capabilities ?? n.capabilities ?? [])]);
         }
         this.loading.set(false);
-        if (n.role === 'core' && !this.editingRoles && !this.rolesSaving()) this.loadRoles();
       },
       error: (err) => {
         if (!background || !this.node()) this.error.set(err.message || 'Не вдалося завантажити вузол');
@@ -367,40 +343,6 @@ export class WorkerDetailComponent implements OnInit, OnDestroy {
       error: (err) => {
         this.capabilitiesSaving.set(false);
         this.toast.show(err.message || 'Не вдалося оновити можливості вузла', 'error');
-      },
-    });
-  }
-
-  loadRoles(): void {
-    this.workersApi.systemRoles().subscribe({
-      next: (response: SystemRolesResponse) => {
-        this.availableRoles.set(response.available_roles || []);
-        if (!this.editingRoles && !this.rolesSaving()) this.selectedRoles.set(response.active_roles || []);
-      },
-      error: (err) => this.toast.show(err.message || 'Не вдалося завантажити ролі вузла', 'error'),
-    });
-  }
-
-  toggleRole(role: string, event: Event): void {
-    this.editingRoles = true;
-    const checked = (event.target as HTMLInputElement).checked;
-    this.selectedRoles.update(current => checked
-      ? Array.from(new Set([...current, role]))
-      : current.filter(item => item !== role));
-  }
-
-  saveRoles(): void {
-    this.rolesSaving.set(true);
-    this.workersApi.updateSystemRoles(this.selectedRoles()).subscribe({
-      next: () => {
-        this.editingRoles = false;
-        this.rolesSaving.set(false);
-        this.toast.show('Зміни ролей передано системному виконавцю', 'success');
-        this.loadRoles();
-      },
-      error: (err) => {
-        this.rolesSaving.set(false);
-        this.toast.show(err.message || 'Не вдалося змінити ролі', 'error');
       },
     });
   }

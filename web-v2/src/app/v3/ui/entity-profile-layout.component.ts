@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, Input } from '@angular/core';
+import { ChangeDetectionStrategy, Component, Input, OnChanges, SimpleChanges } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { TPipe } from '../../core/i18n/t.pipe';
 
@@ -97,7 +97,7 @@ export interface ProfileBadge {
     </div>
   `,
 })
-export class EntityProfileLayoutComponent {
+export class EntityProfileLayoutComponent implements OnChanges {
   @Input({ required: true }) displayName!: string;
   @Input() subtitle = '';
   @Input() description = '';
@@ -111,6 +111,10 @@ export class EntityProfileLayoutComponent {
   @Input() testId = '';
 
   avatarFailed = false;
+
+  ngOnChanges(changes: SimpleChanges): void {
+    if (changes['avatarUrl']) this.avatarFailed = false;
+  }
 
   get computedInitials(): string {
     if (this.initials) return this.initials.slice(0, 2).toUpperCase();

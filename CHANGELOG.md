@@ -1,3 +1,11 @@
+## ПРАВИЛЬНА НАЗВА: 0.0.4.97
+- Додано завантаження локального checkpoint ComfyUI (`.safetensors`) частинами з валідацією заголовка через API `GET`/`POST /api/system/models/comfyui-checkpoint` (`core/comfyui_checkpoint.py`, `core/api/system.py`), монтування `./models/checkpoints` у `deploy/docker-compose.yml` та компонент `ComfyuiCheckpointComponent` у Web UI з переходом зі сторінки стану системи.
+- Уточнено перевірку `check_gpu_worker` (`core/health_checks.py`): стан `health_gpu_model_missing` враховується лише для активного вузла зі свіжим heartbeat.
+- Додано маршрутизацію хостового DSN `UPDATE_DATABASE_URL` на IP PostgreSQL в основній мережі Compose (`core/update_lease.py::update_database_url`, `core/operations.py`, `core/system_state.py`, `scripts/startup-recovery.py`), щоб хостові служби оновлення й відновлення не блокувалися правилами `pg_hba` модульних мереж.
+- Додано режим `--connect-only` у `bootstrap-lab.sh` та компонент `LabConnectionComponent` для підключення вже встановленої LAB із модального вікна «Додати вузол» і «Налаштування → Система».
+- Виправлено видачу підписаного UI `ui/index.html` у модулі `monitoring` (`modules/monitoring/monitoring_module.py`, версія `0.0.4.18` у `modules/monitoring/manifest.yaml`).
+- Оновлено Web UI (`web-v2/`): вибір головного референс-зображення персонажа (`primary_reference`) у профілі, картках і брендах; окрема форма редагування ролі й брендів користувача; відображення типу вузла без керування deployment-ролями у деталях вузла; оновлено переклади, документацію (`docs/lab.md`, `docs/nodes-and-capabilities.md`) та тести.
+
 ## ПРАВИЛЬНА НАЗВА: 0.0.4.96
 - У майстрі першого запуску додано вибір модулів «Бренди», «Персонажі» та «Сторіборд» із показом прав.
 - Відокремлено перевірки вузла від встановлення модулів. Підсумок майстра показує фактичний стан кожного вибраного модуля та помилки.
