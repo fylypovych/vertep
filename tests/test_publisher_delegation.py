@@ -135,9 +135,9 @@ def test_the_supervisor_keeps_the_container_token_private_and_needs_a_ready_cont
     supervisor._save_token("publisher", "secret-token")
     mode = stat.S_IMODE((tmp_path / "application-module-tokens.json").stat().st_mode)
     assert mode == 0o600
-    monkeypatch.setattr("httpx.get", lambda *a, **k: type("R", (), {"json": lambda self: {"ready": False}})())
+    monkeypatch.setattr("httpx.get", lambda *a, **k: type("R", (), {"is_success": True, "status_code": 200, "json": lambda self: {"ready": False}})())
     assert supervisor.local_module("publisher") is None  # not ready: the Worker publishes itself
-    monkeypatch.setattr("httpx.get", lambda *a, **k: type("R", (), {"json": lambda self: {"ready": True}})())
+    monkeypatch.setattr("httpx.get", lambda *a, **k: type("R", (), {"is_success": True, "status_code": 200, "json": lambda self: {"ready": True}})())
     assert supervisor.local_module("publisher") == ("http://127.0.0.1:28100", "secret-token")
     monkeypatch.setenv("VERTEP_APPLICATION_MODULES", "false")
     assert supervisor.local_module("publisher") is None

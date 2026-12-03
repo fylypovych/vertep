@@ -6,6 +6,7 @@ Telegram payload -> audit jsonl -> error API responses.
 Assert no secret value appears anywhere in the cycle.
 """
 
+from types import SimpleNamespace
 import json
 import base64
 import os
@@ -13,6 +14,9 @@ import os
 import pytest
 
 from core.logging_config import secret_redact, JsonFormatter
+
+# /api/logs reads the caller from request.state (0.0.4.92); the corpus is checked as an administrator.
+_ADMIN_REQUEST = SimpleNamespace(state=SimpleNamespace(vertep_identity=("admin", "admin")))
 
 
 @pytest.fixture(autouse=True)
@@ -194,7 +198,7 @@ def test_api_logs_endpoint_redacts(monkeypatch):
         with open(log_path, "w") as f:
             f.write(json.dumps({"msg": "api_key=leaked", "level": "INFO", "name": "test", "timestamp": "2026-01-01T00:00:00+00:00", "job_id": "j1", "node_name": "gpu-01"}) + "\n")
 
-        result = logs(limit=10)
+        result = logs(_ADMIN_REQUEST, limit=10)
         for item in result:
             for value in SECRET_CORPUS.values():
                 assert value not in str(item), f"Secret value {value!r} leaked in /api/logs"
@@ -243,7 +247,7 @@ def test_secret_corpus_never_crosses_real_surfaces(monkeypatch, tmp_path):
     for handler in logger.handlers:
         handler.flush()
     assert_clean(read_logs(limit=50))
-    assert_clean(api_logs(limit=50))
+    assert_clean(api_logs(_ADMIN_REQUEST, limit=50))
 
     # operations: error + audit (operator-visible surfaces)
     monkeypatch.setenv("CONFIG_ROOT", str(tmp_path / "config"))
