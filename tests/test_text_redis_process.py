@@ -309,8 +309,15 @@ def test_storyboard_revision_retry_loss_restart_uses_current_default(contour):
     assert pending["revision"] is None
     contour["restart"]("core")
     wait(lambda: get_job(api, job_id)["status"] == "STORYBOARD_QUEUED")
-    heartbeat(api)
-    recovered = claim(api)
+
+    # After restart, the job can be marked queued before Redis can issue the task.
+    def claim_recovered_storyboard():
+        heartbeat(api)
+        return claim(api)
+
+    recovered = wait(claim_recovered_storyboard)
+    assert recovered["job_id"] == job_id
+    assert recovered["task"] == "storyboard"
     assert recovered["revision"] is None
     response, _ = result(api, recovered)
     assert response.status_code == 200, response.text

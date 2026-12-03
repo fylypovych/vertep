@@ -7,7 +7,7 @@ import re
 import socket
 import sys
 import uuid
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 from pathlib import Path
 
 import pytest
@@ -2234,8 +2234,8 @@ def test_publication_flow_launches_and_shows_result():
         browser.close()
 
 
-def test_fleet_enrollment_issues_token_and_exposes_register_endpoint():
-    """i.0.0.0.17: fleet enrollment issues a registration token and shows the register URL."""
+def test_fleet_enrollment_issues_token_and_shows_core_url():
+    """i.0.0.0.17: fleet enrollment issues a registration token and shows the base CORE URL."""
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
@@ -2261,7 +2261,10 @@ def test_fleet_enrollment_issues_token_and_exposes_register_endpoint():
         page.locator("[data-testid='worker-role-select']").select_option("worker")
         page.locator("[data-testid='generate-token-button']").click()
         expect(page.locator("[data-testid='token-display']")).to_contain_text("VT-ENR-LL-ROLE01")
-        expect(page.locator("[data-testid='token-display']")).to_contain_text("/api/nodes/register")
+        core_url = urlsplit(BASE_URL)
+        expect(page.locator("[data-testid='token-display'] p").filter(has_text="Core URL:")).to_have_text(
+            f"Core URL: {core_url.scheme}://{core_url.netloc}"
+        )
         assert requested_roles, "registration-tokens POST was not made"
         assert page_errors == [], f"pageerror: {page_errors}"
         assert console_errors == [], f"console.error: {console_errors}"

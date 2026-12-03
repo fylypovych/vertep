@@ -220,9 +220,17 @@ jobs:
                 git push origin "refs/tags/$tag"
               fi
               # Create as draft with --verify-tag and --latest=false so no unverified asset ever goes public.
-              gh release create "$tag" "${out}/${tag}.manifest.json" "${assets[@]}" --title "$tag" \
-                --notes "Stable signed component release $tag" --verify-tag --draft --latest=false
-              release_id="$(find_release | awk '{print $1}' | head -1)"
+              release_url="$(gh release create "$tag" "${out}/${tag}.manifest.json" "${assets[@]}" --title "$tag" \
+                --notes "Stable signed component release $tag" --verify-tag --draft --latest=false)"
+              release_id=""
+              # The newly created draft may not appear in the releases list immediately.
+              for delay in 0 1 2 4 8; do
+                sleep "$delay"
+                if release_id="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${release_url##*/}" \
+                  --jq ". | select(.draft and .tag_name==\"$tag\") | .id")" && [ -n "$release_id" ]; then
+                  break
+                fi
+              done
               [ -n "$release_id" ] || { echo "Draft component release $tag was not found" >&2; exit 1; }
               expected_assets=("${tag}.manifest.json")
               for asset in "${assets[@]}"; do
