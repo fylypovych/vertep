@@ -250,8 +250,16 @@ def use_checkout_core_image() -> dict:
 RELEASES_API = "https://api.github.com/repos/fylypovych/vertep/releases"
 
 
-def rollback_probe_release(installed: str) -> str:
-    """Another published release: old ones get removed, so a fixed version stops existing."""
+# 0.0.4.88 fixed bootstrap rollback for the schema-2 plan; older releases stop on jq instead.
+ROLLBACK_PROBE_MIN_RELEASE = (0, 0, 4, 88)
+
+
+def rollback_probe_release(installed: str) -> str | None:
+    """Another published release: old ones get removed, so a fixed version stops existing.
+
+    None when every other release predates ``ROLLBACK_PROBE_MIN_RELEASE``: the probe is skipped
+    until the next runtime release exists.
+    """
     configured = os.getenv("VERTEP_ROLLBACK_PROBE_RELEASE")
     if configured:
         return configured
@@ -264,7 +272,9 @@ def rollback_probe_release(installed: str) -> str:
     others = [tag for tag in tags if tag != installed]
     if not others:
         raise RuntimeError("no other published release to probe the rollback with")
-    return others[0]
+    capable = [tag for tag in others
+               if tuple(int(part) for part in tag.lstrip("v").split(".")) >= ROLLBACK_PROBE_MIN_RELEASE]
+    return capable[0] if capable else None
 
 
 def bootstrap_failure_rollback(evidence_dir: Path) -> dict:
@@ -283,6 +293,8 @@ def bootstrap_failure_rollback(evidence_dir: Path) -> dict:
     before = {"release": active_release(), "secrets": secret_fingerprints(),
               "certificate": certificate_sha256(), "markers": markers_present()}
     probe_release = rollback_probe_release(before["release"])
+    if probe_release is None:
+        return {"skipped": "every other published release predates the bootstrap rollback fix"}
     assert before["release"] != probe_release, "probe release is already active"
     plan_path = INSTALL_ROOT / "config" / "deployment-plan.json"
     original_plan = plan_path.read_bytes()

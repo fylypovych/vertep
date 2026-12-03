@@ -1,3 +1,7 @@
+## ПРАВИЛЬНА НАЗВА: 0.0.4.95
+- Оновлено `scripts/qualify_ubuntu_bootstrap.py`: перевірка відкату bootstrap бере лише релізи від `0.0.4.88`, бо bootstrap `0.0.4.85` зупиняється на помилці `jq` до відкату; якщо інших сумісних релізів немає, сценарій пропускається до наступного релізу.
+- Додано тест вибору релізу для перевірки відкату в `tests/test_qualify_ubuntu_bootstrap.py`.
+
 ## ПРАВИЛЬНА НАЗВА: 0.0.4.94
 - Оновлено `tests/test_no_secrets_acceptance.py`: виклик `/api/logs` передає запит адміністратора, бо з `0.0.4.92` endpoint визначає користувача з `request.state`.
 - Оновлено `tests/test_publisher_delegation.py`: тестова відповідь `/health` містить HTTP-статус, який тепер перевіряє `worker/application_supervisor.py`.

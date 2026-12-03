@@ -55,28 +55,28 @@ def _releases(monkeypatch, target, tags):
 
 def test_a_single_published_release_fails_the_probe_again(monkeypatch):
     target = module()
-    _releases(monkeypatch, target, ["0.0.3.77"])
+    _releases(monkeypatch, target, ["0.0.4.91"])
     with pytest.raises(RuntimeError, match="no other published release"):
-        target.rollback_probe_release("0.0.3.77")
+        target.rollback_probe_release("0.0.4.91")
 
 
 def test_another_published_release_is_probed(monkeypatch):
     target = module()
-    _releases(monkeypatch, target, ["0.0.3.77", "0.0.3.72"])
-    assert target.rollback_probe_release("0.0.3.77") == "0.0.3.72"
+    _releases(monkeypatch, target, ["0.0.4.91", "0.0.4.89"])
+    assert target.rollback_probe_release("0.0.4.91") == "0.0.4.89"
 
 
 def test_component_releases_are_never_probed_as_a_runtime(monkeypatch):
     """Component releases (#510) share the list and are newer: CI 0.0.4.25 probed web-ui.0.0.4.20."""
     target = module()
-    _releases(monkeypatch, target, ["web-ui.0.0.4.20", "0.0.3.77", "monitoring.0.0.4.15", "0.0.3.72"])
-    assert target.rollback_probe_release("0.0.3.77") == "0.0.3.72"
+    _releases(monkeypatch, target, ["web-ui.0.0.4.20", "0.0.4.91", "monitoring.0.0.4.15", "0.0.4.89"])
+    assert target.rollback_probe_release("0.0.4.91") == "0.0.4.89"
 
 
 def test_configured_probe_release_wins(monkeypatch):
     target = module()
-    monkeypatch.setenv("VERTEP_ROLLBACK_PROBE_RELEASE", "0.0.3.72")
-    assert target.rollback_probe_release("0.0.3.77") == "0.0.3.72"
+    monkeypatch.setenv("VERTEP_ROLLBACK_PROBE_RELEASE", "0.0.4.89")
+    assert target.rollback_probe_release("0.0.4.91") == "0.0.4.89"
 
 
 def test_the_temporary_not_run_exception_is_gone():
@@ -99,3 +99,12 @@ def test_every_core_image_service_switches_to_the_checkout_build_and_nothing_els
 def test_the_renewal_runs_on_the_checkout_core():
     source = (Path(__file__).parents[1] / "scripts" / "qualify_ubuntu_bootstrap.py").read_text(encoding="utf-8")
     assert source.index("use_checkout_core_image()\n        renew_certificate()") > source.index("def main")
+
+
+def test_releases_before_the_bootstrap_rollback_fix_are_not_probed(monkeypatch):
+    """CI 0.0.4.94 probed 0.0.4.85, whose bootstrap stops on jq before rolling back."""
+    target = module()
+    _releases(monkeypatch, target, ["0.0.4.91", "0.0.4.85", "0.0.4.80"])
+    assert target.rollback_probe_release("0.0.4.91") is None
+    _releases(monkeypatch, target, ["0.0.4.95", "0.0.4.91", "0.0.4.85"])
+    assert target.rollback_probe_release("0.0.4.95") == "0.0.4.91"
