@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from adapters.providers import provider_matrix
 from core.api.job_helpers import _job_is_due
 from core.api.workers import workers
 from core.models import JobStatus
+from core.read_cache import nonblocking_provider_matrix
 from core.models import StageStatus
 from core.state import store
 from core.state import task_queue
@@ -87,7 +87,8 @@ def system_status():
                                                    for job in store.jobs.values() for scene in job.scenes)},
              "ollama": "STUB" if os.getenv("DEMO_MODE", "false").lower() == "true" else "CONFIGURED",
              "telegram": _build_telegram_status(),
-             "providers": provider_matrix(),
+             # Polled by every page: live provider probes took tens of seconds on a stand.
+             "providers": nonblocking_provider_matrix(),
              "resources": _get_system_resources(),
              "update": update_status(), "workers": workers()}
 

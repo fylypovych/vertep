@@ -10,6 +10,8 @@ export default defineConfig({
   use: {
     baseURL: 'http://localhost:4200',
     trace: 'on-first-retry',
+    // v3 is the default panel; the existing suites cover the v2 pages, so they choose v2 explicitly.
+    storageState: { cookies: [], origins: [{ origin: 'http://localhost:4200', localStorage: [{ name: 'vertep_ui_version', value: 'v2' }] }] },
   },
   projects: [
     {

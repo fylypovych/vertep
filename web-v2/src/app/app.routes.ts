@@ -1,4 +1,5 @@
 import { modulePageGuard } from './core/module-page.guard';
+import { uiVersionGuard } from './core/ui-version.guard';
 import { Routes } from '@angular/router';
 import { LayoutComponent } from './layout/layout.component';
 import { AuthGuard } from './core/auth.guard';
@@ -25,6 +26,7 @@ export const routes: Routes = [
   {
     path: '',
     component: LayoutComponent,
+    canActivate: [uiVersionGuard],
     canActivateChild: [AuthGuard],
     children: [
       { path: '', loadComponent: () => import('./dashboard/dashboard.component').then(m => m.DashboardComponent), title: 'Дашборд', data: { metadata: { title: 'Дашборд', icon: 'dashboard-icon' } } },

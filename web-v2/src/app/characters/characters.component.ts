@@ -8,7 +8,7 @@ import { CharacterReference, ResourcesApiService, ModuleCharacter, MigrationResu
 import { ToastService } from '../core/services/toast.service';
 import { ConfirmService } from '../core/services/confirm.service';
 import { PolicyService } from '../core/services/policy.service';
-import { Character, CharacterForm } from '../core/models';
+import { Brand, Character, CharacterForm } from '../core/models';
 import { LoadingStateComponent } from '../shared/loading-state.component';
 import { ErrorStateComponent } from '../shared/error-state.component';
 
@@ -111,7 +111,18 @@ import { ErrorStateComponent } from '../shared/error-state.component';
               </div>
               <div>
                   <label class="block text-sm font-medium text-slate-700 mb-1">{{ 'Власник (бренд)' | t }}</label>
-                  <input [(ngModel)]="form.owner_brand_id" placeholder="vertep" class="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm">
+                  @if (brands().length) {
+                    <select [(ngModel)]="form.owner_brand_id" data-testid="character-owner-brand" class="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm bg-white">
+                      @if (form.owner_brand_id && !hasBrand(form.owner_brand_id)) {
+                        <option [value]="form.owner_brand_id">{{ form.owner_brand_id }}</option>
+                      }
+                      @for (brand of brands(); track brand.id) {
+                        <option [value]="brand.id">{{ brand.name }} ({{ brand.id }})</option>
+                      }
+                    </select>
+                  } @else {
+                    <input [(ngModel)]="form.owner_brand_id" placeholder="vertep" class="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm">
+                  }
                 </div>
 
               <div class="flex items-end">
@@ -270,7 +281,7 @@ import { ErrorStateComponent } from '../shared/error-state.component';
                   <p class="text-sm text-slate-500">{{ 'Співпраці немає' | t }}</p>
                 }
                 <div class="flex gap-2 mt-3">
-                  <input [(ngModel)]="newCollabBrandId" placeholder="ID бренду-партнера" class="flex-1 px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm">
+                  <input [(ngModel)]="newCollabBrandId" list="character-brand-options" placeholder="ID бренду-партнера" class="flex-1 px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm">
                   <button (click)="addCollaboration()" class="px-4 py-2 bg-violet-600 text-white rounded-lg hover:bg-violet-700 text-sm font-medium">{{ 'Додати' | t }}</button>
                 </div>
               </div>
@@ -303,7 +314,7 @@ import { ErrorStateComponent } from '../shared/error-state.component';
           }
         </div>
         <div class="flex gap-2 mt-4">
-          <input [(ngModel)]="newCollabBrandId" placeholder="ID бренду-партнера" class="flex-1 px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm">
+          <input [(ngModel)]="newCollabBrandId" list="character-brand-options" placeholder="ID бренду-партнера" class="flex-1 px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm">
           <button (click)="addCollaboration()" class="px-4 py-2 bg-violet-600 text-white rounded-lg hover:bg-violet-700 text-sm font-medium">{{ 'Додати' | t }}</button>
         </div>
         <div class="flex justify-end mt-4">
@@ -311,6 +322,9 @@ import { ErrorStateComponent } from '../shared/error-state.component';
         </div>
       </div>
     </div>
+    <datalist id="character-brand-options">
+      @for (brand of brands(); track brand.id) { <option [value]="brand.id">{{ brand.name }}</option> }
+    </datalist>
   `,
 })
 export class CharactersComponent implements OnInit {
@@ -376,8 +390,13 @@ export class CharactersComponent implements OnInit {
   get canDeleteCharacter(): boolean { return this.policy.can('delete_character').allowed; }
   get deleteCharacterReason(): string | null { return this.policy.disabledReason('delete_character'); }
 
+  /** Brands for the owner/partner pickers; without the Brands module the fields stay free text. */
+  brands = signal<Brand[]>([]);
+  hasBrand(id: string): boolean { return this.brands().some(b => b.id === id); }
+
   ngOnInit(): void {
     this.loadCharacters();
+    this.resources.brands().subscribe({ next: (brands) => this.brands.set(brands), error: () => this.brands.set([]) });
   }
 
   get filteredCharacters(): Character[] {

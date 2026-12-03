@@ -1,5 +1,6 @@
 """i.0.0.4.99 (#499): Characters module — ownership, collaboration, activation."""
 
+import base64
 import json
 import uuid
 from http.client import HTTPConnection
@@ -300,6 +301,9 @@ def test_characters_get_nested_routes_and_migration_endpoint(monkeypatch):
         def check_generation_allowed(self, character_id, brand_id=None):
             return brand_id == "brand-a", [] if brand_id == "brand-a" else ["Character is not active"]
 
+        def upload_reference(self, character_id, brand_id, data):
+            return {"filename": "uploaded.png", "size": len(data), "head": data[:4].hex()}
+
     monkeypatch.setattr(characters_module, "TOKEN", "module-token")
     monkeypatch.setattr(characters_module, "health_check", lambda: {"ready": True})
     monkeypatch.setattr(characters_module, "CharactersModule", FakeCharactersModule)
@@ -345,6 +349,15 @@ def test_characters_get_nested_routes_and_migration_endpoint(monkeypatch):
         assert request_json("POST", "/migrate", "admin", {"default_owner_brand": " brand-a "}) == (
             200, {"owner": "brand-a"}
         )
+        # The panel uploads the image file itself; the JSON base64 envelope keeps working.
+        png = b"\x89PNG\r\n\x1a\nrest"
+        connection.request("POST", "/characters/character-a/references?brand_id=brand-a", png,
+                           headers={**headers, "x-vertep-role": "admin", "content-type": "image/png"})
+        response = connection.getresponse()
+        assert (response.status, json.loads(response.read())) == (
+            201, {"filename": "uploaded.png", "size": len(png), "head": "89504e47"})
+        assert request_json("POST", "/characters/character-a/references?brand_id=brand-a", "admin",
+                            {"data_base64": base64.b64encode(png).decode()})[0] == 201
         connection.close()
     finally:
         server.shutdown()

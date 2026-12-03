@@ -2,6 +2,7 @@ import { ChangeDetectionStrategy, Component, OnInit, computed, signal } from '@a
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterModule } from '@angular/router';
+import { forkJoin, Observable, of } from 'rxjs';
 import { catchError } from 'rxjs/operators';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { CharacterReference, ResourcesApiService } from '../../core/api/resources.api';
@@ -15,6 +16,8 @@ import {
   CharacterPublishing,
   CharacterVisual,
   CharacterVoice,
+  Brand,
+  Workflow,
 } from '../../core/models';
 import { EntityProfileLayoutComponent, ProfileBadge, ProfileStat } from '../ui/entity-profile-layout.component';
 import { PaperCardComponent } from '../ui/paper-card.component';
@@ -41,13 +44,23 @@ import { ErrorStateComponent } from '../../shared/error-state.component';
         <a routerLink="/v3/characters" class="inline-flex items-center gap-1.5 text-sm font-medium hover:underline" style="color: var(--v3-accent)">
           ← {{ 'Назад до персонажів' | t }}
         </a>
-        @if (isEdit()) {
-          <button type="button" (click)="deleteCharacter()"
-                  [disabled]="!canDelete" [title]="(deleteReason || 'Видалити') | t"
-                  class="v3-btn-danger" data-testid="v3-character-delete-btn">
-            {{ 'Видалити' | t }}
+        <div class="flex items-center gap-3">
+          @if (isEdit()) {
+            <button type="button" (click)="deleteCharacter()"
+                    [disabled]="!canDelete" [title]="(deleteReason || 'Видалити') | t"
+                    class="v3-btn-danger" data-testid="v3-character-delete-btn">
+              {{ 'Видалити' | t }}
+            </button>
+          }
+          <a routerLink="/v3/characters" class="v3-btn-secondary">{{ 'Скасувати' | t }}</a>
+          <button type="button" (click)="save()"
+                  [disabled]="loading() || saving() || !formId || !name || !canSave"
+                  [title]="(saveReason || 'Зберегти') | t"
+                  data-testid="v3-character-save-btn"
+                  class="v3-btn-primary">
+            {{ (saving() ? 'Збереження...' : (isEdit() ? 'Зберегти' : 'Створити')) | t }}
           </button>
-        }
+        </div>
       </div>
 
       @if (loading()) {
@@ -91,9 +104,21 @@ import { ErrorStateComponent } from '../../shared/error-state.component';
                      data-testid="v3-character-reference-input"
                      class="text-xs w-full">
             } @else {
-              <p class="text-xs py-2" style="color: var(--v3-text-subtle)">
-                {{ 'Збережіть персонажа, після цього можна буде додати референси.' | t }}
-              </p>
+              @if (pendingReferences().length > 0) {
+                <ul class="text-xs pt-1 mb-3 space-y-1" style="color: var(--v3-text-muted)" data-testid="v3-character-pending-refs">
+                  @for (file of pendingReferences(); track file.name) {
+                    <li class="flex justify-between gap-2"><span class="truncate">{{ file.name }}</span>
+                      <button type="button" (click)="removePendingReference(file)" aria-label="{{ 'Видалити референс' | t }}">×</button></li>
+                  }
+                </ul>
+              } @else {
+                <p class="text-xs py-2" style="color: var(--v3-text-subtle)">{{ 'Фото зовнішності персонажа: завантажаться під час збереження.' | t }}</p>
+              }
+              <input type="file" accept="image/png,image/jpeg,image/webp" multiple
+                     [disabled]="!canSave || saving()"
+                     (change)="addPendingReferences($event)"
+                     data-testid="v3-character-reference-input"
+                     class="text-xs w-full">
             }
           </app-v3-paper-card>
 
@@ -128,13 +153,19 @@ import { ErrorStateComponent } from '../../shared/error-state.component';
                 <label class="block text-xs font-semibold uppercase tracking-wide mb-1.5" style="color: var(--v3-text-muted)">
                   {{ 'Власник (бренд)' | t }}
                 </label>
-                <input [(ngModel)]="ownerBrandId" data-testid="v3-character-brand" class="v3-input font-mono" placeholder="vertep">
-              </div>
-              <div>
-                <label class="block text-xs font-semibold uppercase tracking-wide mb-1.5" style="color: var(--v3-text-muted)">
-                  Workflow
-                </label>
-                <input [(ngModel)]="workflow" data-testid="v3-character-workflow" class="v3-input font-mono" placeholder="workflows/image/demo.json">
+                @if (brands().length) {
+                  <!-- The Characters module never moves a character to another brand: the owner is set once. -->
+                  <select [(ngModel)]="ownerBrandId" [disabled]="isEdit()" data-testid="v3-character-brand" class="v3-input">
+                    @if (ownerBrandId && !hasBrand(ownerBrandId)) {
+                      <option [value]="ownerBrandId">{{ ownerBrandId }}</option>
+                    }
+                    @for (brand of brands(); track brand.id) {
+                      <option [value]="brand.id">{{ brand.name }} ({{ brand.id }})</option>
+                    }
+                  </select>
+                } @else {
+                  <input [(ngModel)]="ownerBrandId" [disabled]="isEdit()" data-testid="v3-character-brand" class="v3-input font-mono" placeholder="vertep">
+                }
               </div>
               <div class="flex items-end pb-2">
                 <label class="inline-flex items-center gap-2 text-sm cursor-pointer" style="color: var(--v3-text)">
@@ -205,8 +236,20 @@ import { ErrorStateComponent } from '../../shared/error-state.component';
                 </select>
               </div>
               <div>
-                <label class="block text-xs font-semibold uppercase tracking-wide mb-1.5" style="color: var(--v3-text-muted)">{{ 'Workflow (шлях до JSON)' | t }}</label>
-                <input [(ngModel)]="generation.workflow" class="v3-input font-mono" placeholder="workflows/image/demo.json">
+                <label class="block text-xs font-semibold uppercase tracking-wide mb-1.5" style="color: var(--v3-text-muted)">{{ 'Шаблон генерації зображень' | t }}</label>
+                @if (workflows().length) {
+                  <select [(ngModel)]="generation.workflow" data-testid="v3-character-workflow" class="v3-input">
+                    @if (generation.workflow && !hasWorkflow(generation.workflow)) {
+                      <option [value]="generation.workflow">{{ generation.workflow }}</option>
+                    }
+                    @for (wf of workflows(); track wf.path) {
+                      <option [value]="wf.path">{{ wf.type }} / {{ wf.name }}</option>
+                    }
+                  </select>
+                } @else {
+                  <input [(ngModel)]="generation.workflow" data-testid="v3-character-workflow" class="v3-input font-mono" placeholder="workflows/image/demo.json">
+                }
+                <p class="text-xs mt-1" style="color: var(--v3-text-subtle)">{{ 'ComfyUI-шаблон із розділу «Шаблони обробки», яким генеруються кадри персонажа.' | t }}</p>
               </div>
               <div>
                 <label class="block text-xs font-semibold uppercase tracking-wide mb-1.5" style="color: var(--v3-text-muted)">{{ 'Мін. VRAM (МБ)' | t }}</label>
@@ -232,17 +275,6 @@ import { ErrorStateComponent } from '../../shared/error-state.component';
             </div>
           </app-v3-paper-card>
 
-          <!-- Action footer -->
-          <div class="flex items-center justify-end gap-3 pt-1">
-            <a routerLink="/v3/characters" class="v3-btn-secondary">{{ 'Скасувати' | t }}</a>
-            <button type="button" (click)="save()"
-                    [disabled]="saving() || !formId || !name || !canSave"
-                    [title]="(saveReason || 'Зберегти') | t"
-                    data-testid="v3-character-save-btn"
-                    class="v3-btn-primary">
-              {{ (saving() ? 'Збереження...' : (isEdit() ? 'Зберегти' : 'Створити')) | t }}
-            </button>
-          </div>
         </app-v3-entity-profile>
       }
     </div>
@@ -255,6 +287,12 @@ export class V3CharacterDetailComponent implements OnInit, CanComponentDeactivat
   isEdit = signal(false);
   useModuleApi = signal(false);
   references = signal<CharacterReference[]>([]);
+  /** Picked before the first save: the module accepts references only for an existing character. */
+  pendingReferences = signal<File[]>([]);
+  brands = signal<Brand[]>([]);
+  workflows = signal<Workflow[]>([]);
+  hasBrand(id: string): boolean { return this.brands().some(b => b.id === id); }
+  hasWorkflow(path: string): boolean { return this.workflows().some(w => w.path === path); }
 
   formId = '';
   name = '';
@@ -302,6 +340,11 @@ export class V3CharacterDetailComponent implements OnInit, CanComponentDeactivat
   get deleteReason(): string | null { return this.policy.disabledReason('delete_character'); }
 
   ngOnInit(): void {
+    this.resources.brands().subscribe({ next: brands => this.brands.set(brands), error: () => this.brands.set([]) });
+    this.resources.workflows().subscribe({
+      next: items => this.workflows.set(items.filter(w => w.path && w.valid !== false && ['image', 'character'].includes(w.type || ''))),
+      error: () => this.workflows.set([]),
+    });
     this.reload();
   }
 
@@ -312,6 +355,7 @@ export class V3CharacterDetailComponent implements OnInit, CanComponentDeactivat
       this.loadCharacter(id);
     } else {
       this.isEdit.set(false);
+      this.ownerBrandId = this.route.snapshot.queryParamMap.get('brand') || this.ownerBrandId;
       this.originalSnapshot = this.snapshot();
       this.loading.set(false);
     }
@@ -369,6 +413,16 @@ export class V3CharacterDetailComponent implements OnInit, CanComponentDeactivat
       next: items => this.references.set(items),
       error: () => {},
     });
+  }
+
+  addPendingReferences(event: Event): void {
+    const input = event.target as HTMLInputElement;
+    this.pendingReferences.update(list => [...list, ...Array.from(input.files ?? [])]);
+    input.value = '';
+  }
+
+  removePendingReference(file: File): void {
+    this.pendingReferences.update(list => list.filter(f => f !== file));
   }
 
   uploadReferences(event: Event): void {
@@ -430,7 +484,13 @@ export class V3CharacterDetailComponent implements OnInit, CanComponentDeactivat
         this.originalSnapshot = this.snapshot();
         this.toast.show(this.isEdit() ? 'Персонаж збережено' : 'Персонаж створено', 'success');
         if (!this.isEdit()) {
-          this.router.navigate(['/v3/characters', this.formId]);
+          // The route component is reused for the new id, so switch to edit mode here.
+          const id = this.formId;
+          this.uploadPendingReferences().subscribe(() => {
+            this.isEdit.set(true);
+            this.router.navigate(['/v3/characters', id], { replaceUrl: true });
+            this.loadCharacter(id);
+          });
         }
       },
       error: err => {
@@ -438,6 +498,17 @@ export class V3CharacterDetailComponent implements OnInit, CanComponentDeactivat
         this.toast.show(err?.message || 'Помилка збереження', 'error');
       },
     });
+  }
+
+  private uploadPendingReferences(): Observable<unknown> {
+    const owner = this.ownerBrandId || 'vertep';
+    const uploads = this.pendingReferences().map(file =>
+      this.resources.moduleUploadCharacterReference(this.formId, file, owner).pipe(catchError(err => {
+        this.toast.show(err?.error?.detail || err?.message || 'Не вдалося завантажити зображення', 'error');
+        return of(null);
+      })));
+    this.pendingReferences.set([]);
+    return uploads.length ? forkJoin(uploads) : of(null);
   }
 
   deleteCharacter(): void {

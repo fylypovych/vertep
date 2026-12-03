@@ -28,9 +28,10 @@ export class UiVersionService {
 
   private readStored(): UiVersion {
     try {
-      return localStorage.getItem(STORAGE_KEY) === 'v3' ? 'v3' : 'v2';
+      // v3 is the default panel; v2 stays only as an explicit choice of the user.
+      return localStorage.getItem(STORAGE_KEY) === 'v2' ? 'v2' : 'v3';
     } catch {
-      return 'v2';
+      return 'v3';
     }
   }
 

@@ -443,7 +443,13 @@ class Handler(BaseHTTPRequestHandler):
         if not _may_change(self.headers, brand_id):
             return self._send(403, {"error": "administrator or moderator of this brand required"})
 
-        body = self._read_body()
+        raw_image = None
+        if path_.endswith("/references") and not self.headers.get("content-type", "").startswith("application/json"):
+            # The panel uploads the image file itself, not a JSON envelope.
+            raw_image = self.rfile.read(int(self.headers.get("content-length", "0")))
+            body = {}
+        else:
+            body = self._read_body()
 
         if len(parts) >= 3 and parts[0] == "characters" and parts[2] in ("knowledge", "timelines", "canon"):
             return self._handle_knowledge_post(parts, brand_id, body)
@@ -487,13 +493,13 @@ class Handler(BaseHTTPRequestHandler):
             parts = path_.split("/")
             char_id = parts[2]
             try:
-                # For multipart/form-data, we'd need more complex parsing
-                # For now, expect base64 encoded image in body
-                if "data_base64" not in body:
+                if raw_image is None and "data_base64" not in body:
                     return self._send(422, {"error": "data_base64 required"})
                 if not brand_id:
                     return self._send(422, {"error": "brand_id (owner brand) is required"})
-                data = base64.b64decode(body["data_base64"])
+                data = raw_image if raw_image is not None else base64.b64decode(body["data_base64"])
+                if not data:
+                    return self._send(422, {"error": "image file required"})
                 module = CharactersModule()
                 result = module.upload_reference(char_id, brand_id, data)
                 return self._send(201, result)

@@ -7,7 +7,9 @@ import { SystemApiService } from '../core/api/system.api';
 import { WorkersApiService } from '../core/api/workers.api';
 import { JobsApiService } from '../core/api/jobs.api';
 import { Worker, Job } from '../core/models';
-import { JOB_STATUS_GROUPS, percentLabel, roleLabel, workerStatusLabel, computeJobStatistics } from '../core/presentation';
+import { roleLabel, computeJobStatistics } from '../core/presentation';
+
+const ONLINE = ['READY', 'ONLINE', 'FREE'];
 import { LoadingStateComponent } from '../shared/loading-state.component';
 import { ErrorStateComponent } from '../shared/error-state.component';
 import { RemoteState } from '../core/state/remote-state';
@@ -155,7 +157,7 @@ function usedOfCores(used?: number, total?: number): string | null {
           <h3 class="text-lg font-semibold text-slate-900 mb-4">{{ 'Ресурси системи' | t }}</h3>
           @if (resourcesAvailable) {
             <div class="space-y-4">
-              @for (resource of resources; track resource.label) {
+              @for (resource of resourceRows; track resource.label) {
                 <div>
                   <div class="flex justify-between text-sm mb-1">
                     <span class="text-slate-600">{{ (resource.label) | t }}</span>
@@ -178,53 +180,6 @@ function usedOfCores(used?: number, total?: number): string | null {
           }
         </div>
 
-        <div class="bg-white rounded-xl border border-slate-200 p-5" data-testid="workers-table-section">
-          <h3 class="text-lg font-semibold text-slate-900 mb-4">{{ 'Воркери' | t }}</h3>
-          @if (workers.length > 0) {
-            <div class="overflow-x-auto">
-              <table class="w-full text-sm text-left">
-                <thead class="text-xs text-slate-500 uppercase bg-slate-50">
-                  <tr>
-                    <th class="px-4 py-3">{{ 'Назва' | t }}</th>
-                    <th class="px-4 py-3">{{ 'Роль' | t }}</th>
-                    <th class="px-4 py-3">{{ 'Можливості' | t }}</th>
-                    <th class="px-4 py-3">{{ 'Статус' | t }}</th>
-                    <th class="px-4 py-3">{{ 'Навантаження' | t }}</th>
-                    <th class="px-4 py-3">{{ 'Дії' | t }}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr *ngFor="let worker of workers" class="border-t border-slate-100">
-                    <td class="px-4 py-3">
-                      <div class="font-medium text-slate-900">{{ worker.node_name }}</div>
-                      <div class="text-xs text-slate-500">{{ worker.node_id }}</div>
-                    </td>
-                    <td class="px-4 py-3">{{ (roleLabel(worker.role)) | t }}</td>
-                    <td class="px-4 py-3 text-xs text-slate-600">{{ worker.capabilities ? worker.capabilities.join(', ') : '-' }}</td>
-                    <td class="px-4 py-3">
-                      <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium"
-                        [class.bg-emerald-50]="['READY', 'ONLINE', 'FREE'].includes(worker.status)"
-                        [class.text-emerald-700]="['READY', 'ONLINE', 'FREE'].includes(worker.status)"
-                        [class.bg-slate-100]="!['READY', 'ONLINE', 'FREE'].includes(worker.status)"
-                        [class.text-slate-600]="!['READY', 'ONLINE', 'FREE'].includes(worker.status)">
-                        <span class="w-1.5 h-1.5 rounded-full"
-                          [class.bg-emerald-500]="['READY', 'ONLINE', 'FREE'].includes(worker.status)"
-                          [class.bg-slate-400]="!['READY', 'ONLINE', 'FREE'].includes(worker.status)"></span>
-                        {{ (workerStatusLabel(worker.status)) | t }}
-                      </span>
-                    </td>
-                    <td class="px-4 py-3">{{ workerLoad(worker) | t }}{{ worker.temperature ? ' · ' + worker.temperature + '°C' : '' }}</td>
-                    <td class="px-4 py-3">
-                      <a routerLink="/workers" class="text-emerald-600 hover:text-emerald-700 text-sm font-medium">{{ 'Налаштування' | t }}</a>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          } @else {
-            <p class="text-sm text-slate-500">{{ 'Немає зареєстрованих воркерів' | t }}</p>
-          }
-        </div>
       }
     </div>
   `,
@@ -353,11 +308,20 @@ export class DashboardComponent implements OnInit {
     return labels[this.systemState.toUpperCase()] || this.systemState;
   }
 
-  roleLabel(role: string): string { return roleLabel(role); }
-  workerStatusLabel(status: string): string { return workerStatusLabel(status); }
-  workerLoad(worker: { gpu_load?: number | null; cpu_load?: number | null }): string {
-    return percentLabel(worker.gpu_load ?? worker.cpu_load) ?? 'Немає даних';
+  /** CORE sees only its own host; GPUs are reported by online nodes in heartbeats. */
+  get resourceRows(): { label: string; value: number | null; color: string; detail: string | null }[] {
+    const gpus = this.workers.filter(w => ONLINE.includes(w.status) && (w.vram_mb || w.gpu_name));
+    if (!gpus.length) return this.resources;
+    const total = gpus.reduce((sum, w) => sum + (w.vram_mb || 0), 0);
+    const used = gpus.reduce((sum, w) => sum + Math.max(0, (w.vram_mb || 0) - (w.free_vram_mb ?? w.vram_mb ?? 0)), 0);
+    const loads = gpus.map(w => w.gpu_load).filter((v): v is number => v != null);
+    const value = loads.length ? Math.round(loads.reduce((a, b) => a + b, 0) / loads.length) : total ? Math.round(used / total * 100) : null;
+    const vram = total ? `${usedOfBytes(this.i18n.locale, used * 1024 ** 2, total * 1024 ** 2)} VRAM` : null;
+    const detail = [vram, `${gpus.length} GPU`].filter(Boolean).join(' · ');
+    return [...this.resources, { label: 'GPU', value, color: 'bg-violet-500', detail }];
   }
+
+  roleLabel(role: string): string { return roleLabel(role); }
   private i18n = inject(I18nService);
   metric(value: number | null): string { return value == null ? 'Немає даних' : value.toLocaleString(this.i18n.locale); }
 }

@@ -516,3 +516,20 @@ test('#554: миттєве оновлення меню при зміні мод�
   await page.getByTestId('lab-disconnect').click();
   await expect(nav.getByTestId('v3-nav-lab')).toHaveCount(0, { timeout: 20000 });
 });
+
+test.describe('v3 — панель за замовчуванням', () => {
+  test.use({ storageState: { cookies: [], origins: [] } });
+
+  test('без вибору користувача v2-маршрути відкриваються у v3, явний вибір v2 зберігається', async ({ page }) => {
+    await setupApiMocks(page, { role: 'admin' });
+    await page.goto('/logs');
+    await expect(page).toHaveURL(/\/v3\/monitor\?tab=logs$/);
+    await expect(page.getByTestId('v3-layout')).toBeVisible({ timeout: 20000 });
+
+    await page.getByTestId('switch-to-v2').click();
+    await expect(page).toHaveURL(/\/logs$/);
+    await page.goto('/');
+    await expect(page).toHaveURL(/\/$/);
+    await expect(page.getByTestId('switch-to-v3')).toBeVisible({ timeout: 20000 });
+  });
+});

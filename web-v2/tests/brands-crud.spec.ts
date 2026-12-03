@@ -73,11 +73,11 @@ test.describe('Brands CRUD', () => {
     await expect(page.getByTestId('brand-editor-modal')).toBeVisible();
     await page.locator('input[placeholder="наприклад, my_brand"]').fill('brand_3');
     await page.locator('input[placeholder="Назва бренду"]').fill('Brand Three');
-    await page.locator('textarea').first().fill('{"key": "value"}');
+    await page.locator('#brand-publication-policy').selectOption('automatic');
     await page.getByRole('button', { name: 'Зберегти', exact: true }).click();
     await expect(page.getByTestId('brand-editor-modal')).toBeHidden();
     await expect(page.getByText('Brand Three')).toBeVisible();
-    expect(brandsState.find(b => b.id === 'brand_3')).toBeTruthy();
+    expect(brandsState.find(b => b.id === 'brand_3')?.publication_policy).toBe('automatic');
   });
 
   test('Редагування існуючого бренду', async ({ page }) => {

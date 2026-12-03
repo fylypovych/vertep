@@ -139,9 +139,9 @@ function formatGiB(bytes: number, locale: string): string {
             </app-v3-paper-card>
 
             <app-v3-paper-card title="Ресурси системи" eyebrow="Хост CORE" testId="v3-dashboard-resources">
-              @if (resources().length > 0) {
+              @if (resourceRows().length > 0) {
                 <div class="space-y-3.5 pt-1">
-                  @for (res of resources(); track res.label) {
+                  @for (res of resourceRows(); track res.label) {
                     <div>
                       <div class="flex items-center justify-between text-xs mb-1.5">
                         <span class="font-medium" style="color: var(--v3-text-muted)">{{ res.label | t }}</span>
@@ -228,6 +228,18 @@ export class V3DashboardComponent implements OnInit {
   systemState = signal('NORMAL');
   systemReason = signal('Штатний режим');
   resources = signal<ResourceBar[]>([]);
+
+  /** CORE sees only its own host; GPUs are reported by online nodes in heartbeats. */
+  resourceRows = computed<ResourceBar[]>(() => {
+    const gpus = this.workers().filter(w => ['READY', 'ONLINE', 'FREE'].includes(w.status) && (w.vram_mb || w.gpu_name));
+    if (!gpus.length) return this.resources();
+    const total = gpus.reduce((sum, w) => sum + (w.vram_mb || 0), 0);
+    const used = gpus.reduce((sum, w) => sum + Math.max(0, (w.vram_mb || 0) - (w.free_vram_mb ?? w.vram_mb ?? 0)), 0);
+    const loads = gpus.map(w => w.gpu_load).filter((v): v is number => v != null);
+    const value = loads.length ? Math.round(loads.reduce((a, b) => a + b, 0) / loads.length) : total ? Math.round(used / total * 100) : null;
+    const vram = total ? `${formatGiB(used * 1024 ** 2, this.i18n.locale)} | ${formatGiB(total * 1024 ** 2, this.i18n.locale)} VRAM` : null;
+    return [...this.resources(), { label: 'GPU', value, color: 'var(--v3-violet, #7c3aed)', detail: [vram, `${gpus.length} GPU`].filter(Boolean).join(' · ') }];
+  });
 
   onlineWorkers = computed(() => this.workers().filter(w => ['READY', 'ONLINE', 'FREE'].includes(w.status)).length);
   activeJobs = computed(() => computeJobStatistics(this.jobs()).active);

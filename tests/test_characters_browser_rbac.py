@@ -148,7 +148,7 @@ def test_owner_non_owner_and_admin_through_the_gateway_in_the_browser(module_run
                 modal = page.get_by_test_id("character-modal")
                 page.get_by_test_id("character-id-input").fill("panel-made")
                 page.get_by_test_id("character-name-input").fill("З панелі")
-                page.get_by_placeholder("vertep").fill("brand-a")
+                page.get_by_test_id("character-owner-brand").select_option("brand-a")
                 page.get_by_role("button", name="Зберегти").click()
                 expect(modal).to_be_hidden()
                 made = admin.request.get(url + "/api/modules/characters/v1/characters/panel-made?brand_id=brand-a").json()

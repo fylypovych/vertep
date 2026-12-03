@@ -25,6 +25,7 @@ interface AccessUserSummary {
   user: string;
   role: 'admin' | 'moderator';
   brands: string[] | null;
+  editable?: boolean;
   display_name: string | null;
   email: string | null;
 }
@@ -93,6 +94,8 @@ interface AccessUserSummary {
                       [items]="charactersForBrand(brand.id)"
                       [embedded]="true"
                       [testId]="'v3-brand-characters-' + brand.id" />
+                    <a [routerLink]="['/v3/characters', 'new']" [queryParams]="{ brand: brand.id }"
+                       class="v3-btn-secondary !py-1 !px-3 text-xs inline-block mt-3" [attr.data-testid]="'v3-brand-new-character-' + brand.id">+ {{ 'Новий персонаж' | t }}</a>
                   </div>
 
                   @if (isAdmin()) {
@@ -103,6 +106,16 @@ interface AccessUserSummary {
                         [items]="moderatorsForBrand(brand.id)"
                         [embedded]="true"
                         [testId]="'v3-brand-moderators-' + brand.id" />
+                      @if (moderatorCandidates(brand.id).length) {
+                        <div class="flex gap-2 mt-3">
+                          <select #moderatorPick class="v3-input flex-1 !py-1.5 text-sm" [attr.data-testid]="'v3-brand-moderator-pick-' + brand.id">
+                            @for (u of moderatorCandidates(brand.id); track u.user) {
+                              <option [value]="u.user">{{ u.display_name || u.user }}</option>
+                            }
+                          </select>
+                          <button type="button" class="v3-btn-secondary !py-1 !px-3 text-xs" (click)="addModerator(brand.id, moderatorPick.value)">{{ 'Додати' | t }}</button>
+                        </div>
+                      }
                     </div>
                   }
                 </div>
@@ -285,6 +298,23 @@ export class V3BrandsComponent implements OnInit {
         queryParams: { tab: 'users' },
         actionLabel: 'Доступ',
       }));
+  }
+
+  moderatorCandidates(brandId: string): AccessUserSummary[] {
+    return this.users().filter(u => u.role === 'moderator' && u.editable !== false && !(u.brands || []).includes(brandId));
+  }
+
+  addModerator(brandId: string, username: string): void {
+    const user = this.users().find(u => u.user === username);
+    if (!user) return;
+    const brands = [...new Set([...(user.brands || []), brandId])].sort();
+    this.http.put<AccessUserSummary>(`${this.base.url}/settings/users/${encodeURIComponent(username)}`, { brands }, { headers: this.base.headers() }).subscribe({
+      next: updated => {
+        this.users.update(list => list.map(u => u.user === username ? { ...u, ...updated } : u));
+        this.toast.show('Модератора додано', 'success');
+      },
+      error: err => this.toast.show(err?.message || 'Помилка збереження', 'error'),
+    });
   }
 
   openEditor(): void {

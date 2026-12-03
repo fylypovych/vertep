@@ -38,6 +38,28 @@ def _test_client_init_with_auth(self, app, **kwargs):
 
 _TestClient.__init__ = _test_client_init_with_auth
 
+# v3 is the default panel; the browser suites here cover the v2 pages, so they choose v2 explicitly.
+_PIN_V2_PANEL = "try { localStorage.setItem('vertep_ui_version', 'v2'); } catch (e) {}"
+try:
+    from playwright.sync_api import Browser as _Browser
+except ImportError:  # browser suites skip without Playwright
+    _Browser = None
+if _Browser is not None:
+    _orig_new_context, _orig_new_page = _Browser.new_context, _Browser.new_page
+
+    def _new_context_with_v2_panel(self, *args, **kwargs):
+        context = _orig_new_context(self, *args, **kwargs)
+        context.add_init_script(_PIN_V2_PANEL)
+        return context
+
+    def _new_page_with_v2_panel(self, *args, **kwargs):
+        page = _orig_new_page(self, *args, **kwargs)
+        page.add_init_script(_PIN_V2_PANEL)
+        return page
+
+    _Browser.new_context = _new_context_with_v2_panel
+    _Browser.new_page = _new_page_with_v2_panel
+
 
 _TEST_STATE_ROOT: Path | None = None
 

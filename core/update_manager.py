@@ -35,7 +35,7 @@ def _version_tuple(value: str) -> tuple[int, ...]:
 def update_status() -> dict:
     root = state_root()
     status = _read_json(root / "status.json", {
-        "state": "IDLE", "phase": "NORMAL", "action": None, "message": "No update operation has run",
+        "state": "IDLE", "phase": "NORMAL", "action": None, "message": "Оновлення ще не запускалося",
         "updated_at": None, "current_version": None, "available_version": None,
         "update_available": None, "request_id": None, "progress": 0, "log": [],
     })
@@ -119,7 +119,7 @@ def request_update(action: str, target_version: str | None = None) -> dict:
         phase = "RESTARTING" if action == "restart" else "CHECKING"
         pending = {**status, "state": "PENDING", "phase": phase, "action": action,
                    "request_id": request_id, "progress": 1,
-                   "message": f"{action.title()} request queued", "updated_at": utc_now(), "pending": 1}
+                   "message": f"Запит {action} поставлено в чергу", "updated_at": utc_now(), "pending": 1}
         atomic_write_json(root / "status.json", pending)
         # Publish the request only after PENDING is durable; the systemd path unit may react immediately.
         temporary.replace(destination)
