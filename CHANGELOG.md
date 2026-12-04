@@ -1,3 +1,8 @@
+## ПРАВИЛЬНА НАЗВА: 0.0.5.2
+- Виправлено бібліотеку `/vertep_share/library` (#573): `library_path` job використовується лише якщо тека справді лежить усередині `library/` (`core/library.py::exported_folder`), тож `publication.json` не пишеться поза бібліотекою.
+- Очищення робочих файлів погодженого job (`core/maintenance.py::cleanup_work_files`) пропускає job без перевіреної копії `video.mp4` у бібліотеці, щоб не втратити відео.
+- Імпорт проєкту (`core/api/jobs.py::import_project`) скидає `library_path` і `work_cleaned_at` джерела; додано тест `tests/test_library_share.py::test_library_path_outside_library_is_never_used`.
+
 ## ПРАВИЛЬНА НАЗВА: 0.0.5.1
 - Дороблено спільне сховище `/vertep_share` за рішеннями власника (#573): корені job, персонажів, брендів і workflow перенесено в `/vertep_share/work/jobs` і `/vertep_share/assets/*`, моделі ComfyUI/Ollama/TTS/STT/MuseTalk — у `/vertep_share/models`, вузли беруть моделі напряму зі спільної теки (`deploy/docker-compose.yml`, `scripts/apply-deployment.py`); bootstrap створює структуру теки, systemd-служби отримали доступ до `/vertep_share`.
 - Додано бібліотеку готових відео (`core/library.py`): після переходу job у READY відео, сценарій, дані публікації та `metadata.json` (sha256) атомарно копіюються в `library/<бренд>/<персонаж>/<РРРР>/<ММ>/<дата>_<назва>_<id>`, з перевіркою вільного місця; тека бренду закріплюється за `brand_id` без перезапису чужих; поля `library_path` і `work_cleaned_at` у job.

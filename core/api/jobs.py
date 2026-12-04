@@ -1171,7 +1171,7 @@ async def import_project(request: Request):
     original.update({"job_id": new_id, "created_at": imported.created_at,
                      "status": imported_status, "source": "import",
                      "active_task_id": None, "active_task_ids": {}, "assigned_worker": None,
-                     "output_path": None})
+                     "output_path": None, "library_path": None, "work_cleaned_at": None})
     try:
         imported = type(imported).model_validate(original)
     except ValueError as error:

@@ -115,11 +115,20 @@ def export_job(job) -> str:
     return folder.relative_to(shared_storage.LIBRARY).as_posix()
 
 
+def exported_folder(job) -> Path | None:
+    """The Job's library folder, only if it really lies inside library/ and exists."""
+    if not job.library_path:
+        return None
+    root = shared_storage.LIBRARY.resolve()
+    folder = (root / job.library_path).resolve()
+    if folder == root or not folder.is_relative_to(root) or not folder.is_dir():
+        return None
+    return folder
+
+
 def update_publication(job) -> None:
     """Refresh publication.json of an exported Job; other library files stay unchanged."""
-    if not job.library_path:
-        return
-    folder = shared_storage.LIBRARY / job.library_path
-    if folder.is_dir():
+    folder = exported_folder(job)
+    if folder is not None:
         _write_atomic(folder / "publication.json",
                       json.dumps(_publication(job), ensure_ascii=False, indent=2).encode("utf-8"))

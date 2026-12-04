@@ -41,13 +41,17 @@ def cleanup_work_files(store, retention_days: int | None = None, dry_run: bool =
         finished = job.event_log[-1].timestamp if job.event_log else job.created_at
         if datetime.fromisoformat(finished).timestamp() >= cutoff:
             continue
+        if approved:
+            from .library import exported_folder
+            folder = exported_folder(job)
+            if folder is None or not (folder / "video.mp4").is_file():
+                continue  # no verified copy in library/: keep the work files
         cleaned.append(job.job_id)
         if dry_run:
             continue
         with store.lock:
             if approved:
-                from . import shared_storage
-                job.output_path = str(shared_storage.LIBRARY / job.library_path / "video.mp4")
+                job.output_path = str(folder / "video.mp4")
             directory = Path(store.root) / job.job_id
             for item in (directory.iterdir() if directory.is_dir() else []):
                 if item.name in _WORK_KEEP:

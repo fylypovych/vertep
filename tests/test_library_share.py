@@ -111,6 +111,25 @@ def test_work_files_removed_seven_days_after_approval_or_cancel(store, share):
     assert cleanup_work_files(store, dry_run=False)["count"] == 0  # done once
 
 
+def test_library_path_outside_library_is_never_used(store, share):
+    from core.library import update_publication
+    from core.maintenance import cleanup_work_files
+    old = (datetime.now(timezone.utc) - timedelta(days=8)).isoformat()
+    outside = share / "assets" / "brands"
+    outside.mkdir(parents=True, exist_ok=True)
+    (outside / "video.mp4").write_bytes(b"x")
+    job = _ready_job(store)
+    job.library_path = "../assets/brands"
+    job.event_log[-1].timestamp = old
+
+    update_publication(job)
+    result = cleanup_work_files(store, dry_run=False)
+
+    assert not (outside / "publication.json").exists()
+    assert result["count"] == 0 and not job.work_cleaned_at
+    assert (store.root / job.job_id / "final" / "video.mp4").is_file()
+
+
 def test_backup_holds_library_and_assets_even_when_library_is_empty(tmp_path, monkeypatch):
     """#573 owner decision 5: copies hold library/ + assets/ (not work/, not models/)."""
     import tarfile
