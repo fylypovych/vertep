@@ -76,6 +76,15 @@ def test_operator_can_remove_gpu_before_completing_setup(setup_client, monkeypat
     request = json.loads((root / 'deployment-request.json').read_text())
     assert request.get('additional_roles', []) == []
     assert api.get('/api/setup', headers=headers).json()['selected_additional_roles'] == []
+    pending = api.get('/api/setup/health', headers=headers).json()
+    assert pending['deployment']['state'] == 'PENDING' and not pending['ready']
+    assert 'gpu' not in pending['required']
+    # Host deployment executor consumes the request and reports SUCCEEDED before setup completion.
+    (root / 'deployment-request.json').unlink()
+    (root / 'deployment-status.json').write_text(
+        json.dumps({'state': 'SUCCEEDED', 'phase': 'SUCCEEDED', 'request_id': request['request_id']}),
+        encoding='utf-8',
+    )
     report = api.get('/api/setup/health', headers=headers).json()
     assert report['ready'] and 'gpu' not in report['required']
     assert api.get('/api/health/ready').status_code == 200

@@ -282,11 +282,13 @@ def bootstrap_failure_rollback(evidence_dir: Path) -> dict:
 
     The real ``bootstrap.sh`` is run against another published signed release
     (``rollback_probe_release``), so the snapshot is taken and the release is
-    really activated (``bootstrap_mutated=true``).  The run is then failed by an
-    input bootstrap validates only after activation: a node role that is absent
-    from the signed role catalog.  ``rollback_after_failure`` must call the
-    standard ``vertep rollback``; afterwards the previous release is active again,
-    healthy over HTTPS, and data, credentials and the certificate are unchanged.
+    really activated (``bootstrap_mutated=true``).  The run is then failed after
+    activation by an incomplete TLS node CA keypair check (``node-ca.key``
+    temporarily hidden while ``node-ca.crt`` remains, leaving ``deployment-plan.json``
+    and ``tls/vertep.crt`` intact for snapshot and rollback health checks).
+    ``rollback_after_failure`` must call the standard ``vertep rollback``;
+    afterwards the previous release is active again, healthy over HTTPS, and
+    data, credentials and the certificate are unchanged.
     A following normal bootstrap run must succeed on the same installation.
     """
     layout = adopt_release_layout()
@@ -296,28 +298,31 @@ def bootstrap_failure_rollback(evidence_dir: Path) -> dict:
     if probe_release is None:
         return {"skipped": "every other published release predates the bootstrap rollback fix"}
     assert before["release"] != probe_release, "probe release is already active"
-    plan_path = INSTALL_ROOT / "config" / "deployment-plan.json"
-    original_plan = plan_path.read_bytes()
-    invalid_plan = json.loads(original_plan)
-    if invalid_plan.get("schema") == 2:
-        invalid_plan.pop("setup_pending", None)
-        invalid_plan["selected_modules"] = ["ci-role-absent-from-catalog"]
-    else:
-        invalid_plan["role"] = "ci-role-absent-from-catalog"
-    # Keep the service inventory available to the rollback command.
+    node_ca_key = INSTALL_ROOT / "tls" / "node-ca.key"
+    node_ca_crt = INSTALL_ROOT / "tls" / "node-ca.crt"
+    assert node_ca_key.is_file() and node_ca_crt.is_file(), "node CA keypair must exist before rollback probe"
+    original_key = node_ca_key.read_bytes()
+    original_mode = node_ca_key.stat().st_mode & 0o777 or 0o600
+    # Inject a deterministic post-activation failure without corrupting deployment-plan.json.
     try:
-        plan_path.write_text(json.dumps(invalid_plan), encoding="utf-8")
+        node_ca_key.unlink()
         failed = bootstrap(evidence_dir / "bootstrap-failure.log", {
             "VERTEP_DOWNLOAD_ORIGIN": f"{RELEASES_API}/tags/{probe_release}",
             "VERTEP_ALLOW_DOWNGRADE": "1"}, expect_failure=True)
     finally:
-        plan_path.write_bytes(original_plan)
+        if not node_ca_key.exists():
+            fd = os.open(node_ca_key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                os.write(fd, original_key)
+                os.fchmod(fd, original_mode)
+            finally:
+                os.close(fd)
     log = Path(failed["log"]).read_text(encoding="utf-8")
     preflight = {
         "probe_release": probe_release,
         "snapshot_taken": "Backing up the installed system" in log,
         "activated_probe_release": (INSTALL_ROOT / "releases" / probe_release).is_dir(),
-        "failed_after_activation": "is absent from the signed role catalog" in log,
+        "failed_after_activation": "existing node CA certificate/key pair is incomplete" in log,
         "rollback_started": "restoring the previous release" in log,
         "rollback_failed": "automatic rollback failed" in log,
     }

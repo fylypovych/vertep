@@ -16,6 +16,7 @@ import pytest
 
 from tests.test_node_process_acceptance import (  # noqa: F401  (fixtures)
     config_contour, module_postgres, node_dependencies, redis_url, requires_openssl)
+from tests.test_text_redis_process import wait
 
 SETUP = {"X-Vertep-Setup-Token": "setup-acceptance-code"}
 
@@ -201,6 +202,19 @@ def test_browser_first_install_module_choice_join_and_placement(module_runtime_e
             page.locator("#next").click()
             expect(page.locator("#telegramAdmins")).to_be_visible()
             page.locator("#next").click()
+            expect(page.locator("#next")).to_have_text("Завершити налаштування", timeout=15000)
+            req_path = c["config"] / "deployment-request.json"
+            wait(req_path.is_file, timeout=15)
+            staged = json.loads(req_path.read_text())
+            assert staged["selected_modules"] == ["publisher"]
+            expect(page.locator("#next")).to_be_disabled()
+            # Simulate host deployment completion; let the 5s health timer observe SUCCEEDED
+            # without calling /api/setup/selection again (which would re-stage deployment-request.json).
+            req_path.unlink()
+            (c["config"] / "deployment-status.json").write_text(json.dumps({
+                "state": "SUCCEEDED", "phase": "SUCCEEDED",
+                "request_id": staged["request_id"], "runtime_set_verified": True,
+            }), encoding="utf-8")
             expect(page.locator("#next")).to_be_enabled(timeout=30000)
             with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/setup/complete")) as done:
                 page.locator("#next").click()

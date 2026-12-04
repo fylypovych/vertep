@@ -148,15 +148,6 @@ def test_setup_browser_deployment_manifest_enrollment_and_reload(config_contour,
             blocked = api.get("/api/setup/health?role=core", headers={"X-Vertep-Setup-Token": "setup-acceptance-code"}).json()
             assert blocked["ready"] is False and blocked["checks"]["docker"].startswith("OFFLINE"), blocked
             expect(page.locator("#next")).to_be_disabled()
-            node_dependencies["fault"].unlink()
-            page.locator("#back").click(); page.locator("#next").click()
-            expect(page.locator("#next")).to_be_enabled(timeout=15000)
-            with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/setup/complete")) as completed:
-                page.locator("#next").click()
-            assert completed.value.status == 200, completed.value.text()
-            manifest = completed.value.json()
-            request = json.loads((c["config"] / "deployment-request.json").read_text())
-            assert request["system_components"] == ["core", "worker"] and request["ai_backend"] == "skip"
             root = c["root"]
             shutil.copyfile(ROOT / "config" / "deployment-services.json", root / "config" / "deployment-services.json")
             shutil.copyfile(ROOT / "docker-compose.yml", root / "docker-compose.yml")
@@ -167,6 +158,21 @@ def test_setup_browser_deployment_manifest_enrollment_and_reload(config_contour,
             def runner(command, **kwargs):
                 executable = shutil.which(command[0], path=environment["PATH"])
                 return subprocess.run([executable or command[0], *command[1:]], env=environment, **kwargs)
+            node_dependencies["fault"].unlink()
+            page.locator("#back").click(); page.locator("#next").click()
+            expect(page.locator("#next")).to_have_text("Завершити налаштування", timeout=15000)
+            wait(lambda: (c["config"] / "deployment-request.json").is_file(), timeout=15)
+            expect(page.locator("#next")).to_be_disabled()
+            staged = module.apply(root, runner=runner)
+            assert staged["state"] == "SUCCEEDED" and staged["runtime_set_verified"] is True
+            page.get_by_role("button", name="Повторити перевірку").click()
+            expect(page.locator("#next")).to_be_enabled(timeout=15000)
+            with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/setup/complete")) as completed:
+                page.locator("#next").click()
+            assert completed.value.status == 200, completed.value.text()
+            manifest = completed.value.json()
+            request = json.loads((c["config"] / "deployment-request.json").read_text())
+            assert request["system_components"] == ["core", "worker"] and request["ai_backend"] == "skip"
             result = module.apply(root, runner=runner)
             assert result["state"] == "SUCCEEDED" and result["runtime_set_verified"] is True
             public = json.loads((root / "config/installation-manifest.json").read_text())

@@ -230,5 +230,12 @@
  "Voice contract is not readable": "voice_contract_not_readable",
  "LoRA requires between 1 and 32 character references": "lora_requires_1_to_32_character_references",
  "Character reference portrait is unavailable": "character_reference_portrait_unavailable",
- "Invalid allowed_capabilities payload": "invalid_allowed_capabilities_payload"
+ "Invalid allowed_capabilities payload": "invalid_allowed_capabilities_payload",
+ "System is not ready for checkpoint installation": "checkpoint_install_not_ready",
+ "Local ComfyUI checkpoint storage is unavailable": "comfyui_checkpoint_storage_unavailable",
+ "Invalid checkpoint upload": "invalid_checkpoint_upload",
+ "Invalid checkpoint upload size": "invalid_checkpoint_upload_size",
+ "Checkpoint upload chunk is too large": "checkpoint_upload_chunk_too_large",
+ "Invalid or incomplete safetensors checkpoint": "invalid_safetensors_checkpoint",
+ "Checkpoint storage is unavailable": "checkpoint_storage_unavailable"
 }

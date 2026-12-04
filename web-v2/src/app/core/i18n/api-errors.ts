@@ -232,4 +232,11 @@ export const API_ERRORS: Record<string, { uk: string; en: string }> = {
   "lora_requires_1_to_32_character_references": { uk: "Для LoRA потрібно від 1 до 32 референсів персонажа", en: "LoRA requires between 1 and 32 character references" },
   "character_reference_portrait_unavailable": { uk: "Портрет-референс персонажа недоступний", en: "Character reference portrait is unavailable" },
   "invalid_allowed_capabilities_payload": { uk: "Некоректний список дозволених capabilities", en: "Invalid allowed_capabilities payload" },
+  "checkpoint_install_not_ready": { uk: "Система ще не готова до встановлення чекпоїнта", en: "System is not ready for checkpoint installation" },
+  "comfyui_checkpoint_storage_unavailable": { uk: "Локальне сховище моделей ComfyUI недоступне", en: "Local ComfyUI checkpoint storage is unavailable" },
+  "invalid_checkpoint_upload": { uk: "Некоректне завантаження файлу моделі", en: "Invalid checkpoint upload" },
+  "invalid_checkpoint_upload_size": { uk: "Некоректний розмір файлу моделі", en: "Invalid checkpoint upload size" },
+  "checkpoint_upload_chunk_too_large": { uk: "Фрагмент завантаження файлу моделі занадто великий", en: "Checkpoint upload chunk is too large" },
+  "invalid_safetensors_checkpoint": { uk: "Файл моделі safetensors пошкоджений або неповний", en: "Invalid or incomplete safetensors checkpoint" },
+  "checkpoint_storage_unavailable": { uk: "Сховище файлів моделей недоступне", en: "Checkpoint storage is unavailable" },
 };

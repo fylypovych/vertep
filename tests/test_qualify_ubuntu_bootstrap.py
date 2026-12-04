@@ -108,3 +108,61 @@ def test_releases_before_the_bootstrap_rollback_fix_are_not_probed(monkeypatch):
     assert target.rollback_probe_release("0.0.4.91") is None
     _releases(monkeypatch, target, ["0.0.4.95", "0.0.4.91", "0.0.4.85"])
     assert target.rollback_probe_release("0.0.4.95") == "0.0.4.91"
+
+
+def test_rollback_probe_triggers_post_activation_failure_without_corrupting_plan(tmp_path, monkeypatch):
+    target = module()
+    bootstrap_source = (Path(__file__).parents[1] / "bootstrap.sh").read_text(encoding="utf-8")
+    failure_text = "existing node CA certificate/key pair is incomplete"
+    assert bootstrap_source.index(failure_text) > bootstrap_source.index("activate_installed_release \"$bundle_root\" \"$version\"")
+
+    install_root = tmp_path / "install"
+    (install_root / "config").mkdir(parents=True)
+    (install_root / "tls").mkdir(parents=True)
+    (install_root / "releases" / "0.0.4.91").mkdir(parents=True)
+    plan_bytes = b'{"schema":2,"system_components":["core"],"selected_modules":[]}'
+    (install_root / "config" / "deployment-plan.json").write_bytes(plan_bytes)
+    ca_key = install_root / "tls" / "node-ca.key"
+    ca_key.write_bytes(b"PRIVATE-CA-KEY")
+    ca_key.chmod(0o600)
+    (install_root / "tls" / "node-ca.crt").write_text("CA-CERT", encoding="utf-8")
+    evidence_dir = tmp_path / "evidence"
+    evidence_dir.mkdir()
+
+    seen = []
+
+    def fake_bootstrap(log_path, overrides=None, *, expect_failure=False):
+        seen.append({
+            "expect_failure": expect_failure,
+            "plan": (install_root / "config" / "deployment-plan.json").read_bytes(),
+            "ca_key_exists": ca_key.exists(),
+        })
+        log_path.write_text(
+            "==> Backing up the installed system before changing it\n"
+            f"VERTEP: {failure_text}\n"
+            "VERTEP: bootstrap failed; restoring the previous release\n",
+            encoding="utf-8",
+        )
+        return {"log": str(log_path), "returncode": 1 if expect_failure else 0}
+
+    monkeypatch.setattr(target, "INSTALL_ROOT", install_root)
+    monkeypatch.setattr(target, "adopt_release_layout", lambda: {"migrated": False, "release": "0.0.4.95"})
+    monkeypatch.setattr(target, "active_release", lambda: "0.0.4.95")
+    monkeypatch.setattr(target, "secret_fingerprints", lambda: {"JWT_SECRET": "abc"})
+    monkeypatch.setattr(target, "certificate_sha256", lambda: "cert-sha")
+    monkeypatch.setattr(target, "markers_present", lambda: {"postgres_rows": 1, "storage_file": True})
+    monkeypatch.setattr(target, "rollback_probe_release", lambda _installed: "0.0.4.91")
+    monkeypatch.setattr(target, "bootstrap", fake_bootstrap)
+    monkeypatch.setattr(target, "handshake", lambda: {"health_status_line": "HTTP/1.1 200 OK", "presented_sha256": "cert-sha"})
+    monkeypatch.setattr(target, "containers", lambda: [{"service": "core", "state": "running", "health": "healthy"}])
+    monkeypatch.setattr(target, "containers_ready", lambda rows: bool(rows))
+
+    report = target.bootstrap_failure_rollback(evidence_dir)
+    assert len(seen) == 2
+    assert seen[0]["expect_failure"] is True and seen[0]["plan"] == plan_bytes and seen[0]["ca_key_exists"] is False
+    assert seen[1]["expect_failure"] is False and seen[1]["ca_key_exists"] is True
+    assert (install_root / "config" / "deployment-plan.json").read_bytes() == plan_bytes
+    assert ca_key.read_bytes() == b"PRIVATE-CA-KEY"
+    assert (ca_key.stat().st_mode & 0o777) == 0o600
+    assert report["preflight"]["failed_after_activation"] is True
+    assert report["preflight"]["rollback_failed"] is False

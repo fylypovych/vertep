@@ -1,3 +1,8 @@
+## ПРАВИЛЬНА НАЗВА: 0.0.4.98
+- Виправлено i18n-контракт Web UI та API: додано англійський переклад `Сторіборд` (`web-v2/src/app/core/i18n/en.ts`) і коди та тексти помилок (`core/api_error_codes.json`, `web-v2/src/app/core/i18n/api-errors.ts`) для 7 повідомлень завантаження ComfyUI checkpoint.
+- Оновлено тести майстра першого запуску під зміни `0.0.4.96`: актуальні заголовки секцій у `tests/test_bootstrap_wizard.py` та очікування/застосування `PENDING` `deployment-request.json` перед завершенням налаштування у `tests/test_setup_control_readiness.py`, `tests/test_node_process_acceptance.py` і `tests/test_install_join_modules_e2e.py`.
+- Виправлено перевірку відкату `ubuntu-bootstrap-lifecycle` (`scripts/qualify_ubuntu_bootstrap.py`, `tests/test_qualify_ubuntu_bootstrap.py`): ін'єкція збою після активації тимчасово прибирає `tls/node-ca.key` замість пошкодження `config/deployment-plan.json`, щоб `vertep rollback` проходив `/api/health/ready` без HTTP 500, і перевіряє відповідну діагностику.
+
 ## ПРАВИЛЬНА НАЗВА: 0.0.4.97
 - Додано завантаження локального checkpoint ComfyUI (`.safetensors`) частинами з валідацією заголовка через API `GET`/`POST /api/system/models/comfyui-checkpoint` (`core/comfyui_checkpoint.py`, `core/api/system.py`), монтування `./models/checkpoints` у `deploy/docker-compose.yml` та компонент `ComfyuiCheckpointComponent` у Web UI з переходом зі сторінки стану системи.
 - Уточнено перевірку `check_gpu_worker` (`core/health_checks.py`): стан `health_gpu_model_missing` враховується лише для активного вузла зі свіжим heartbeat.
