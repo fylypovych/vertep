@@ -137,6 +137,19 @@ def get_lab_panel(request: Request):
     return {"url": panel_url() or None}
 
 
+@router.get("/api/settings/share")
+def get_share_settings():
+    from ..share_settings import share_settings
+    return share_settings()
+
+
+@router.put("/api/settings/share")
+def put_share_settings(payload: dict):
+    from ..share_settings import save_share_settings
+    try:
+        return save_share_settings(payload)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
 @router.put("/api/settings/lab-panel")
 def put_lab_panel(payload: dict, request: Request):
     from ..lab_identity import set_panel_url

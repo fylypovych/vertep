@@ -215,6 +215,35 @@ test('без виявленого GPU модуль зображень вимкн
   expect(selected).toEqual(['brands']);
 });
 
+test('з модулем зображень GPU Worker чекає реєстрації після завершення, а не «Не застосовується»', async ({ page }) => {
+  await page.route('**/api/setup', route => route.fulfill({ json: {
+    ...status, hardware: { architecture: 'x86_64', gpu: { vendor: 'nvidia', name: 'RTX' } },
+    selected_role: 'core', deployment_modules: ['image', 'text'], selected_modules: ['image'],
+  } }));
+  await page.route('**/api/setup/selection', route => route.fulfill({ json: { accepted: true } }));
+  await page.route('**/api/setup/health*', route => route.fulfill({ json: {
+    ready: true, required: ['docker'], checks: { docker: 'OK', gpu_worker: 'OPTIONAL', ollama: 'OPTIONAL' },
+    details: { gpu_worker: { code: 'health_worker_pending_enrollment' } },
+  } }));
+  await page.goto('/setup?token=abc');
+  await expect(page.locator('#setup-module-image')).toBeChecked();
+  const next = page.locator('#next');
+  await next.click();
+  await next.click();
+  await page.fill('#username', 'admin');
+  await page.fill('#password', 'long-enough-password');
+  await page.fill('#confirmation', 'long-enough-password');
+  for (let i = 0; i < 5; i++) await next.click();
+  const worker = page.locator('#health > div').filter({ hasText: 'GPU Worker' });
+  await expect(worker).toContainText('Після завершення налаштування');
+  await expect(worker).toContainText('Worker зареєструється в CORE автоматично після «Завершити налаштування»');
+  await expect(worker).not.toContainText('Не застосовується');
+  await expect(worker).not.toContainText('Необов’язкова перевірка');
+  const other = page.locator('#health > div').filter({ hasText: 'Ollama' });
+  await expect(other).toContainText('Не застосовується');
+  await expect(other).toContainText('Необов’язкова перевірка');
+});
+
 test('поки служби розгортаються, кожна вибрана служба показує етап і прогрес, а не помилку', async ({ page }, testInfo) => {
   await page.route('**/api/setup', route => route.fulfill({ json: status }));
   await page.route('**/api/setup/selection', route => route.fulfill({ json: { accepted: true } }));

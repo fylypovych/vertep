@@ -197,7 +197,57 @@ python -m pytest -q
 git diff --check
 ```
 
-Частина integration-тестів потребує PostgreSQL, Redis, Docker, FFmpeg або налаштованих зовнішніх services. Browser-тести мають окремі залежності й сценарії підготовки у [Browser E2E workflow](.github/workflows/browser-e2e.yml). Відсутня залежність чи `skip` не є доказом успішного відповідного сценарію.
+### Browser E2E тести (Playwright)
+
+Для запуску браузерних E2E тестів використовується Playwright (Python).
+
+**Локальний запуск:**
+
+```bash
+# Встановити залежності
+python -m pip install -r requirements.txt -r requirements-dev.txt -r requirements-browser.txt
+
+# Встановити браузери Playwright
+playwright install --with-deps chromium firefox webkit
+
+# Запустити сервіси Vertep
+docker compose up --build -d
+
+# Зачекати готовності сервісів (приклад)
+sleep 15
+
+# Запустити E2E тести
+python -m pytest tests/e2e -v
+```
+
+**Запуск з налаштуваннями:**
+
+```bash
+# Запуск у headed режимі (видно браузер)
+HEADED=true python -m pytest tests/e2e -v
+
+# Запуск із повільним режимом для дебагінгу
+SLOWMO=1000 python -m pytest tests/e2e -v
+
+# Запуск конкретного тесту
+python -m pytest tests/e2e/test_example.py::test_homepage_loads -v
+
+# Зміна базового URL
+PLAYWRIGHT_BASE_URL=http://localhost:8080 python -m pytest tests/e2e -v
+```
+
+**CI запуск:**
+
+Browser E2E тести автоматично запускаються в GitHub Actions при push/PR в `main` через workflow `.github/workflows/playwright-e2e.yml`. Workflow:
+1. Встановлює Python та залежності
+2. Встановлює системні залежності для Playwright
+3. Встановлює браузери Playwright (chromium, firefox, webkit)
+4. Запускає Vertep сервіси через docker compose
+5. Чекає готовності сервісів
+6. Запускає `python -m pytest tests/e2e -v`
+7. Зберігає артефакти тестів (звіти, відео при падінні)
+
+Частина integration-тестів потребує PostgreSQL, Redis, Docker, FFmpeg або налаштованих зовнішніх services. Browser-тести мають окремі залежності й сценарії підготовки у [Browser E2E workflow](.github/workflows/playwright-e2e.yml). Відсутня залежність чи `skip` не є доказом успішного відповідного сценарію.
 
 Для `ir` фіксуються стенд, точний SHA/version/digests, кроки, expected/actual, статус і перевірювані артефакти. Спільний придатний доказ можна використати для кількох критеріїв; перенесення невиконаного пункту не перетворює його на PASS. Докладно — [тестування](docs/testing.md).
 

@@ -182,6 +182,13 @@ export interface WorkflowModeState {
 
 export interface PublishingSettings { public_url: string; }
 
+export interface ShareSettings {
+  enabled: boolean;
+  address: string;
+  read_only: boolean;
+  configured: boolean;
+}
+
 @Injectable({ providedIn: 'root' })
 export class SettingsApiService {
   private baseUrl = '/api';
@@ -389,5 +396,13 @@ export class SettingsApiService {
       },
       { headers: this.getHeaders() },
     ).pipe(catchError(this.handleError));
+  }
+
+  shareSettings(): Observable<ShareSettings> {
+    return this.http.get<ShareSettings>(`${this.baseUrl}/settings/share`, { headers: this.getHeaders() }).pipe(catchError(this.handleError));
+  }
+
+  saveShareSettings(value: ShareSettings): Observable<ShareSettings> {
+    return this.http.put<ShareSettings>(`${this.baseUrl}/settings/share`, value, { headers: this.getHeaders() }).pipe(catchError(this.handleError));
   }
 }

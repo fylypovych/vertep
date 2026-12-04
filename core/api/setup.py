@@ -71,7 +71,7 @@ async def _enroll_with_retry(core_url: str, body: dict, verify, attempts: int = 
     raise last_error if last_error else RuntimeError("enrollment produced no response")  # pragma: no cover
 
 
-FIRST_RUN_APPLICATION_MODULES = frozenset({"brands", "characters", "storyboard"})
+FIRST_RUN_APPLICATION_MODULES = frozenset({"brands", "characters", "storyboard", "monitoring"})
 
 
 @router.get("/api/setup")
@@ -97,7 +97,15 @@ def first_run_status(request: Request = None):
         selection = _read("setup-selection.json")
         selected = {ROLE_MODULES.get(item, item) for item in roles - {role}}
         if selection.get("role") == "core":
-            selected.update(FIRST_RUN_APPLICATION_MODULES & set(selection.get("module_permissions") or {}))
+            previous = set(selection.get("module_permissions") or {})
+            if previous:
+                selected.update(FIRST_RUN_APPLICATION_MODULES & previous)
+            else:
+                # Clean install: all application modules enabled by default
+                selected.update(FIRST_RUN_APPLICATION_MODULES)
+        elif not selection:
+            # No previous selection at all: all application modules enabled by default
+            selected.update(FIRST_RUN_APPLICATION_MODULES)
         result["selected_modules"] = sorted(selected)
         result["deployment_module_permissions"] = {
             item: bundled_manifest(item).get("permissions", []) for item in result["deployment_modules"] if item in BUNDLED
@@ -126,7 +134,68 @@ def _selected_module_roles(modules: object) -> list[str]:
     return [MODULE_ROLES.get(item, item) for item in modules if item in inventory["modules"]]
 
 
-@router.get("/api/setup/health")
+@router.get("/api/setup/models/catalog")
+def setup_model_catalog():
+    from ..model_catalog import load_catalog
+    try:
+        return load_catalog()
+    except (OSError, ValueError) as error:
+        raise HTTPException(503, "Model catalog is unavailable") from error
+
+
+@router.get("/api/setup/models/installed")
+def setup_model_installed():
+    from worker.role_executor import list_text_models
+    try:
+        models = list_text_models()
+        names = [str(item.get("name") or item.get("model")) for item in models
+                 if isinstance(item, dict) and (item.get("name") or item.get("model"))]
+        return {"models": sorted(set(names))}
+    except httpx.HTTPError:
+        return {"models": []}
+
+
+@router.post("/api/setup/models/pull")
+async def setup_model_pull(request: Request):
+    """Start an Ollama model pull during First Run setup.
+
+    Uses the same pull_executor as the runtime model API; poll
+    ``GET /api/operations/{operation_id}`` for progress.  Idempotent per
+    ``(node, model)``.  Free space in /vertep_share/models/ollama is checked
+    before the pull is admitted.
+    """
+    payload = await request.json()
+    name = str(payload.get("name", ""))
+    if not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z._:/+-]{0,127}", name):
+        raise HTTPException(422, "Invalid model name")
+    from ..pull_executor import PlacementError, start_pull
+    from ..shared_storage import MODELS_OLLAMA, has_space, sha256_file
+    try:
+        # Estimate download size from the catalog if available.
+        from ..model_catalog import load_catalog
+        catalog = load_catalog()
+        size_hint = next((m["download_bytes"] for m in catalog.get("models", [])
+                          if m.get("name") == name), None)
+        if size_hint and not has_space(size_hint, MODELS_OLLAMA):
+            raise HTTPException(507, "Не вистачає вільного місця в /vertep_share/models/ollama")
+    except HTTPException:
+        raise
+    except Exception:
+        pass
+    try:
+        return start_pull(name, requested_by="setup", node_name=None)
+    except PlacementError as error:
+        raise HTTPException(error.status_code, error.message) from error
+
+
+@router.post("/api/setup/models/pull/{operation_id}/cancel")
+async def setup_model_pull_cancel(operation_id: str):
+    """Cancel a setup-time model pull."""
+    from ..pull_executor import cancel_pull
+    operation = cancel_pull(operation_id, reason="cancelled during setup")
+    if operation is None:
+        raise HTTPException(404, "Operation not found or already terminal")
+    return operation
 def first_run_health(role: str | None = None, backend: str | None = None,
                      additional_roles: str | None = None, selected_modules: str | None = None):
     """Role-aware readiness report for the First Run Wizard.

@@ -112,12 +112,51 @@
           </select>
         </label>
         <label class="wizard-label">{{ 'URL API (необов\'язково)' | t }}<input id="backendUrl" type="url" class="wizard-input" [(ngModel)]="form.backend_url"></label>
-        <label class="wizard-label">{{ 'Модель' | t }}<input id="backendModel" class="wizard-input" [(ngModel)]="form.backend_model" maxlength="128"></label>
+        <label class="wizard-label">{{ 'Модель' | t }}
+<select id="backendModel" class="wizard-input" [(ngModel)]="form.backend_model">
+<optgroup label="Встановлені">
+@for (m of ollamaInstalled(); track m) { <option [value]="m">{{ m }}</option> }
+</optgroup>
+<optgroup label="Доступні для завантаження">
+@for (m of ollamaCatalog(); track m.name || m) { <option [value]="m.name || m">{{ m.name || m }}{{ m.download_bytes ? ' (≈' + (m.download_bytes / 1024 / 1024 / 1024 | number:'1.0-1') + ' ГБ)' : '' }}</option> }
+</optgroup>
+<option value="__custom__">{{ 'Інша модель…' | t }}</option>
+</select></label>
+@if (form.backend_model === '__custom__') {
+<label class="wizard-label">{{ 'Назва моделі' | t }}<input id="backendModelCustom" class="wizard-input" [(ngModel)]="backendModelCustom" maxlength="128"></label>
+}
         <label class="wizard-label">{{ 'API key (для зовнішнього backend)' | t }}<input id="backendApiKey" type="password" class="wizard-input" [(ngModel)]="form.backend_api_key" autocomplete="off"></label>
         <p class="text-sm text-slate-500">{{ 'Перед завершенням Vertep перевірить endpoint, credentials і наявність моделі.' | t }}</p>
       </section>
 
       <section [class.hidden]="step() !== 6">
+        <h2 class="wizard-title">{{ 'Завантаження моделі' | t }}</h2>
+        <p class="text-sm text-slate-500">{{ 'Вибрана модель ще не встановлена в Ollama. Вона буде завантажена в /vertep_share/models/ollama.' | t }}</p>
+        @if (downloadModel()) {
+          <div class="space-y-3">
+            <div class="flex justify-between text-sm">
+              <span>{{ downloadModel() }}</span>
+              <span class="font-mono">{{ downloadOperation()?.progress }}%</span>
+            </div>
+            <div class="h-2 w-full rounded-full bg-slate-200 overflow-hidden">
+              <div class="h-full rounded-full bg-emerald-500 transition-all duration-500" [style.width.%]="downloadOperation()?.progress || 0"></div>
+            </div>
+            @if (downloadOperation()?.status) {
+              <p class="text-xs text-slate-600">{{ downloadOperation()?.status }}</p>
+            }
+            @if (downloadError()) {
+              <div class="bg-red-50 border border-red-200 rounded-lg p-3 text-sm text-red-700">{{ downloadError() }}</div>
+              <button class="text-sm text-emerald-700" (click)="cancelDownload()">{{ 'Скасувати' | t }}</button>
+            } @else if (downloading()) {
+              <button class="text-sm text-red-700" (click)="cancelDownload()">{{ 'Скасувати' | t }}</button>
+            } @else {
+              <button class="wizard-primary" (click)="startDownload()">{{ 'Почати завантаження' | t }}</button>
+            }
+          </div>
+        }
+      </section>
+
+      <section [class.hidden]="step() !== 7">
         <h2 class="wizard-title">{{ 'Telegram-бот' | t }}</h2>
         <p class="text-sm text-slate-500">{{ 'Необов\'язково. Бот відповідає лише вказаним чатам; налаштувати можна й пізніше.' | t }}</p>
         <label class="wizard-label">{{ 'Токен бота' | t }}<input id="telegramToken" type="password" class="wizard-input" [(ngModel)]="form.telegram_token" autocomplete="off"></label>

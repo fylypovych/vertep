@@ -4,11 +4,12 @@ import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { SetupCompleteResult, SetupOfficialModule, SetupStatus } from '../core/models';
 
-/** Section order in the template: the health check is the last step before completion. */
-const HEALTH_STEP = 7;
-const MANIFEST_STEP = 8;
-const BACKUP_KEY_STEP = 9;
-const LAST_STEP = 10;
+/** Section order in the template: the model download is a separate step before health. */
+const HEALTH_STEP = 8;
+const MANIFEST_STEP = 9;
+const BACKUP_KEY_STEP = 10;
+const LAST_STEP = 11;
+const DOWNLOAD_STEP = 6;
 
 type RoleEntry = { id: string; label: string; modules: string[]; capabilities: string[] };
 const HEALTH_NAMES: Record<string, string> = {
@@ -80,6 +81,7 @@ export class SetupComponent implements OnInit, OnDestroy {
   moduleOptions = computed(() => this.deploymentModules() ??
     this.roles().filter(entry => entry.id !== 'core').map(entry => entry.id));
   hardware = signal<Record<string, unknown> | null>(null);
+  downloadError = signal<string | null>(null);
   /** No GPU detected: the GPU module cannot start, and its failed start rolls back the other services. */
   noGpu = computed(() => (this.hardware()?.['gpu'] as Record<string, unknown> | null)?.['vendor'] === 'none');
   deploymentText = signal('');
@@ -125,7 +127,13 @@ export class SetupComponent implements OnInit, OnDestroy {
     ['pending', 'installing', 'installed', 'waiting'].includes(row.state)));
   moduleSetupNeedsAttention = computed(() => this.moduleProgressUnavailable() ||
     this.moduleProgressRows().some(row => row.state === 'failed' || row.state === 'skipped'));
-  keyDownloaded = signal(false);
+  ollamaCatalog = signal<any[]>([]);
+ollamaInstalled = signal<string[]>([]);
+backendModelCustom = '';
+/** Model download state (AC2). */
+downloadModel = signal<string | null>(null);
+downloadOperation = signal<{ operation_id: string; status: string; progress: number; error?: string } | null>(null);
+downloading = signal(false);
   keySaved = signal(false);
 
   private get deploymentForm() {
@@ -135,6 +143,91 @@ export class SetupComponent implements OnInit, OnDestroy {
   }
 
   selectedRole = computed(() => this.roles().find(entry => entry.id === this.role()));
+  /** When "Інша модель…" is chosen, the custom-typed name is the effective model. */
+  effectiveBackendModel = computed(() => this.form.backend_model === '__custom__'
+    ? (this.backendModelCustom || '').trim() || null : this.form.backend_model || null);
+
+  /** Returns true when the selected Ollama model is not yet installed and must be downloaded. */
+  needsDownload = computed(() => {
+    const backend = this.deploymentForm.backend;
+    if (backend !== 'ollama' || this.deploymentForm.backend_url) return false;
+    const model = this.effectiveBackendModel();
+    return !!model && !this.ollamaInstalled().includes(model);
+  });
+
+  private async startDownload(): Promise<void> {
+    const model = this.effectiveBackendModel();
+    if (!model || this.downloading()) return;
+    this.downloadError.set(null);
+    this.downloading.set(true);
+    try {
+      const response = await fetch('/api/setup/models/pull', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...this.headers() },
+        body: JSON.stringify({ name: model }),
+      });
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({ detail: response.statusText }));
+        throw new Error(typeof body.detail === 'string' ? body.detail : `HTTP ${response.status}`);
+      }
+      const op = await response.json();
+      this.downloadModel.set(model);
+      this.downloadOperation.set({
+        operation_id: op.operation_id,
+        status: op.status,
+        progress: op.progress ?? 0,
+      });
+      void this.pollDownloadProgress();
+    } catch (error) {
+      this.downloadError.set((error as Error).message);
+      this.downloading.set(false);
+    }
+  }
+
+  private async cancelDownload(): Promise<void> {
+    const op = this.downloadOperation();
+    if (!op) return;
+    try {
+      await fetch(`/api/setup/models/pull/${op.operation_id}/cancel`, {
+        method: 'POST', headers: this.headers(),
+      });
+    } catch {
+      // ignore: best-effort cancel
+    }
+    this.downloadOperation.set(null);
+    this.downloadModel.set(null);
+    this.downloading.set(false);
+  }
+
+  private async pollDownloadProgress(): Promise<void> {
+    const op = this.downloadOperation();
+    if (!op || this.downloading() === false) return;
+    try {
+      const response = await fetch(`/api/operations/${op.operation_id}`, {
+        headers: this.headers(), signal: AbortSignal.timeout(10000),
+      });
+      if (!response.ok) return;
+      const data = await response.json();
+      this.downloadOperation.set({
+        operation_id: op.operation_id,
+        status: data.status,
+        progress: data.progress ?? 0,
+        error: data.error,
+      });
+      if (data.status === 'COMPLETED' || data.status === 'FAILED' || data.status === 'CANCELLED') {
+        this.downloading.set(false);
+        if (data.status === 'FAILED' || data.status === 'CANCELLED') {
+          this.downloadError.set(data.error || `Завантаження ${data.status.toLowerCase()}`);
+        }
+      } else {
+        // keep polling while running
+        setTimeout(() => void this.pollDownloadProgress(), 2000);
+      }
+    } catch {
+      // transient: retry
+      if (this.downloading()) setTimeout(() => void this.pollDownloadProgress(), 3000);
+    }
+  }
   /** #496: the administrator chooses modules; the legacy role id stays the compatible deployment detail. */
   moduleLabel(roleId: string): string {
     if (roleId === 'image') roleId = 'gpu';
@@ -191,9 +284,15 @@ export class SetupComponent implements OnInit, OnDestroy {
     return rows;
   });
   nextLabel = computed(() => this.step() === LAST_STEP ? (this.moduleSetupNeedsAttention() ? 'Відкрити модулі' : 'Відкрити Dashboard')
-    : this.step() === HEALTH_STEP && !this.result() ? 'Завершити налаштування' : 'Далі');
+    : this.step() === HEALTH_STEP && !this.result() ? 'Завершити налаштування'
+    : this.step() === DOWNLOAD_STEP ? 'Завантаження…'
+    : 'Далі');
   nextDisabled = computed(() => {
     if (this.submitting()) return true;
+    if (this.step() === DOWNLOAD_STEP) {
+      const op = this.downloadOperation();
+      return !op || op.status !== 'COMPLETED';
+    }
     if (this.step() === HEALTH_STEP && !this.result()) return !this.healthReady();
     if (this.step() === LAST_STEP) return this.modulesPending() && !this.moduleProgressUnavailable();
     return this.step() === BACKUP_KEY_STEP && !!this.result()?.['backup_key'] && !this.keySaved();
@@ -234,7 +333,8 @@ export class SetupComponent implements OnInit, OnDestroy {
       } else if (entries.length && !status.roles[this.role()]) {
         this.role.set(entries[0].id);
       }
-      this.hardware.set(status.hardware || {});
+      fetch('/api/setup/models/catalog', { headers: this.headers() }).then(r => r.ok ? r.json() : []).then(c => this.ollamaCatalog.set(Array.isArray(c) ? c : (c?.models ?? []))).catch(() => {});
+      fetch('/api/setup/models/installed', { headers: this.headers() }).then(r => r.ok ? r.json() : { models: [] }).then(c => this.ollamaInstalled.set(Array.isArray(c?.models) ? c.models : [])).catch(() => {});
       if (this.noGpu()) this.selectedModules.update(modules => modules.filter(id => id !== 'gpu' && id !== 'image'));
     }).catch(error => {
       if (this.token) this.error.set(`Не вдалося відкрити майстер: ${error.message}`);
@@ -252,7 +352,10 @@ export class SetupComponent implements OnInit, OnDestroy {
 
   back(): void {
     this.error.set(null);
-    this.go(this.role() === 'worker' && this.step() === HEALTH_STEP ? 4 : this.step() - 1);
+    if (this.role() === 'worker' && this.step() === HEALTH_STEP) { this.go(4); return; }
+    let target = this.step() - 1;
+    if (target === DOWNLOAD_STEP && !this.needsDownload()) target = 5;
+    this.go(target);
   }
 
   next(): void {
@@ -261,13 +364,27 @@ export class SetupComponent implements OnInit, OnDestroy {
       this.error.set('Паролі мають збігатися та містити щонайменше 12 символів');
       return;
     }
+    if (this.step() === DOWNLOAD_STEP) {
+      const op = this.downloadOperation();
+      if (!op || op.status !== 'COMPLETED') {
+        if (this.downloadError()) return;
+        void this.startDownload();
+        return;
+      }
+    }
     if (this.step() === HEALTH_STEP && !this.result()) { void this.complete(); return; }
     if (this.step() === LAST_STEP) {
       if (this.modulesPending() && !this.moduleProgressUnavailable()) return;
       window.location.href = this.role() === 'worker' ? this.result()?.core_url || '/' : this.moduleSetupNeedsAttention() ? '/modules' : '/';
       return;
     }
-    this.go(this.role() === 'worker' && this.step() === 4 ? HEALTH_STEP : this.step() + 1);
+    const nextStep = this.role() === 'worker' && this.step() === 4 ? HEALTH_STEP : this.step() + 1;
+    // Skip the download step when no model needs downloading.
+    if (nextStep === DOWNLOAD_STEP && !this.needsDownload()) {
+      this.go(nextStep + 1);
+    } else {
+      this.go(nextStep);
+    }
   }
 
   downloadManifest(): void {
@@ -287,6 +404,7 @@ export class SetupComponent implements OnInit, OnDestroy {
   private go(step: number): void {
     this.step.set(step);
     if (step === HEALTH_STEP && !this.result()) void this.prepareHealth();
+    if (step === DOWNLOAD_STEP && this.needsDownload()) void this.startDownload();
   }
 
   toggleModule(id: string, enabled: boolean): void {
@@ -311,7 +429,7 @@ export class SetupComponent implements OnInit, OnDestroy {
         body: JSON.stringify({ node_role: this.role(), ai_backend: form.backend,
           [this.deploymentModules() ? 'selected_modules' : 'additional_roles']:
             this.role() === 'core' ? this.selectedModules() : [],
-          backend_url: form.backend_url || null, backend_model: form.backend_model,
+          backend_url: form.backend_url || null, backend_model: this.effectiveBackendModel(),
           core_url: form.core_url || null }),
       });
       if (!response.ok) {
@@ -394,8 +512,8 @@ export class SetupComponent implements OnInit, OnDestroy {
           node_role: this.role(), installation_name: form.name, web_domain: form.domain || null,
           core_url: form.core_url || null, core_certificate: form.core_certificate || null,
           registration_token: form.registration_token || null, username: form.username,
-          password: form.password, password_confirmation: form.confirmation, ai_backend: form.backend,
-          backend_url: form.backend_url || null, backend_model: form.backend_model || null,
+          password: form.password, password_confirmation: form.confirmation,           ai_backend: form.backend,
+          backend_url: form.backend_url || null, backend_model: this.effectiveBackendModel() || null,
           backend_api_key: form.backend_api_key || null, telegram_bot_token: form.telegram_token || null,
           telegram_admin_chat_ids: form.telegram_admins || null, telegram_allowed_chat_ids: form.telegram_allowed || null,
         }),

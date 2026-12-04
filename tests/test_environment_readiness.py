@@ -306,8 +306,83 @@ def test_setup_selects_modules_from_the_packaged_inventory(client, monkeypatch):
     assert api.post("/api/setup/selection", json={**payload, "selected_modules": ["text"]}).status_code == 200
     assert json.loads((root / "deployment-request.json").read_text()) == request
     response = api.get("/api/setup/health", params={"role": "core", "backend": "skip",
-                                                   "selected_modules": "text,brands,characters,storyboard"})
+                                                    "selected_modules": "text,brands,characters,storyboard"})
     assert response.status_code == 200 and "ollama" in response.json()["required"]
+
+
+def test_setup_default_selects_all_application_modules(client, monkeypatch):
+    """All application modules (brands, characters, storyboard, monitoring) are enabled by default
+    on a clean install (owner decision: «усі»)."""
+    from core import deployment_plan
+
+    api, root, _ = client
+    inventory = json.loads((ROOT / "config/deployment-services.json").read_text(encoding="utf-8"))
+    monkeypatch.setattr(deployment_plan, "deployment_services", lambda: inventory)
+    status = api.get("/api/setup").json()
+    expected = set(inventory["modules"]) | {"brands", "characters", "storyboard", "monitoring"}
+    assert set(status["deployment_modules"]) == expected
+    assert set(status["selected_modules"]) == {"brands", "characters", "storyboard", "monitoring"}
+
+
+def test_reconcile_initial_modules_continues_after_module_failure(client, monkeypatch):
+    """A failed module installation is marked failed and does not block other modules
+    (owner decision: «відключати його і продовжувати інсталяцію»)."""
+    from core import deployment_plan, node_registry, system_state
+    from core.first_run import _read, _write
+    from core.module.first_run import module_setup_progress, reconcile_initial_modules
+    from core.module.lifecycle import LifecycleError
+    from core.state import store
+    from core.workflow.runtime import module_runtime
+
+    api, root, _ = client
+    inventory = json.loads((ROOT / "config/deployment-services.json").read_text(encoding="utf-8"))
+    monkeypatch.setattr(deployment_plan, "deployment_services", lambda: inventory)
+    monkeypatch.setenv("WORKFLOW_STATE_ROOT", str(root / "workflow-state"))
+    monkeypatch.setenv("VERTEP_MODULE_LIFECYCLE_ROOT", str(root / "module-lifecycle"))
+    monkeypatch.setenv("VERTEP_MODULE_PLACEMENT_FILE", str(root / "module-placement.json"))
+    monkeypatch.setenv("NODE_NAME", "local-worker")
+    monkeypatch.setattr(system_state, "dispatch_allowed", lambda: True)
+    node = {"node_id": "local-worker", "role": "core"}
+    monkeypatch.setattr(node_registry, "registered_nodes", lambda: [node])
+    worker = {**node, "node_name": "local-worker", "status": "READY"}
+    monkeypatch.setattr(store, "load_workers", lambda: [worker])
+
+    response = api.post("/api/setup/selection", json={"node_role": "core", "ai_backend": "skip",
+                                                     "selected_modules": ["text", "monitoring", "brands"]})
+    assert response.status_code == 200, response.text
+    password = "Strong-setup-password-2026"
+    response = api.post("/api/setup/complete", json={"node_role": "core", "ai_backend": "skip",
+                        "installation_name": "Test CORE", "username": "admin", "password": password,
+                        "password_confirmation": password})
+    assert response.status_code == 200, response.text
+    request_id = _read("deployment-request.json")["request_id"]
+    assert _read("installation.json")["initial_modules"] == {
+        "deployment_request_id": request_id, "permissions": {"text": [], "monitoring": ["monitoring.read"], "brands": []},
+    }
+
+    runtime = module_runtime()
+    lifecycle = runtime.lifecycle
+
+    # Make brands installation fail by raising from install_bundled.
+    original_install = lifecycle.install_bundled
+    def failing_install(name):
+        if name == "brands":
+            raise LifecycleError("brands installation failed")
+        return original_install(name)
+    monkeypatch.setattr(lifecycle, "install_bundled", failing_install)
+
+    _write("deployment-status.json", {"state": "SUCCEEDED", "request_id": request_id, "runtime_set_verified": True})
+    reconcile_initial_modules()
+
+    # brands has no record (install_bundled raised before saving); text and monitoring are installed.
+    assert lifecycle.record("brands") is None
+    assert lifecycle.record("text") is not None
+    assert lifecycle.record("monitoring") is not None
+
+    progress = module_setup_progress()
+    assert progress["brands"]["state"] == "failed"
+    assert progress["text"]["state"] in {"installing", "installed", "waiting"}
+    assert progress["monitoring"]["state"] in {"installing", "installed", "waiting"}
 
 
 def test_setup_activates_selected_modules_only_after_the_local_worker_is_ready(client, monkeypatch):

@@ -43,6 +43,12 @@ def capture(snapshot):
                 data = path.read_bytes()
                 files[name] = {"data_base64": base64.b64encode(data).decode(), "sha256": hashlib.sha256(data).hexdigest()}
         snapshot.module_state[definition["name"]] = {"version": definition["version"], "files": files}
+    # AC7: share settings are part of the backup scope (library/ + assets/ from /vertep_share).
+    try:
+        from ..share_settings import share_settings
+        snapshot.settings["vertep_share"] = share_settings()
+    except Exception:
+        pass
     snapshot.checksum = snapshot.compute_checksum()
     return snapshot
 

@@ -29,6 +29,7 @@ INTEGRATION_SECRET_NAMES = frozenset({
     "youtube_access_token", "tiktok_access_token", "tiktok_refresh_token", "tiktok_client_id",
     "instagram_access_token", "instagram_refresh_token", "instagram_client_id", "instagram_client_secret",
     "threads_access_token", "threads_refresh_token", "threads_client_id", "threads_client_secret",
+    "vertep_share_smb",
 })
 
 
