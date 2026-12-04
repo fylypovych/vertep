@@ -58,7 +58,9 @@ def setup_env(tmp_path, monkeypatch):
     monkeypatch.delenv("SETUP_TOKEN_EXPIRES_AT", raising=False)
     importlib.reload(shared_storage)
     shared_storage.ensure_layout()
-    return tmp_path
+    yield tmp_path
+    monkeypatch.undo()
+    importlib.reload(shared_storage)  # do not leak the tmp share root into other tests
 
 
 def _token_headers():

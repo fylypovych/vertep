@@ -237,5 +237,6 @@
  "Invalid checkpoint upload size": "invalid_checkpoint_upload_size",
  "Checkpoint upload chunk is too large": "checkpoint_upload_chunk_too_large",
  "Invalid or incomplete safetensors checkpoint": "invalid_safetensors_checkpoint",
- "Checkpoint storage is unavailable": "checkpoint_storage_unavailable"
+ "Checkpoint storage is unavailable": "checkpoint_storage_unavailable",
+ "Не вистачає вільного місця в /vertep_share/models/ollama": "shared_models_insufficient_space"
 }

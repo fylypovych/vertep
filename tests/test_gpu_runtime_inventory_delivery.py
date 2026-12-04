@@ -157,16 +157,20 @@ def test_the_runtime_bundle_carries_the_same_pins_as_the_dockerfile():
     assert "pinned_document(" in bundle
 
 
-def test_the_deployment_writes_the_expected_inventory_from_the_bundle_pins(tmp_path):
+def test_the_deployment_writes_the_expected_inventory_from_the_bundle_pins(tmp_path, monkeypatch):
     """The deployment turns the bundle pins into the inventory of the node."""
     apply_deployment = _load_script("apply-deployment.py")
+    share = tmp_path / "share"
+    monkeypatch.setenv("VERTEP_SHARE_ROOT", str(share))
     pins = _dockerfile_pins()
     config = tmp_path / "config"
     config.mkdir(parents=True)
     (config / "comfyui-runtime-pins.json").write_text(
         json.dumps(pinned_document(DOCKERFILE.read_text(encoding="utf-8"))), encoding="utf-8")
-    _workflow_root(tmp_path)
-    _models_root(tmp_path)
+    workflows = share / "assets" / "workflows" / "image"  # #573: the shared tree ComfyUI reads
+    workflows.mkdir(parents=True)
+    (workflows / "demo.json").write_text(json.dumps({"1": {"class_type": "CLIPTextEncode"}}), encoding="utf-8")
+    (share / "models" / "comfyui").mkdir(parents=True)
 
     inventory = apply_deployment.gpu_runtime_inventory(tmp_path)
     assert inventory is not None

@@ -224,9 +224,9 @@ def test_compose_pins_a_persistent_workflows_root():
 
     compose = (Path(__file__).parents[1] / "deploy" / "docker-compose.yml").read_text(encoding="utf-8")
     worker = compose.split("  worker:", 1)[1].split("  comfyui:", 1)[0]
-    # The GPU worker must resolve workflows through the mounted, persistent volume.
-    assert "WORKFLOWS_ROOT: /data/storage/workflows" in worker
-    assert '"./storage:/data/storage"' in worker
+    # The GPU worker must resolve workflows through the mounted, persistent shared tree (#573).
+    assert "WORKFLOWS_ROOT: /vertep_share/assets/workflows" in worker
+    assert '"/vertep_share:/vertep_share"' in worker
 
 
 # ---------------------------------------------------------------------------

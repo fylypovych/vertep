@@ -21,7 +21,7 @@ Publisher Node (платформи) │ Backup Node │ Monitoring Node (Prometh
 - Storyboard (#501, рішення власника 19.11.2026) — модуль без власної бази: розкадровки (версії, правки, погодження, генерація через Worker, бекап) залишаються в завданнях CORE; модуль читає їх через `GET /api/modules/self/storyboards[/<job>]` (лише з дозволом `storyboard.read`) і показує в межах брендів користувача, включно з матеріалом інших брендів з його персонажами. Відсутність модуля не впливає на розкадровки в завданнях. Бібліотека сценаріїв без завдання — окрема майбутня можливість.
 - Роль визначає, що **встановити**; capability — що вузол **вміє**; диспетчер шукає за capability.
 - Один Worker може нести кілька capabilities; один job розпаралелюється сценами між воркерами.
-- Production-сервіси працюють у Docker-контейнерах. Сховища визначає [production Compose](../deploy/docker-compose.yml): PostgreSQL/Redis використовують named volumes `postgres-data` / `redis-data`; конфігурація, logs, storage, backups і моделі Worker — bind mounts каталогів installation root. Ollama має окремий named volume `models`. Compose project може додавати префікс до фактичних назв volumes. Контейнери замінюються, користувацькі дані зберігаються поза їхнім тимчасовим filesystem.
+- Production-сервіси працюють у Docker-контейнерах. Сховища визначає [production Compose](../deploy/docker-compose.yml): PostgreSQL/Redis використовують named volumes `postgres-data` / `redis-data`; конфігурація, logs, storage і backups — bind mounts каталогів installation root; моделі й файли користувачів — у спільній теці `/vertep_share` (див. «Сховища і стійкість»). Compose project може додавати префікс до фактичних назв volumes. Контейнери замінюються, користувацькі дані зберігаються поза їхнім тимчасовим filesystem.
 
 ## Потоки (спрощено)
 
@@ -41,6 +41,13 @@ Publisher Node (платформи) │ Backup Node │ Monitoring Node (Prometh
 - PostgreSQL — jobs, history, registry, tokens; Redis — черги, lease, координація rolling update.
 - `recover_after_restart()` відновлює jobs після рестарту CORE; heartbeat кожні 30 с; systemd — автозапуск; startup recovery — відновлення стану.
 - Активні задачі переживають `MAINTENANCE`; нові в цей час отримують `WAITING_FOR_SYSTEM`.
+- `/vertep_share` (#573) — тека на системному диску, яку створює bootstrap; контейнери монтують її за тим самим абсолютним шляхом:
+  - `models/` — `ollama/` (`/root/.ollama`), `comfyui/<тип>/` (`/opt/comfyui/models`, сюди ж checkpoint із Web UI), `tts/`, `stt/`, `musetalk/`; вузли беруть моделі напряму звідси;
+  - `work/jobs/<job-id>/` — робочі файли job (`JOB_ROOT`); через 7 днів після погодження або скасування job вони видаляються (`WORK_RETENTION_DAYS`), запис job лишається;
+  - `library/<бренд>/<персонаж>/<РРРР>/<ММ>/<дата>_<назва>_<id>/` — погоджений результат (`video.mp4`, `script.md`, `publication.json`, `metadata.json` з sha256); пишеться один раз при переході job у `READY`, атомарно через `.vertep/tmp/`, з перевіркою вільного місця; автоматично не очищається;
+  - `assets/{characters,brands,workflows}` — матеріали, які дає людина (`CHARACTERS_ROOT`, `BRANDS_ROOT`, `WORKFLOWS_ROOT`);
+  - `inbox/` — єдина тека, куди люди можуть писати по мережі; `.vertep/` — службова, по мережі прихована.
+- Мережевий доступ — лише SMB (служба `samba`, `\\<сервер>\vertep_share`), вмикається в Налаштуваннях; логін і пароль ті самі, що у Web UI; адміністратор бачить усю теку (запис лише в `inbox/`), модератор — лише `library/` і `assets/brands/` своїх брендів, тільки для читання; анонімний вхід вимкнено, доступ лише з локальних мереж (`SMB_HOSTS_ALLOW`). Облікові дані SMB (NT hash) CORE пише в `/opt/vertep/config/samba` (`0600`); секрети в `/vertep_share` не потрапляють.
 
 ## Конфігурація, а не код
 

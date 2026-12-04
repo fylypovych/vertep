@@ -138,8 +138,8 @@ def gpu_runtime_inventory(root: Path) -> dict | None:
         return None
     inventory = build_expected_inventory(
         components=components,
-        workflows_root=root / "storage" / "workflows",
-        models_root=root / "models",
+        workflows_root=share_root() / "assets" / "workflows",  # #573
+        models_root=share_root() / "models" / "comfyui",
     )
     write_expected_inventory(root / "config/comfyui-runtime-inventory.json", inventory)
     return inventory
@@ -218,6 +218,11 @@ def _pull_images(compose: list[str], selected: set[str], runner=subprocess.run,
             time.sleep(retry_delay)
 
 
+def share_root() -> Path:
+    """The shared Vertep tree (#573); containers mount it at the same absolute path."""
+    return Path(os.getenv("VERTEP_SHARE_ROOT", "/vertep_share"))
+
+
 @contextlib.contextmanager
 def _host_storage_env(root: Path):
     """Point persistent_data helpers at ``<root>/storage`` when running on the host.
@@ -230,11 +235,19 @@ def _host_storage_env(root: Path):
     if os.getenv("STORAGE_ROOT") or os.getenv("JOB_ROOT"):
         yield
         return
-    os.environ["STORAGE_ROOT"] = str(root / "storage")
+    # #573: user data lives in /vertep_share, the same absolute path the containers mount.
+    assets = share_root() / "assets"
+    shared = {"STORAGE_ROOT": str(root / "storage"),
+              "CHARACTERS_ROOT": str(assets / "characters"),
+              "BRANDS_ROOT": str(assets / "brands"),
+              "WORKFLOWS_ROOT": str(assets / "workflows")}
+    added = [key for key in shared if key not in os.environ]
+    os.environ.update({key: shared[key] for key in added})
     try:
         yield
     finally:
-        os.environ.pop("STORAGE_ROOT", None)
+        for key in added:
+            os.environ.pop(key, None)
 
 
 def assert_migrate_evidence(rows: list[dict]) -> None:

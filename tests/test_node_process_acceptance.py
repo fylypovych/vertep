@@ -133,6 +133,8 @@ def test_setup_browser_deployment_manifest_enrollment_and_reload(config_contour,
             page.goto(c["url"] + "/setup?token=setup-acceptance-code")
             expect(page.locator("#nodeRole")).to_be_visible()
             page.locator("#nodeRole").select_option("core")
+            # Monitoring is on by default and also deploys host metric services; this scenario checks the base CORE.
+            page.locator("#setup-module-monitoring").uncheck()
             page.locator("#next").click()
             page.locator("#name").fill("Перевірений CORE")
             page.locator("#next").click()

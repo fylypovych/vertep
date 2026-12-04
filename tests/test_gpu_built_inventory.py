@@ -75,18 +75,20 @@ def test_built_inventory_delivery_readiness_dispatch_and_media_trace(
     # observed identities come exclusively from the built image above.
     (config / "comfyui-runtime-pins.json").write_text(
         json.dumps(pinned_document(DOCKERFILE.read_text(encoding="utf-8"))), encoding="utf-8")
-    workflows = tmp_path / "storage" / "workflows"
+    monkeypatch.setenv("VERTEP_SHARE_ROOT", str(tmp_path / "share"))  # #573
+    workflows = tmp_path / "share" / "assets" / "workflows"
     workflows.mkdir(parents=True)
     shutil.copytree(tmp_path / "image", workflows / "image")
     shutil.copytree(tmp_path / "video", workflows / "video")
     _models_root(tmp_path)
+    shutil.copytree(tmp_path / "models", tmp_path / "share" / "models" / "comfyui")
     deployment = _load_script("apply-deployment.py")
     assert deployment.gpu_runtime_inventory(tmp_path) is not None
     expected = config / "comfyui-runtime-inventory.json"
     document = json.loads(expected.read_text(encoding="utf-8"))
     assert document["components"] == built_gpu_image["observed"]["report"]["components"]
     monkeypatch.setenv("WORKFLOWS_ROOT", str(workflows))
-    monkeypatch.setenv("MODELS_ROOT", str(tmp_path / "models"))
+    monkeypatch.setenv("MODELS_ROOT", str(tmp_path / "share" / "models" / "comfyui"))
     monkeypatch.setenv("COMFYUI_RUNTIME_INVENTORY", str(expected))
     monkeypatch.setenv("COMFYUI_ROOT", str(built_gpu_image["report_root"]))
     monkeypatch.setenv("REQUIRE_WORKER_SELF_TEST", "true")

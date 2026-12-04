@@ -8,6 +8,7 @@ from core.configuration import load_character
 from core.configuration import read_json
 from core.maintenance import cleanup_jobs
 from core.maintenance import cleanup_temporary_files
+from core.maintenance import cleanup_work_files
 from core.models import JobStatus
 from core.models import utc_now
 from core.orchestration import interrupt_scene
@@ -276,10 +277,13 @@ def _process_expired_leases() -> None:
 
 def _run_maintenance_cleanup() -> None:
     global last_maintenance
-    if os.getenv("AUTO_CLEANUP", "false").lower() == "true" and time.time() - last_maintenance > 3600:
+    if time.time() - last_maintenance <= 3600:
+        return
+    if os.getenv("AUTO_CLEANUP", "false").lower() == "true":
         cleanup_jobs(store, dry_run=False)
         cleanup_temporary_files(store.root, dry_run=False)
-        last_maintenance = time.time()
+    cleanup_work_files(store, dry_run=False)  # #573: always on, 7 days by owner decision
+    last_maintenance = time.time()
 
 
 async def _watchdog() -> None:

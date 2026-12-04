@@ -28,6 +28,7 @@ IMAGE_KEYS = {
     "grafana": "VERTEP_GRAFANA_IMAGE",
     "log-store": "VERTEP_LOG_STORE_IMAGE",
     "log-collector": "VERTEP_LOG_COLLECTOR_IMAGE",
+    "samba": "VERTEP_SAMBA_IMAGE",
     "update-agent": "VERTEP_UPDATE_AGENT_IMAGE",
     "moneyprinter": "VERTEP_MONEYPRINTER_IMAGE",
     "stt": "VERTEP_STT_IMAGE",

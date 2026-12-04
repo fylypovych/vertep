@@ -1,5 +1,5 @@
 {
-  "core": ["proxy", "web-ui", "core", "license-manager", "dispatcher", "scheduler", "certificate-manager", "migrate", "postgres", "redis", "update-agent"],
+  "core": ["proxy", "web-ui", "core", "license-manager", "dispatcher", "scheduler", "certificate-manager", "migrate", "postgres", "redis", "update-agent", "samba"],
   "worker": ["worker", "update-agent"],
   "modules": {
     "image": ["comfyui"],

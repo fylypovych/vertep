@@ -811,12 +811,13 @@ def test_pull_images_uses_missing_policy_and_retries_transient_error(monkeypatch
 
 def test_apply_migrates_rescued_roots_into_host_storage_without_env(tmp_path, monkeypatch):
     """On the host systemd unit STORAGE_ROOT is unset and /data is read-only;
-    rescued roots must land in <root>/storage rather than failing on /data."""
+    rescued roots must land in the shared tree (#573) rather than failing on /data."""
     from types import SimpleNamespace
 
     root = fixture(tmp_path, "core")
     for var in ("STORAGE_ROOT", "JOB_ROOT", "CHARACTERS_ROOT", "BRANDS_ROOT", "WORKFLOWS_ROOT"):
         monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("VERTEP_SHARE_ROOT", str(tmp_path / "share"))
     selected = {"proxy", "core", "postgres", "ollama"}
 
     def runner(command, **kwargs):
@@ -837,8 +838,9 @@ def test_apply_migrates_rescued_roots_into_host_storage_without_env(tmp_path, mo
 
     result = module().apply(root, runner=runner)
     assert result["state"] == "SUCCEEDED"
-    assert (root / "storage" / "characters" / "hero.json").read_text(encoding="utf-8") == "rescued"
+    assert (tmp_path / "share" / "assets" / "characters" / "hero.json").read_text(encoding="utf-8") == "rescued"
     assert "STORAGE_ROOT" not in __import__("os").environ
+    assert "CHARACTERS_ROOT" not in __import__("os").environ
 
 
 def test_universal_worker_deploys_with_enrolled_identity(tmp_path):

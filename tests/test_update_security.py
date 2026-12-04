@@ -333,7 +333,7 @@ def test_signed_update_switches_runtime_images_and_host_executors():
 def test_update_service_can_replace_only_managed_unit_files():
     unit = (Path(__file__).parents[1] / "installer" / "vertep-update.service").read_text()
     assert "ProtectSystem=strict" in unit
-    assert "ReadWritePaths=@VERTEP_ROOT@ /etc/systemd/system" in unit
+    assert "ReadWritePaths=@VERTEP_ROOT@ /vertep_share /etc/systemd/system" in unit
     assert "/usr/local" not in unit
 
 # ── recover_if_interrupted: unreadable status.json + evidence detection ────

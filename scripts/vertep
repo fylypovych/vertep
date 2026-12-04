@@ -116,7 +116,7 @@ from pathlib import Path
 plan_path, roles_path, role = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
 defaults = {
     "worker": ["worker"],
-    "core": ["proxy", "web-ui", "core", "license-manager", "dispatcher", "scheduler", "certificate-manager", "postgres", "redis", "update-agent"],
+    "core": ["proxy", "web-ui", "core", "license-manager", "dispatcher", "scheduler", "certificate-manager", "postgres", "redis", "update-agent", "samba"],
     "gpu": ["worker", "comfyui", "update-agent"],
     "text": ["worker", "ollama", "update-agent"],
     "voice": ["worker", "tts", "update-agent"],
@@ -418,7 +418,8 @@ print("\x1f".join(str(s.get(k, "")) for k in ("request_id", "state", "progress",
       [[ "${GPU_VENDOR:-none}" == nvidia && -f "$ROOT/docker-compose.nvidia.yml" ]] \
         && backup_compose+=(-f "$ROOT/docker-compose.nvidia.yml")
       "${backup_compose[@]}" exec -T core python3 -c "from core.persistent_data import ensure_persistent_user_data; ensure_persistent_user_data()" 2>/dev/null || true
-      archive_live "$backup/storage.tar.gz" "${backup_compose[@]}" exec -T core tar -czf - /data/storage
+      archive_live "$backup/storage.tar.gz" "${backup_compose[@]}" exec -T core sh -c \
+        'tar -czf - /data/storage $(for d in /vertep_share/library /vertep_share/assets; do [ -d "$d" ] && echo "$d"; done)'
       archive_live "$backup/core-config.tar.gz" "${backup_compose[@]}" exec -T core tar -czf - /data/config
       "${backup_compose[@]}" exec -T postgres pg_dump -U vertep vertep > "$backup/postgres.sql"
       "${backup_compose[@]}" exec -T postgres psql -U vertep -d vertep \

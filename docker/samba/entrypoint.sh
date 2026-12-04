@@ -1,0 +1,114 @@
+#!/bin/sh
+# #573: serves /vertep_share as \\<host>\vertep_share. CORE writes the state to
+# /data/config/samba (read-only here): settings.json, smbpasswd, usermap and views.
+# Each user gets its own view /views/<unix>: administrators the whole tree (read,
+# write only to inbox/), moderators links to the folders of their brands only.
+# Secrets never live in the share.
+set -eu
+CONF=/data/config/samba
+SHARE=/share
+GROUP=vertepshare
+GID=1500
+ALLOW=${SMB_HOSTS_ALLOW:-10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 127.0.0.1}
+
+addgroup -g "$GID" "$GROUP" 2>/dev/null || true
+mkdir -p "$SHARE/inbox" /views /var/lib/samba/private /run/samba /var/cache/samba /var/log/samba
+chgrp "$GROUP" "$SHARE/inbox"
+chmod 2775 "$SHARE/inbox"
+
+cat > /etc/samba/smb.conf <<EOF
+[global]
+   server role = standalone server
+   server string = Vertep
+   workgroup = WORKGROUP
+   map to guest = Never
+   restrict anonymous = 2
+   server min protocol = SMB2_10
+   smb encrypt = desired
+   hosts allow = $ALLOW
+   hosts deny = 0.0.0.0/0
+   username map = /etc/samba/usermap
+   load printers = no
+   printing = bsd
+   printcap name = /dev/null
+   disable spoolss = yes
+   disable netbios = yes
+   unix extensions = no
+   smb ports = 445
+   log file = /dev/stdout
+   log level = 1
+[vertep_share]
+   # %u is the unix account after the username map; views are root-owned.
+   path = /views/%u
+   wide links = yes
+   browseable = yes
+   read only = no
+   guest ok = no
+   valid users = @$GROUP
+   force group = $GROUP
+   create mask = 0664
+   directory mask = 2775
+   veto files = /.vertep/
+   hide dot files = yes
+EOF
+
+# Unix permissions keep the share read-only: Vertep's files belong to root, only
+# inbox/ is group-writable for $GROUP.
+sync_users() {
+  : > /etc/samba/usermap
+  if [ -f "$CONF/usermap" ]; then cat "$CONF/usermap" > /etc/samba/usermap; fi
+  build_views
+  rm -f /var/lib/samba/private/passdb.tdb
+  if [ -s "$CONF/smbpasswd" ]; then
+    while IFS=: read -r name uid _rest; do
+      [ -n "$name" ] || continue
+      id "$name" >/dev/null 2>&1 || adduser -D -H -s /sbin/nologin -G "$GROUP" -u "$uid" "$name"
+    done < "$CONF/smbpasswd"
+    pdbedit -i "smbpasswd:$CONF/smbpasswd" -e tdbsam >/dev/null || echo "vertep-samba: passdb import failed" >&2
+  fi
+  return 0
+}
+
+build_views() {
+  rm -rf /views && mkdir -p /views
+  [ -f "$CONF/views" ] || return 0
+  while read -r name link target; do
+    [ -n "$name" ] || continue
+    if [ "$link" = "." ]; then
+      ln -sfn "$SHARE" "/views/$name"
+      continue
+    fi
+    case "$link/$target" in */../*|../*|*/..|/*) continue ;; esac  # never leave the share
+    mkdir -p "/views/$name/$(dirname "$link")"
+    ln -sfn "$SHARE/$target" "/views/$name/$link"
+  done < "$CONF/views"
+  for name in $(cut -d: -f1 "$CONF/smbpasswd" 2>/dev/null); do mkdir -p "/views/$name"; done
+  return 0
+}
+
+enabled() { grep -q '"enabled": *true' "$CONF/settings.json" 2>/dev/null; }
+
+set +e  # the watch loop must outlive a missing or half-written state file
+state=""
+pid=""
+stop_smbd() {
+  if [ -n "$pid" ]; then kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; pid=""; fi
+}
+while true; do
+  current=$(cat "$CONF/settings.json" "$CONF/smbpasswd" "$CONF/usermap" "$CONF/views" 2>/dev/null | md5sum)
+  if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
+    pid=""
+    state=""  # smbd stopped on its own: start it again
+  fi
+  if [ "$current" != "$state" ]; then
+    state=$current
+    # A fresh passdb is only read by a fresh smbd, so every change restarts it.
+    stop_smbd
+    sync_users
+    if enabled; then
+      smbd --foreground & pid=$!
+    fi
+  fi
+  touch /tmp/vertep-samba.alive
+  sleep 5
+done

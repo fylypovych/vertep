@@ -239,4 +239,5 @@ export const API_ERRORS: Record<string, { uk: string; en: string }> = {
   "checkpoint_upload_chunk_too_large": { uk: "Фрагмент завантаження файлу моделі занадто великий", en: "Checkpoint upload chunk is too large" },
   "invalid_safetensors_checkpoint": { uk: "Файл моделі safetensors пошкоджений або неповний", en: "Invalid or incomplete safetensors checkpoint" },
   "checkpoint_storage_unavailable": { uk: "Сховище файлів моделей недоступне", en: "Checkpoint storage is unavailable" },
+  "shared_models_insufficient_space": { uk: "Не вистачає вільного місця в /vertep_share/models/ollama", en: "Not enough free space in /vertep_share/models/ollama" },
 };

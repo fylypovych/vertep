@@ -4,7 +4,7 @@
 
 ## Що зберігається
 
-Повний склад: PostgreSQL (обов'язковий dump — пропуск dump не може завершитися успіхом), Redis, jobs/artifacts, персонажі, бренди, workflow, конфігурація, encrypted secrets, потрібний runtime state. Inventory архіву підтверджує фактичний склад включно з БД. Порожні каталоги відновлюються як порожні.
+Повний склад: PostgreSQL (обов'язковий dump — пропуск dump не може завершитися успіхом), Redis, конфігурація, encrypted secrets, потрібний runtime state, а зі спільної теки — `/vertep_share/library` і `/vertep_share/assets` (персонажі, бренди, workflow). Робочі файли job (`work/`) і моделі (`models/`) у копію не входять: перші тимчасові, другі можна завантажити знову (рішення власника 04.12.2026, #573). Inventory архіву підтверджує фактичний склад включно з БД. Порожні каталоги відновлюються як порожні.
 
 Архів, який створюється перед видаленням модуля (незашифрований, лише для адміністратора), — окремий механізм і system backup не замінює ([Module Contract §16](architecture/contracts/module_contract.md)).
 
@@ -34,7 +34,7 @@ HTTP 503, якщо каталог неможливо створити або в�
 окремо перенести зі збереженням receipt перед видаленням старого контейнера.
 
 Аудит writable paths: snapshot і тимчасові файли restore використовують
-`BACKUP_ROOT`; відновлення джерел пише в змонтовані `/data/config` і `/data/storage`.
+`BACKUP_ROOT`; відновлення джерел пише в змонтовані `/data/config`, `/data/storage`, `/vertep_share/library` і `/vertep_share/assets`.
 PostgreSQL dump використовує `/tmp/vertep.dump`, для якого вже налаштовано writable
 tmpfs `/tmp` (128 MiB). Більший dump потребує окремого перегляду цього ліміту.
 Виявлено окрему наявну проблему Redis restore: без `REDIS_DATA_DIR` він намагається

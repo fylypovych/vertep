@@ -324,6 +324,17 @@ def test_setup_default_selects_all_application_modules(client, monkeypatch):
     assert set(status["selected_modules"]) == {"brands", "characters", "storyboard", "monitoring"}
 
 
+def test_setup_keeps_saved_empty_application_module_choice(client, monkeypatch):
+    """An explicit choice of no application modules survives reopening the wizard."""
+    from core import deployment_plan
+
+    api, root, _ = client
+    inventory = json.loads((ROOT / "config/deployment-services.json").read_text(encoding="utf-8"))
+    monkeypatch.setattr(deployment_plan, "deployment_services", lambda: inventory)
+    (root / "setup-selection.json").write_text(json.dumps({"role": "core", "module_permissions": {}}))
+    assert not {"brands", "characters", "storyboard"} & set(api.get("/api/setup").json()["selected_modules"])
+
+
 def test_reconcile_initial_modules_continues_after_module_failure(client, monkeypatch):
     """A failed module installation is marked failed and does not block other modules
     (owner decision: «відключати його і продовжувати інсталяцію»)."""

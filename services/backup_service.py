@@ -569,7 +569,9 @@ def _archive(destination: Path, include_files: bool = True) -> None:
             # Issue #60: preserve empty directories explicitly so they survive round-trip.
             # tarfile.add(recursive=False) only adds the exact path; rglob("*") skips dirs
             # that contain no files, so we add them as explicit TarInfo entries.
-            seen_dirs: set[str] = set()
+            # #573: an empty source (fresh library/) still marks its label as present.
+            archive.add(root, arcname=label, recursive=False)
+            seen_dirs: set[str] = {label}
             for path in sorted(root.rglob("*")):
                 if path.name in _SNAPSHOT_EXCLUDED:
                     continue

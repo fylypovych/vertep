@@ -184,9 +184,9 @@ export interface PublishingSettings { public_url: string; }
 
 export interface ShareSettings {
   enabled: boolean;
-  address: string;
-  read_only: boolean;
-  configured: boolean;
+  share: string;
+  /** Web UI accounts whose SMB credential is ready (captured at sign-in or password change). */
+  users: string[];
 }
 
 @Injectable({ providedIn: 'root' })
@@ -402,7 +402,7 @@ export class SettingsApiService {
     return this.http.get<ShareSettings>(`${this.baseUrl}/settings/share`, { headers: this.getHeaders() }).pipe(catchError(this.handleError));
   }
 
-  saveShareSettings(value: ShareSettings): Observable<ShareSettings> {
+  saveShareSettings(value: { enabled: boolean }): Observable<ShareSettings> {
     return this.http.put<ShareSettings>(`${this.baseUrl}/settings/share`, value, { headers: this.getHeaders() }).pipe(catchError(this.handleError));
   }
 }

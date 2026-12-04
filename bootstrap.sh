@@ -366,6 +366,12 @@ fi
 
 progress "Preparing immutable Vertep runtime"
 install -d -m 0750 "$INSTALL_ROOT"/{data,config,logs,backups,storage,models,runtime,tls}
+# #573: shared Vertep tree on the system disk (owner 04.12.2026); never holds secrets.
+install -d -m 0755 /vertep_share/{library,inbox} /vertep_share/work/jobs \
+  /vertep_share/assets/{characters,brands,workflows} \
+  /vertep_share/models/{ollama,tts,stt,musetalk} \
+  /vertep_share/models/comfyui/{checkpoints,loras,vae,clip,clip_vision,unet,diffusion_models,text_encoders,controlnet,upscale_models,embeddings}
+install -d -m 0700 /vertep_share/.vertep/tmp
 
 # An installed system must never be moved to an older release by re-running bootstrap
 # (for example after a release was withdrawn and `latest` fell back): the database may
@@ -1040,6 +1046,7 @@ VERTEP_NODE_EXPORTER_IMAGE=$(resolved_image node-exporter)
 VERTEP_GRAFANA_IMAGE=$(resolved_image grafana)
 VERTEP_LOG_STORE_IMAGE=$(resolved_image log-store)
 VERTEP_LOG_COLLECTOR_IMAGE=$(resolved_image log-collector)
+VERTEP_SAMBA_IMAGE=$(resolved_image samba)
 VERTEP_UPDATE_AGENT_IMAGE=$(resolved_image update-agent)
 VERTEP_MONEYPRINTER_IMAGE=$(optional_image moneyprinter)
 # The self-test refuses to report ready without an immutable digest, so export the

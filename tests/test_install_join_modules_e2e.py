@@ -191,6 +191,8 @@ def test_browser_first_install_module_choice_join_and_placement(module_runtime_e
             expect(page.locator("#additionalRoles")).to_be_visible()
             # The selected module's service must pass the health step before completion.
             page.locator("#setup-module-publisher").check()
+            # Monitoring is on by default and also deploys host services; this scenario checks Publisher only.
+            page.locator("#setup-module-monitoring").uncheck()
             page.locator("#next").click()
             page.locator("#name").fill("Перша машина")
             page.locator("#next").click()

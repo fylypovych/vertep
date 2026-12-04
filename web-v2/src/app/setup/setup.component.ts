@@ -134,6 +134,7 @@ backendModelCustom = '';
 downloadModel = signal<string | null>(null);
 downloadOperation = signal<{ operation_id: string; status: string; progress: number; error?: string } | null>(null);
 downloading = signal(false);
+  keyDownloaded = signal(false);
   keySaved = signal(false);
 
   private get deploymentForm() {
@@ -155,7 +156,7 @@ downloading = signal(false);
     return !!model && !this.ollamaInstalled().includes(model);
   });
 
-  private async startDownload(): Promise<void> {
+  async startDownload(): Promise<void> {
     const model = this.effectiveBackendModel();
     if (!model || this.downloading()) return;
     this.downloadError.set(null);
@@ -184,7 +185,7 @@ downloading = signal(false);
     }
   }
 
-  private async cancelDownload(): Promise<void> {
+  async cancelDownload(): Promise<void> {
     const op = this.downloadOperation();
     if (!op) return;
     try {

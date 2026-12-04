@@ -3,6 +3,7 @@ from __future__ import annotations
 from core.first_run import configured_user
 from core.first_run import is_configured
 from core.security import _authenticate_user
+from core.security import _remember_share_password
 from core.security import _session_token
 from core.security import _valid_session
 from core.security import account_password_matches
@@ -466,6 +467,7 @@ def login(request: Request, response: Response):
     role = _authenticate_user(user, supplied)
     if role is None:
         return _json_error("Unauthorized", 401)
+    _remember_share_password(user, supplied, role)
     token = _session_token(user, role)
     secure = _https_request(request)
     response.set_cookie("vertep_session", token, httponly=True, samesite="Strict", max_age=28800,

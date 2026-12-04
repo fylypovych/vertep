@@ -15,10 +15,14 @@ def tmp_share_root(tmp_path, monkeypatch):
     root.mkdir()
     monkeypatch.setenv("VERTEP_SHARE_ROOT", str(root))
     importlib.reload(ss)
-    return root
+    yield root
+    monkeypatch.undo()
+    importlib.reload(ss)
 
 
-def test_shared_storage_paths():
+def test_shared_storage_paths(monkeypatch):
+    monkeypatch.delenv("VERTEP_SHARE_ROOT", raising=False)
+    importlib.reload(ss)
     assert str(ss.SHARE_ROOT) == "/vertep_share"
     assert ss.MODELS_OLLAMA == ss.SHARE_ROOT / "models" / "ollama"
     assert ss.LIBRARY == ss.SHARE_ROOT / "library"

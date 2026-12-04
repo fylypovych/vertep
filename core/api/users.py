@@ -109,7 +109,14 @@ def create_user(payload: dict, request: Request):
     if role == "moderator":
         record["brands"] = _brands(payload.get("brands"))
     save_user(username, record)
+    _remember_share_password(username, payload.get("password"))
     return next(item for item in _listing() if item["user"] == username)
+
+
+def _remember_share_password(username: str, password) -> None:
+    from core.security import _remember_share_password as remember
+    if isinstance(password, str) and password:
+        remember(username, password)
 
 
 def _stored(username: str) -> dict:
@@ -144,6 +151,11 @@ def update_user(username: str, payload: dict, request: Request):
         password_changed = True
     save_user(username, record)
     new_role = _normalize_role(record.get("role", "moderator")) or "moderator"
+    if password_changed:
+        _remember_share_password(username, payload["password"])
+    else:
+        from core.share_settings import update_role
+        update_role(username, new_role)  # #573: the SMB view follows the role and brands
     if new_role != previous_role or password_changed:
         revoke_user_sessions(username)
     return next(item for item in _listing() if item["user"] == username)
@@ -161,6 +173,8 @@ def delete_user(username: str, request: Request):
     users.pop(username, None)
     _write("users.json", users)
     revoke_user_sessions(username)
+    from core.share_settings import forget_user
+    forget_user(username)  # #573: the SMB account goes with the Web UI account
     return {"deleted": username}
 
 

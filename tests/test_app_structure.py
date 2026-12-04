@@ -62,6 +62,12 @@ def test_all_method_path_contracts_match_the_before_extraction_snapshot():
         ["GET", "/api/health/control"],  # Management remains reachable without a ready GPU.
         ["POST", "/api/setup/selection"],  # #445 stages the wizard's selected services.
         ["GET", "/api/setup/module-progress"],
+        ["GET", "/api/setup/models/catalog"],  # #573 Ollama model choice and pull in the wizard.
+        ["GET", "/api/setup/models/installed"],
+        ["POST", "/api/setup/models/pull"],
+        ["POST", "/api/setup/models/pull/{operation_id}/cancel"],
+        ["GET", "/api/settings/share"],  # #573 /vertep_share SMB settings.
+        ["PUT", "/api/settings/share"],
         ["GET", "/api/system/models/catalog"],  # #454 Ollama tags available for download.
         ["GET", "/api/system/models/comfyui-checkpoint"],
         ["POST", "/api/system/models/comfyui-checkpoint"],

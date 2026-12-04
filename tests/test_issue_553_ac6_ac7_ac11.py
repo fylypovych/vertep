@@ -281,7 +281,7 @@ def test_ac7_docker_compose_config_excludes_core_secrets_from_workers(tmp_path):
 
     publisher_env = rendered["services"]["publisher-worker"]["environment"]
     assert publisher_env["LOG_ROOT"] == "/data/logs"
-    assert publisher_env["JOB_ROOT"] == "/data/storage/jobs"
+    assert publisher_env["JOB_ROOT"] == "/vertep_share/work/jobs"
     assert publisher_env["VERTEP_VERSION"] == "0.0.4.68"
 
 

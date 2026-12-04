@@ -346,6 +346,10 @@ class Job(BaseModel):
     events: list[str] = Field(default_factory=list)
     event_log: list[JobEvent] = Field(default_factory=list)
     output_path: str | None = None
+    # #573: folder of the approved result relative to /vertep_share/library, and
+    # when the work/ files of the finished Job were removed.
+    library_path: str | None = None
+    work_cleaned_at: str | None = None
     retries: int = 0
     source: str = "web"
     assigned_worker: str | None = None

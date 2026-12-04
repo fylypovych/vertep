@@ -421,7 +421,7 @@ class TestSetupBackendFieldAlignment:
         source = (ROOT / "web-v2" / "src" / "app" / "setup" / "setup.component.ts").read_text(
             encoding="utf-8")
         complete_call = re.search(
-            r"body: JSON\.stringify\(\{.*?\}\)", source, re.DOTALL)
+            r"body: JSON\.stringify\(\{ node_role:.*?\}\)", source, re.DOTALL)
         assert complete_call is not None
         payload = complete_call.group(0)
         assert "ai_backend:" in payload
@@ -500,7 +500,7 @@ class TestSetupBackendFieldAlignment:
         source = (ROOT / "web-v2" / "src" / "app" / "setup" / "setup.component.ts").read_text(
             encoding="utf-8")
         complete_call = re.search(
-            r"body: JSON\.stringify\(\{.*?\}\)", source, re.DOTALL)
+            r"body: JSON\.stringify\(\{ node_role:.*?\}\)", source, re.DOTALL)
         assert complete_call is not None
         payload = complete_call.group(0)
         assert "ai_backend: form.backend" in payload

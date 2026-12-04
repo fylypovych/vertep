@@ -31,7 +31,7 @@ REQUIRED_IMAGES = {
     "proxy", "postgres", "redis", "ollama", "monitoring", "grafana",
     "log-store", "log-collector", "update-agent", "license-manager",
     "dispatcher", "scheduler", "certificate-manager", "moneyprinter",
-    "node-exporter", "stt", "lora-trainer", "musetalk",
+    "node-exporter", "stt", "lora-trainer", "musetalk", "samba",
 }
 
 REQUIRED_PLATFORMS = {"linux/amd64", "linux/arm64"}
@@ -334,6 +334,7 @@ def qualify(root: Path, run_compose: bool = False, artifact_root: Path | None = 
                 "docker/tts/Dockerfile", "docker/publisher/Dockerfile", "docker/backup/Dockerfile",
                 "docker/proxy/Dockerfile", "docker/proxy/entrypoint.sh", "docker/monitoring/Dockerfile",
                 "docker/log-store/Dockerfile", "docker/log-collector/Dockerfile",
+                "docker/samba/Dockerfile", "docker/samba/entrypoint.sh",
                 "docker/grafana/Dockerfile", "docker/node-exporter/Dockerfile",
                 "docker/moneyprinter/Dockerfile", "docker/moneyprinter/entrypoint.sh",
                 "docker/moneyprinter/requirements.lock", "docker/moneyprinter/config.lock.toml",
@@ -390,7 +391,8 @@ def qualify(root: Path, run_compose: bool = False, artifact_root: Path | None = 
                        "VERTEP_UPDATE_AGENT_IMAGE", "VERTEP_LICENSE_MANAGER_IMAGE",
                        "VERTEP_DISPATCHER_IMAGE", "VERTEP_SCHEDULER_IMAGE",
                        "VERTEP_CERTIFICATE_MANAGER_IMAGE", "VERTEP_MONEYPRINTER_IMAGE",
-                       "VERTEP_STT_IMAGE", "VERTEP_LORA_TRAINER_IMAGE", "VERTEP_MUSETALK_IMAGE"}
+                       "VERTEP_STT_IMAGE", "VERTEP_LORA_TRAINER_IMAGE", "VERTEP_MUSETALK_IMAGE",
+                       "VERTEP_SAMBA_IMAGE"}
     missing_image_variables = sorted(name for name in image_variables if f"${{{name}" not in compose)
     record("compose_image_digest_overrides", not missing_image_variables,
            ", ".join(missing_image_variables))

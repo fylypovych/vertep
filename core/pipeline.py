@@ -193,7 +193,33 @@ class JobStore:
             self._save(job)
             self.repository.append_event(job.job_id, created_at, event)
             logger.info(event, extra={"job_id": job.job_id})
+            from core import shared_storage
+            if not shared_storage.LIBRARY.is_dir():
+                return job  # no shared tree on this host (dev, tests): nothing to export
+            if status == JobStatus.READY and not job.library_path and job.output_path:
+                threading.Thread(target=self._export_library, args=(job,), daemon=True).start()
+            elif status == JobStatus.PUBLISHED and job.library_path:
+                threading.Thread(target=self._refresh_library, args=(job,), daemon=True).start()
             return job
+
+    def _export_library(self, job: Job) -> None:
+        """#573: an approved result is copied once into /vertep_share/library."""
+        from core.library import export_job
+        try:
+            path = export_job(job)
+        except Exception as error:  # noqa: BLE001 - the Job stays READY; the operator sees why
+            self.event(job, f"LIBRARY EXPORT FAILED: {error}", type="error", error=str(error))
+            return
+        with self.lock:
+            job.library_path = path
+            self.event(job, f"LIBRARY EXPORTED: {path}")
+
+    def _refresh_library(self, job: Job) -> None:
+        from core.library import update_publication
+        try:
+            update_publication(job)
+        except Exception as error:  # noqa: BLE001
+            logger.warning("Library publication refresh failed: %s", error, extra={"job_id": job.job_id})
 
     def transition(self, job: Job, status: JobStatus, event: str) -> Job:
         with self.lock:

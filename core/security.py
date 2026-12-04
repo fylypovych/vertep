@@ -5,6 +5,7 @@ hashing, session tokens, worker credentials and user authentication. It has no
 dependency on ``core.app`` module-level state, so it can be imported from the
 API routers and the auth middleware without creating circular imports.
 """
+import logging
 import os
 import re
 import time
@@ -443,7 +444,27 @@ def set_account_password(user: str, password: str) -> bool:
     updated["password_hash"] = password_hash(password)
     _persist_account(user, updated, origin)
     revoke_user_sessions(user)
+    _remember_share_password(user, password)
     return True
+
+
+def _remember_share_password(user: str, password: str, role: str | None = None) -> None:
+    """#573: SMB access to /vertep_share uses the Web UI login and password.
+
+    Administrators see the whole tree; a moderator only the folders of its brands.
+    """
+    try:
+        from .share_settings import forget_user, remember_password
+        if role is None:
+            found = _account_record(user)
+            role = (_account_role(user, str(found[0].get("role", "moderator")))
+                    if found and found[1] == "users" else ("admin" if found else None))
+        if role in {"admin", "moderator"}:
+            remember_password(user, password, role)
+        else:
+            forget_user(user)
+    except Exception as error:  # noqa: BLE001 - SMB sync never blocks the Web UI account
+        logging.getLogger(__name__).warning("SMB credential sync failed for %s: %s", user, error)
 
 
 def session_response(identity: tuple[str, str] | None) -> dict:

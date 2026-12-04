@@ -1,0 +1,146 @@
+"""#573: approved results in /vertep_share/library and work/ retention (owner 04.12.2026)."""
+import importlib
+import json
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+import core.shared_storage as shared_storage
+
+
+@pytest.fixture
+def share(tmp_path, monkeypatch):
+    monkeypatch.setenv("VERTEP_SHARE_ROOT", str(tmp_path / "share"))
+    monkeypatch.setenv("CHARACTERS_ROOT", str(tmp_path / "no-characters"))
+    monkeypatch.setenv("CONFIG_ROOT", str(tmp_path / "config"))  # brand-folder registry
+    importlib.reload(shared_storage)
+    shared_storage.ensure_layout()
+    yield tmp_path / "share"
+    monkeypatch.undo()
+    importlib.reload(shared_storage)
+
+
+@pytest.fixture
+def store(tmp_path, share, monkeypatch):
+    monkeypatch.setenv("STORAGE_BACKEND", "file")
+    from core.pipeline import JobStore
+    return JobStore(str(share / "work" / "jobs"))
+
+
+def _ready_job(store, topic="Привіт, світ!"):
+    from core.models import JobStatus
+    job = store.create(topic, "hero", 1, brand_id="brand01")
+    video = store.root / job.job_id / "final" / "video.mp4"
+    video.write_bytes(b"final-video")
+    job.output_path = str(video)
+    job.script = {"title": "Як працює Vertep", "scenes": [{"narration": "Перша сцена"}]}
+    job.status = JobStatus.READY
+    return job
+
+
+def test_slug_transliterates_ukrainian_to_ascii():
+    from core.library import slug
+    assert slug("Щасливий Їжак ґанок", "x") == "shchaslyvyi-izhak-ganok"
+    assert slug("!!!", "fallback") == "fallback"
+
+
+def test_export_writes_library_folder_with_checksums(store, share):
+    from core.library import export_job
+    job = _ready_job(store)
+    relative = export_job(job)
+    folder = share / "library" / relative
+    parts = relative.split("/")
+    now = datetime.now(timezone.utc)
+    from core.library import _brand_name, slug
+    assert parts[:4] == [slug(_brand_name("brand01"), "brand01"), "hero", f"{now:%Y}", f"{now:%m}"]
+    assert parts[4].startswith(f"{now:%Y-%m-%d}_iak-pratsiuie-vertep_{job.job_id[:8]}")
+    assert (folder / "video.mp4").read_bytes() == b"final-video"
+    assert "Перша сцена" in (folder / "script.md").read_text(encoding="utf-8")
+    metadata = json.loads((folder / "metadata.json").read_text(encoding="utf-8"))
+    assert metadata["job_id"] == job.job_id
+    assert metadata["sha256"]["video.mp4"] == shared_storage.sha256_file(folder / "video.mp4")
+    assert not list((share / ".vertep" / "tmp").iterdir())  # atomic writes leave nothing behind
+    # A second export never overwrites the first folder.
+    assert export_job(job) != relative
+
+
+def test_export_refuses_without_space(store, monkeypatch):
+    from core.library import export_job
+    monkeypatch.setattr(shared_storage, "has_space", lambda *_: False)
+    with pytest.raises(OSError):
+        export_job(_ready_job(store))
+
+
+def test_ready_transition_exports_and_publication_is_refreshed(store, share):
+    from core.models import JobStatus
+    job = _ready_job(store)
+    job.status = JobStatus.ASSEMBLY
+    store._export_library(job)  # the body the READY transition runs on its thread
+    assert job.library_path and "LIBRARY EXPORTED" in job.events[-1]
+    job.published_to = ["youtube"]
+    store._refresh_library(job)
+    publication = json.loads((share / "library" / job.library_path / "publication.json").read_text())
+    assert publication["published_to"] == ["youtube"]
+
+
+def test_work_files_removed_seven_days_after_approval_or_cancel(store, share):
+    from core.library import export_job
+    from core.maintenance import cleanup_work_files
+    from core.models import JobStatus
+    old = (datetime.now(timezone.utc) - timedelta(days=8)).isoformat()
+    approved = _ready_job(store)
+    approved.library_path = export_job(approved)
+    cancelled = store.create("Скасовано", "hero", 1)
+    cancelled.status = JobStatus.CANCELLED
+    fresh = _ready_job(store)
+    fresh.library_path = export_job(fresh)
+    running = store.create("Ще йде", "hero", 1)
+    for job in (approved, cancelled, running):
+        job.event_log[-1].timestamp = old
+
+    result = cleanup_work_files(store, dry_run=False)
+
+    assert sorted(result["jobs"]) == sorted([approved.job_id, cancelled.job_id])
+    for job in (approved, cancelled):
+        directory = store.root / job.job_id
+        assert sorted(p.name for p in directory.iterdir()) == ["events.jsonl", "job.json", "topic.txt"]
+        assert job.work_cleaned_at
+    assert approved.output_path == str(share / "library" / approved.library_path / "video.mp4")
+    assert (store.root / fresh.job_id / "final" / "video.mp4").is_file()
+    assert (store.root / running.job_id / "final").is_dir()
+    assert cleanup_work_files(store, dry_run=False)["count"] == 0  # done once
+
+
+def test_backup_holds_library_and_assets_even_when_library_is_empty(tmp_path, monkeypatch):
+    """#573 owner decision 5: copies hold library/ + assets/ (not work/, not models/)."""
+    import tarfile
+    from services import backup_service
+    share = tmp_path / "vshare"
+    (share / "library").mkdir(parents=True)
+    (share / "assets" / "brands").mkdir(parents=True)
+    (share / "assets" / "brands" / "logo.png").write_bytes(b"png")
+    (share / "work" / "jobs").mkdir(parents=True)
+    (share / "models" / "ollama").mkdir(parents=True)
+    monkeypatch.setenv("BACKUP_SOURCES", f"library:{share / 'library'},assets:{share / 'assets'}")
+    monkeypatch.setenv("BACKUP_PG_DUMP_CMD", "")
+    monkeypatch.setenv("BACKUP_REDIS_DUMP_CMD", "")
+    monkeypatch.delenv("BACKUP_REDIS_LOGICAL", raising=False)
+    monkeypatch.setattr(backup_service.subprocess, "run", lambda *a, **k: None)
+    backup_service._archive(tmp_path / "snapshot.tar.gz")
+    with tarfile.open(tmp_path / "snapshot.tar.gz") as archive:
+        names = set(archive.getnames())
+    assert {"library", "assets", "assets/brands/logo.png"} <= names
+    assert not any(name.startswith(("work", "models")) for name in names)
+
+
+def test_compose_mounts_the_share_for_backup_and_samba():
+    from pathlib import Path
+    compose = (Path(__file__).parents[1] / "deploy" / "docker-compose.yml").read_text(encoding="utf-8")
+    import re
+
+    def service(name):
+        return re.split(r"\n  [a-z-]+:\n", compose.split(f"\n  {name}:\n", 1)[1], maxsplit=1)[0]
+    assert "library:/vertep_share/library,assets:/vertep_share/assets" in service("backup-service")
+    samba = service("samba")
+    assert '"/vertep_share:/share"' in samba and '"./config/samba:/data/config/samba:ro"' in samba
+    assert '"445:445"' in samba and "privileged" not in samba

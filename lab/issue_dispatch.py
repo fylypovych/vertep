@@ -55,7 +55,7 @@ class IssueDispatch:
         value = read_json(self.path, default={})
         return value if isinstance(value, dict) else {}
 
-    def dispatch(self, numbers, *, actor: str) -> list:
+    def dispatch(self, numbers, *, actor: str, task_contract=None, task_contracts=None, contracts=None) -> list:
         wanted = {int(number) for number in numbers or []}
         if not wanted:
             raise DispatchError("не обрано жодного Issue")
@@ -66,10 +66,26 @@ class IssueDispatch:
         unknown = sorted(wanted - set(rows))
         if unknown:
             raise DispatchError(f"не є відкритими i/ir/var Issues: {', '.join(map(str, unknown))}")
+        merged = {}
+        if isinstance(task_contracts, dict):
+            merged.update(task_contracts)
+        if isinstance(contracts, dict):
+            merged.update(contracts)
+        if task_contract is not None and not isinstance(task_contract, dict):
+            for number in wanted:
+                merged.setdefault(number, task_contract)
+        elif isinstance(task_contract, dict):
+            # allow either {issue_number: contract} or a single contract dict
+            if all(isinstance(v, (str, dict, list, tuple, type(None))) and not isinstance(v, (int,)) for v in task_contract.values()) if task_contract else False:
+                merged.update(task_contract)
+            else:
+                # treat as a single contract for all selected issues
+                for number in wanted:
+                    merged.setdefault(number, task_contract)
         records = self.records()
         handed = []
         for number in sorted(wanted):
-            record = self._hand_over(rows[number], actor=actor)
+            record = self._hand_over(rows[number], actor=actor, task_contract=merged.get(number) or merged.get(str(number)))
             records[str(number)] = record
             handed.append(record)
             self.gate.trail.append(actor=actor, action="issues:dispatch", subject=record["identifier"],
@@ -78,7 +94,7 @@ class IssueDispatch:
         write_json(self.path, records)
         return handed
 
-    def _hand_over(self, row: dict, *, actor: str) -> dict:
+    def _hand_over(self, row: dict, *, actor: str, task_contract=None) -> dict:
         issue = {key: row[key] for key in ("number", "identifier", "title", "url")}
         record = {**issue, "kind": row["kind"], "scenarios": row["scenarios"], "dispatched_by": actor,
                   "dispatched_at": datetime.now(timezone.utc).isoformat(), "tasks": [], "runs": [], "reason": ""}

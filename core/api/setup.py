@@ -96,16 +96,11 @@ def first_run_status(request: Request = None):
         result["deployment_modules"] = sorted(set(inventory["modules"]) | FIRST_RUN_APPLICATION_MODULES)
         selection = _read("setup-selection.json")
         selected = {ROLE_MODULES.get(item, item) for item in roles - {role}}
-        if selection.get("role") == "core":
-            previous = set(selection.get("module_permissions") or {})
-            if previous:
-                selected.update(FIRST_RUN_APPLICATION_MODULES & previous)
-            else:
-                # Clean install: all application modules enabled by default
-                selected.update(FIRST_RUN_APPLICATION_MODULES)
-        elif not selection:
-            # No previous selection at all: all application modules enabled by default
-            selected.update(FIRST_RUN_APPLICATION_MODULES)
+        if selection.get("role") == "core" and "module_permissions" in selection:
+            # A saved choice wins, including an explicit choice of no modules ({}).
+            selected.update(FIRST_RUN_APPLICATION_MODULES & set(selection["module_permissions"]))
+        elif not selection or selection.get("role") == "core":
+            selected.update(FIRST_RUN_APPLICATION_MODULES)  # clean install: all application modules on
         result["selected_modules"] = sorted(selected)
         result["deployment_module_permissions"] = {
             item: bundled_manifest(item).get("permissions", []) for item in result["deployment_modules"] if item in BUNDLED
@@ -196,6 +191,9 @@ async def setup_model_pull_cancel(operation_id: str):
     if operation is None:
         raise HTTPException(404, "Operation not found or already terminal")
     return operation
+
+
+@router.get("/api/setup/health")
 def first_run_health(role: str | None = None, backend: str | None = None,
                      additional_roles: str | None = None, selected_modules: str | None = None):
     """Role-aware readiness report for the First Run Wizard.

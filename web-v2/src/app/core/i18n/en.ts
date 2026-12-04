@@ -1494,7 +1494,25 @@ export const EN: Record<string, string> = {
   "Референси": "References",
   "Автоматичний вибір CORE:": "Automatic CORE selection:",
   "Кадри персонажів з еталонними зображеннями (автоматично)": "Character frames with reference images (automatic)",
-  "Сторіборд": "Storyboard"
+  "Сторіборд": "Storyboard",
+  " ГБ)": " GB)",
+  "Інша модель…": "Other model\u2026",
+  "Адреса:": "Address:",
+  "Вибрана модель ще не встановлена в Ollama. Вона буде завантажена в /vertep_share/models/ollama.": "The selected model is not installed in Ollama yet. It will be downloaded to /vertep_share/models/ollama.",
+  "Логін і пароль — ті самі, що у Web UI. Модератор бачить лише теки своїх брендів.": "Same login and password as in the Web UI. A moderator sees only the folders of their brands.",
+  "Доступ лише з локальних мереж; анонімний вхід вимкнено.": "Access only from local networks; anonymous sign-in is disabled.",
+  "Доступ по мережі (SMB) до моделей, готових відео й матеріалів Vertep.": "Network (SMB) access to Vertep models, finished videos and materials.",
+  "Завантаження моделі": "Model download",
+  "Не вдалося змінити спільний доступ": "Could not change shared access",
+  "Облікові записи з доступом": "Accounts with access",
+  "Поки немає. Доступ з’являється після входу користувача у Web UI або зміни пароля.": "None yet. Access appears after the user signs in to the Web UI or changes the password.",
+  "Почати завантаження": "Start download",
+  "Спільна мережева тека /vertep_share": "Shared network folder /vertep_share",
+  "Спільний доступ": "Shared access",
+  "Спільний доступ вимкнено": "Shared access disabled",
+  "Спільний доступ увімкнено": "Shared access enabled",
+  "Увімкнути спільний доступ (SMB)": "Enable shared access (SMB)",
+  "Усе доступне лише для читання; адміністратори можуть класти файли в теку inbox.": "Everything is read-only; administrators can add files to the inbox folder."
 };
 /** Texts built at run time: the values stay as they are. */
 export const EN_PATTERNS: [RegExp, string][] = [
