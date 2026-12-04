@@ -28,6 +28,14 @@ class KnowledgeRightsBlocked(RuntimeError):
     """Knowledge rights check denied rerun or publication."""
 
 
+#: What the character itself knows about an item (#575 D1); "unaware" items never reach the context.
+_EPISTEMIC_NOTES = {
+    "suspects": " | ПЕРСОНАЖ ЛИШЕ ПІДОЗРЮЄ, НЕ ЗНАЄ НАПЕВНО",
+    "believes_false": " | ПЕРСОНАЖ ПОМИЛКОВО ВВАЖАЄ ЦЕ ПРАВДОЮ",
+    "conceals": " | ПЕРСОНАЖ ЗНАЄ, АЛЕ ПРИХОВУЄ: НЕ РОЗКРИВАТИ ПРЯМО",
+}
+
+
 def format_context_block(context: dict[str, Any] | None) -> str:
     """Format context items into a clearly delimited data-only prompt block.
 
@@ -68,7 +76,8 @@ def format_context_block(context: dict[str, Any] | None) -> str:
             prov_parts.append(f"shared_from={item['shared_from_character']}")
         prov_text = f" [{', '.join(prov_parts)}]" if prov_parts else ""
         subjective = " (СУБ'ЄКТИВНЕ ПЕРЕКОНАННЯ ПЕРСОНАЖА, НЕ ОБ'ЄКТИВНИЙ ФАКТ)" if truth in {"belief", "rumor", "false_belief"} else ""
-        lines.append(f"- [{layer} | {truth}{subjective}] {title}: {content}{prov_text}")
+        epistemic = _EPISTEMIC_NOTES.get(str(item.get("epistemic_state") or "knows"), "")
+        lines.append(f"- [{layer} | {truth}{subjective}{epistemic}] {title}: {content}{prov_text}")
     lines.append("</CHARACTER_CONTEXT_DATA>")
     return "\n".join(lines)
 

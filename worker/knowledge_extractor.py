@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import tempfile
 import unicodedata
+import pyexpat
 import xml.etree.ElementTree as ET
 import zipfile
 from collections.abc import Callable
@@ -91,9 +92,18 @@ def _extract_docx_pages(data: bytes) -> list[dict[str, Any]]:
         xml_bytes = zf.read("word/document.xml")
     if b"<!DOCTYPE" in xml_bytes or b"<!ENTITY" in xml_bytes:
         raise ValueError("DOCX XML contains forbidden DOCTYPE/ENTITY declarations (XXE guard)")
+    # The byte check misses non-UTF-8 encodings (UTF-16): forbid DOCTYPE/ENTITY in the parser itself.
+    scanner = pyexpat.ParserCreate()
+
+    def _forbid(*_args: Any) -> None:
+        raise ValueError("DOCX XML contains forbidden DOCTYPE/ENTITY declarations (XXE guard)")
+
+    scanner.StartDoctypeDeclHandler = _forbid
+    scanner.EntityDeclHandler = _forbid
     try:
+        scanner.Parse(xml_bytes, True)
         root = ET.fromstring(xml_bytes)
-    except ET.ParseError as error:
+    except (ET.ParseError, pyexpat.ExpatError) as error:
         raise ValueError(f"Invalid DOCX XML: {error}") from error
     paragraphs: list[str] = []
     for elem in root.iter():

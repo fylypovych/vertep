@@ -21,6 +21,7 @@ HERE = Path(__file__).resolve().parent
 MIGRATIONS = {
     "1.0.0": ["m001_initial"],
     "0.0.4.18": ["m001_initial", "m002_knowledge_memory"],
+    "0.0.4.22": ["m001_initial", "m002_knowledge_memory", "m003_epistemic_state"],
 }
 
 

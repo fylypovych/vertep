@@ -203,6 +203,9 @@ class Handler(BaseHTTPRequestHandler):
                         kstore.verify_rights(char_id, body, actor_brand=brand_id, actor_role=role),
                     )
                 if len(parts) == 4 and parts[3] == "incidents":
+                    # Only CORE may name another actor; a person records incidents of their own character.
+                    if role != "core":
+                        kstore._require_owner_or_admin(char_id, brand_id, role)
                     return self._send(
                         201,
                         kstore.create_incident(
@@ -211,7 +214,7 @@ class Handler(BaseHTTPRequestHandler):
                             revocation_id=body.get("revocation_id"),
                             severity=str(body.get("severity") or "critical"),
                             reason=str(body.get("reason") or ""),
-                            actor=str(body.get("actor") or actor),
+                            actor=str(body.get("actor") or actor) if role == "core" else actor,
                         ),
                     )
                 if len(parts) == 4 and parts[3] == "sources":

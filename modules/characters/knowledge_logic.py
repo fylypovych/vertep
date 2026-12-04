@@ -32,6 +32,8 @@ VERIFIED_RIGHTS = frozenset({"owned", "licensed", "public_domain"})
 ALL_RIGHTS = frozenset({"unverified", "owned", "licensed", "public_domain", "quarantined", "rejected", "revoked"})
 VALID_LAYERS = frozenset({"canon", "memory", "knowledge", "belief", "working"})
 VALID_TRUTH_STATUSES = frozenset({"fictional_canon", "verified", "belief", "rumor", "false_belief", "unverified"})
+#: What the character itself knows about an item (#575 D1), independent of truth_status.
+VALID_EPISTEMIC_STATES = frozenset({"knows", "suspects", "believes_false", "unaware", "conceals"})
 VALID_RISK_LEVELS = frozenset({"low", "medium", "high", "critical"})
 VALID_REVOCATION_ACTIONS = frozenset({"block", "revoke", "correct", "delete", "restore"})
 
@@ -297,6 +299,9 @@ class CharacterKnowledgeStore:
 
         # Compute next version if updating an existing source_id; otherwise create new source_id.
         source_id = str(payload.get("source_id") or "").strip() or f"src-{uuid.uuid4().hex[:12]}"
+        # source_id names the stored file: reject anything that could leave the sources directory.
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{1,63}", source_id):
+            raise KnowledgeError("Invalid source_id", 422)
         prev = cl.query(
             "SELECT MAX(version) FROM character_knowledge_sources WHERE character_id = %s AND source_id = %s",
             (character_id, source_id),
@@ -601,6 +606,9 @@ class CharacterKnowledgeStore:
         )).strip().lower()
         if truth_status not in VALID_TRUTH_STATUSES:
             raise KnowledgeError(f"Invalid truth_status: {truth_status}", 422)
+        epistemic_state = str(payload.get("epistemic_state") or "knows").strip().lower()
+        if epistemic_state not in VALID_EPISTEMIC_STATES:
+            raise KnowledgeError(f"Invalid epistemic_state: {epistemic_state}", 422)
 
         timeline_id = str(payload.get("timeline_id") or "main").strip()
         if timeline_id != "main":
@@ -681,8 +689,8 @@ class CharacterKnowledgeStore:
             f"(item_id, character_id, source_id, source_version, page_number, layer, item_type, "
             f"truth_status, title, content, provenance, confidence, risk_level, status, version, "
             f"timeline_id, timeline_order, scene_id, job_id, safety_flags, approved_by, approved_at, "
-            f"created_by, created_at, updated_at) "
-            f"VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 1, %s, %s, %s, %s, %s, %s, {approved_at_sql}, %s, NOW(), NOW())",
+            f"created_by, created_at, updated_at, epistemic_state) "
+            f"VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 1, %s, %s, %s, %s, %s, %s, {approved_at_sql}, %s, NOW(), NOW(), %s)",
             (
                 item_id,
                 character_id,
@@ -705,6 +713,7 @@ class CharacterKnowledgeStore:
                 json.dumps(final_flags, ensure_ascii=False),
                 approved_by,
                 actor,
+                epistemic_state,
             ),
         )
         self._audit(character_id, "knowledge_item_create", actor_brand, {
@@ -796,7 +805,7 @@ class CharacterKnowledgeStore:
             "SELECT item_id, character_id, source_id, source_version, page_number, layer, item_type, "
             "truth_status, title, content, provenance, confidence, risk_level, status, version, "
             "timeline_id, timeline_order, scene_id, job_id, safety_flags, approved_by, approved_at, "
-            "revoked_by, revoked_at, revocation_reason, legal_hold, created_by, created_at, updated_at "
+            "revoked_by, revoked_at, revocation_reason, legal_hold, created_by, created_at, updated_at, epistemic_state "
             "FROM character_knowledge_items WHERE character_id = %s AND item_id = %s",
             (character_id, item_id),
         )
@@ -819,7 +828,7 @@ class CharacterKnowledgeStore:
             "SELECT item_id, character_id, source_id, source_version, page_number, layer, item_type, "
             "truth_status, title, content, provenance, confidence, risk_level, status, version, "
             "timeline_id, timeline_order, scene_id, job_id, safety_flags, approved_by, approved_at, "
-            "revoked_by, revoked_at, revocation_reason, legal_hold, created_by, created_at, updated_at "
+            "revoked_by, revoked_at, revocation_reason, legal_hold, created_by, created_at, updated_at, epistemic_state "
             "FROM character_knowledge_items WHERE character_id = %s"
         )
         params: list[Any] = [character_id]
@@ -853,6 +862,7 @@ class CharacterKnowledgeStore:
             "revocation_reason": r[24], "legal_hold": bool(r[25]), "created_by": r[26],
             "created_at": r[27].isoformat() if hasattr(r[27], "isoformat") else str(r[27]),
             "updated_at": r[28].isoformat() if hasattr(r[28], "isoformat") else str(r[28]),
+            "epistemic_state": r[29] if len(r) > 29 and r[29] else "knows",
         }
 
     # -- K3 / Contract 4: Knowledge Revocation & Incidents -----------------------
@@ -1275,8 +1285,8 @@ class CharacterKnowledgeStore:
             "(item_id, character_id, source_id, source_version, page_number, layer, item_type, "
             "truth_status, title, content, provenance, confidence, risk_level, status, version, "
             "timeline_id, timeline_order, scene_id, job_id, safety_flags, approved_by, approved_at, "
-            "created_by, created_at, updated_at) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'approved', 1, %s, %s, %s, %s, %s, %s, NOW(), %s, NOW(), NOW())",
+            "created_by, created_at, updated_at, epistemic_state) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'approved', 1, %s, %s, %s, %s, %s, %s, NOW(), %s, NOW(), NOW(), %s)",
             (
                 new_item_id, character_id, source_item["source_id"], source_item["source_version"],
                 source_item["page_number"], source_item["layer"], source_item["item_type"],
@@ -1285,6 +1295,7 @@ class CharacterKnowledgeStore:
                 source_item["risk_level"], target_timeline_id, source_item["timeline_order"],
                 source_item["scene_id"], source_item["job_id"],
                 json.dumps(source_item["safety_flags"], ensure_ascii=False), actor, actor,
+                source_item["epistemic_state"],
             ),
         )
         self._audit(character_id, "timeline_transfer", actor_brand, {
@@ -1432,7 +1443,7 @@ class CharacterKnowledgeStore:
                     "i.confidence, i.risk_level, i.status, i.version, i.timeline_id, i.timeline_order, "
                     "i.scene_id, i.job_id, i.safety_flags, i.approved_by, i.approved_at, "
                     "i.revoked_by, i.revoked_at, i.revocation_reason, i.legal_hold, i.created_by, "
-                    "i.created_at, i.updated_at, s.rights_status "
+                    "i.created_at, i.updated_at, i.epistemic_state, s.rights_status "
                     "FROM character_knowledge_items i "
                     "LEFT JOIN character_knowledge_sources s "
                     "  ON s.source_id = i.source_id AND s.character_id = i.character_id "
@@ -1440,11 +1451,16 @@ class CharacterKnowledgeStore:
                     (cid, tl_id),
                 )
                 for row in rows:
-                    source_rights = row[29]
+                    source_rights = row[30]
                     if row[2] is not None and source_rights not in VERIFIED_RIGHTS:
                         continue  # Fail-closed: source unverified, quarantined, or revoked!
-                    item = self._row_to_item(row[:29])
+                    item = self._row_to_item(row[:30])
                     if item["layer"] not in allowed_layers:
+                        continue
+                    # The character does not know it; another character's secrets never leak through sharing.
+                    if item["epistemic_state"] == "unaware" or (
+                        cid != character_id and item["epistemic_state"] == "conceals"
+                    ):
                         continue
                     if tl_cap is not None and item["timeline_order"] > tl_cap:
                         continue
@@ -1496,6 +1512,7 @@ class CharacterKnowledgeStore:
                 "layer": item["layer"],
                 "item_type": item["item_type"],
                 "truth_status": item["truth_status"],
+                "epistemic_state": item["epistemic_state"],
                 "title": item["title"],
                 "content": item["content"],
                 "version": item["version"],

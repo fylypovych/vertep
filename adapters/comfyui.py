@@ -19,6 +19,9 @@ TEXT_PLACEHOLDERS = frozenset({
     "WAN_CLIP_MODEL",
     "WAN_VAE_MODEL",
     "WAN_14B_VAE_MODEL",
+    "LTX_MODEL",
+    "LTX_TEXT_ENCODER",
+    "LTX_DISTILLED_LORA",
     "LORA_MODEL",
 })
 SUPPORTED_PLACEHOLDERS = TEXT_PLACEHOLDERS | {REFERENCE_PLACEHOLDER}
@@ -42,6 +45,9 @@ def placeholder_values(topic: str) -> dict[str, str]:
         "WAN_CLIP_MODEL": os.getenv("COMFYUI_WAN_CLIP_MODEL", "umt5_xxl_fp8_e4m3fn_scaled.safetensors"),
         "WAN_VAE_MODEL": os.getenv("COMFYUI_WAN_VAE_MODEL", "wan2.2_vae.safetensors"),
         "WAN_14B_VAE_MODEL": os.getenv("COMFYUI_WAN_14B_VAE_MODEL", "wan_2.1_vae.safetensors"),
+        "LTX_MODEL": os.getenv("COMFYUI_LTX_MODEL", "ltx-2.3-22b-dev-fp8.safetensors"),
+        "LTX_TEXT_ENCODER": os.getenv("COMFYUI_LTX_TEXT_ENCODER", "gemma_3_12B_it_fp4_mixed.safetensors"),
+        "LTX_DISTILLED_LORA": os.getenv("COMFYUI_LTX_DISTILLED_LORA", "ltx-2.3-22b-distilled-lora-384.safetensors"),
         "LORA_MODEL": os.getenv("COMFYUI_LORA_MODEL", ""),
     }
 

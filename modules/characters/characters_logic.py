@@ -216,10 +216,12 @@ class CharactersModule:
                     at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
                 )
             """)
-            # Knowledge & Memory tables (#506 m002_knowledge_memory)
-            m002_path = Path(__file__).resolve().parent / "migrations" / "m002_knowledge_memory.sql"
-            if m002_path.is_file():
-                sql_text = m002_path.read_text(encoding="utf-8")
+            # Knowledge & Memory tables (#506 m002_knowledge_memory), epistemic state (#575 m003_epistemic_state)
+            for name in ("m002_knowledge_memory.sql", "m003_epistemic_state.sql"):
+                migration_path = Path(__file__).resolve().parent / "migrations" / name
+                if not migration_path.is_file():
+                    continue
+                sql_text = migration_path.read_text(encoding="utf-8")
                 for stmt in sql_text.split(";"):
                     cleaned = "\n".join(
                         line for line in stmt.splitlines()

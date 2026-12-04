@@ -103,6 +103,7 @@ def test_installed_package_has_its_schema_files_api_and_ui(installed):
     assert _rows(installed, "SELECT id FROM _vertep_migrations ORDER BY id") == [
         ["m001_initial"],
         ["m002_knowledge_memory"],
+        ["m003_epistemic_state"],
     ]
     assert installed["lifecycle"].data_dir("characters").is_dir()
     status, ui = _call(installed, "GET", "/ui/index.html")

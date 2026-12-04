@@ -70,6 +70,24 @@ report = {
         "VAEDecode",
         "VHS_VideoCombine",
     ],
+    "ltx23_nodes": [
+        "CheckpointLoaderSimple",
+        "LTXAVTextEncoderLoader",
+        "LoraLoaderModelOnly",
+        "LTXVConditioning",
+        "EmptyLTXVLatentVideo",
+        "LTXVAudioVAELoader",
+        "LTXVEmptyLatentAudio",
+        "LTXVConcatAVLatent",
+        "LTXVSeparateAVLatent",
+        "RandomNoise",
+        "KSamplerSelect",
+        "ManualSigmas",
+        "CFGGuider",
+        "SamplerCustomAdvanced",
+        "VAEDecodeTiled",
+        "VHS_VideoCombine",
+    ],
 }
 with open("/opt/comfyui/runtime-inventory.json", "w", encoding="utf-8") as handle:
     json.dump(report, handle, indent=2, sort_keys=True)

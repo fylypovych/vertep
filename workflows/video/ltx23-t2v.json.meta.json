@@ -1,0 +1,41 @@
+{
+  "engine": "ltx-2.3",
+  "variant": "t2v-22b",
+  "license": "LTX-2 Community License",
+  "license_notes": [
+    "Weights: LTX-2 Community License (Lightricks/LTX-2 LICENSE-2). Entities with annual revenue of USD 10M or more need a paid commercial license; use outside the agreement is a material breach with double fees.",
+    "Licensor may remotely restrict use or modify output (section 6); copies must be destroyed on termination (section 13); no use in a product competing with Lightricks (Attachment A, item 20).",
+    "Text encoder Gemma 3 is under the separate Google Gemma license.",
+    "Vertep does not distribute the weights: the operator downloads them; the template only references them by placeholder."
+  ],
+  "min_vram_mb": 32768,
+  "supported_gpu_vendors": [
+    "nvidia",
+    "amd"
+  ],
+  "audio_output": false,
+  "required_nodes": [
+    "CheckpointLoaderSimple",
+    "LTXAVTextEncoderLoader",
+    "LoraLoaderModelOnly",
+    "CLIPTextEncode",
+    "LTXVConditioning",
+    "EmptyLTXVLatentVideo",
+    "LTXVAudioVAELoader",
+    "LTXVEmptyLatentAudio",
+    "LTXVConcatAVLatent",
+    "RandomNoise",
+    "KSamplerSelect",
+    "ManualSigmas",
+    "CFGGuider",
+    "SamplerCustomAdvanced",
+    "LTXVSeparateAVLatent",
+    "VAEDecodeTiled",
+    "VHS_VideoCombine"
+  ],
+  "required_models": [
+    "{{LTX_MODEL}}",
+    "{{LTX_TEXT_ENCODER}}",
+    "{{LTX_DISTILLED_LORA}}"
+  ]
+}

@@ -1183,3 +1183,103 @@ def test_did_samohonshchyk_e2e_provenance_clarifications_and_fail_closed(knowled
     # Safe viewing & diagnostics stay available!
     assert api.get(f"/api/jobs/{job.job_id}").status_code == 200
     assert api.get("/api/health").status_code == 200
+
+
+def test_security_source_id_traversal_incident_actor_and_utf16_xxe(knowledge_env):
+    """Security review #575: path traversal via source_id, spoofed incident actor, UTF-16 DOCTYPE."""
+    env = knowledge_env
+    assert _mod_call(env, "POST", "/characters?brand_id=brand-a", role="admin",
+                     body=complete_profile("sec-a", "Безпека А"))[0] == 201
+    assert _mod_call(env, "POST", "/characters?brand_id=brand-b", role="admin",
+                     body=complete_profile("sec-b", "Безпека Б"))[0] == 201
+
+    st, _ = _mod_call(env, "POST", "/characters/sec-a/knowledge/sources?brand_id=brand-a", role="admin",
+                      body={"title": "t", "content": "x", "source_id": "../../../escape"})
+    assert st == 422
+
+    # A moderator cannot open incidents on another brand's character nor name another actor.
+    st, _ = _mod_call(env, "POST", "/characters/sec-b/knowledge/incidents?brand_id=brand-a",
+                      role="moderator", brands="brand-a", user="mod-a",
+                      body={"job_id": "j1", "reason": "r", "actor": "admin"})
+    assert st == 403
+    st, inc = _mod_call(env, "POST", "/characters/sec-a/knowledge/incidents?brand_id=brand-a",
+                        role="moderator", brands="brand-a", user="mod-a",
+                        body={"job_id": "j1", "reason": "r", "actor": "admin"})
+    assert st == 201
+    st, incidents = _mod_call(env, "GET", "/characters/sec-a/knowledge/incidents?brand_id=brand-a", role="admin")
+    assert st == 200
+    assert [i["created_by"] for i in incidents if i["incident_id"] == inc["incident_id"]] == ["mod-a"]
+
+    xml = '<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE d [<!ENTITY x "boom">]><d>&x;</d>'
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("word/document.xml", xml.encode("utf-16"))
+    with pytest.raises(ValueError, match="XXE|ENTITY|DOCTYPE"):
+        extract_document(data=buf.getvalue(), source_type="docx")
+
+
+def test_epistemic_states_shape_character_context(knowledge_env):
+    """#575 D1: knows / suspects / believes_false / unaware / conceals."""
+    env = knowledge_env
+    assert _mod_call(env, "POST", "/characters?brand_id=brand-a", role="admin",
+                     body=complete_profile("epi-a", "Епістема"))[0] == 201
+    assert _mod_call(env, "PUT", "/characters/epi-a/knowledge/policies?brand_id=brand-a", role="admin",
+                     body={"allow_auto_approve_low": True, "allow_auto_approve_medium": True})[0] == 200
+
+    st, _ = _mod_call(env, "POST", "/characters/epi-a/knowledge/items?brand_id=brand-a", role="admin",
+                      body={"title": "t", "content": "c", "epistemic_state": "maybe"})
+    assert st == 422
+
+    items = {}
+    for state in ("knows", "suspects", "believes_false", "unaware", "conceals"):
+        st, item = _mod_call(
+            env, "POST", "/characters/epi-a/knowledge/items?brand_id=brand-a", role="admin",
+            body={"title": f"Скарб {state}", "content": f"Скарб закопано під вербою ({state}).",
+                  "risk_level": "low", "epistemic_state": state},
+        )
+        assert st == 201 and item["status"] == "approved" and item["epistemic_state"] == state
+        items[state] = item["item_id"]
+
+    st, default_item = _mod_call(env, "POST", "/characters/epi-a/knowledge/items?brand_id=brand-a", role="admin",
+                                 body={"title": "Без стану", "content": "Звичайний факт.", "risk_level": "low"})
+    assert st == 201 and default_item["epistemic_state"] == "knows"
+
+    st, ctx = _mod_call(env, "POST", "/characters/epi-a/context?brand_id=brand-a", role="admin",
+                        body={"profile": "script_agent", "query": "скарб верба", "mode": "editorial"})
+    assert st == 200
+    got = {it["item_id"]: it["epistemic_state"] for it in ctx["items"]}
+    assert items["unaware"] not in got
+    for state in ("knows", "suspects", "believes_false", "conceals"):
+        assert got[items[state]] == state
+
+    block = format_context_block(ctx)
+    assert "ЛИШЕ ПІДОЗРЮЄ" in block and "ПОМИЛКОВО ВВАЖАЄ" in block and "ПРИХОВУЄ" in block
+    assert "(unaware)" not in block
+
+
+def test_concealed_knowledge_never_leaks_through_sharing(knowledge_env):
+    """#575 D1: a shared character sees what the other knows, never what it conceals or is unaware of."""
+    env = knowledge_env
+    for cid in ("did-share", "baba-share"):
+        assert _mod_call(env, "POST", "/characters?brand_id=brand-a", role="admin",
+                         body=complete_profile(cid, cid))[0] == 201
+    assert _mod_call(env, "PUT", "/characters/did-share/knowledge/policies?brand_id=brand-a", role="admin",
+                     body={"allow_auto_approve_low": True, "shared_with_characters": ["baba-share"]})[0] == 200
+    assert _mod_call(env, "PUT", "/characters/baba-share/knowledge/policies?brand_id=brand-a", role="admin",
+                     body={"allow_auto_approve_low": True, "shared_with_characters": ["did-share"]})[0] == 200
+
+    ids = {}
+    for state in ("knows", "conceals", "unaware"):
+        st, item = _mod_call(env, "POST", "/characters/did-share/knowledge/items?brand_id=brand-a", role="admin",
+                             body={"title": f"Скарб {state}", "content": f"Скарб під вербою ({state}).",
+                                   "risk_level": "low", "epistemic_state": state})
+        assert st == 201 and item["status"] == "approved"
+        ids[state] = item["item_id"]
+
+    st, ctx = _mod_call(env, "POST", "/characters/baba-share/context?brand_id=brand-a", role="admin",
+                        body={"profile": "script_agent", "query": "скарб верба", "mode": "editorial",
+                              "include_shared": True})
+    assert st == 200
+    seen = {it["item_id"] for it in ctx["items"]}
+    assert ids["knows"] in seen
+    assert ids["conceals"] not in seen and ids["unaware"] not in seen
