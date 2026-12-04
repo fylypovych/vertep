@@ -6,6 +6,12 @@ const status = { configured: false, selected_role: null, hardware: { architectur
 const completed = { installation_id: 'id-1', installation_name: 'Vertep', manifest_sha256: 'abc', core_url: 'https://core',
   registration_token: 'VT-1', core_certificate: 'CERT', backup_key: 'SECRET-KEY' };
 
+// The default Ollama model is already installed: the model download step is skipped unless a test asks for it.
+test.beforeEach(async ({ page }) => {
+  await page.route('**/api/setup/models/installed', route => route.fulfill({ json: { models: ['llama3.2'] } }));
+  await page.route('**/api/setup/models/catalog', route => route.fulfill({ json: { models: [] } }));
+});
+
 test('майстер проходить усі кроки, а ключ не потрапляє в маніфест', async ({ page }) => {
   let sent: Record<string, unknown> = {};
   let token = '';

@@ -73,7 +73,8 @@ def compose(*arguments: str, check: bool = True) -> subprocess.CompletedProcess:
                "-f", str(INSTALL_ROOT / "docker-compose.yml"), *arguments, check=check)
 
 
-def bootstrap(log: Path, overrides: dict[str, str] | None = None, *, expect_failure: bool = False) -> dict:
+def bootstrap(log: Path, overrides: dict[str, str] | None = None, *, expect_failure: bool = False,
+              on_line=None) -> dict:
     environment = {**os.environ, "VERTEP_WEB_DOMAIN": "vertep.ci",
                    "DEBIAN_FRONTEND": "noninteractive", **(overrides or {})}
     # bootstrap refuses to interrupt the watchdog, which a rollback or restart may have just woken.
@@ -96,6 +97,8 @@ def bootstrap(log: Path, overrides: dict[str, str] | None = None, *, expect_fail
                 sink.flush()
                 if line.startswith("==>"):
                     print(stamped, end="", flush=True)
+                if on_line:
+                    on_line(line)
         returncode = process.wait()
     finally:
         timed_out = not timer.is_alive()
@@ -303,13 +306,7 @@ def bootstrap_failure_rollback(evidence_dir: Path) -> dict:
     assert node_ca_key.is_file() and node_ca_crt.is_file(), "node CA keypair must exist before rollback probe"
     original_key = node_ca_key.read_bytes()
     original_mode = node_ca_key.stat().st_mode & 0o777 or 0o600
-    # Inject a deterministic post-activation failure without corrupting deployment-plan.json.
-    try:
-        node_ca_key.unlink()
-        failed = bootstrap(evidence_dir / "bootstrap-failure.log", {
-            "VERTEP_DOWNLOAD_ORIGIN": f"{RELEASES_API}/tags/{probe_release}",
-            "VERTEP_ALLOW_DOWNGRADE": "1"}, expect_failure=True)
-    finally:
+    def restore_key() -> None:
         if not node_ca_key.exists():
             fd = os.open(node_ca_key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             try:
@@ -317,6 +314,21 @@ def bootstrap_failure_rollback(evidence_dir: Path) -> dict:
                 os.fchmod(fd, original_mode)
             finally:
                 os.close(fd)
+
+    # The snapshot does not hold tls/ (bootstrap never changes an existing node CA), so the key is put
+    # back as soon as the failure is reported: the rollback that follows must start CORE with it.
+    def heal_on_failure(line: str) -> None:
+        if "node CA certificate/key pair is incomplete" in line:
+            restore_key()
+
+    # Inject a deterministic post-activation failure without corrupting deployment-plan.json.
+    try:
+        node_ca_key.unlink()
+        failed = bootstrap(evidence_dir / "bootstrap-failure.log", {
+            "VERTEP_DOWNLOAD_ORIGIN": f"{RELEASES_API}/tags/{probe_release}",
+            "VERTEP_ALLOW_DOWNGRADE": "1"}, expect_failure=True, on_line=heal_on_failure)
+    finally:
+        restore_key()
     log = Path(failed["log"]).read_text(encoding="utf-8")
     preflight = {
         "probe_release": probe_release,

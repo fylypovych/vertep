@@ -144,17 +144,20 @@ downloading = signal(false);
   }
 
   selectedRole = computed(() => this.roles().find(entry => entry.id === this.role()));
-  /** When "Інша модель…" is chosen, the custom-typed name is the effective model. */
-  effectiveBackendModel = computed(() => this.form.backend_model === '__custom__'
-    ? (this.backendModelCustom || '').trim() || null : this.form.backend_model || null);
+  /** When "Інша модель…" is chosen, the custom-typed name is the effective model.
+   *  A method, not computed(): `form` is a plain ngModel object, so computed() would cache the first model. */
+  effectiveBackendModel(): string | null {
+    return this.form.backend_model === '__custom__'
+      ? (this.backendModelCustom || '').trim() || null : this.form.backend_model || null;
+  }
 
   /** Returns true when the selected Ollama model is not yet installed and must be downloaded. */
-  needsDownload = computed(() => {
+  needsDownload(): boolean {
     const backend = this.deploymentForm.backend;
     if (backend !== 'ollama' || this.deploymentForm.backend_url) return false;
     const model = this.effectiveBackendModel();
     return !!model && !this.ollamaInstalled().includes(model);
-  });
+  }
 
   async startDownload(): Promise<void> {
     const model = this.effectiveBackendModel();
@@ -334,6 +337,7 @@ downloading = signal(false);
       } else if (entries.length && !status.roles[this.role()]) {
         this.role.set(entries[0].id);
       }
+      this.hardware.set(status.hardware || {});
       fetch('/api/setup/models/catalog', { headers: this.headers() }).then(r => r.ok ? r.json() : []).then(c => this.ollamaCatalog.set(Array.isArray(c) ? c : (c?.models ?? []))).catch(() => {});
       fetch('/api/setup/models/installed', { headers: this.headers() }).then(r => r.ok ? r.json() : { models: [] }).then(c => this.ollamaInstalled.set(Array.isArray(c?.models) ? c.models : [])).catch(() => {});
       if (this.noGpu()) this.selectedModules.update(modules => modules.filter(id => id !== 'gpu' && id !== 'image'));

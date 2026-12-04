@@ -131,18 +131,23 @@ def test_rollback_probe_triggers_post_activation_failure_without_corrupting_plan
 
     seen = []
 
-    def fake_bootstrap(log_path, overrides=None, *, expect_failure=False):
-        seen.append({
+    def fake_bootstrap(log_path, overrides=None, *, expect_failure=False, on_line=None):
+        entry = {
             "expect_failure": expect_failure,
             "plan": (install_root / "config" / "deployment-plan.json").read_bytes(),
             "ca_key_exists": ca_key.exists(),
-        })
-        log_path.write_text(
-            "==> Backing up the installed system before changing it\n"
-            f"VERTEP: {failure_text}\n"
-            "VERTEP: bootstrap failed; restoring the previous release\n",
-            encoding="utf-8",
-        )
+        }
+        seen.append(entry)
+        lines = ["==> Backing up the installed system before changing it\n",
+                 f"VERTEP: {failure_text}\n",
+                 "VERTEP: bootstrap failed; restoring the previous release\n"]
+        for line in lines:
+            if on_line:
+                on_line(line)
+            if "restoring the previous release" in line:
+                # The rollback starts CORE, which needs the node CA key back.
+                entry["ca_key_at_rollback"] = ca_key.exists()
+        log_path.write_text("".join(lines), encoding="utf-8")
         return {"log": str(log_path), "returncode": 1 if expect_failure else 0}
 
     monkeypatch.setattr(target, "INSTALL_ROOT", install_root)
@@ -160,6 +165,7 @@ def test_rollback_probe_triggers_post_activation_failure_without_corrupting_plan
     report = target.bootstrap_failure_rollback(evidence_dir)
     assert len(seen) == 2
     assert seen[0]["expect_failure"] is True and seen[0]["plan"] == plan_bytes and seen[0]["ca_key_exists"] is False
+    assert seen[0]["ca_key_at_rollback"] is True
     assert seen[1]["expect_failure"] is False and seen[1]["ca_key_exists"] is True
     assert (install_root / "config" / "deployment-plan.json").read_bytes() == plan_bytes
     assert ca_key.read_bytes() == b"PRIVATE-CA-KEY"
