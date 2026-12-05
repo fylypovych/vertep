@@ -124,10 +124,12 @@ def test_update_lease_uses_postgres_epoch_fence(monkeypatch, tmp_path):
 
 
 def test_host_update_uses_primary_postgres_network(monkeypatch, tmp_path):
-    from core import update_lease
+    from core import rolling_update, update_lease
 
     (tmp_path / "docker-compose.yml").touch()
     monkeypatch.setenv("VERTEP_ROOT", str(tmp_path))
+    monkeypatch.setenv("SYSTEM_STATE_BACKEND", "postgres")
+    monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.setenv("UPDATE_DATABASE_URL", "postgresql://vertep:fixture@127.0.0.1:5432/vertep")
     commands = []
 
@@ -147,10 +149,15 @@ def test_host_update_uses_primary_postgres_network(monkeypatch, tmp_path):
     monkeypatch.setattr(update_lease.subprocess, "check_output", docker)
     assert update_lease.update_database_url() == "postgresql://vertep:fixture@172.18.0.2:5432/vertep"
     assert len(commands) == 2
+    assert rolling_update._database_url() == "postgresql://vertep:fixture@172.18.0.2:5432/vertep"
+    assert len(commands) == 4
 
     monkeypatch.setenv("UPDATE_DATABASE_URL", "postgresql://vertep:fixture@db.example:5432/vertep")
     assert update_lease.update_database_url() == "postgresql://vertep:fixture@db.example:5432/vertep"
-    assert len(commands) == 2
+    assert rolling_update._database_url() == "postgresql://vertep:fixture@db.example:5432/vertep"
+    monkeypatch.setenv("DATABASE_URL", "postgresql://vertep:fixture@postgres:5432/vertep")
+    assert rolling_update._database_url() == "postgresql://vertep:fixture@postgres:5432/vertep"
+    assert len(commands) == 4
 
 
 def test_a_lost_lease_database_does_not_mask_the_outcome_or_keep_the_local_lock(monkeypatch, tmp_path):

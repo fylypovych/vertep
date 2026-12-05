@@ -24,7 +24,8 @@ def _path() -> Path:
 def _database_url() -> str | None:
     if os.getenv("SYSTEM_STATE_BACKEND", "file").lower() != "postgres":
         return None
-    return os.getenv("DATABASE_URL") or os.getenv("UPDATE_DATABASE_URL")
+    from .update_lease import update_database_url
+    return os.getenv("DATABASE_URL") or update_database_url() or None
 
 
 @contextmanager

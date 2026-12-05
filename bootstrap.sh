@@ -192,9 +192,15 @@ select_host_platform
 arch=$(dpkg --print-architecture)
 [[ $arch == amd64 || $arch == arm64 ]] || fail "unsupported CPU architecture: $arch"
 ram_mb=$(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo)
-disk_mb=$(df -Pm /opt 2>/dev/null | awk 'NR==2{print $4}' || df -Pm / | awk 'NR==2{print $4}')
+disk_path=$INSTALL_ROOT
+while [[ ! -e $disk_path ]]; do
+  disk_path=$(dirname -- "$disk_path")
+done
+disk_mb=$(df -Pm -- "$disk_path" | awk 'NR==2{print $4}') \
+  || fail "cannot check free disk for $INSTALL_ROOT on $disk_path"
+[[ $disk_mb =~ ^[0-9]+$ ]] || fail "cannot determine free disk for $INSTALL_ROOT on $disk_path"
 (( ram_mb >= MIN_RAM_MB )) || fail "at least ${MIN_RAM_MB} MB RAM is required (found ${ram_mb})"
-(( disk_mb >= MIN_DISK_MB )) || fail "at least ${MIN_DISK_MB} MB free disk is required (found ${disk_mb})"
+(( disk_mb >= MIN_DISK_MB )) || fail "at least ${MIN_DISK_MB} MiB free disk is required for $INSTALL_ROOT (found ${disk_mb} MiB on $disk_path, need $((MIN_DISK_MB - disk_mb)) MiB more)"
 # One request serves both the reachability probe and the release resolution below:
 # the unauthenticated GitHub API allows only 60 requests/hour per IP address.
 release_probe=$(curl -fsS --connect-timeout 10 --retry 3 --retry-delay 5 "$DOWNLOAD_ORIGIN") \
