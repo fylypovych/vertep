@@ -230,22 +230,21 @@ def read_logs(limit: int = 200, level: str | None = None, job_id: str | None = N
         except (ValueError, TypeError, UnicodeDecodeError):
             return []
     occurrences = {}
+    filters = {key: value for key, value in (
+        ("level", level.upper() if level else None), ("job_id", job_id),
+        ("node_name", node_name), ("category", category.upper() if category else None),
+        ("operation_id", operation_id),
+    ) if value}
     file_records = _file_log_records() if include_file_records else ()
     for item in chain(file_records, extra_records):
         if not isinstance(item, dict):
             continue
-        # Redact secrets from the raw log line before returning structured data
+        # Match redacted filter values without redacting the payload of unrelated records.
+        if filters:
+            fields = _redact_log_item({key: item.get(key) for key in filters})
+            if fields != filters:
+                continue
         item = _redact_log_item(item)
-        if level and item.get("level") != level.upper():
-            continue
-        if job_id and item.get("job_id") != job_id:
-            continue
-        if node_name and item.get("node_name") != node_name:
-            continue
-        if category and item.get("category") != category.upper():
-            continue
-        if operation_id and item.get("operation_id") != operation_id:
-            continue
         timestamp = item.get("timestamp", "")
         digest = (f"alert:{item['alert_id']}" if item.get("alert_id") else
                   hashlib.sha256(json.dumps(item, sort_keys=True, ensure_ascii=False).encode()).hexdigest())

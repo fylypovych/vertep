@@ -83,7 +83,7 @@ def test_d16_concurrent_settings_and_call_model_do_not_race_os_environ(tmp_path,
     monkeypatch.setenv("LAB_RESOURCE_URL", "https://base.example")
     monkeypatch.setenv("LAB_RESOURCE_TOKEN", "base-token")
     monkeypatch.delenv("LAB_RESOURCE_CA_FILE", raising=False)
-    lab_settings._overlaid.clear()
+    monkeypatch.setattr(lab_settings, "_overlaid", {})
 
     gate = PolicyGate(state_dir=tmp_path)
     ls = lab_settings.LabSettings(gate, tmp_path)

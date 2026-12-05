@@ -179,9 +179,11 @@ def test_stock_resource_client_controls_real_role_invocation(env, gate, ledger, 
     orchestrator = app.state.context["orchestrator"]
     orchestrator.workspace.environ = {}
     outcome = orchestrator.run_once()
-    assert outcome["state"] == ("BLOCKED" if deny else "COMPLETED")
+    assert outcome["state"] == ("BLOCKED" if deny else "COMPLETED"), outcome["reason"]
     assert len(endpoint.requests) == (0 if deny else 1)
-    if not deny:
+    if deny:
+        assert outcome["reason"] == "gpu lease denied: production queue is not empty"
+    else:
         assert production.state.released
         assert production.state.heartbeats == 2
         assert endpoint.requests[0]["payload"]["resource_lease"]["lease_id"]

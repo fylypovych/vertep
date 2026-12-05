@@ -60,8 +60,10 @@ def monitoring_core(tmp_path):
             process.terminate()
             process.wait(timeout=20)
 
-    def restart():
+    def restart(*, heartbeat_timeout=None):
         stop()
+        if heartbeat_timeout is not None:
+            env["HEARTBEAT_TIMEOUT"] = str(heartbeat_timeout)
         start()
 
     try:
@@ -140,7 +142,9 @@ while True:
         worker = service()
         _wait_until(lambda: node_alerts()[0]["state"] == "resolved", message="actual service recovery")
         assert node_alerts()[0]["id"] == alert["id"]
-        core["restart"]()
+        # A healthy worker can miss the accelerated outage threshold while CORE restarts.
+        core["restart"](heartbeat_timeout=60)
+        assert node_alerts()[0]["id"] == alert["id"]
         assert node_alerts()[0]["state"] == "resolved"
         evidence["after_restart_resolved"] = node_alerts()[0]
         page.reload()
