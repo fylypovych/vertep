@@ -4,12 +4,10 @@ import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { SetupCompleteResult, SetupOfficialModule, SetupStatus } from '../core/models';
 
-/** Section order in the template: the model download is a separate step before health. */
-const HEALTH_STEP = 8;
-const MANIFEST_STEP = 9;
-const BACKUP_KEY_STEP = 10;
-const LAST_STEP = 11;
-const DOWNLOAD_STEP = 6;
+const HEALTH_STEP = 7;
+const MANIFEST_STEP = 8;
+const BACKUP_KEY_STEP = 9;
+const LAST_STEP = 10;
 
 type RoleEntry = { id: string; label: string; modules: string[]; capabilities: string[] };
 const HEALTH_NAMES: Record<string, string> = {
@@ -81,7 +79,6 @@ export class SetupComponent implements OnInit, OnDestroy {
   moduleOptions = computed(() => this.deploymentModules() ??
     this.roles().filter(entry => entry.id !== 'core').map(entry => entry.id));
   hardware = signal<Record<string, unknown> | null>(null);
-  downloadError = signal<string | null>(null);
   /** No GPU detected: the GPU module cannot start, and its failed start rolls back the other services. */
   noGpu = computed(() => (this.hardware()?.['gpu'] as Record<string, unknown> | null)?.['vendor'] === 'none');
   deploymentText = signal('');
@@ -130,10 +127,6 @@ export class SetupComponent implements OnInit, OnDestroy {
   ollamaCatalog = signal<any[]>([]);
 ollamaInstalled = signal<string[]>([]);
 backendModelCustom = '';
-/** Model download state (AC2). */
-downloadModel = signal<string | null>(null);
-downloadOperation = signal<{ operation_id: string; status: string; progress: number; error?: string } | null>(null);
-downloading = signal(false);
   keyDownloaded = signal(false);
   keySaved = signal(false);
 
@@ -151,87 +144,6 @@ downloading = signal(false);
       ? (this.backendModelCustom || '').trim() || null : this.form.backend_model || null;
   }
 
-  /** Returns true when the selected Ollama model is not yet installed and must be downloaded. */
-  needsDownload(): boolean {
-    const backend = this.deploymentForm.backend;
-    if (backend !== 'ollama' || this.deploymentForm.backend_url) return false;
-    const model = this.effectiveBackendModel();
-    return !!model && !this.ollamaInstalled().includes(model);
-  }
-
-  async startDownload(): Promise<void> {
-    const model = this.effectiveBackendModel();
-    if (!model || this.downloading()) return;
-    this.downloadError.set(null);
-    this.downloading.set(true);
-    try {
-      const response = await fetch('/api/setup/models/pull', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...this.headers() },
-        body: JSON.stringify({ name: model }),
-      });
-      if (!response.ok) {
-        const body = await response.json().catch(() => ({ detail: response.statusText }));
-        throw new Error(typeof body.detail === 'string' ? body.detail : `HTTP ${response.status}`);
-      }
-      const op = await response.json();
-      this.downloadModel.set(model);
-      this.downloadOperation.set({
-        operation_id: op.operation_id,
-        status: op.status,
-        progress: op.progress ?? 0,
-      });
-      void this.pollDownloadProgress();
-    } catch (error) {
-      this.downloadError.set((error as Error).message);
-      this.downloading.set(false);
-    }
-  }
-
-  async cancelDownload(): Promise<void> {
-    const op = this.downloadOperation();
-    if (!op) return;
-    try {
-      await fetch(`/api/setup/models/pull/${op.operation_id}/cancel`, {
-        method: 'POST', headers: this.headers(),
-      });
-    } catch {
-      // ignore: best-effort cancel
-    }
-    this.downloadOperation.set(null);
-    this.downloadModel.set(null);
-    this.downloading.set(false);
-  }
-
-  private async pollDownloadProgress(): Promise<void> {
-    const op = this.downloadOperation();
-    if (!op || this.downloading() === false) return;
-    try {
-      const response = await fetch(`/api/operations/${op.operation_id}`, {
-        headers: this.headers(), signal: AbortSignal.timeout(10000),
-      });
-      if (!response.ok) return;
-      const data = await response.json();
-      this.downloadOperation.set({
-        operation_id: op.operation_id,
-        status: data.status,
-        progress: data.progress ?? 0,
-        error: data.error,
-      });
-      if (data.status === 'COMPLETED' || data.status === 'FAILED' || data.status === 'CANCELLED') {
-        this.downloading.set(false);
-        if (data.status === 'FAILED' || data.status === 'CANCELLED') {
-          this.downloadError.set(data.error || `Завантаження ${data.status.toLowerCase()}`);
-        }
-      } else {
-        // keep polling while running
-        setTimeout(() => void this.pollDownloadProgress(), 2000);
-      }
-    } catch {
-      // transient: retry
-      if (this.downloading()) setTimeout(() => void this.pollDownloadProgress(), 3000);
-    }
-  }
   /** #496: the administrator chooses modules; the legacy role id stays the compatible deployment detail. */
   moduleLabel(roleId: string): string {
     if (roleId === 'image') roleId = 'gpu';
@@ -289,16 +201,10 @@ downloading = signal(false);
   });
   nextLabel = computed(() => this.step() === LAST_STEP ? (this.moduleSetupNeedsAttention() ? 'Відкрити модулі' : 'Відкрити Dashboard')
     : this.step() === HEALTH_STEP && !this.result() ? 'Завершити налаштування'
-    : this.step() === DOWNLOAD_STEP ? 'Завантаження…'
     : 'Далі');
   nextDisabled = computed(() => {
     if (this.submitting()) return true;
-    if (this.step() === DOWNLOAD_STEP) {
-      const op = this.downloadOperation();
-      return !op || op.status !== 'COMPLETED';
-    }
     if (this.step() === HEALTH_STEP && !this.result()) return !this.healthReady();
-    if (this.step() === LAST_STEP) return this.modulesPending() && !this.moduleProgressUnavailable();
     return this.step() === BACKUP_KEY_STEP && !!this.result()?.['backup_key'] && !this.keySaved();
   });
 
@@ -320,7 +226,7 @@ downloading = signal(false);
       if (this.selectionPrepared) void this.loadHealth();
       else if (this.retrySelection) void this.prepareHealth();
     }, 5000);
-    fetch('/api/setup', { headers: this.headers() }).then(async response => {
+    fetch('/api/setup', { headers: this.headers(), credentials: 'omit' }).then(async response => {
       if (!response.ok) throw new Error((await response.text()) || `Помилка запиту (${response.status})`);
       return response.json() as Promise<SetupStatus>;
     }).then(status => {
@@ -358,9 +264,7 @@ downloading = signal(false);
   back(): void {
     this.error.set(null);
     if (this.role() === 'worker' && this.step() === HEALTH_STEP) { this.go(4); return; }
-    let target = this.step() - 1;
-    if (target === DOWNLOAD_STEP && !this.needsDownload()) target = 5;
-    this.go(target);
+    this.go(this.step() - 1);
   }
 
   next(): void {
@@ -369,27 +273,12 @@ downloading = signal(false);
       this.error.set('Паролі мають збігатися та містити щонайменше 12 символів');
       return;
     }
-    if (this.step() === DOWNLOAD_STEP) {
-      const op = this.downloadOperation();
-      if (!op || op.status !== 'COMPLETED') {
-        if (this.downloadError()) return;
-        void this.startDownload();
-        return;
-      }
-    }
     if (this.step() === HEALTH_STEP && !this.result()) { void this.complete(); return; }
     if (this.step() === LAST_STEP) {
-      if (this.modulesPending() && !this.moduleProgressUnavailable()) return;
       window.location.href = this.role() === 'worker' ? this.result()?.core_url || '/' : this.moduleSetupNeedsAttention() ? '/modules' : '/';
       return;
     }
-    const nextStep = this.role() === 'worker' && this.step() === 4 ? HEALTH_STEP : this.step() + 1;
-    // Skip the download step when no model needs downloading.
-    if (nextStep === DOWNLOAD_STEP && !this.needsDownload()) {
-      this.go(nextStep + 1);
-    } else {
-      this.go(nextStep);
-    }
+    this.go(this.role() === 'worker' && this.step() === 4 ? HEALTH_STEP : this.step() + 1);
   }
 
   downloadManifest(): void {
@@ -409,7 +298,6 @@ downloading = signal(false);
   private go(step: number): void {
     this.step.set(step);
     if (step === HEALTH_STEP && !this.result()) void this.prepareHealth();
-    if (step === DOWNLOAD_STEP && this.needsDownload()) void this.startDownload();
   }
 
   toggleModule(id: string, enabled: boolean): void {

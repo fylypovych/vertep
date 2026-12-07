@@ -38,6 +38,7 @@ export const EN: Record<string, string> = {
   "Сервер не відповів вчасно. Невідомо, чи збережено зміни: введені значення лишилися у формі, можна повторити збереження.": "The server did not answer in time. It is unknown whether the changes were saved: the entered values stay in the form and the save can be repeated.",
   "Не вдалося отримати список моделей локальної Ollama.": "The local Ollama model list could not be retrieved.",
   "Локальна Ollama на CORE не використовується; моделі Text-вузлів показано в розподілі по вузлах.": "CORE does not use a local Ollama; Text node models are shown in the per-node placement.",
+  "Vertep запустить Ollama й завантажить вибрану модель під час підготовки служб.": "Vertep will start Ollama and download the selected model while preparing the services.",
   "Ollama повернула некоректний список моделей": "Ollama returned an unreadable model list",
   "Перелік звірено з GitHub вручну:": "The list was compared with GitHub manually:",
   "Це знімок у складі версії, а не жива синхронізація з GitHub.": "It is a snapshot shipped with the version, not a live GitHub sync.",

@@ -220,7 +220,7 @@ def test_acknowledge_alert_endpoint(monkeypatch, tmp_path):
     resp = client.post(f"/api/alerts/{alert['id']}/acknowledge", json={"actor": "operator"})
     assert resp.status_code == 200
     assert resp.json()["state"] == "acknowledged"
-    assert resp.json()["acknowledged_by"] == "operator"
+    assert resp.json()["acknowledged_by"] == "admin"
     assert client.post("/api/alerts/does-not-exist/acknowledge", json={"actor": "operator"}).status_code == 404
 
 
@@ -259,9 +259,9 @@ def test_disposable_worker_failure_alert_ack_and_resolution(monkeypatch, tmp_pat
     assert len([a for a in client.get("/api/alerts").json()
                 if a["type"] == "WORKER_OFFLINE" and a.get("node_name") == node]) == 1
 
-    acked = client.post(f"/api/alerts/{alert_id}/acknowledge", json={"actor": "operator"}).json()
+    acked = client.post(f"/api/alerts/{alert_id}/acknowledge").json()
     assert acked["state"] == "acknowledged"
-    assert acked["acknowledged_by"] == "operator"
+    assert acked["acknowledged_by"] == "admin"
 
     # The node returns -> reconcile resolves the *same* alert and keeps history.
     monkeypatch.setenv("HEARTBEAT_TIMEOUT", "3600")
@@ -473,7 +473,7 @@ def test_full_alert_lifecycle_e2e(monkeypatch, tmp_path):
     resp = client.post(f"/api/alerts/{alert['id']}/acknowledge", json={"actor": "ops-lead"})
     assert resp.status_code == 200
     assert resp.json()["state"] == "acknowledged"
-    assert resp.json()["acknowledged_by"] == "ops-lead"
+    assert resp.json()["acknowledged_by"] == "admin"
 
     # 4) Simulate recovery: worker returns online so reconcile resolves the alert.
     monkeypatch.setattr("core.api.observability.workers", lambda *a, **k: [{
@@ -494,7 +494,7 @@ def test_full_alert_lifecycle_e2e(monkeypatch, tmp_path):
     found = [a for a in reloaded.list() if a["id"] == alert["id"]]
     assert len(found) == 1
     assert found[0]["state"] == "resolved"
-    assert found[0]["acknowledged_by"] == "ops-lead"
+    assert found[0]["acknowledged_by"] == "admin"
 
 
 # ── Alert store restart persistence (Issue #53, #19) ──────────────────

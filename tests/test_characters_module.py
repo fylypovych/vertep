@@ -398,6 +398,10 @@ def test_core_job_creation_follows_owner_and_activation_and_spares_existing_jobs
         assert refused.status_code == 422 and "not active" in refused.json()["detail"], refused.text
         owner = create("brand-a")  # the owner does not need activation
         assert owner.status_code == 200, owner.text
+        with monkeypatch.context() as core_storage:
+            core_storage.setenv("CHARACTERS_ROOT", str(characters_db.characters_root / "core-only"))
+            module_only_owner = create("brand-a")
+            assert module_only_owner.status_code == 200, module_only_owner.text
         characters_db.activate_character("character-a", "brand-a")
         collaborating = create("brand-b")
         assert collaborating.status_code == 200, collaborating.text

@@ -6,7 +6,6 @@ const status = { configured: false, selected_role: null, hardware: { architectur
 const completed = { installation_id: 'id-1', installation_name: 'Vertep', manifest_sha256: 'abc', core_url: 'https://core',
   registration_token: 'VT-1', core_certificate: 'CERT', backup_key: 'SECRET-KEY' };
 
-// The default Ollama model is already installed: the model download step is skipped unless a test asks for it.
 test.beforeEach(async ({ page }) => {
   await page.route('**/api/setup/models/installed', route => route.fulfill({ json: { models: ['llama3.2'] } }));
   await page.route('**/api/setup/models/catalog', route => route.fulfill({ json: { models: [] } }));
@@ -14,15 +13,21 @@ test.beforeEach(async ({ page }) => {
 
 test('майстер проходить усі кроки, а ключ не потрапляє в маніфест', async ({ page }) => {
   let sent: Record<string, unknown> = {};
+  let selection: Record<string, unknown> = {};
+  let earlyPulls = 0;
   let token = '';
-  let moduleReady = false;
   await page.route('**/api/setup', route => { token = route.request().headers()['x-vertep-setup-token']; return route.fulfill({ json: status }); });
   await page.route('**/api/setup/health*', route => route.fulfill({ json: { ready: true, checks: { core: 'OK' } } }));
-  await page.route('**/api/setup/selection', route => route.fulfill({ json: { accepted: true } }));
+  await page.route('**/api/setup/models/installed', route => route.fulfill({ json: { models: [] } }));
+  await page.route('**/api/setup/models/pull', route => { earlyPulls++; return route.fulfill({ status: 503 }); });
+  await page.route('**/api/setup/selection', route => {
+    selection = route.request().postDataJSON();
+    return route.fulfill({ json: { accepted: true } });
+  });
   await page.route('**/api/setup/complete', route => { sent = route.request().postDataJSON(); return route.fulfill({ json: { ...completed,
     initial_modules: { permissions: { brands: [] } } } }); });
   await page.route('**/api/setup/module-progress', route => route.fulfill({ json: {
-    modules: { brands: { state: moduleReady ? 'complete' : 'waiting' } },
+    modules: { brands: { state: 'waiting' } },
   } }));
   await page.goto('/setup?token=abc');
   const next = page.locator('#next');
@@ -42,15 +47,20 @@ test('майстер проходить усі кроки, а ключ не по
   await next.click();
   await expect(page.locator('#hardware')).toContainText('x86_64');
   await next.click();
+  await page.selectOption('#backendModel', '__custom__');
+  await page.fill('#backendModelCustom', 'llama3.2:1b');
   await next.click();
   await page.fill('#telegramToken', 'tg-token');
   await next.click();
   await expect(page.locator('#health')).toContainText('Готово');
+  expect(selection).toMatchObject({ ai_backend: 'ollama', backend_url: null, backend_model: 'llama3.2:1b' });
+  expect(earlyPulls).toBe(0);
   await expect(next).toHaveText('Завершити налаштування');
   await next.click();
 
   await expect(page.locator('#manifest')).toContainText('id-1');
   expect(sent['ai_backend']).toBe('ollama');
+  expect(sent['backend_model']).toBe('llama3.2:1b');
   expect(sent['telegram_bot_token']).toBe('tg-token');
   const manifest = page.waitForEvent('download');
   await page.locator('#downloadManifest').click();
@@ -72,10 +82,23 @@ test('майстер проходить усі кроки, а ключ не по
   await expect(page.locator('#certificate')).toContainText('CERT');
   await expect(next).toHaveText('Відкрити Dashboard');
   await expect(page.getByText('Очікує готовності на вузлі', { exact: false })).toBeVisible();
-  await expect(next).toBeDisabled();
-  moduleReady = true;
-  await expect(next).toBeEnabled({ timeout: 10000 });
-  await expect(page.getByText('Активовано', { exact: false })).toBeVisible();
+  await expect(next).toBeEnabled();
+  await page.route(url => url.pathname === '/', route => route.fulfill({ contentType: 'text/html', body: '<h1>Dashboard</h1>' }));
+  await next.click();
+  await expect(page).toHaveURL(url => url.pathname === '/');
+});
+
+test('завершений майстер відкриває панель навіть зі старою cookie сесії', async ({ page, context, baseURL }) => {
+  await context.addCookies([{ name: 'vertep_session', value: 'expired', url: baseURL! }]);
+  await page.route('**/api/setup', async route => {
+    const cookie = (await route.request().allHeaders())['cookie'];
+    return cookie?.includes('vertep_session=')
+      ? route.fulfill({ status: 401, body: 'Authentication required' })
+      : route.fulfill({ json: { configured: true } });
+  });
+  await page.route(url => url.pathname === '/', route => route.fulfill({ contentType: 'text/html', body: '<h1>Dashboard</h1>' }));
+  await page.goto('/setup?token=finished');
+  await expect(page).toHaveURL(url => url.pathname === '/');
 });
 
 test('без токена майстер просить одноразовий код', async ({ page }) => {

@@ -76,3 +76,48 @@ def test_service_refuses_a_call_without_the_internal_key(monkeypatch, configured
                                     json={"job": _job().model_dump(mode="json"), "workers": []})
     assert response.status_code == 401
     assert TestClient(app).get("/health").status_code == 200
+
+
+def test_configure_logging_falls_back_to_stream_on_readonly_fs(monkeypatch):
+    import logging
+    from pathlib import Path
+    from core.logging_config import configure_logging
+
+    service = "test_readonly_dispatcher_service"
+    logger = logging.getLogger(service)
+    logger.handlers.clear()
+    monkeypatch.setenv("LOG_ROOT", "/readonly-logs-test")
+    monkeypatch.setattr(Path, "mkdir", lambda *a, **kw: (_ for _ in ()).throw(OSError(30, "Read-only file system")))
+
+    configured = configure_logging(service)
+    assert any(isinstance(h, logging.StreamHandler) for h in configured.handlers)
+    configured.handlers.clear()
+
+
+def test_select_worker_logs_warning_on_dispatcher_http_error(monkeypatch, caplog):
+    import httpx
+    from core.api.job_helpers import scene_tasks
+    from core.models import Job
+
+    monkeypatch.setenv("DISPATCHER_URL", "http://dispatcher.invalid")
+    monkeypatch.setattr("core.module.routing.eligible", lambda workers, task_type: workers)
+    monkeypatch.setattr(
+        httpx,
+        "post",
+        lambda *a, **kw: (_ for _ in ()).throw(httpx.ConnectError("connection refused")),
+    )
+    job = Job(
+        job_id="j-1",
+        topic="test",
+        character_id="c-1",
+        priority=1,
+        status="SCRIPT_QUEUED",
+        created_at="2026-12-07T00:00:00Z",
+    )
+    workers = [{"worker_id": "w1", "status": "READY", "capabilities": ["text_generation"]}]
+
+    with caplog.at_level("WARNING"):
+        selected = scene_tasks._select_worker(workers, job, task_type="text")
+
+    assert selected is None
+    assert any("Dispatcher /select failed" in r.message for r in caplog.records)

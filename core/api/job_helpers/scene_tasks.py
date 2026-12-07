@@ -9,6 +9,7 @@ import httpx
 from ...dispatcher import available_worker
 from ...models import StageName
 from ...state import (
+    logger,
     store,
     task_queue,
     workflow_registry,
@@ -47,7 +48,11 @@ def _select_worker(
                               json=payload, headers=_internal_auth_headers(), timeout=3)
         response.raise_for_status()
         return response.json().get("worker")
-    except (httpx.HTTPError, ValueError):
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning(
+            "Dispatcher /select failed",
+            extra={"dispatcher_url": dispatcher_url, "error": str(exc)},
+        )
         return None
 
 

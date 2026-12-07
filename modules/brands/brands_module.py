@@ -36,14 +36,26 @@ def _core_database() -> dict:
 
 def _connect():
     with _lock:
-        if _state["connection"] is None:
-            import pg8000.dbapi
-            credentials = _core_database()
-            connection = pg8000.dbapi.connect(user=credentials["role"], password=credentials["password"],
-                                              host=credentials["host"], port=credentials["port"],
-                                              database=credentials["database"])
-            connection.autocommit = True
-            _state["connection"] = connection
+        conn = _state["connection"]
+        if conn is not None:
+            try:
+                cur = conn.cursor()
+                cur.execute("SELECT 1")
+                cur.close()
+                return conn
+            except Exception:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                _state["connection"] = None
+        import pg8000.dbapi
+        credentials = _core_database()
+        connection = pg8000.dbapi.connect(user=credentials["role"], password=credentials["password"],
+                                          host=credentials["host"], port=credentials["port"],
+                                          database=credentials["database"])
+        connection.autocommit = True
+        _state["connection"] = connection
         return _state["connection"]
 
 

@@ -442,9 +442,11 @@ def alerts(limit: int = 200, state: str | None = None):
 
 
 @router.post("/api/alerts/{alert_id}/acknowledge")
-def acknowledge_alert(alert_id: str, actor: str = Body("", embed=True)):
+def acknowledge_alert(alert_id: str, request: Request, actor: str = Body("", embed=True)):
+    identity = getattr(request.state, "vertep_identity", None)
+    auth_actor = identity[0] if identity else actor
     try:
-        return get_alert_store().acknowledge(alert_id, actor or "")
+        return get_alert_store().acknowledge(alert_id, auth_actor)
     except KeyError:
         raise HTTPException(404, "Alert not found")
     except ValueError as error:

@@ -12,7 +12,8 @@ GID=1500
 ALLOW=${SMB_HOSTS_ALLOW:-10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 127.0.0.1}
 
 addgroup -g "$GID" "$GROUP" 2>/dev/null || true
-mkdir -p "$SHARE/inbox" /views /var/lib/samba/private /run/samba /var/cache/samba /var/log/samba
+mkdir -p "$SHARE/inbox" "$SHARE/library" /views /var/lib/samba/private /run/samba /var/cache/samba /var/log/samba
+chmod 0755 "$SHARE" "$SHARE/library"
 chgrp "$GROUP" "$SHARE/inbox"
 chmod 2775 "$SHARE/inbox"
 

@@ -13,6 +13,9 @@ import threading
 import zipfile
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote
+
+import httpx
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse
@@ -21,9 +24,10 @@ from starlette.responses import Response
 
 from adapters.providers import providers
 
+from ..module.gateway import call_module
 from ..module.navigation import require_module
 from ..artifacts import register_artifact, verify_artifacts, write_manifest
-from ..configuration import (DefaultCharacterError, default_character_id, load_character,
+from ..configuration import (CharacterConfig, DefaultCharacterError, default_character_id, load_character,
                              missing_character_files)
 from ..dispatcher import can_retry
 from ..file_validation import validate_signature
@@ -77,9 +81,6 @@ def _check_character_module(character_id: str, brand_id: str) -> str | None:
     a character only if its owner brand runs it or the owner made it active for
     collaboration, with a complete profile. Existing/running jobs and pending
     approvals are not re-checked, so deactivation never stops them."""
-    import httpx
-    from urllib.parse import quote
-    from core.module.gateway import call_module
     try:
         answer = call_module("characters", "GET", f"/characters/{quote(str(character_id), safe='')}/can-generate",
                              {"brand_id": brand_id})
@@ -95,6 +96,20 @@ def _check_character_module(character_id: str, brand_id: str) -> str | None:
         raise HTTPException(422, f"Character {character_id!r} cannot be used by brand {brand_id!r}: {'; '.join(reasons)}")
     owner = body.get("owner_brand_id")
     return owner if isinstance(owner, str) and owner else None
+
+
+def _load_character_for_job(characters_root: Path, character_id: str) -> CharacterConfig:
+    """Load a job profile from CORE storage or the Characters module."""
+    try:
+        return load_character(characters_root, character_id)
+    except (OSError, ValueError):
+        answer = call_module("characters", "GET", f"/characters/{quote(character_id, safe='')}")
+        if answer is None:
+            raise
+        status, profile = answer
+        if status != 200 or not isinstance(profile, dict) or profile.get("id") != character_id:
+            raise
+        return CharacterConfig.model_validate(profile)
 
 
 @router.post("/api/jobs")
@@ -130,7 +145,7 @@ def create_job(request: JobCreate, http_request: Request = None):
             raise HTTPException(422, str(error)) from error
         return {"job_id": job_id, "workflow_template": request.workflow_template, **runtime.engine.get_job_status(job_id)}
     try:
-        character = load_character(Path(os.getenv("CHARACTERS_ROOT", "characters")), request.character_id)
+        character = _load_character_for_job(Path(os.getenv("CHARACTERS_ROOT", "characters")), request.character_id)
     except Exception as error:
         raise HTTPException(400, f"Invalid character configuration: {error}") from error
     generation = character.generation
@@ -285,7 +300,7 @@ def create_job_from_scenario_snapshot(
         if owner and owner != brand_id and owner not in foreign_owners:
             foreign_owners.append(owner)
     try:
-        character = load_character(characters_root, primary_char)
+        character = _load_character_for_job(characters_root, primary_char)
     except Exception as error:
         raise HTTPException(400, f"Invalid character configuration: {error}") from error
     generation = character.generation
@@ -387,8 +402,6 @@ def create_job_from_scenario_snapshot(
 def create_job_from_scenario(request: ScenarioJobCreate, http_request: Request = None):
     """#508: Create a CORE Job from a saved Storyboard Scenario Library version."""
     import httpx
-    from urllib.parse import quote
-    from core.module.gateway import call_module
 
     identity = getattr(getattr(http_request, "state", None), "vertep_identity", None)
     actor = identity[0] if identity else "api"

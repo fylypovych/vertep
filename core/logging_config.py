@@ -166,11 +166,18 @@ class JsonFormatter(logging.Formatter):
 
 def configure_logging(service: str) -> logging.Logger:
     root = Path(os.getenv("LOG_ROOT", "logs"))
-    root.mkdir(parents=True, exist_ok=True)
     logger = logging.getLogger(service)
     if not logger.handlers:
-        handler = RotatingFileHandler(root / f"{service}.jsonl", maxBytes=int(os.getenv("LOG_MAX_BYTES", "5242880")),
-                                      backupCount=int(os.getenv("LOG_BACKUPS", "5")), encoding="utf-8")
+        try:
+            root.mkdir(parents=True, exist_ok=True)
+            handler: logging.Handler = RotatingFileHandler(
+                root / f"{service}.jsonl",
+                maxBytes=int(os.getenv("LOG_MAX_BYTES", "5242880")),
+                backupCount=int(os.getenv("LOG_BACKUPS", "5")),
+                encoding="utf-8",
+            )
+        except OSError:
+            handler = logging.StreamHandler()
         handler.setFormatter(JsonFormatter())
         logger.addHandler(handler)
         logger.setLevel(os.getenv("LOG_LEVEL", "INFO"))
