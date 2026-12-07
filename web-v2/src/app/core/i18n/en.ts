@@ -1,5 +1,7 @@
 // English text by its Ukrainian source; a missing entry shows Ukrainian (#433, #434).
 export const EN: Record<string, string> = {
+  "Завантаження скасовано.": "Download cancelled.",
+  "Помилка завантаження моделі": "Model download failed",
   "ComfyUI-шаблон із розділу «Шаблони обробки», яким генеруються кадри персонажа.": "ComfyUI template from Processing templates used to generate the character's frames.",
   "Фото зовнішності персонажа: завантажаться під час збереження.": "Character appearance photos: uploaded on save.",
   "Шаблон генерації зображень": "Image generation template",

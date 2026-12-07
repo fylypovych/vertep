@@ -155,7 +155,7 @@ async def setup_model_pull(request: Request):
     """Start an Ollama model pull during First Run setup.
 
     Uses the same pull_executor as the runtime model API; poll
-    ``GET /api/operations/{operation_id}`` for progress.  Idempotent per
+    ``GET /api/setup/operations/{operation_id}`` for progress.  Idempotent per
     ``(node, model)``.  Free space in /vertep_share/models/ollama is checked
     before the pull is admitted.
     """
@@ -187,10 +187,25 @@ async def setup_model_pull(request: Request):
 async def setup_model_pull_cancel(operation_id: str):
     """Cancel a setup-time model pull."""
     from ..pull_executor import cancel_pull
+    _setup_model_operation(operation_id)
     operation = cancel_pull(operation_id, reason="cancelled during setup")
     if operation is None:
         raise HTTPException(404, "Operation not found or already terminal")
     return operation
+
+
+def _setup_model_operation(operation_id: str):
+    from ..operations import get_operation
+    operation = get_operation(operation_id)
+    if not operation or operation.get("type") != "model_pull" or operation.get("requested_by") != "setup":
+        raise HTTPException(404, "Operation not found")
+    return operation
+
+
+@router.get("/api/setup/operations/{operation_id}")
+async def setup_operation_status(operation_id: str):
+    """Return only model pulls started during First Run setup."""
+    return _setup_model_operation(operation_id)
 
 
 @router.get("/api/setup/health")

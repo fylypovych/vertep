@@ -2115,6 +2115,64 @@ def test_setup_wizard_navigates_all_steps():
         browser.close()
 
 
+def test_setup_wizard_model_pull_progress_cancel_retry():
+    """AC2/AC8: Selecting missing Ollama model shows pull, progress, cancel, and retry."""
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        page = browser.new_page()
+        page_errors, console_errors = _attach_error_collector(page)
+        _mock_setup(page)
+        page.route("**/api/setup/models/catalog", lambda route: route.fulfill(
+            json={"models": [{"name": "qwen2.5:7b", "download_bytes": 4_700_000_000}]}))
+        page.route("**/api/setup/models/installed", lambda route: route.fulfill(
+            json={"models": []}))
+        pull_calls = {"count": 0, "CANCELLED": False}
+        def _handle_pull(route):
+            pull_calls["count"] += 1
+            pull_calls["CANCELLED"] = False
+            route.fulfill(json={"operation_id": f"op-{pull_calls['count']}", "status": "RUNNING", "progress": 15})
+        page.route("**/api/setup/models/pull", _handle_pull)
+        page.route("**/api/setup/models/pull/*/cancel", lambda route: (
+            pull_calls.update({"CANCELLED": True}),
+            route.fulfill(json={"operation_id": f"op-{pull_calls['count']}", "status": "CANCELLED", "progress": 15}),
+        ))
+        def _handle_op(route):
+            if pull_calls["CANCELLED"]:
+                route.fulfill(json={"operation_id": f"op-{pull_calls['count']}", "status": "CANCELLED", "progress": 15})
+            elif pull_calls["count"] >= 2:
+                route.fulfill(json={"operation_id": f"op-{pull_calls['count']}", "status": "COMPLETED", "progress": 100})
+            else:
+                route.fulfill(json={"operation_id": f"op-{pull_calls['count']}", "status": "RUNNING", "progress": 42})
+        page.route("**/api/setup/operations/*", _handle_op)
+
+        page.goto(f"{BASE_URL}/setup?token=ci")
+        for _ in range(10):
+            if page.locator("#password").is_visible():
+                page.locator("#username").fill("admin")
+                page.locator("#password").fill("test-wizard-password")
+                page.locator("#confirmation").fill("test-wizard-password")
+            if page.locator("#backendModel").is_visible():
+                break
+            page.locator("#next").click()
+            page.wait_for_timeout(100)
+        expect(page.locator("#backendModel")).to_be_visible()
+        page.locator("#backendModel").select_option("qwen2.5:7b")
+        expect(page.locator("#setupModelPullBtn")).to_be_visible()
+
+        page.locator("#setupModelPullBtn").click()
+        expect(page.locator("#setupModelPullStatus")).to_contain_text("%")
+        page.locator("#setupModelCancelBtn").click()
+        expect(page.locator("#setupModelPullCancelled")).to_be_visible()
+        expect(page.locator("#setupModelPullBtn")).to_contain_text("Повторити")
+
+        page.locator("#setupModelPullBtn").click()
+        expect(page.locator("#setupModelPullBox")).to_be_hidden(timeout=5000)
+        assert pull_calls["count"] == 2
+        _assert_no_js_errors(page_errors, console_errors)
+        browser.close()
+
+
+
 def test_setup_wizard_core_hides_connection_fields():
     """Core role selection hides core connection form."""
     with sync_playwright() as p:

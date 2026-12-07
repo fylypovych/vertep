@@ -125,8 +125,12 @@ export class SetupComponent implements OnInit, OnDestroy {
   moduleSetupNeedsAttention = computed(() => this.moduleProgressUnavailable() ||
     this.moduleProgressRows().some(row => row.state === 'failed' || row.state === 'skipped'));
   ollamaCatalog = signal<any[]>([]);
-ollamaInstalled = signal<string[]>([]);
-backendModelCustom = '';
+  ollamaInstalled = signal<string[]>([]);
+  backendModelCustom = '';
+  modelPullOp = signal<any | null>(null);
+  modelPullBusy = signal(false);
+  modelPullError = signal<string | null>(null);
+  private modelPullTimer: ReturnType<typeof setInterval> | undefined;
   keyDownloaded = signal(false);
   keySaved = signal(false);
 
@@ -253,7 +257,80 @@ backendModelCustom = '';
     });
   }
 
-  ngOnDestroy(): void { clearInterval(this.healthTimer); }
+  ngOnDestroy(): void { clearInterval(this.healthTimer); clearInterval(this.modelPullTimer); }
+
+  selectedModelMissing(): boolean {
+    if (this.form.backend !== 'ollama') return false;
+    const model = this.effectiveBackendModel();
+    return Boolean(model && !this.ollamaInstalled().includes(model));
+  }
+
+  startModelPull(): void {
+    const model = this.effectiveBackendModel();
+    if (!model) return;
+    clearInterval(this.modelPullTimer);
+    this.modelPullBusy.set(true);
+    this.modelPullError.set(null);
+    fetch('/api/setup/models/pull', {
+      method: 'POST',
+      headers: { ...this.headers(), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: model }),
+    })
+      .then(async r => {
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(data?.detail || `HTTP ${r.status}`);
+        return data;
+      })
+      .then(op => {
+        this.modelPullOp.set(op);
+        this.pollModelPull(op.operation_id, model);
+      })
+      .catch(err => {
+        this.modelPullBusy.set(false);
+        this.modelPullError.set(err?.message || 'Помилка завантаження моделі');
+      });
+  }
+
+  cancelModelPull(): void {
+    const op = this.modelPullOp();
+    if (!op?.operation_id) return;
+    fetch(`/api/setup/models/pull/${encodeURIComponent(op.operation_id)}/cancel`, {
+      method: 'POST',
+      headers: this.headers(),
+    })
+      .then(r => r.ok ? r.json() : null)
+      .then(updated => {
+        if (updated) this.modelPullOp.set(updated);
+        clearInterval(this.modelPullTimer);
+        this.modelPullBusy.set(false);
+      })
+      .catch(() => {});
+  }
+
+  private pollModelPull(operationId: string, model: string): void {
+    clearInterval(this.modelPullTimer);
+    const check = () => {
+      fetch(`/api/setup/operations/${encodeURIComponent(operationId)}`, { headers: this.headers() })
+        .then(r => r.ok ? r.json() : null)
+        .then(op => {
+          if (!op) return;
+          this.modelPullOp.set(op);
+          if (['COMPLETED', 'FAILED', 'CANCELLED'].includes(op.status)) {
+            clearInterval(this.modelPullTimer);
+            this.modelPullBusy.set(false);
+            if (op.status === 'COMPLETED' && !this.ollamaInstalled().includes(model)) {
+              this.ollamaInstalled.update(list => [...list, model]);
+            }
+            if (op.status === 'FAILED') {
+              this.modelPullError.set(op.error || 'Помилка завантаження моделі');
+            }
+          }
+        })
+        .catch(() => {});
+    };
+    check();
+    this.modelPullTimer = setInterval(check, 500);
+  }
 
   useCode(): void {
     const target = new URL(window.location.href);

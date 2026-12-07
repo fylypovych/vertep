@@ -125,6 +125,27 @@
 @if (form.backend_model === '__custom__') {
 <label class="wizard-label">{{ 'Назва моделі' | t }}<input id="backendModelCustom" class="wizard-input" [(ngModel)]="backendModelCustom" maxlength="128"></label>
 }
+@if (selectedModelMissing()) {
+  <div id="setupModelPullBox" class="mt-2 p-3 rounded border border-slate-200 bg-slate-50 space-y-2">
+    @if (!modelPullBusy() && (!modelPullOp() || modelPullOp()?.status === 'CANCELLED' || modelPullOp()?.status === 'FAILED')) {
+      <button id="setupModelPullBtn" type="button" class="btn-secondary" (click)="startModelPull()">
+        {{ (modelPullOp()?.status === 'CANCELLED' || modelPullOp()?.status === 'FAILED') ? ('Повторити' | t) : ('Завантажити модель' | t) }}
+      </button>
+    }
+    @if (modelPullBusy() && modelPullOp()) {
+      <div class="flex items-center justify-between gap-2 text-sm">
+        <span id="setupModelPullStatus">{{ modelPullOp()?.progress ?? 0 }}% — {{ modelPullOp()?.status }}</span>
+        <button id="setupModelCancelBtn" type="button" class="btn-secondary" (click)="cancelModelPull()">{{ 'Скасувати' | t }}</button>
+      </div>
+    }
+    @if (modelPullOp()?.status === 'CANCELLED') {
+      <p id="setupModelPullCancelled" class="text-sm text-amber-700">{{ 'Завантаження скасовано.' | t }}</p>
+    }
+    @if (modelPullError()) {
+      <p id="setupModelPullError" class="text-sm text-red-600">{{ modelPullError() }}</p>
+    }
+  </div>
+}
         <label class="wizard-label">{{ 'API key (для зовнішнього backend)' | t }}<input id="backendApiKey" type="password" class="wizard-input" [(ngModel)]="form.backend_api_key" autocomplete="off"></label>
         @if (form.backend === 'ollama' && !form.backend_url) {
           <p class="text-sm text-slate-500">{{ 'Vertep запустить Ollama й завантажить вибрану модель під час підготовки служб.' | t }}</p>
