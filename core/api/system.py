@@ -779,7 +779,7 @@ async def system_test(payload: dict | None = None):
         raise HTTPException(422, "scope must be 'quick' or 'full'")
     from ..deployment_plan import deployed_node_kind
     from ..health_checks import health_status, run_checks
-    checks = await asyncio.to_thread(run_checks, role=deployed_node_kind(config_root()) or os.getenv("NODE_ROLE", "core"))
+    checks = await asyncio.to_thread(run_checks, role=deployed_node_kind(config_root()) or "core")
     result = {"scope": scope, "result": health_status(checks), "checks": checks}
     if scope == "full":
         try:

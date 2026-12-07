@@ -24,6 +24,11 @@ export const routes: Routes = [
     loadChildren: () => import('./v3/v3.routes').then(m => m.V3_ROUTES),
   },
   {
+    path: 'mc',
+    canActivate: [AuthGuard],
+    loadComponent: () => import('./mc/layout/mc-layout.component').then(m => m.McLayoutComponent),
+  },
+  {
     path: '',
     component: LayoutComponent,
     canActivate: [uiVersionGuard],

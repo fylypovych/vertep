@@ -322,7 +322,7 @@ async def _complete_setup_request(payload: dict, request: Request):
             role_definition = {"capabilities": []} if universal else node_roles().get(role)
             if universal:
                 validate_setup_identity(name, username, password, confirmation, domain)
-                locked_kind = deployed_node_kind(config_root()) or os.getenv("NODE_ROLE")
+                locked_kind = deployed_node_kind(config_root())
                 if locked_kind not in {None, "unassigned", role} or payload.get("ai_backend", "skip") != "skip":
                     raise ValueError("Непідтримувана конфігурація нового вузла")
             if not role_definition or not core_url.startswith("https://"):
@@ -454,7 +454,7 @@ async def first_run_selection(request: Request):
             raise HTTPException(422, "Invalid backend URL") from error
         if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
             raise HTTPException(422, "Invalid backend URL")
-    locked = deployed_node_kind(config_root()) or os.getenv("NODE_ROLE")
+    locked = deployed_node_kind(config_root())
     if locked not in {None, "unassigned", role}:
         raise HTTPException(422, "Непідтримувана роль вузла")
     previous = _read("deployment-plan.json")

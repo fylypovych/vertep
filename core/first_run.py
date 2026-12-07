@@ -476,7 +476,7 @@ def setup_status(*, authenticated_admin: bool = True) -> dict:
     ensure_secret_store()
     configured = is_configured()
     kind = deployed_node_kind(config_root())
-    selected = kind or os.getenv("NODE_ROLE")
+    selected = kind
     if configured and not authenticated_admin:
         return {
             "configured": True,
@@ -524,7 +524,7 @@ def complete_setup(name: str, username: str, password: str, confirmation: str,
     roles = node_roles()
     if node_role not in roles and not (node_role == "worker" and deployment_services() is not None):
         raise ValueError("Unsupported node role")
-    selected_role = deployed_node_kind(config_root()) or os.getenv("NODE_ROLE")
+    selected_role = deployed_node_kind(config_root())
     if selected_role not in {None, "unassigned", node_role}:
         raise ValueError(f"Bootstrap deployment plan is locked to role {selected_role}")
     if node_role != "core" and (not core_url or not node_credentials):

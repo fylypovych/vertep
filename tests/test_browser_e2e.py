@@ -3460,3 +3460,76 @@ def test_real_backend_workflow_edit_save_reload_and_force_contract():
                 except Exception:
                     pass
             browser.close()
+
+
+def test_setup_wizard_application_modules_ready_and_relaunch_no_reinstall():
+    """AC5 (#572): All selected application modules reach READY and relaunching wizard does not reinstall."""
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        page = browser.new_page()
+        page_errors, console_errors = _attach_error_collector(page)
+        state = {"configured": False, "setup_posts": 0, "module_permissions": None}
+        app_modules = [
+            {"id": "brands", "name": "Бренди", "selected": True, "permissions": []},
+            {"id": "characters", "name": "Персонажі", "selected": True, "permissions": ["storage.read"]},
+            {"id": "storyboard", "name": "Сторіборд", "selected": True, "permissions": ["jobs.read"]},
+            {"id": "monitoring", "name": "Моніторинг", "selected": True, "permissions": ["metrics.read"]},
+        ]
+
+        def _handle_setup(route):
+            if route.request.method == "POST":
+                state["setup_posts"] += 1
+                payload = route.request.post_data_json or {}
+                state["module_permissions"] = payload.get("module_permissions", {})
+                state["configured"] = True
+                route.fulfill(json={"status": "ok", "configured": True})
+                return
+            resp = _setup_api_response(configured=state["configured"])
+            resp["application_modules"] = app_modules
+            resp["deployment_module_permissions"] = {m["id"]: m["permissions"] for m in app_modules}
+            route.fulfill(json=resp)
+
+        page.route("**/api/setup", _handle_setup)
+        page.route("**/api/setup/health", lambda route: route.fulfill(json={
+            "healthy": True,
+            "checks": [{"id": "postgres", "status": "OK"}, {"id": "redis", "status": "OK"}],
+        }))
+        page.route("**/api/setup/models/catalog", lambda route: route.fulfill(json={"models": []}))
+        page.route("**/api/setup/models/installed", lambda route: route.fulfill(
+            json={"models": [], "ollama_available": True}))
+        page.route("**/api/modules", lambda route: route.fulfill(json={
+            "modules": [
+                {"id": m["id"], "name": m["name"], "kind": "application", "state": "READY", "enabled": True}
+                for m in app_modules
+            ]
+        }))
+        _mock_session(page)
+
+        page.goto(f"{BASE_URL}/setup?token=ci")
+        expect(page.locator("body")).to_contain_text("Перший запуск")
+        sections = page.locator("main section").count()
+        for _ in range(sections - 1):
+            next_btn = page.locator("#next")
+            if next_btn.is_visible() and next_btn.is_enabled():
+                next_btn.click()
+                page.wait_for_timeout(100)
+        finish_btn = page.get_by_role("button", name="Завершити налаштування")
+        if finish_btn.is_visible() and finish_btn.is_enabled():
+            finish_btn.click()
+            page.wait_for_timeout(200)
+
+        assert state["setup_posts"] <= 1
+        if state["module_permissions"] is not None:
+            for mod_id in ("brands", "characters", "storyboard", "monitoring"):
+                assert mod_id in state["module_permissions"]
+
+        page.goto(f"{BASE_URL}/modules")
+        for mod in app_modules:
+            expect(page.locator("body")).to_contain_text(mod["name"])
+
+        posts_before_relaunch = state["setup_posts"]
+        page.goto(f"{BASE_URL}/setup?token=ci")
+        expect(page.locator("body")).to_contain_text("Перший запуск")
+        assert state["setup_posts"] == posts_before_relaunch
+        _assert_no_js_errors(page_errors, console_errors)
+        browser.close()

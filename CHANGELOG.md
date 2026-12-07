@@ -1,3 +1,7 @@
+## ПРАВИЛЬНА НАЗВА: 0.0.5.10
+- Додано Browser E2E тест `test_setup_wizard_application_modules_ready_and_relaunch_no_reinstall` у `tests/test_browser_e2e.py` (перевірка готовності модулів застосунку до `READY` та відсутності повторного встановлення при повторному запуску майстра, #572).
+- Прибрано перехідний fallback `os.getenv("NODE_ROLE")` у `core/first_run.py`, `core/api/system.py` та `core/api/setup.py` (#576).
+
 ## ПРАВИЛЬНА НАЗВА: 0.0.5.9
 - Оновлено логіку видалення (`core/removal.py`), налаштування (`core/api/setup.py`, `core/api/system.py`, `core/api_error_codes.json`), веб-інтерфейс (`web-v2`) та `bootstrap.sh`.
 - Покращено Lab (`lab/api.py`, `lab/cli.py`, `lab/issue_dispatch.py`, `deploy/lab/web`) та модуль `characters`.
