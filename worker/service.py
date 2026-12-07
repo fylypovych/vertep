@@ -1044,8 +1044,15 @@ def main() -> None:
                     response.raise_for_status()
                     pending_logs.clear()
             except httpx.HTTPError as error:
-                logger.warning("CORE request failed", extra={"node_name": payload["node_name"]})
-                if (getattr(getattr(error, "response", None), "status_code", None) == 401
+                response = getattr(error, "response", None)
+                try:
+                    route = error.request.url.path
+                except (AttributeError, RuntimeError):
+                    route = "unknown endpoint"
+                reason = f"HTTP {response.status_code}" if response is not None else type(error).__name__
+                logger.warning("CORE request failed: %s (%s)", route, reason,
+                               extra={"node_name": payload["node_name"]})
+                if (response is not None and response.status_code == 401
                         and local_core_connection(core) != core):
                     # CORE refused the local shared token and has meanwhile offered this node
                     # its own enrollment: restart (the container policy) to enroll with mTLS.

@@ -17,6 +17,15 @@ import os
 from core.runtime import _watchdog
 from core.telegram.handlers import (_start_telegram_polling, _stop_telegram_polling, _recover_stale_update_operations, _reconcile_restart_operations)
 
+async def _refresh_node_crl() -> None:
+    while True:
+        await asyncio.sleep(3600)
+        try:
+            await asyncio.to_thread(write_node_crl)
+        except Exception:
+            logger.exception("Could not refresh the node certificate revocation list")
+
+
 def _redispatch_after_restart() -> None:
     for recovered_job in list(store.jobs.values()):
         if (recovered_job.status in {JobStatus.NEW, JobStatus.WAITING_FOR_SYSTEM}
@@ -66,7 +75,8 @@ async def lifespan(_app):
             _lg2.warning("Persistent user-data ensure failed: %s", _e)
         except Exception:
             pass
-    if os.getenv("NODE_MTLS_REQUIRED", "false").lower() == "true":
+    mtls_required = os.getenv("NODE_MTLS_REQUIRED", "false").lower() == "true"
+    if mtls_required:
         write_node_crl()
     # Issue #78: a provider backend chosen in the Web UI must survive restarts.
     try:
@@ -142,7 +152,10 @@ async def lifespan(_app):
     # The polling service delivers the durable notifications that the
     # reconciliation above has queued, so it starts after the recovery.
     _start_telegram_polling()
+    crl_task = asyncio.create_task(_refresh_node_crl()) if mtls_required else None
     yield
+    if crl_task is not None:
+        crl_task.cancel()
     watchdog_task.cancel()
     module_setup_task.cancel()
     _stop_telegram_polling()

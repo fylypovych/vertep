@@ -50,6 +50,16 @@ def test_worker_appears_in_fleet(client):
     ids = [w["node_id"] for w in workers]
     assert "fleet-01" in ids
 
+def test_worker_without_node_id_links_to_detail(client):
+    _add_worker("legacy-worker", node_id=None)
+    listed = next(worker for worker in client.get("/api/workers").json()
+                  if worker["node_name"] == "legacy-worker")
+    assert listed["node_id"] == "legacy-worker"
+    detail = client.get(f"/api/nodes/{listed['node_id']}")
+    assert detail.status_code == 200
+    assert detail.json()["node_name"] == "legacy-worker"
+
+
 def test_offline_worker_reported_as_offline(client):
     _add_worker("offline-01", last_seen="2000-01-01T00:00:00+00:00")
     workers = client.get("/api/workers").json()
@@ -104,6 +114,22 @@ def test_self_test_ack(client):
     resp = _control(client, "st-01", "self-test")
     assert resp.status_code == 200
     assert resp.json()["status"] == "SELF_TESTING"
+
+@pytest.mark.parametrize("old_status", ["OFFLINE", "ERROR"])
+def test_idle_worker_can_acknowledge_drain_after_reconnect(client, monkeypatch, old_status):
+    _add_worker("vertep", status=old_status, desired_state="DRAINING", drain_operation_id="update-1")
+    monkeypatch.setattr("core.api.workers._valid_worker_request", lambda *args: True)
+    monkeypatch.setattr("core.api.workers.get_system_state", lambda: {"state": "MAINTENANCE"})
+
+    result = client.post("/api/workers/heartbeat", json={
+        "node_name": "vertep", "role": "gpu", "status": "READY",
+    })
+
+    assert result.status_code == 200, result.text
+    worker = next(w for w in store.load_workers() if w["node_name"] == "vertep")
+    assert worker["status"] == "DRAINING"
+    assert worker["drain_operation_id"] == "update-1"
+
 
 def test_restart_action_updates_desired_state(client):
     _add_worker("rst-01")

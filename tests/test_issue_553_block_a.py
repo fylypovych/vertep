@@ -206,7 +206,8 @@ def test_a9_compose_proxy_and_comfyui_do_not_mount_host_secrets():
     assert not any("node-ca.key" in str(v) for v in proxy_vols)
     assert any("vertep.crt:/etc/vertep/tls/vertep.crt:ro" in str(v) for v in proxy_vols)
     assert any("node-ca.crt:/etc/vertep/tls/node-ca.crt:ro" in str(v) for v in proxy_vols)
-    assert any("node-ca.crl:/etc/vertep/revocation/node-ca.crl:ro" in str(v) for v in proxy_vols)
+    assert "./config/node-revocation:/etc/vertep/revocation:ro" in proxy_vols
+    assert compose["services"]["core"]["environment"]["NODE_CRL_PATH"] == "/data/config/node-revocation/node-ca.crl"
 
     comfy_vols = compose["services"]["comfyui"]["volumes"]
     assert "./config:/data/config:ro" not in comfy_vols

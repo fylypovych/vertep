@@ -50,7 +50,11 @@ import { ModuleUpdatesComponent } from './module-updates.component';
         </div>
         <div class="mb-4" data-testid="update-progress" role="status" aria-live="polite">
           <div class="flex justify-between text-xs text-slate-600 mb-1">
-            <span>{{ (updateStatus()!.message || 'Очікування операції') | t }}</span>
+            @if (updateStatus()!.message === 'Maintenance mode; waiting for active jobs') {
+              <span>{{ 'Підготовка до встановлення оновлення' | t }}</span>
+            } @else {
+              <span>{{ (updateStatus()!.message || 'Очікування операції') | t }}</span>
+            }
             <span>{{ updateStatus()!.progress || 0 }}%</span>
           </div>
           <div class="h-2 rounded-full bg-slate-200 overflow-hidden" role="progressbar"
@@ -66,20 +70,28 @@ import { ModuleUpdatesComponent } from './module-updates.component';
         @if (readiness() && showReadiness()) {
           <div class="mb-4 p-3 rounded-lg" [class.bg-emerald-50]="readiness()!.ready" [class.bg-amber-50]="!readiness()!.ready">
             <p class="text-sm font-medium" [class.text-emerald-700]="readiness()!.ready" [class.text-amber-700]="!readiness()!.ready">
-              {{ (readiness()!.ready ? 'Підготовку до встановлення завершено' : 'Підготовку до встановлення не завершено') | t }}
+              @if (readiness()!.ready) {
+                {{ 'Підготовку до встановлення завершено' | t }}
+              } @else if ((readiness()!.active_jobs || []).length || readiness()!.inflight || (readiness()!.busy_workers || []).length) {
+                {{ 'Очікуємо завершення завдань' | t }}
+              } @else if ((readiness()!.unacknowledged_workers || []).length) {
+                {{ 'Немає завдань у виконанні. Очікуємо готовності вузлів.' | t }}
+              } @else {
+                {{ 'Підготовку до встановлення не завершено' | t }}
+              }
             </p>
             @if (!readiness()!.ready) {
               @if (!readiness()!.queue_paused) {
                 <p class="text-xs text-slate-600 mt-1">{{ 'Видачу задач ще не призупинено. Підготовка виконується під час запуску оновлення.' | t }}</p>
               }
-              <p class="text-xs text-slate-600 mt-1">{{ 'Активних job:' | t }} {{ (readiness()!.active_jobs || []).length }}{{ ', задач у виконанні:' | t }} {{ readiness()!.inflight }}{{ ', зайнятих вузлів:' | t }} {{ (readiness()!.busy_workers || []).length }}</p>
-              @if (readiness()!.unacknowledged_workers?.length) {
-                <p class="text-xs text-slate-600 mt-1">{{ 'Не підтвердили завершення роботи:' | t }} {{ readiness()!.unacknowledged_workers.join(', ') }}</p>
+              <p class="text-xs text-slate-600 mt-1">{{ 'Активних завдань:' | t }} {{ (readiness()!.active_jobs || []).length }}{{ ', задач у виконанні:' | t }} {{ readiness()!.inflight }}{{ ', зайнятих вузлів:' | t }} {{ (readiness()!.busy_workers || []).length }}</p>
+              @if ((readiness()!.unacknowledged_workers || []).length) {
+                <p class="text-xs text-slate-600 mt-1">{{ 'Очікуємо підтвердження готовності до оновлення від вузлів:' | t }} {{ readiness()!.unacknowledged_workers.join(', ') }}</p>
               }
             }
           </div>
         }
-        @if (rollingStatus()) {
+        @if (rollingStatus()?.total_batches) {
           <div class="mb-4 text-sm text-slate-600">
             <p>{{ 'Поетапне оновлення:' | t }} {{ (stateLabel(rollingStatus()!.state)) | t }} ({{ rollingStatus()!.current_batch || 0 }}/{{ rollingStatus()!.total_batches || 0 }})</p>
           </div>

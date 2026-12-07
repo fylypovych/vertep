@@ -9,7 +9,7 @@ services:
       - ./tls/vertep.crt:/etc/vertep/tls/vertep.crt:ro
       - ./tls/vertep.key:/etc/vertep/tls/vertep.key:ro
       - ./tls/node-ca.crt:/etc/vertep/tls/node-ca.crt:ro
-      - ./config/node-ca.crl:/etc/vertep/revocation/node-ca.crl:ro
+      - ./config/node-revocation:/etc/vertep/revocation:ro
     depends_on:
       core: {condition: service_healthy}
     healthcheck:
@@ -105,7 +105,7 @@ services:
       NODE_CA_KEY_PATH: /data/tls/node-ca.key
       NODE_CA_CERT_PATH: /data/tls/node-ca.crt
       NODE_MTLS_REQUIRED: "true"
-      NODE_CRL_PATH: /data/config/node-ca.crl
+      NODE_CRL_PATH: /data/config/node-revocation/node-ca.crl
       STORAGE_BACKEND: postgres
       VERTEP_DEPLOYMENT_FILE: /data/config/deployment-services.json
       NODE_REGISTRY_BACKEND: postgres

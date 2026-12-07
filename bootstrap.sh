@@ -1231,6 +1231,13 @@ CAEOF
   rm -rf "$crl_work"
   trap - RETURN
 fi
+# Mount only public revocation material as a directory so the proxy can see
+# atomic CRL replacements. Keep the legacy bootstrap path for older runtimes.
+install -d -m 0755 "$INSTALL_ROOT/config/node-revocation"
+if [[ ! -f "$INSTALL_ROOT/config/node-revocation/node-ca.crl" ]]; then
+  install -m 0644 "$INSTALL_ROOT/config/node-ca.crl" "$INSTALL_ROOT/config/node-revocation/node-ca.crl"
+fi
+
 
 progress "Installing privileged update executor"
 select_runtime_health_contract

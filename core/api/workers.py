@@ -176,8 +176,13 @@ def heartbeat(payload: WorkerHeartbeat, request: Request):
             data["self_test_requested_at"] = None
         else:
             data["self_test_requested_at"] = previous["self_test_requested_at"]
-    if previous and not worker_transition_allowed(previous.get("status", "OFFLINE"), data["status"]):
-        raise HTTPException(409, f"Illegal worker state transition: {previous.get('status')} -> {data['status']}")
+    previous_status = (previous or {}).get("status", "OFFLINE")
+    # An authenticated heartbeat from an idle Worker can acknowledge a pending
+    # drain even if the last persisted heartbeat marked it offline or unhealthy.
+    recovering_drain = (desired == "DRAINING" and data["status"] == "DRAINING"
+                        and not data.get("current_task") and previous_status in {"OFFLINE", "ERROR"})
+    if previous and not recovering_drain and not worker_transition_allowed(previous_status, data["status"]):
+        raise HTTPException(409, f"Illegal worker state transition: {previous_status} -> {data['status']}")
     if previous and previous.get("scheduler_last_claim_at"):
         data["scheduler_last_claim_at"] = previous["scheduler_last_claim_at"]
     for field in _MODEL_LIFECYCLE_FIELDS:
@@ -325,6 +330,7 @@ def workers(role: str | None = None, status: str | None = None, capability: str 
         if last_seen is None or (now - last_seen).total_seconds() > timeout:
             item["status"] = "OFFLINE"
         node_id = item.get("node_id") or item.get("node_name")
+        item["node_id"] = node_id
         record = registry.get(node_id, {})
         if record.get("revoked_at") or record.get("status") == "REVOKED":
             item["status"] = "REVOKED"
