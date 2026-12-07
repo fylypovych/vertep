@@ -2115,7 +2115,8 @@ def test_setup_wizard_navigates_all_steps():
         browser.close()
 
 
-def test_setup_wizard_model_pull_progress_cancel_retry():
+@pytest.mark.parametrize("ollama_available", [True, False])
+def test_setup_wizard_model_pull_progress_cancel_retry(ollama_available):
     """AC2/AC8: Selecting missing Ollama model shows pull, progress, cancel, and retry."""
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
@@ -2125,7 +2126,7 @@ def test_setup_wizard_model_pull_progress_cancel_retry():
         page.route("**/api/setup/models/catalog", lambda route: route.fulfill(
             json={"models": [{"name": "qwen2.5:7b", "download_bytes": 4_700_000_000}]}))
         page.route("**/api/setup/models/installed", lambda route: route.fulfill(
-            json={"models": []}))
+            json={"models": [], "ollama_available": ollama_available}))
         pull_calls = {"count": 0, "CANCELLED": False}
         def _handle_pull(route):
             pull_calls["count"] += 1
@@ -2157,6 +2158,15 @@ def test_setup_wizard_model_pull_progress_cancel_retry():
             page.wait_for_timeout(100)
         expect(page.locator("#backendModel")).to_be_visible()
         page.locator("#backendModel").select_option("qwen2.5:7b")
+        if not ollama_available:
+            expect(page.locator("#setupModelPullBtn")).to_be_hidden()
+            expect(page.get_by_text("Vertep запустить Ollama", exact=False)).to_be_visible()
+            page.locator("#next").click()
+            expect(page.get_by_role("heading", name="Telegram-бот")).to_be_visible()
+            assert pull_calls["count"] == 0
+            _assert_no_js_errors(page_errors, console_errors)
+            browser.close()
+            return
         expect(page.locator("#setupModelPullBtn")).to_be_visible()
 
         page.locator("#setupModelPullBtn").click()

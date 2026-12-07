@@ -66,7 +66,7 @@ def test_setup_installed_models_list_comes_from_ollama(setup_client, monkeypatch
     response = client.get('/api/setup/models/installed', headers=headers)
     assert response.status_code == 200
     body = response.json()
-    assert body == {"models": ["llama3.2:3b", "nomic-embed-text:latest"]}
+    assert body == {"models": ["llama3.2:3b", "nomic-embed-text:latest"], "ollama_available": True}
     assert ("GET", "/api/tags", "") in ollama.requests
     ollama.close()
 
@@ -77,7 +77,7 @@ def test_setup_installed_models_empty_when_ollama_unreachable(setup_client, monk
     headers = {'X-Vertep-Setup-Token': 'setup-models-test'}
     response = client.get('/api/setup/models/installed', headers=headers)
     assert response.status_code == 200
-    assert response.json() == {"models": []}
+    assert response.json() == {"models": [], "ollama_available": False}
 
 
 def test_setup_installed_models_requires_setup_token(setup_client, monkeypatch):

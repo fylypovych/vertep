@@ -7,13 +7,17 @@ import urllib.error
 import pytest
 
 from lab import issue_catalog
+from lab.api import create_app
 from lab.budget import BudgetLedger
+from lab.cli import main as cli_main
 from lab.governance import GitHubApiTransport, IssueTransport
 from lab.issue_dispatch import DispatchError, IssueDispatch
-from lab.orchestrator import Orchestrator
+from lab.orchestrator import Orchestrator, RunState
 from lab.policy import PolicyGate
 from lab.real_tests import CoreRealTests, RealTests, RealTestsError
-from lab.workspace import Workspace
+from lab.task_contract import TASK_CONTRACT_FORMAT
+from lab.workspace import FORBIDDEN_ENVIRONMENT, Workspace
+from fastapi.testclient import TestClient
 
 
 class _Answer(io.BytesIO):
@@ -200,3 +204,165 @@ def test_core_client_uses_lab_token(monkeypatch):
     monkeypatch.delenv("LAB_RESOURCE_TOKEN", raising=False)
     with pytest.raises(RealTestsError, match="не налаштовано"):
         CoreRealTests(opener=_Opener()).scenarios()
+
+
+VALID_CONTRACT_MD = """# Task Contract
+
+## 1. Що змінюємо (файли)
+- `lab/issue_dispatch.py`
+- `tests/test_lab_issue_catalog.py`
+
+## 2. Які інваріанти не можна зламати
+- Без автоматичного push/PR/release та закриття Issues
+- Policy gate перевіряє кожну дію й записує audit trail
+
+## 3. Як перевіряємо без GPU
+- `.venv/bin/python -m pytest -q tests/test_lab_issue_catalog.py`
+
+## 4. Який артефакт буде доказом
+- Запис у `results.jsonl` та `audit.jsonl` ізольованої LAB
+"""
+
+
+def test_i_dispatch_end_to_end_contract_approval_qa_and_review(tmp_path):
+    """End-to-end proof for selected `i` Issue: contract -> owner grant -> implement -> QA verify -> independent review."""
+    root = tmp_path / "repo"
+    for d in ("core", "adapters", "worker", "lab", "scripts", "installer", "tests"):
+        (root / d).mkdir(parents=True, exist_ok=True)
+    (root / "tests" / "test_smoke.py").write_text("def test_smoke():\n    assert True\n", encoding="utf-8")
+
+    workspace = Workspace(root, environ={})
+    workspace.prepare()
+    gate = PolicyGate(tmp_path / "state", activated=True)
+    budget = BudgetLedger(tmp_path / "state" / "budget", max_runs_per_hour=10)
+    executed_steps: list[tuple[str, str, str, bool]] = []
+
+    def role_executor(task, *, model, provider, workspace):
+        executed_steps.append((
+            task.task_id,
+            task.kind,
+            task.role,
+            "task_contract" in task.payload,
+        ))
+        return {"status": "ok", "tokens_used": 100, "result": {"step": task.kind, "role": task.role}}
+
+    orchestrator = Orchestrator(workspace, gate, budget, executor=role_executor)
+    transport, _ = _github(ISSUES)
+    real_tests = RealTests(gate, tmp_path / "state", core=_Core(), transport=transport)
+    dispatch = IssueDispatch(
+        gate, orchestrator, real_tests, tmp_path / "state",
+        catalog=lambda: issue_catalog.fetch(transport),
+    )
+
+    # 1. Invalid Task Contract is rejected fail-closed at dispatch.
+    with pytest.raises(DispatchError, match="Task Contract"):
+        dispatch.dispatch([561], actor="owner", task_contract={"files_to_change": []})
+    assert orchestrator.queue == []
+
+    # 2. Dispatch without contract queues tasks, but implement is BLOCKED before role executor runs.
+    dispatch.dispatch([561], actor="owner")
+    blocked = orchestrator.run_once()
+    assert blocked["state"] == RunState.BLOCKED.value
+    assert "Task Contract" in blocked["reason"]
+    assert executed_steps == []
+    assert {item["number"]: item["state"] for item in dispatch.status()}[561] == RunState.BLOCKED.value
+
+    # 3. Re-dispatch with valid Task Contract attaches normalized contract and returns approval_scope.
+    handed = dispatch.dispatch([561], actor="owner", task_contract=VALID_CONTRACT_MD)[0]
+    assert handed["task_contract_attached"] is True
+    impl_scope = handed["approval_scopes"]["issue-561-implement"]
+    impl_task = next(t for t in orchestrator.queue if t.task_id == "issue-561-implement")
+    assert impl_task.payload["task_contract"]["format"] == TASK_CONTRACT_FORMAT
+    assert impl_task.approval_scope == impl_scope
+
+    # Still blocked without owner grant for EXECUTE_APPROVED_TASK.
+    no_grant = orchestrator.run_once()
+    assert no_grant["state"] == RunState.BLOCKED.value
+    assert "execute_approved_task" in no_grant["reason"]
+    assert executed_steps == []
+
+    # 4. Owner registers scoped grant -> re-dispatch/enqueue unblocks -> implement + QA verify + independent review all COMPLETE.
+    gate.register_grant(
+        actor="lab",
+        action="execute_approved_task",
+        subject="issue-561-implement",
+        scope_version=impl_scope,
+        approved_by="owner",
+        expires_at="2099-01-01T00:00:00+00:00",
+    )
+    dispatch.dispatch([561], actor="owner", task_contract=VALID_CONTRACT_MD)
+
+    outcomes = orchestrator.run_cycle(max_runs=3)
+    assert [o["state"] for o in outcomes] == [
+        RunState.COMPLETED.value,
+        RunState.COMPLETED.value,
+        RunState.COMPLETED.value,
+    ]
+    assert executed_steps == [
+        ("issue-561-implement", "implement", "backend", True),
+        ("issue-561-verify", "verify", "qa", False),
+        ("issue-561-review", "review", "reviewer", False),
+    ]
+    st = {item["number"]: item for item in dispatch.status()}[561]
+    assert st["state"] == RunState.COMPLETED.value
+    assert [(p["role"], p["state"]) for p in st["parts"]] == [
+        ("backend", "COMPLETED"),
+        ("qa", "COMPLETED"),
+        ("reviewer", "COMPLETED"),
+    ]
+
+
+def test_api_and_cli_issues_dispatch_pass_task_contract(tmp_path, monkeypatch, capsys):
+    for name in FORBIDDEN_ENVIRONMENT:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LAB_OWNER_TOKEN", "secret-owner")
+    monkeypatch.setenv("LAB_OWNER_IDENTITY", "owner-admin")
+
+    transport, _ = _github(ISSUES)
+    monkeypatch.setattr(issue_catalog, "default_transport", lambda: transport)
+
+    # CLI: `lab issues dispatch 561 --contract <file> --owner-token ...`
+    contract_file = tmp_path / "c561.md"
+    contract_file.write_text(VALID_CONTRACT_MD, encoding="utf-8")
+    state_cli = tmp_path / "state-cli"
+    ws_cli = tmp_path / "ws-cli"
+    rc = cli_main([
+        "--state-dir", str(state_cli),
+        "--workspace", str(ws_cli),
+        "issues", "dispatch", "561",
+        "--contract", f"561=@{contract_file}",
+        "--owner-token", "secret-owner",
+    ])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["dispatched"][0]["task_contract_attached"] is True
+    assert "issue-561-implement" in out["dispatched"][0]["approval_scopes"]
+
+    assert cli_main(["--state-dir", str(state_cli), "--workspace", str(ws_cli), "status"]) == 0
+    queue_cli = json.loads(capsys.readouterr().out)["queue"]
+    impl_cli = next(item for item in queue_cli if item["task_id"] == "issue-561-implement")
+    assert impl_cli["payload"]["task_contract"]["format"] == TASK_CONTRACT_FORMAT
+
+    # API: `POST /api/lab/github/issues/dispatch` with task_contract
+    app = create_app(state_dir=tmp_path / "state-api", workspace_root=tmp_path / "ws-api")
+    client = TestClient(app)
+    headers = {"X-Lab-Owner-Token": "secret-owner"}
+
+    bad_resp = client.post(
+        "/api/lab/github/issues/dispatch",
+        headers=headers,
+        json={"numbers": [561], "task_contract": {"files_to_change": []}},
+    )
+    assert bad_resp.status_code == 422
+
+    ok_resp = client.post(
+        "/api/lab/github/issues/dispatch",
+        headers=headers,
+        json={"numbers": [561], "task_contracts": {"561": VALID_CONTRACT_MD}},
+    )
+    assert ok_resp.status_code == 200, ok_resp.text
+    handed_api = ok_resp.json()["dispatched"][0]
+    assert handed_api["task_contract_attached"] is True
+    status_api = client.get("/api/lab/status", headers=headers).json()
+    impl_api = next(item for item in status_api["queue"] if item["task_id"] == "issue-561-implement")
+    assert impl_api["payload"]["task_contract"]["format"] == TASK_CONTRACT_FORMAT

@@ -104,3 +104,22 @@ def test_setup_model_pull_cancel(setup_env, monkeypatch):
     cancel = client.post(f'/api/setup/models/pull/{op_id}/cancel', headers=headers)
     assert cancel.status_code == 200
     ollama.close()
+
+
+def test_setup_model_pull_waits_for_ollama(setup_env, monkeypatch):
+    from core import pull_executor
+    from worker import role_executor
+
+    def unavailable():
+        import httpx
+        raise httpx.ConnectError("Temporary failure in name resolution")
+
+    def unexpected_pull(*args, **kwargs):
+        pytest.fail("Setup queued a pull before Ollama was available")
+
+    monkeypatch.setattr(role_executor, "list_text_models", unavailable)
+    monkeypatch.setattr(pull_executor, "start_pull", unexpected_pull)
+    response = TestClient(app).post('/api/setup/models/pull',
+                                    json={"name": "llama3.2:3b"}, headers=_token_headers())
+    assert response.status_code == 503
+    assert "Продовжте до підготовки служб" in response.json()["detail"]

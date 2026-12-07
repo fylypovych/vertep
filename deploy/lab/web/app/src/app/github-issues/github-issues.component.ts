@@ -1,10 +1,12 @@
 import { Component, OnDestroy, inject, signal } from '@angular/core';
+import { FormsModule } from '@angular/forms';
 import { LabApiService } from '../lab-api.service';
 
 /** #561: live open i/ir/var Issues from GitHub, ticked ones handed to the LAB, their state. */
 @Component({
   selector: 'app-github-issues',
   standalone: true,
+  imports: [FormsModule],
   template: `
     <h1>Відкриті Issues з GitHub</h1>
     <section class="panel">
@@ -18,10 +20,22 @@ import { LabApiService } from '../lab-api.service';
           </select>
         </label>
         <button type="button" data-testid="gh-reload" (click)="load()">Оновити</button>
+        <button type="button" data-testid="gh-load-contract-template" (click)="loadTemplate()">
+          Шаблон Task Contract
+        </button>
         <button type="button" data-testid="gh-dispatch" [disabled]="!selected().length" (click)="dispatch()">
           Передати на виконання ({{ selected().length }})
         </button>
       </p>
+      @if (hasSelectedImplementation() || contractText.trim()) {
+        <div class="contract-box">
+          <label>Task Contract для обраних <code>i</code> Issues (Markdown або JSON):
+            <textarea rows="8" style="width: 100%" data-testid="gh-task-contract"
+                      [(ngModel)]="contractText"
+                      placeholder="Заповніть 4 пункти lab/task_contract.md перед виконанням зміни коду"></textarea>
+          </label>
+        </div>
+      }
       @if (unavailable()) {
         <p class="error" data-testid="gh-unavailable">{{ unavailable() }}</p>
       }
@@ -81,6 +95,7 @@ export class GithubIssuesComponent implements OnDestroy {
   readonly selected = signal<number[]>([]);
   readonly unavailable = signal('');
   readonly error = signal('');
+  contractText = '';
   private kind = '';
   private readonly timer = setInterval(() => this.loadDispatched(), 10000);
 
@@ -126,11 +141,27 @@ export class GithubIssuesComponent implements OnDestroy {
     this.selected.update((all) => all.includes(number) ? all.filter((item) => item !== number) : [...all, number]);
   }
 
+  hasSelectedImplementation(): boolean {
+    const sel = new Set(this.selected());
+    return this.issues().some((item) => sel.has(item['number']) && item['kind'] === 'i');
+  }
+
+  loadTemplate(): void {
+    this.api.taskContractTemplate().subscribe({
+      next: (data) => {
+        this.contractText = String(data['template_markdown'] || '');
+      },
+      error: (err) => this.error.set(String(err?.error?.detail || err?.message || err)),
+    });
+  }
+
   dispatch(): void {
     this.error.set('');
-    this.api.dispatchIssues(this.selected()).subscribe({
+    const contract = this.contractText.trim() || null;
+    this.api.dispatchIssues(this.selected(), contract).subscribe({
       next: () => {
         this.selected.set([]);
+        this.contractText = '';
         this.loadDispatched();
       },
       error: (err) => this.error.set(String(err?.error?.detail || err?.message || err)),

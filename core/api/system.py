@@ -104,7 +104,10 @@ def installation_manifest():
     manifest_path = config_root() / "installation-manifest.json"
     if manifest_path.is_file():
         try:
-            return json.loads(manifest_path.read_text(encoding="utf-8"))
+            data = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return {key: item for key, item in data.items() if key != "administrator"}
+            return data
         except (OSError, ValueError) as error:
             raise HTTPException(503, "Installation manifest is unreadable") from error
     return {key: item for key, item in installation().items() if key != "administrator"}

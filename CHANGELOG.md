@@ -1,3 +1,8 @@
+## ПРАВИЛЬНА НАЗВА: 0.0.5.9
+- Оновлено логіку видалення (`core/removal.py`), налаштування (`core/api/setup.py`, `core/api/system.py`, `core/api_error_codes.json`), веб-інтерфейс (`web-v2`) та `bootstrap.sh`.
+- Покращено Lab (`lab/api.py`, `lab/cli.py`, `lab/issue_dispatch.py`, `deploy/lab/web`) та модуль `characters`.
+- Оновлено документацію (`docs/installation.md`, `docs/lab.md`) та тести (`tests/`).
+
 ## ПРАВИЛЬНА НАЗВА: 0.0.5.8
 - Майстер першого запуску показує прогрес завантаження відсутньої моделі Ollama та дозволяє скасувати або повторити завантаження. API прогресу доступний для завантажень, запущених у майстрі.
 

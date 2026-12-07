@@ -99,9 +99,18 @@ export class LabApiService {
     return this.http.get<Record<string, any>>(`${BASE}/github/issues`, { params: { kind } });
   }
 
-  dispatchIssues(numbers: number[]): Observable<{ dispatched: Record<string, any>[] }> {
+  taskContractTemplate(): Observable<Record<string, any>> {
+    return this.http.get<Record<string, any>>(`${BASE}/task-contract/template`);
+  }
+
+  dispatchIssues(numbers: number[], task_contract?: string | Record<string, any> | null):
+      Observable<{ dispatched: Record<string, any>[] }> {
+    const body: Record<string, any> = { numbers };
+    if (task_contract !== undefined && task_contract !== null && task_contract !== '') {
+      body['task_contract'] = task_contract;
+    }
     return this.http.post<{ dispatched: Record<string, any>[] }>(`${BASE}/github/issues/dispatch`,
-      { numbers }, { headers: this.owner.headers() });
+      body, { headers: this.owner.headers() });
   }
 
   dispatchedIssues(): Observable<{ dispatched: Record<string, any>[] }> {

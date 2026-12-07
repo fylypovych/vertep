@@ -187,7 +187,7 @@ def record(host):
         service = name.rsplit(".", 1)[0] + ".service"
         if service in units and installed.is_file() and bundled.is_file() and not installed.is_symlink() and digest(installed) == digest(bundled):
             units[name] = digest(installed)
-    owned = [item for item in host.inventory() if owned_container(item, root)]
+    owned = owned_containers(host, host.inventory(), root)
     # Image provenance: a snapshot is valid only before Vertep created any container for
     # this root. Those images existed before Vertep and are never removed by it.
     provenance = previous.get("image_provenance")
@@ -215,8 +215,35 @@ def owned_container(item, root):
             all(Path(p).resolve().is_relative_to(root) for p in configs.split(",")))
 
 
-def volume_exclusive(value, foreign_volumes, foreign):
-    if value.get("Name") in foreign_volumes or not (value.get("Labels") or {}).get("com.docker.compose.volume"):
+def module_container_name(item):
+    labels = (item.get("Config") or {}).get("Labels") or {}
+    module = labels.get("vertep.module")
+    if not isinstance(module, str) or not re.fullmatch(r"[a-z0-9_.-]+", module):
+        return None
+    name = "vertep-mod-" + module
+    return name if (item.get("Name") or "").lstrip("/") == name else None
+
+
+def owned_containers(host, items, root):
+    owned = [item for item in items if owned_container(item, root)]
+    root_ids = {item["Id"] for item in owned}
+    for item in items:
+        name = module_container_name(item)
+        if not name or name not in ((item.get("NetworkSettings") or {}).get("Networks") or {}):
+            continue
+        network = json.loads(host.docker("network", "inspect", name))[0]
+        members = set(network.get("Containers") or {})
+        labels = network.get("Labels") or {}
+        if labels.get("vertep.module") == name.removeprefix("vertep-mod-") and item["Id"] in members and members & root_ids:
+            if item not in owned:
+                owned.append(item)
+    return owned
+
+
+def volume_exclusive(value, foreign_volumes, foreign, module_volumes=()):
+    vol_name = value.get("Name") or ""
+    is_mod_vol = vol_name in module_volumes
+    if vol_name in foreign_volumes or (not is_mod_vol and not (value.get("Labels") or {}).get("com.docker.compose.volume")):
         return False
     mountpoint=value.get("Mountpoint")
     if mountpoint:
@@ -321,7 +348,9 @@ def plan(host, purge=False):
     cli = host.cli_path()
     result["cli"] = bool(cli.is_symlink() and cli.resolve() == root / "scripts/vertep")
     items = host.inventory()  # Docker unavailable is not evidence that its resources are absent.
-    ours = [item for item in items if owned_container(item, root)]
+    ours = owned_containers(host, items, root)
+    module_names = {name for item in ours if (name := module_container_name(item))}
+    module_volumes = {name + "-data" for name in module_names}
     foreign = [item for item in items if item not in ours]
     result["foreign_containers"] = {item["Id"]: {"image": item.get("Image"), "running": (item.get("State") or {}).get("Running")}
                                     for item in foreign}
@@ -354,8 +383,12 @@ def plan(host, purge=False):
     for name in sorted(names):
         network = json.loads(host.docker("network", "inspect", name))[0]
         labels = network.get("Labels") or {}
-        if labels.get("com.docker.compose.network") and set(network.get("Containers") or {}) <= own_ids:
-            result["networks"].append(network["Id"])
+        network_name = network.get("Name", name)
+        is_module_network = (network_name in module_names
+                             and labels.get("vertep.module") == network_name.removeprefix("vertep-mod-"))
+        if (labels.get("com.docker.compose.network") or is_module_network) and set(network.get("Containers") or {}) <= own_ids:
+            if network["Id"] not in result["networks"]:
+                result["networks"].append(network["Id"])
         else:
             result["retained"].append("Спільна/невизначена network: " + name)
     for item in ours:
@@ -364,7 +397,7 @@ def plan(host, purge=False):
                 name = mount["Name"]
                 value = json.loads(host.docker("volume", "inspect", name))[0]
                 labels = value.get("Labels") or {}
-                if purge and volume_exclusive(value,foreign_volumes,foreign):
+                if purge and volume_exclusive(value, foreign_volumes, foreign, module_volumes):
                     result["volumes"].append(name)
                 else:
                     result["retained"].append("Volume: " + name)
@@ -375,7 +408,7 @@ def plan(host, purge=False):
     available_volumes = set(host.docker("volume", "ls", "-q").split())
     for name in set(known.get("volumes", [])) & available_volumes:
         value = json.loads(host.docker("volume", "inspect", name))[0]
-        if purge and volume_exclusive(value,foreign_volumes,foreign):
+        if purge and volume_exclusive(value, foreign_volumes, foreign, module_volumes):
             result["volumes"].append(name)
         else:
             result["retained"].append("Volume: " + name)

@@ -1,6 +1,6 @@
 import { Component, OnDestroy, OnInit, computed, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { Observable, Subscription, forkJoin, of, timer } from 'rxjs';
+import { Observable, Subscription, forkJoin, of, switchMap, timer } from 'rxjs';
 import { catchError } from 'rxjs/operators';
 import { TPipe } from '../core/i18n/t.pipe';
 import { PolicyService } from '../core/services/policy.service';
@@ -91,10 +91,6 @@ const REASON_TEXT: Record<string, string> = {
                 }
                 @for (reason of entry.compatible_reasons; track reason) {
                   <div class="text-xs text-amber-700" [attr.data-testid]="'incompatible-' + module.module_id + '-' + entry.node_id">{{ reason | t }}</div>
-                }
-                @if (isAdmin() && module.runtime_role && isCore(entry.node_id) && entry.runtime_missing) {
-                  <button class="mt-1 text-xs text-emerald-700 underline disabled:opacity-50" [disabled]="busy() || runtimePending() || !core()"
-                          (click)="prepareCore(module.runtime_role)" [attr.data-testid]="'prepare-core-' + module.module_id">{{ 'Підготувати середовище на центральному вузлі' | t }}</button>
                 }
               </td>
               <td class="py-1.5" [attr.data-testid]="'ready-' + module.module_id + '-' + entry.node_id">
@@ -249,7 +245,15 @@ export class ModuleManagementComponent implements OnInit, OnDestroy {
   /** One click places (or removes) the module on a node; it is saved at once. */
   place(module: CatalogModule, nodeId: string, on: boolean): void {
     const current = module.placement.filter(item => item !== nodeId);
-    this.act(this.api.placement(module.module_id, on ? [...current, nodeId] : current), module.module_id);
+    const nextPlacement = on ? [...current, nodeId] : current;
+    const entry = module.nodes.find(n => n.node_id === nodeId);
+    if (on && module.runtime_role && this.isCore(nodeId) && entry?.runtime_missing && this.core()) {
+      const active = this.core()!.active_roles || [];
+      const prep$ = this.runtime.prepare([...new Set([...active, module.runtime_role])]);
+      this.act(prep$.pipe(switchMap(() => this.api.placement(module.module_id, nextPlacement))), module.module_id);
+      return;
+    }
+    this.act(this.api.placement(module.module_id, nextPlacement), module.module_id);
   }
   /** A placed node passed its self-test. The lifecycle alone may still be blocking the instance. */
   reported(module: CatalogModule): boolean {

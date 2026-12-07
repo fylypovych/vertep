@@ -375,11 +375,8 @@ def create_app(state_dir=None, workspace_root=None, *, provider=None,
     @app.post("/api/lab/github/issues/dispatch")
     def github_issues_dispatch(request: IssueDispatchRequest, raw_request: Request) -> dict:
         try:
-            contracts = dict(request.task_contracts or {})
-            if request.task_contract is not None:
-                contracts.setdefault("__all__", request.task_contract)
             return {"dispatched": dispatcher.dispatch(request.numbers, actor=_require_owner(raw_request),
-                                                    task_contracts=contracts or None,
+                                                    task_contracts=request.task_contracts or None,
                                                     task_contract=request.task_contract)}
         except DispatchError as error:
             raise HTTPException(422, str(error)) from error

@@ -78,6 +78,7 @@ export const API_ERRORS: Record<string, { uk: string; en: string }> = {
   "engine_has_no_local_runtime": { uk: "Для цього движка немає локального runtime", en: "This engine has no local runtime" },
   "local_engine_runtime_is_not_available_on_this_server": { uk: "Локальний runtime движка недоступний на цьому сервері", en: "The local engine runtime is not available on this server" },
   "model_catalog_unavailable": { uk: "Каталог моделей недоступний", en: "Model catalog is unavailable" },
+  "setup_ollama_unavailable": { uk: "Ollama ще недоступна. Продовжте до підготовки служб.", en: "Ollama is not available yet. Continue to service setup." },
   "invalid_receipt_artifact": { uk: "Файл підтвердження недійсний", en: "Invalid receipt artifact" },
   "invalid_snapshot_id": { uk: "Неправильний ID копії", en: "Invalid snapshot id" },
   "invalid_snapshot_identifier": { uk: "Неправильний ідентифікатор копії", en: "Invalid snapshot identifier" },

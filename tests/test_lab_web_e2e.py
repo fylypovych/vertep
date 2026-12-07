@@ -549,6 +549,13 @@ def test_live_github_issues_selection_and_real_tests_561(lab):
         page.get_by_test_id("gh-select-561").check()
         page.get_by_test_id("gh-select-562").check()
         page.get_by_test_id("gh-select-560").check()
+        expect(page.get_by_test_id("gh-task-contract")).to_be_visible()
+        page.get_by_test_id("gh-task-contract").fill(
+            "## 1. Що змінюємо (файли)\n- `lab/issue_dispatch.py`\n\n"
+            "## 2. Які інваріанти не можна зламати\n- Без push/PR/release\n\n"
+            "## 3. Як перевіряємо без GPU\n- `pytest tests/test_lab_web_e2e.py`\n\n"
+            "## 4. Який артефакт буде доказом\n- `audit.jsonl`\n"
+        )
         page.get_by_test_id("gh-dispatch").click()
         expect(page.get_by_test_id("gh-state-561")).to_have_text("у черзі")
         expect(page.get_by_test_id("gh-state-562")).to_have_text("у черзі")
@@ -572,6 +579,8 @@ def test_live_github_issues_selection_and_real_tests_561(lab):
     queue = lab.client.get("/api/lab/status").json()["queue"]
     assert {task["task_id"] for task in queue} >= {"issue-561-implement", "issue-561-verify",
                                                    "issue-561-review", "issue-562-report"}
+    impl_561 = next(task for task in queue if task["task_id"] == "issue-561-implement")
+    assert impl_561["payload"]["task_contract"]["files_to_change"] == ["lab/issue_dispatch.py"]
     records = lab.client.get("/api/lab/audit/records", params={"limit": 1000}).json()["records"]
     assert {r["subject"] for r in records if r["action"] == "issues:dispatch"} == {
         "i.0.0.5.61", "var.0.0.5.62", "ir.0.0.5.60"}

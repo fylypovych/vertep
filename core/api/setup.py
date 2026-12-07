@@ -145,9 +145,9 @@ def setup_model_installed():
         models = list_text_models()
         names = [str(item.get("name") or item.get("model")) for item in models
                  if isinstance(item, dict) and (item.get("name") or item.get("model"))]
-        return {"models": sorted(set(names))}
+        return {"models": sorted(set(names)), "ollama_available": True}
     except httpx.HTTPError:
-        return {"models": []}
+        return {"models": [], "ollama_available": False}
 
 
 @router.post("/api/setup/models/pull")
@@ -164,7 +164,8 @@ async def setup_model_pull(request: Request):
     if not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z._:/+-]{0,127}", name):
         raise HTTPException(422, "Invalid model name")
     from ..pull_executor import PlacementError, start_pull
-    from ..shared_storage import MODELS_OLLAMA, has_space, sha256_file
+    from ..shared_storage import MODELS_OLLAMA, has_space
+    from worker.role_executor import list_text_models
     try:
         # Estimate download size from the catalog if available.
         from ..model_catalog import load_catalog
@@ -177,6 +178,10 @@ async def setup_model_pull(request: Request):
         raise
     except Exception:
         pass
+    try:
+        await asyncio.to_thread(list_text_models)
+    except httpx.HTTPError as error:
+        raise HTTPException(503, "Ollama ще недоступна. Продовжте до підготовки служб.") from error
     try:
         return start_pull(name, requested_by="setup", node_name=None)
     except PlacementError as error:

@@ -477,6 +477,8 @@ def build_parser() -> argparse.ArgumentParser:
     issues.add_argument("issues_action", choices=["list", "dispatch", "status"])
     issues.add_argument("numbers", nargs="*", type=int, help="номери Issues для dispatch")
     issues.add_argument("--kind", default="", help="фільтр типу: i, ir, var (через кому)")
+    issues.add_argument("--contract", default="",
+                        help="шлях до Task Contract (.md/.json) або number=@path (можна кілька через кому) для i Issues")
     issues.add_argument("--owner-token", default="", help="службовий токен власника LAB для dispatch")
     issues.set_defaults(handler=command_issues)
 
@@ -515,9 +517,31 @@ def command_issues(context) -> int:
     if owner is None:
         _print({"dispatched": [], "reason": "owner authentication required"})
         return 1
+    contract_arg = str(getattr(args, "contract", "") or "").strip()
+    single_contract = None
+    per_issue_contracts: dict[int, dict] = {}
     try:
-        _print({"dispatched": context["dispatcher"].dispatch(args.numbers, actor=owner)})
-    except DispatchError as error:
+        if contract_arg:
+            if "=" in contract_arg and not Path(contract_arg).exists():
+                for part in contract_arg.split(","):
+                    part = part.strip()
+                    if not part:
+                        continue
+                    num_str, sep, cpath = part.partition("=")
+                    if not sep:
+                        raise DispatchError(f"expected <number>=<path> in --contract, got {part!r}")
+                    cpath = cpath[1:] if cpath.startswith("@") else cpath
+                    per_issue_contracts[int(num_str.strip())] = load_task_contract_file(cpath).as_dict()
+            else:
+                cpath = contract_arg[1:] if contract_arg.startswith("@") else contract_arg
+                single_contract = load_task_contract_file(cpath).as_dict()
+        _print({"dispatched": context["dispatcher"].dispatch(
+            args.numbers,
+            actor=owner,
+            task_contract=single_contract,
+            task_contracts=per_issue_contracts or None,
+        )})
+    except (DispatchError, TaskContractError, ValueError) as error:
         _print({"dispatched": [], "reason": str(error)})
         return 1
     return 0

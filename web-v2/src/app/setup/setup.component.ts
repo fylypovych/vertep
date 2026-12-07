@@ -126,6 +126,7 @@ export class SetupComponent implements OnInit, OnDestroy {
     this.moduleProgressRows().some(row => row.state === 'failed' || row.state === 'skipped'));
   ollamaCatalog = signal<any[]>([]);
   ollamaInstalled = signal<string[]>([]);
+  ollamaAvailable = signal(false);
   backendModelCustom = '';
   modelPullOp = signal<any | null>(null);
   modelPullBusy = signal(false);
@@ -249,7 +250,13 @@ export class SetupComponent implements OnInit, OnDestroy {
       }
       this.hardware.set(status.hardware || {});
       fetch('/api/setup/models/catalog', { headers: this.headers() }).then(r => r.ok ? r.json() : []).then(c => this.ollamaCatalog.set(Array.isArray(c) ? c : (c?.models ?? []))).catch(() => {});
-      fetch('/api/setup/models/installed', { headers: this.headers() }).then(r => r.ok ? r.json() : { models: [] }).then(c => this.ollamaInstalled.set(Array.isArray(c?.models) ? c.models : [])).catch(() => {});
+      fetch('/api/setup/models/installed', { headers: this.headers() })
+        .then(response => response.ok ? response.json() : null)
+        .then(result => {
+          this.ollamaInstalled.set(Array.isArray(result?.models) ? result.models : []);
+          this.ollamaAvailable.set(result?.ollama_available === true);
+        })
+        .catch(() => {});
       if (this.noGpu()) this.selectedModules.update(modules => modules.filter(id => id !== 'gpu' && id !== 'image'));
     }).catch(error => {
       if (this.token) this.error.set(`Не вдалося відкрити майстер: ${error.message}`);
@@ -260,7 +267,7 @@ export class SetupComponent implements OnInit, OnDestroy {
   ngOnDestroy(): void { clearInterval(this.healthTimer); clearInterval(this.modelPullTimer); }
 
   selectedModelMissing(): boolean {
-    if (this.form.backend !== 'ollama') return false;
+    if (this.form.backend !== 'ollama' || this.form.backend_url.trim() || !this.ollamaAvailable()) return false;
     const model = this.effectiveBackendModel();
     return Boolean(model && !this.ollamaInstalled().includes(model));
   }

@@ -18,9 +18,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import issue_catalog
-from .orchestrator import RunState
+from .orchestrator import RunState, Task
+from .policy import Action
 from .real_tests import RealTestsError
 from .state_store import read_json, read_jsonl, write_json
+from .task_contract import TaskContractError, requires_task_contract, validate_task_contract
 
 PLAN = {
     "i": (("implement", "backend"), ("verify", "qa"), ("review", "reviewer")),
@@ -55,6 +57,43 @@ class IssueDispatch:
         value = read_json(self.path, default={})
         return value if isinstance(value, dict) else {}
 
+    @staticmethod
+    def _resolve_contracts(wanted: set[int], *, task_contract=None, task_contracts=None, contracts=None) -> dict[int, object]:
+        resolved: dict[int, object] = {}
+
+        def _put_map(mapping: dict) -> None:
+            for key, val in mapping.items():
+                if val is None or key == "__all__":
+                    continue
+                try:
+                    num = int(key)
+                except (TypeError, ValueError) as error:
+                    raise DispatchError(f"некоректний номер Issue у task_contracts: {key!r}") from error
+                resolved[num] = val
+
+        if isinstance(task_contracts, dict):
+            _put_map(task_contracts)
+        if isinstance(contracts, dict):
+            _put_map(contracts)
+        if task_contract is not None:
+            is_single_contract = not isinstance(task_contract, dict)
+            if isinstance(task_contract, dict):
+                known_contract_keys = {"files_to_change", "files", "invariants", "no_gpu_verification",
+                                       "verification_no_gpu", "proof_artifact", "evidence_artifact", "format",
+                                       "що змінюємо", "що змінюємо (файли)", "інваріанти",
+                                       "які інваріанти не можна зламати", "як перевіряємо без gpu",
+                                       "який артефакт буде доказом", "артефакт"}
+                lowered = {str(k).strip().lower() for k in task_contract}
+                is_single_contract = bool(lowered & known_contract_keys) or not all(
+                    str(k).strip().isdigit() for k in task_contract
+                )
+            if is_single_contract:
+                for number in wanted:
+                    resolved.setdefault(number, task_contract)
+            else:
+                _put_map(task_contract)
+        return resolved
+
     def dispatch(self, numbers, *, actor: str, task_contract=None, task_contracts=None, contracts=None) -> list:
         wanted = {int(number) for number in numbers or []}
         if not wanted:
@@ -66,26 +105,22 @@ class IssueDispatch:
         unknown = sorted(wanted - set(rows))
         if unknown:
             raise DispatchError(f"не є відкритими i/ir/var Issues: {', '.join(map(str, unknown))}")
-        merged = {}
-        if isinstance(task_contracts, dict):
-            merged.update(task_contracts)
-        if isinstance(contracts, dict):
-            merged.update(contracts)
-        if task_contract is not None and not isinstance(task_contract, dict):
-            for number in wanted:
-                merged.setdefault(number, task_contract)
-        elif isinstance(task_contract, dict):
-            # allow either {issue_number: contract} or a single contract dict
-            if all(isinstance(v, (str, dict, list, tuple, type(None))) and not isinstance(v, (int,)) for v in task_contract.values()) if task_contract else False:
-                merged.update(task_contract)
-            else:
-                # treat as a single contract for all selected issues
-                for number in wanted:
-                    merged.setdefault(number, task_contract)
+        merged = self._resolve_contracts(
+            wanted, task_contract=task_contract, task_contracts=task_contracts, contracts=contracts
+        )
+        # Validate any supplied Task Contract fail-closed before mutating queue or state.
+        validated_contracts: dict[int, dict] = {}
+        for number in sorted(wanted):
+            raw_contract = merged.get(number)
+            if raw_contract is not None and rows[number]["kind"] == "i":
+                try:
+                    validated_contracts[number] = validate_task_contract(raw_contract).as_dict()
+                except TaskContractError as error:
+                    raise DispatchError(f"Issue #{number}: {error}") from error
         records = self.records()
         handed = []
         for number in sorted(wanted):
-            record = self._hand_over(rows[number], actor=actor, task_contract=merged.get(number) or merged.get(str(number)))
+            record = self._hand_over(rows[number], actor=actor, task_contract=validated_contracts.get(number))
             records[str(number)] = record
             handed.append(record)
             self.gate.trail.append(actor=actor, action="issues:dispatch", subject=record["identifier"],
@@ -94,10 +129,39 @@ class IssueDispatch:
         write_json(self.path, records)
         return handed
 
+    def _enqueue_or_refresh(self, kind: str, role: str, *, payload: dict, task_id: str, task_contract=None) -> Task:
+        normalized_payload = dict(payload)
+        if task_contract is not None:
+            normalized_payload["task_contract"] = validate_task_contract(task_contract).as_dict()
+        # Allow an authenticated owner re-dispatch to attach or update the Task Contract
+        # for a previously queued/blocked issue-<number>-implement task.
+        for idx, existing in enumerate(self.orchestrator.queue):
+            if existing.task_id == task_id and existing.state != RunState.RUNNING.value:
+                candidate = Task(task_id=task_id, kind=kind, role=role, payload=normalized_payload,
+                                 created_at=existing.created_at)
+                if existing.approval_scope != candidate.approval_scope:
+                    self.orchestrator.queue[idx] = candidate
+                    self.orchestrator._save_queue()
+                    return candidate
+                if existing.state in {RunState.BLOCKED.value, RunState.PAUSED.value} and self.gate.active_grant(
+                        self.orchestrator.actor, Action.EXECUTE_APPROVED_TASK, candidate.task_id,
+                        scope=candidate.approval_scope):
+                    existing.state = RunState.PENDING.value
+                    self.orchestrator._save_queue()
+                return existing
+        return self.orchestrator.enqueue(
+            kind,
+            role,
+            payload=payload,
+            task_id=task_id,
+            task_contract=task_contract,
+        )
+
     def _hand_over(self, row: dict, *, actor: str, task_contract=None) -> dict:
         issue = {key: row[key] for key in ("number", "identifier", "title", "url")}
         record = {**issue, "kind": row["kind"], "scenarios": row["scenarios"], "dispatched_by": actor,
-                  "dispatched_at": datetime.now(timezone.utc).isoformat(), "tasks": [], "runs": [], "reason": ""}
+                  "dispatched_at": datetime.now(timezone.utc).isoformat(), "tasks": [], "runs": [], "reason": "",
+                  "approval_scopes": {}}
         if row["kind"] == "ir":
             if not row["scenarios"]:
                 record["reason"] = "в Issue немає позначок rt::Sxx"
@@ -108,9 +172,18 @@ class IssueDispatch:
                     record["reason"] = f"{rt_id}: {error}"
             return record
         for kind, role in PLAN[row["kind"]]:
-            task = self.orchestrator.enqueue(kind, role, payload={"issue": issue},
-                                             task_id=f"issue-{row['number']}-{kind}")
+            contract_for_step = task_contract if requires_task_contract(kind) else None
+            task = self._enqueue_or_refresh(
+                kind,
+                role,
+                payload={"issue": issue},
+                task_id=f"issue-{row['number']}-{kind}",
+                task_contract=contract_for_step,
+            )
             record["tasks"].append(task.task_id)
+            if requires_task_contract(kind):
+                record["approval_scopes"][task.task_id] = task.approval_scope
+                record["task_contract_attached"] = "task_contract" in task.payload
         return record
 
     def status(self) -> list:

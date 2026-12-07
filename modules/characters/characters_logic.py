@@ -60,6 +60,12 @@ def _core(method: str, path: str, body: dict | None = None) -> dict:
 def database() -> pg8000.dbapi.Connection | None:
     """Connection to the module's own schema; None until CORE has provisioned it."""
     with _DB_LOCK:
+        if _DB["connection"] is not None:
+            try:
+                cur = _DB["connection"].cursor()
+                cur.execute("SELECT 1")
+            except Exception:
+                _DB["connection"] = None
         if _DB["connection"] is None:
             try:
                 credentials = _core("GET", "/api/modules/self/database")
