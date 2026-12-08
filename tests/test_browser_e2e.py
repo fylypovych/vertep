@@ -3497,13 +3497,13 @@ def test_setup_wizard_application_modules_ready_and_relaunch_no_reinstall():
         page.route("**/api/setup/models/catalog", lambda route: route.fulfill(json={"models": []}))
         page.route("**/api/setup/models/installed", lambda route: route.fulfill(
             json={"models": [], "ollama_available": True}))
-        page.route("**/api/modules", lambda route: route.fulfill(json={
+        _mock_session(page)
+        page.route("**/api/modules*", lambda route: route.fulfill(json={
             "modules": [
                 {"module_id": m["id"], "label": m["name"], "version": "0.0.1", "kind": "application", "state": "ACTIVE", "nodes": []}
                 for m in app_modules
             ]
         }))
-        _mock_session(page)
 
         page.goto(f"{BASE_URL}/setup?token=ci")
         expect(page.locator("body")).to_contain_text("Перший запуск")

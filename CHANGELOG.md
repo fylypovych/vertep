@@ -1,3 +1,6 @@
+## ПРАВИЛЬНА НАЗВА: 0.0.5.16
+- Виправлено порядок `_mock_session(page)` і перехоплення `/api/modules*` у `test_setup_wizard_application_modules_ready_and_relaunch_no_reinstall` (`tests/test_browser_e2e.py`).
+
 ## ПРАВИЛЬНА НАЗВА: 0.0.5.15
 - Виправлено мок `GET /api/modules` (`module_id`, `label`, `state: "ACTIVE"`) у `test_setup_wizard_application_modules_ready_and_relaunch_no_reinstall` (`tests/test_browser_e2e.py`).
 
