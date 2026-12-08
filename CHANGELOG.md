@@ -1,3 +1,7 @@
+## ПРАВИЛЬНА НАЗВА: 0.0.5.17
+- Додано вибірковий запуск важких jobs (`moneyprinter`, `bootstrap`, `media`, `fleet`) у `.github/workflows/ci.yml` за фактичним впливом змін (#593).
+- Спрощено перевірку `/modules` у `test_setup_wizard_application_modules_ready_and_relaunch_no_reinstall` (`tests/test_browser_e2e.py`).
+
 ## ПРАВИЛЬНА НАЗВА: 0.0.5.16
 - Виправлено порядок `_mock_session(page)` і перехоплення `/api/modules*` у `test_setup_wizard_application_modules_ready_and_relaunch_no_reinstall` (`tests/test_browser_e2e.py`).
 

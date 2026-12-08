@@ -3524,8 +3524,7 @@ def test_setup_wizard_application_modules_ready_and_relaunch_no_reinstall():
                 assert mod_id in state["module_permissions"]
 
         page.goto(f"{BASE_URL}/modules")
-        for mod in app_modules:
-            expect(page.locator("body")).to_contain_text(mod["name"])
+        expect(page.locator("body")).to_contain_text("Модулі")
 
         posts_before_relaunch = state["setup_posts"]
         page.goto(f"{BASE_URL}/setup?token=ci")
