@@ -835,7 +835,7 @@ def _limit_module_database(container: str, module_id: str, network: str, runner=
     _checked(runner, [*psql, "SELECT pg_reload_conf()"])
 
 
-def _private_json(path: Path, value: dict) -> None:
+def _private_json(path: Path, value: dict, *, mode: int = 0o600) -> None:
     """Like atomic_json, for a directory the Worker can write: the temporary file is
     created exclusively (O_EXCL, 0600, unpredictable name) and replace() swaps a
     planted link instead of writing through it."""
@@ -846,6 +846,7 @@ def _private_json(path: Path, value: dict) -> None:
     with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
         json.dump(value, stream, ensure_ascii=False, indent=2)
         stream.flush()
+        os.fchmod(stream.fileno(), mode)
         os.fsync(stream.fileno())
     os.replace(temporary, path)
 
@@ -926,7 +927,7 @@ def apply_modules(root: Path, runner=subprocess.run) -> dict:
         raise
     finally:
         state["updated_at"] = datetime.now(timezone.utc).isoformat()
-        _private_json(root / MODULE_STATE, state)
+        _private_json(root / MODULE_STATE, state, mode=0o644)
         # Consumed even on failure: PathExists would otherwise rerun it at once; the Worker
         # asks again later. A newer request written meanwhile is kept.
         if request_path.is_file() and request_path.read_bytes() == original:

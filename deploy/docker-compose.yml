@@ -225,7 +225,7 @@ services:
       UPDATE_REQUEST_DIR: /data/config/update/requests
       # Application module containers are started by the host executor (no Docker in the Worker).
       VERTEP_APPLICATION_MODULES: ${VERTEP_APPLICATION_MODULES:-host}
-      VERTEP_APPLICATION_STATE: /data/config/application-modules/worker-ports.json
+      VERTEP_APPLICATION_STATE: /data/config/application-modules/state.json
     volumes: ["/vertep_share/models:/data/models", "./logs:/data/logs", "./config:/data/config", "./backups:/data/backups", "./storage:/data/storage", "/vertep_share:/vertep_share"]
     healthcheck:
       test: ["CMD-SHELL", "python -c 'import worker.service' >/dev/null"]

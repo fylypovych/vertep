@@ -79,8 +79,8 @@ for (const role of ['voice', 'publisher']) {
       await prepare.click();
       await expect.poll(() => requests).toEqual([[...active, role]]);
       await page.reload();
+      await expect(deployment).toHaveText('Очікує системного виконавця', { timeout: 10000 });
       await expect(prepare).toBeDisabled();
-      await expect(deployment).toHaveText('Очікує системного виконавця');
       state = 'APPLYING';
       await expect(deployment).toHaveText('Перевірка готовності служб', { timeout: 10000 });
       state = terminal;

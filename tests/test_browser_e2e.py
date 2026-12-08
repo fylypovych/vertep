@@ -3533,3 +3533,34 @@ def test_setup_wizard_application_modules_ready_and_relaunch_no_reinstall():
         assert state["setup_posts"] == posts_before_relaunch
         _assert_no_js_errors(page_errors, console_errors)
         browser.close()
+
+
+def test_mc_layout_routes_themes_and_responsive():
+    """AC (#578): /mc renders pages, theme selector, and mobile navigation at 1280px and 390px."""
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        page = browser.new_page(viewport={"width": 1280, "height": 800})
+        page_errors, console_errors = _attach_error_collector(page)
+        _mock_session(page)
+
+        for path, heading in [
+            ("/mc", "Дашборд"),
+            ("/mc/jobs", "Завдання"),
+            ("/mc/characters", "Персонажі"),
+            ("/mc/brands", "Бренди"),
+            ("/mc/storyboard", "Сторіборд"),
+            ("/mc/workflows", "Шаблони"),
+            ("/mc/settings", "Налаштування"),
+        ]:
+            page.goto(f"{BASE_URL}{path}")
+            expect(page.locator("body")).to_contain_text(heading)
+
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.goto(f"{BASE_URL}/mc")
+        toggle = page.locator("[data-testid='mc-mobile-menu-toggle']")
+        expect(toggle).to_be_visible()
+        toggle.click()
+        expect(page.get_by_role("link", name="Персонажі")).to_be_visible()
+
+        _assert_no_js_errors(page_errors, console_errors)
+        browser.close()

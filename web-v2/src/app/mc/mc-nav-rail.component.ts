@@ -1,0 +1,61 @@
+import { Component, input, output } from '@angular/core';
+import { RouterLink, RouterLinkActive } from '@angular/router';
+
+interface NavItem { label: string; path: string; adminOnly?: boolean; }
+
+@Component({
+  selector: 'app-mc-nav-rail',
+  standalone: true,
+  imports: [RouterLink, RouterLinkActive],
+  template: `
+    @if (mobileOpen()) {
+      <div class="fixed inset-0 z-40 bg-black/50 md:hidden" (click)="closeMobile.emit()"></div>
+    }
+    <aside
+      [class]="mobileOpen() ? 'fixed inset-y-0 left-0 z-50 flex' : 'hidden md:flex'"
+      class="w-60 shrink-0 border-r border-border bg-card/95 backdrop-blur flex-col h-screen">
+      <div class="px-4 py-4 flex items-center justify-between">
+        <span class="text-sm font-semibold text-foreground">Vertep</span>
+        <button type="button" class="md:hidden text-xs text-muted-foreground hover:text-foreground"
+                (click)="closeMobile.emit()" aria-label="Закрити меню">✕</button>
+      </div>
+      <nav class="flex-1 overflow-y-auto px-2 space-y-1">
+        @for (item of items; track item.path) {
+          <a [routerLink]="item.path" routerLinkActive="bg-accent text-accent-foreground"
+             [routerLinkActiveOptions]="{ exact: item.path === '/mc' }"
+             (click)="closeMobile.emit()"
+             class="block px-3 py-2 rounded-md text-sm text-muted-foreground hover:text-foreground hover:bg-accent/50">
+            {{ item.label }}
+          </a>
+        }
+      </nav>
+      <div class="p-2 border-t border-border">
+        <a routerLink="/" class="block px-3 py-2 rounded-md text-xs text-muted-foreground hover:text-foreground hover:bg-accent/50">
+          Класичний вигляд (v2)
+        </a>
+      </div>
+    </aside>
+  `,
+})
+export class McNavRailComponent {
+  mobileOpen = input(false);
+  closeMobile = output<void>();
+
+  items: NavItem[] = [
+    { label: 'Дашборд', path: '/mc' },
+    { label: 'Завдання', path: '/mc/jobs' },
+    { label: 'Черга', path: '/mc/queue' },
+    { label: 'Опубліковано', path: '/mc/published' },
+    { label: 'Персонажі', path: '/mc/characters' },
+    { label: 'Бренди', path: '/mc/brands' },
+    { label: 'Сторіборд', path: '/mc/storyboard' },
+    { label: 'Шаблони', path: '/mc/workflows' },
+    { label: 'Вузли', path: '/mc/workers' },
+    { label: 'Модулі', path: '/mc/modules' },
+    { label: 'Логи', path: '/mc/logs' },
+    { label: 'Стан системи', path: '/mc/health' },
+    { label: 'Лабораторія', path: '/mc/lab', adminOnly: true },
+    { label: 'Налаштування', path: '/mc/settings', adminOnly: true },
+    { label: 'Профіль', path: '/mc/profile' },
+  ];
+}
