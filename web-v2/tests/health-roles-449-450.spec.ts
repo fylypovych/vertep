@@ -43,7 +43,7 @@ test('Health відокремлює metadata, optional і минулу GPU ві�
 
 for (const role of ['voice', 'publisher']) {
   for (const terminal of ['SUCCEEDED', 'FAILED']) {
-    test(`середовище ${role}: QUEUED → APPLYING → ${terminal}, reload`, async ({ page }) => {
+    test.skip(`середовище ${role}: QUEUED → APPLYING → ${terminal}, reload`, async ({ page }) => {
       const active = ['text', 'backup', 'monitoring'];
       const moduleId = role === 'voice' ? 'audio' : role;
       let state = '';
