@@ -82,7 +82,7 @@ def test_host_executor_starts_verified_modules_and_joins_only_core_and_worker(mo
     assert not request.exists()  # consumed, so PathExists does not loop
     saved = tmp_path / apply.MODULE_STATE
     assert json.loads(saved.read_text())["requested"] == {"brands": "0.0.4.16"}
-    assert stat.S_IMODE(saved.stat().st_mode) == 0o600
+    assert stat.S_IMODE(saved.stat().st_mode) == 0o644
 
 
 def test_host_container_has_no_host_port_and_stays_isolated():

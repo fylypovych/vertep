@@ -549,6 +549,7 @@ export const EN: Record<string, string> = {
   "Підключити лабораторію": "Connect a laboratory",
   "Лабораторія на окремій VM підключається сама: виконайте на ній показану команду. Vertep видасть сертифікат панелі, доступ до вільного GPU й вхід через Vertep — нічого не треба копіювати вручну. Команда діє одну годину й лише один раз.": "A laboratory on its own VM connects itself: run the command shown on it. Vertep issues the panel certificate, access to the idle GPU and sign-in through Vertep — nothing has to be copied by hand. The command works once, for one hour.",
   "Вузол запускає модуль": "The node is starting the module",
+  "Шаблони": "Workflows",
   "Готовий до активації": "Ready to activate",
   "Служба резервних копій не запущена: модуль «Резервні копії» не встановлено або не активовано. Встановіть його в розділі": "The backup service is not running: the Backups module is not installed or not activated. Install it in",
   "Адреса панелі LAB": "LAB panel address",
