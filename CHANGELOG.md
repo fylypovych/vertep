@@ -1,3 +1,6 @@
+## ПРАВИЛЬНА НАЗВА: 0.0.5.18
+- Виправлено дублікати ключів `needs:` / `if:` у `moneyprinter-pinned-*` та прибрано `if:` із `fleet-*` jobs у `.github/workflows/ci.yml` (#593).
+
 ## ПРАВИЛЬНА НАЗВА: 0.0.5.17
 - Додано вибірковий запуск важких jobs (`moneyprinter`, `bootstrap`, `media`, `fleet`) у `.github/workflows/ci.yml` за фактичним впливом змін (#593).
 - Спрощено перевірку `/modules` у `test_setup_wizard_application_modules_ready_and_relaunch_no_reinstall` (`tests/test_browser_e2e.py`).
