@@ -3499,7 +3499,7 @@ def test_setup_wizard_application_modules_ready_and_relaunch_no_reinstall():
             json={"models": [], "ollama_available": True}))
         page.route("**/api/modules", lambda route: route.fulfill(json={
             "modules": [
-                {"id": m["id"], "name": m["name"], "kind": "application", "state": "READY", "enabled": True}
+                {"module_id": m["id"], "label": m["name"], "version": "0.0.1", "kind": "application", "state": "ACTIVE", "nodes": []}
                 for m in app_modules
             ]
         }))
