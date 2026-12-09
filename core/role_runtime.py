@@ -20,7 +20,6 @@ import os
 from pathlib import Path
 
 from .node_registry import node_roles, registered_nodes
-from .state import store
 
 ROLE_RUNTIME_STATUSES = ("READY", "DEGRADED", "OFFLINE", "UNKNOWN")
 
@@ -200,6 +199,8 @@ def _remote_status(role: str) -> tuple[str, list[dict]]:
     timeout = int(os.getenv("HEARTBEAT_TIMEOUT", "45"))
     workers = {}
     try:
+        from .state import store
+
         for worker in store.load_workers():
             workers[worker.get("node_id") or worker.get("node_name")] = worker
     except Exception:

@@ -93,6 +93,12 @@ def _check_character_module(character_id: str, brand_id: str) -> str | None:
         raise HTTPException(503, "Characters module is unavailable")
     if body.get("allowed") is not True:
         reasons = [str(item) for item in body.get("reasons") or []] or ["not allowed"]
+        if any("not found" in r.lower() for r in reasons):
+            try:
+                load_character(Path(os.getenv("CHARACTERS_ROOT", "characters")), character_id)
+                return None
+            except (OSError, ValueError):
+                pass
         raise HTTPException(422, f"Character {character_id!r} cannot be used by brand {brand_id!r}: {'; '.join(reasons)}")
     owner = body.get("owner_brand_id")
     return owner if isinstance(owner, str) and owner else None

@@ -373,6 +373,30 @@ def ingest_model_progress(node_name: str, report: dict[str, Any]) -> dict[str, A
 # ---------------------------------------------------------------------------
 
 
+def _check_local_disk_space() -> None:
+    """Reject local model pull when free space on the Ollama models partition is too low."""
+    import shutil
+
+    target = Path(os.getenv("OLLAMA_MODELS_DIR", "/vertep_share/models/ollama"))
+    check_path = target
+    while not check_path.exists() and check_path != check_path.parent:
+        check_path = check_path.parent
+    if not check_path.exists():
+        return
+    min_free = int(os.getenv("OLLAMA_MIN_FREE_BYTES", str(512 * 1024 * 1024)))
+    if min_free <= 0:
+        return
+    try:
+        free = shutil.disk_usage(check_path).free
+    except OSError:
+        return
+    if free < min_free:
+        raise PlacementError(
+            507,
+            f"Insufficient free disk space in {check_path}: {free} bytes available, {min_free} bytes required",
+        )
+
+
 def start_pull(model: str, requested_by: str = "web", node_name: str | None = None) -> dict[str, Any]:
     """Create a durable operation and start the pull locally or on a Text node.
 
@@ -383,6 +407,8 @@ def start_pull(model: str, requested_by: str = "web", node_name: str | None = No
     node = (node_name or "").strip() or None
     if node is not None:
         _node_or_raise(node)
+    else:
+        _check_local_disk_space()
 
     operation, created = get_or_create_operation(
         "model_pull", requested_by, target=_target_key(node, model),

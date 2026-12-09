@@ -181,12 +181,12 @@ def role_runtime_blocks(worker: dict | str) -> bool:
     attracting work.  Roles without evidence stay dispatchable: the per-node
     self-test guard remains the authoritative runtime gate.
     """
-    from .role_runtime import role_blocks_dispatch
-
     role = worker if isinstance(worker, str) else worker.get("role")
     if not role:
         return False
     try:
+        from .role_runtime import role_blocks_dispatch
+
         node_id = None if isinstance(worker, str) else worker.get("node_id") or worker.get("node_name")
         return role_blocks_dispatch(str(role), node_id=node_id)
     except Exception:

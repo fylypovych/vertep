@@ -57,6 +57,16 @@ def _core(method: str, path: str, body: dict | None = None) -> dict:
         return json.loads(response.read())
 
 
+def _reset_connection() -> None:
+    conn = _DB.get("connection")
+    _DB["connection"] = None
+    if conn is not None:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
 def database() -> pg8000.dbapi.Connection | None:
     """Connection to the module's own schema; None until CORE has provisioned it."""
     with _DB_LOCK:
@@ -65,7 +75,7 @@ def database() -> pg8000.dbapi.Connection | None:
                 cur = _DB["connection"].cursor()
                 cur.execute("SELECT 1")
             except Exception:
-                _DB["connection"] = None
+                _reset_connection()
         if _DB["connection"] is None:
             try:
                 credentials = _core("GET", "/api/modules/self/database")
@@ -83,31 +93,30 @@ def database() -> pg8000.dbapi.Connection | None:
         return _DB["connection"]
 
 
+def _run_sql(sql: str, args: tuple = (), *, fetch: bool = False) -> list:
+    for attempt in range(2):
+        connection = database()
+        if connection is None:
+            raise RuntimeError("module database is not provisioned")
+        with _DB_LOCK:
+            try:
+                cursor = connection.cursor()
+                cursor.execute(sql, args)
+                return cursor.fetchall() if (fetch and cursor.description) else []
+            except Exception as exc:
+                _reset_connection()
+                if attempt == 0 and isinstance(exc, (pg8000.dbapi.InterfaceError, OSError)):
+                    continue
+                raise
+    return []
+
+
 def query(sql: str, args: tuple = ()) -> list:
-    connection = database()
-    if connection is None:
-        raise RuntimeError("module database is not provisioned")
-    with _DB_LOCK:
-        cursor = connection.cursor()
-        try:
-            cursor.execute(sql, args)
-            return cursor.fetchall() if cursor.description else []
-        except Exception:
-            _DB["connection"] = None
-            raise
+    return _run_sql(sql, args, fetch=True)
 
 
 def execute(sql: str, args: tuple = ()) -> None:
-    connection = database()
-    if connection is None:
-        raise RuntimeError("module database is not provisioned")
-    with _DB_LOCK:
-        cursor = connection.cursor()
-        try:
-            cursor.execute(sql, args)
-        except Exception:
-            _DB["connection"] = None
-            raise
+    _run_sql(sql, args, fetch=False)
 
 
 def _verify_token(request_headers: dict) -> bool:

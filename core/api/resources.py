@@ -26,6 +26,12 @@ def create_character(config: CharacterConfig):
     if directory.exists():
         raise HTTPException(409, "Character already exists")
     save_character(root, config)
+    try:
+        from ..module_gateway import call_module
+
+        call_module("characters", "POST", "/characters", config.model_dump())
+    except Exception:
+        pass
     return config
 
 
