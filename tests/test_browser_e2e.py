@@ -3516,6 +3516,9 @@ def test_setup_wizard_application_modules_ready_and_relaunch_no_reinstall():
         expect(page.locator("body")).to_contain_text("Перший запуск")
         sections = page.locator("main section").count()
         for _ in range(sections - 1):
+            if page.get_by_role("heading", name="Адміністратор").is_visible():
+                page.get_by_label("Password").fill("AdminPass12345!")
+                page.get_by_label("Підтвердження").fill("AdminPass12345!")
             next_btn = page.locator("#next")
             if next_btn.is_visible() and next_btn.is_enabled():
                 next_btn.click()

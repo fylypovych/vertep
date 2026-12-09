@@ -1,3 +1,7 @@
+## ПРАВИЛЬНА НАЗВА: 0.0.5.25
+- Додано заповнення пароля адміністратора у `test_setup_wizard_application_modules_ready_and_relaunch_no_reinstall` (`tests/test_browser_e2e.py`).
+- Оновлено версію компонента `web-ui` у `modules/web-ui/manifest.yaml` до `0.0.4.47`.
+
 ## ПРАВИЛЬНА НАЗВА: 0.0.5.24
 - Додано англійський переклад `"Перейти на MC": "Switch to MC"` у `web-v2/src/app/core/i18n/en.ts`.
 
