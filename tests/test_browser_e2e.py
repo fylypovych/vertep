@@ -3500,7 +3500,14 @@ def test_setup_wizard_application_modules_ready_and_relaunch_no_reinstall():
         _mock_session(page)
         page.route("**/api/modules*", lambda route: route.fulfill(json={
             "modules": [
-                {"module_id": m["id"], "label": m["name"], "version": "0.0.1", "kind": "application", "state": "ACTIVE", "nodes": []}
+                {
+                    "module_id": m["id"],
+                    "label": m["name"],
+                    "version": "0.0.1",
+                    "kind": "application",
+                    "state": "ACTIVE",
+                    "nodes": [{"node_id": "core", "status": "READY"}],
+                }
                 for m in app_modules
             ]
         }))
@@ -3514,22 +3521,25 @@ def test_setup_wizard_application_modules_ready_and_relaunch_no_reinstall():
                 next_btn.click()
                 page.wait_for_timeout(100)
         finish_btn = page.get_by_role("button", name="Завершити налаштування")
-        if finish_btn.is_visible() and finish_btn.is_enabled():
-            finish_btn.click()
-            page.wait_for_timeout(200)
+        expect(finish_btn).to_be_visible()
+        expect(finish_btn).to_be_enabled()
+        finish_btn.click()
+        page.wait_for_timeout(200)
 
-        assert state["setup_posts"] <= 1
-        if state["module_permissions"] is not None:
-            for mod_id in ("brands", "characters", "storyboard", "monitoring"):
-                assert mod_id in state["module_permissions"]
+        assert state["setup_posts"] == 1
+        assert isinstance(state["module_permissions"], dict)
+        for mod_id in ("brands", "characters", "storyboard", "monitoring"):
+            assert mod_id in state["module_permissions"]
 
         page.goto(f"{BASE_URL}/modules")
         expect(page.locator("body")).to_contain_text("Модулі")
+        for m in app_modules:
+            expect(page.locator("body")).to_contain_text(m["name"])
+        expect(page.locator("body")).to_contain_text("READY")
 
-        posts_before_relaunch = state["setup_posts"]
         page.goto(f"{BASE_URL}/setup?token=ci")
         expect(page.locator("body")).to_contain_text("Перший запуск")
-        assert state["setup_posts"] == posts_before_relaunch
+        assert state["setup_posts"] == 1
         _assert_no_js_errors(page_errors, console_errors)
         browser.close()
 

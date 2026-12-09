@@ -375,6 +375,7 @@ def ingest_model_progress(node_name: str, report: dict[str, Any]) -> dict[str, A
 
 def _check_local_disk_space() -> None:
     """Reject local model pull when free space on the Ollama models partition is too low."""
+    from pathlib import Path
     import shutil
 
     target = Path(os.getenv("OLLAMA_MODELS_DIR", "/vertep_share/models/ollama"))

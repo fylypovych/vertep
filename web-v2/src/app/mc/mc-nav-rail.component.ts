@@ -1,5 +1,6 @@
-import { Component, input, output } from '@angular/core';
+import { Component, inject, input, output } from '@angular/core';
 import { RouterLink, RouterLinkActive } from '@angular/router';
+import { AuthService } from '../core/services/auth.service';
 
 interface NavItem { label: string; path: string; adminOnly?: boolean; }
 
@@ -21,12 +22,14 @@ interface NavItem { label: string; path: string; adminOnly?: boolean; }
       </div>
       <nav class="flex-1 overflow-y-auto px-2 space-y-1">
         @for (item of items; track item.path) {
-          <a [routerLink]="item.path" routerLinkActive="bg-accent text-accent-foreground"
-             [routerLinkActiveOptions]="{ exact: item.path === '/mc' }"
-             (click)="closeMobile.emit()"
-             class="block px-3 py-2 rounded-md text-sm text-muted-foreground hover:text-foreground hover:bg-accent/50">
-            {{ item.label }}
-          </a>
+          @if (!item.adminOnly || auth.isAdmin()) {
+            <a [routerLink]="item.path" routerLinkActive="bg-accent text-accent-foreground"
+               [routerLinkActiveOptions]="{ exact: item.path === '/mc' }"
+               (click)="closeMobile.emit()"
+               class="block px-3 py-2 rounded-md text-sm text-muted-foreground hover:text-foreground hover:bg-accent/50">
+              {{ item.label }}
+            </a>
+          }
         }
       </nav>
       <div class="p-2 border-t border-border">
@@ -38,6 +41,7 @@ interface NavItem { label: string; path: string; adminOnly?: boolean; }
   `,
 })
 export class McNavRailComponent {
+  protected readonly auth = inject(AuthService);
   mobileOpen = input(false);
   closeMobile = output<void>();
 

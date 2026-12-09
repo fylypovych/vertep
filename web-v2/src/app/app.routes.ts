@@ -41,7 +41,7 @@ export const routes: Routes = [
       { path: 'storyboard', loadComponent: () => import('./mc/pages/mc-storyboard.component').then(m => m.McStoryboardComponent), title: 'Сторіборд' },
       { path: 'workflows', loadComponent: () => import('./workflows/workflows.component').then(m => m.WorkflowsComponent), title: 'Шаблони обробки' },
       { path: 'modules', canActivate: [AdminGuard], loadComponent: () => import('./modules/module-management.component').then(m => m.ModuleManagementComponent), title: 'Модулі' },
-      { path: 'modules/:id', loadComponent: () => import('./modules/module-extension.component').then(m => m.ModuleExtensionComponent), title: 'Модуль' },
+      { path: 'modules/:moduleId', loadComponent: () => import('./modules/module-extension.component').then(m => m.ModuleExtensionComponent), title: 'Модуль' },
       { path: 'logs', loadComponent: () => import('./logs/logs.component').then(m => m.LogsComponent), title: 'Логи' },
       { path: 'alerts', redirectTo: 'logs', pathMatch: 'full' },
       { path: 'health', loadComponent: () => import('./health/health.component').then(m => m.HealthComponent), title: 'Стан системи' },

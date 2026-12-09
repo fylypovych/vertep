@@ -20,7 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 2
+          fetch-depth: 0
       - id: filter
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
@@ -40,7 +40,7 @@ jobs:
           print("fleet=" + match(("core/node", "core/module", "core/fleet", "worker/", "tests/test_fleet", "tests/test_update", ".github/workflows/ci.yml")))
           PY
         env:
-          BASE_SHA: ${{ github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
 
   gpu-built-inventory:
     runs-on: ubuntu-24.04

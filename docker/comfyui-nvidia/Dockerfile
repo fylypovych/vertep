@@ -12,7 +12,7 @@ ENV DEBIAN_FRONTEND=noninteractive PIP_NO_CACHE_DIR=1
 # that reported itself ready while missing ComfyUI or its custom nodes.
 RUN set -eux; \
     apt-get update; \
-    apt-get install -y --no-install-recommends ca-certificates curl git python3 python3-pip; \
+    apt-get install -y --no-install-recommends ca-certificates curl git python3 python3-pip libxcb1; \
     rm -rf /var/lib/apt/lists/*; \
     git init /opt/comfyui; \
     git -C /opt/comfyui remote add origin https://github.com/Comfy-Org/ComfyUI.git; \

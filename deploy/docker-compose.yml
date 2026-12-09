@@ -446,7 +446,7 @@ services:
     cap_add: ["CHOWN", "DAC_READ_SEARCH", "SETGID", "SETUID"]
   ollama:
     image: ${VERTEP_OLLAMA_IMAGE:-ollama/ollama:0.11.4}
-    volumes: ["/vertep_share/models/ollama:/root/.ollama"]
+    volumes: ["/vertep_share/models/ollama:/root/.ollama/models"]
     healthcheck:
       test: ["CMD", "ollama", "list"]
       interval: 30s

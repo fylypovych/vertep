@@ -625,6 +625,12 @@ PYTHON
     curl -fsS "$DOWNLOAD_ORIGIN/v1/runtime/$version/safe-extract.py" -o "$INSTALL_ROOT/scripts/safe-extract.py"
     curl -fsS "$DOWNLOAD_ORIGIN/v1/runtime/$version/release-layout.py" -o "$INSTALL_ROOT/scripts/release-layout.py"
     curl -fsS "$DOWNLOAD_ORIGIN/v1/runtime/$version/apply-deployment.py" -o "$INSTALL_ROOT/scripts/apply-deployment.py"
+    if jq -e '.files["scripts/vertep-cli.py"] // .files["vertep-cli.py"]' "$manifest_tmp" >/dev/null; then
+      vertep_py_path=$(jq -er 'if .files["scripts/vertep-cli.py"] then "scripts/vertep-cli.py" else "vertep-cli.py" end' "$manifest_tmp")
+      vertep_py_sha=$(jq -er '.files["scripts/vertep-cli.py"].sha256 // .files["vertep-cli.py"].sha256' "$manifest_tmp")
+      curl -fsS "$DOWNLOAD_ORIGIN/v1/runtime/$version/$vertep_py_path" -o "$INSTALL_ROOT/scripts/vertep-cli.py"
+      printf '%s  %s\n' "$vertep_py_sha" "$INSTALL_ROOT/scripts/vertep-cli.py" | sha256sum -c - >/dev/null
+    fi
     curl -fsS "$DOWNLOAD_ORIGIN/v1/runtime/$version/$sbom_file" -o "$INSTALL_ROOT/config/release-sbom.cdx.json"
     printf '%s  %s\n' "$compose_sha" "$INSTALL_ROOT/docker-compose.yml" | sha256sum -c - >/dev/null
     printf '%s  %s\n' "$compose_amd_sha" "$INSTALL_ROOT/docker-compose.amd.yml" | sha256sum -c - >/dev/null

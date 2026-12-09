@@ -2,17 +2,16 @@ FROM python:3.12-slim AS backend
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg curl openssl jq && rm -rf /var/lib/apt/lists/*
 COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+FROM backend
+WORKDIR /app
 ARG VERTEP_VERSION=dev
 ARG VERTEP_RELEASE_SHA=
 ARG VERTEP_ENVIRONMENT=production
 RUN printf '%s\n' "$VERTEP_VERSION" > VERSION \
  && jq -n --arg v "$VERTEP_VERSION" --arg s "$VERTEP_RELEASE_SHA" --arg e "$VERTEP_ENVIRONMENT" \
       '{version:$v, commit_sha:$s, environment:$e}' > RELEASE_IDENTITY.json
-RUN pip install --no-cache-dir -r requirements.txt
-
-FROM backend
-WORKDIR /app
-COPY --from=backend /app .
 COPY core core
 COPY worker worker
 COPY services services

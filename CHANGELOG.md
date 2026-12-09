@@ -1,3 +1,13 @@
+## ПРАВИЛЬНА НАЗВА: 0.0.5.21
+- Виправлено `bootstrap.sh` для завантаження `scripts/vertep-cli.py` із перевіркою SHA256.
+- Узгоджено Browser E2E тест `test_setup_wizard_application_modules_ready_and_relaunch_no_reinstall` (#572 AC5).
+- Виправлено імпорт `Path` у `core/pull_executor.py` та монтування `/root/.ollama/models` у `deploy/docker-compose.yml` (#573).
+- Виправлено імпорт `core.module.gateway` у `core/api/resources.py` (#589, #592).
+- Оптимізовано порядок шарів у `Dockerfile` (`VERSION`/`RELEASE_IDENTITY.json` після `pip install`) (#594).
+- Застосовано `adminOnly` у `McNavRailComponent` та параметр маршруту `modules/:moduleId` у `app.routes.ts` (#578).
+- Додано `fetch-depth: 0` та `BASE_SHA` для PR у `.github/workflows/ci.yml` (#593).
+- Додано `libxcb1` у ComfyUI Dockerfiles, узгоджено `requires_confirmation` у `core/api/real_tests.py` та додано retry у `installer/vertep-update-check.service` (#595).
+
 ## ПРАВИЛЬНА НАЗВА: 0.0.5.20
 - Узгоджено правила `AGENTS.md` та `docs/agent-rules/issues.md`: закріплено обов'язок завжди публікувати підсумковий коментар у Issue після будь-яких внесених змін або стендових перевірок.
 
