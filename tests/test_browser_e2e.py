@@ -3463,91 +3463,95 @@ def test_real_backend_workflow_edit_save_reload_and_force_contract():
 
 
 def test_setup_wizard_application_modules_ready_and_relaunch_no_reinstall():
-    """AC5 (#572): All selected application modules reach READY and relaunching wizard does not reinstall."""
+    """AC5 (#572): Render activation for the selected modules and skip setup after completion."""
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
+        page.add_init_script("localStorage.setItem('vertep_ui_version', 'v2')")
         page_errors, console_errors = _attach_error_collector(page)
-        state = {"configured": False, "setup_posts": 0, "module_permissions": None}
-        app_modules = [
-            {"id": "brands", "name": "Бренди", "selected": True, "permissions": []},
-            {"id": "characters", "name": "Персонажі", "selected": True, "permissions": ["storage.read"]},
-            {"id": "storyboard", "name": "Сторіборд", "selected": True, "permissions": ["jobs.read"]},
-            {"id": "monitoring", "name": "Моніторинг", "selected": True, "permissions": ["metrics.read"]},
-        ]
+        permissions = {
+            "brands": [],
+            "characters": ["storage.read"],
+            "storyboard": ["jobs.read"],
+            "monitoring": ["metrics.read"],
+        }
+        labels = ["Бренди", "Персонажі", "Сторіборд", "Моніторинг"]
+        selections = []
+        completions = []
 
-        def _handle_setup(route):
-            if route.request.method == "POST":
-                state["setup_posts"] += 1
-                payload = route.request.post_data_json or {}
-                state["module_permissions"] = payload.get("module_permissions", {})
-                state["configured"] = True
-                route.fulfill(json={"status": "ok", "configured": True})
-                return
-            resp = _setup_api_response(configured=state["configured"])
-            resp["application_modules"] = app_modules
-            resp["deployment_module_permissions"] = {m["id"]: m["permissions"] for m in app_modules}
-            route.fulfill(json=resp)
+        def setup_status(route):
+            route.fulfill(json={
+                **_setup_api_response(configured=bool(completions)),
+                "deployment_modules": list(permissions),
+                "selected_modules": list(permissions),
+                "deployment_module_permissions": permissions,
+            })
 
-        page.route("**/api/setup", _handle_setup)
-        page.route("**/api/setup/complete", _handle_setup)
-        page.route("**/api/setup/health", lambda route: route.fulfill(json={
-            "healthy": True,
-            "checks": [{"id": "postgres", "status": "OK"}, {"id": "redis", "status": "OK"}],
+        def prepare_selection(route):
+            selections.append(route.request.post_data_json)
+            route.fulfill(json={"accepted": True})
+
+        def complete_setup(route):
+            completions.append(route.request.post_data_json)
+            route.fulfill(json={
+                "status": "configured",
+                "initial_modules": {"permissions": permissions},
+            })
+
+        def module_progress(route):
+            assert len(completions) == 1
+            route.fulfill(json={"modules": {module: {"state": "complete"} for module in permissions}})
+
+        page.route("**/api/**", lambda route: route.fulfill(json={}))
+        _mock_session(page)
+        page.route("**/api/setup", setup_status)
+        page.route("**/api/setup/selection", prepare_selection)
+        page.route("**/api/setup/complete", complete_setup)
+        page.route(re.compile(r"/api/setup/health\?"), lambda route: route.fulfill(json={
+            "ready": True,
+            "checks": {"postgresql": "OK", "redis": "OK"},
+            "required": ["postgresql", "redis"],
         }))
+        page.route("**/api/setup/module-progress", module_progress)
         page.route("**/api/setup/models/catalog", lambda route: route.fulfill(json={"models": []}))
         page.route("**/api/setup/models/installed", lambda route: route.fulfill(
             json={"models": [], "ollama_available": True}))
-        _mock_session(page)
-        page.route("**/api/modules*", lambda route: route.fulfill(json={
-            "modules": [
-                {
-                    "module_id": m["id"],
-                    "label": m["name"],
-                    "version": "0.0.1",
-                    "kind": "application",
-                    "state": "ACTIVE",
-                    "nodes": [{"node_id": "core", "status": "READY"}],
-                }
-                for m in app_modules
-            ]
-        }))
 
         page.goto(f"{BASE_URL}/setup?token=ci")
-        expect(page.locator("body")).to_contain_text("Перший запуск")
-        sections = page.locator("main section").count()
-        for _ in range(sections - 1):
-            if page.get_by_role("heading", name="Адміністратор").is_visible():
-                page.get_by_label("Password").fill("AdminPass12345!")
-                page.get_by_label("Підтвердження").fill("AdminPass12345!")
-            next_btn = page.locator("#next")
-            if next_btn.is_visible() and next_btn.is_enabled():
-                next_btn.click()
-                page.wait_for_timeout(100)
+        for module, grants in permissions.items():
+            checkbox = page.locator(f"#setup-module-{module}")
+            expect(checkbox).to_be_checked()
+            for grant in grants:
+                expect(checkbox.locator("..")).to_contain_text(grant)
+
+        next_btn = page.locator("#next")
+        next_btn.click()  # Installation
+        next_btn.click()  # Name
+        page.get_by_label("Password", exact=True).fill("AdminPass12345!")
+        page.get_by_label("Підтвердження").fill("AdminPass12345!")
+        next_btn.click()  # Administrator
+        next_btn.click()  # Secrets
+        next_btn.click()  # Hardware
+        next_btn.click()  # AI backend
+        next_btn.click()  # Telegram
+
         finish_btn = page.get_by_role("button", name="Завершити налаштування")
-        expect(finish_btn).to_be_visible()
-        recheck_btn = page.get_by_role("button", name="Повторна перевірка")
-        if recheck_btn.is_visible():
-            recheck_btn.click()
-            page.wait_for_timeout(200)
         expect(finish_btn).to_be_enabled()
+        assert len(selections) == 1
+        assert set(selections[0]["selected_modules"]) == set(permissions)
         finish_btn.click()
-        page.wait_for_timeout(200)
-
-        assert state["setup_posts"] == 1
-        assert isinstance(state["module_permissions"], dict)
-        for mod_id in ("brands", "characters", "storyboard", "monitoring"):
-            assert mod_id in state["module_permissions"]
-
-        page.goto(f"{BASE_URL}/modules")
-        expect(page.locator("body")).to_contain_text("Модулі")
-        for m in app_modules:
-            expect(page.locator("body")).to_contain_text(m["name"])
-        expect(page.locator("body")).to_contain_text("READY")
+        expect(page.get_by_role("heading", name="Підсумок налаштувань")).to_be_visible()
+        next_btn.click()  # Installation manifest
+        next_btn.click()  # Backup key (the fixture returns no key)
+        summary = page.locator("section").filter(
+            has=page.get_by_role("heading", name="Підсумок першого запуску")
+        )
+        for label in labels:
+            expect(summary.get_by_role("listitem").filter(has_text=label)).to_contain_text("Активовано")
 
         page.goto(f"{BASE_URL}/setup?token=ci")
-        expect(page.locator("body")).to_contain_text("Перший запуск")
-        assert state["setup_posts"] == 1
+        expect(page).to_have_url(f"{BASE_URL}/")
+        assert len(selections) == len(completions) == 1
         _assert_no_js_errors(page_errors, console_errors)
         browser.close()
 

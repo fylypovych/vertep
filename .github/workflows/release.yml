@@ -146,8 +146,12 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.vertep.inputs=${{ steps.reuse.outputs.fingerprint }}
             org.vertep.built-at=${{ steps.reuse.outputs.built_at }}
-          cache-from: type=gha,scope=module-${{ matrix.name }}
-          cache-to: type=gha,mode=max,scope=module-${{ matrix.name }}
+          cache-from: |
+            type=registry,ref=ghcr.io/${{ github.repository_owner }}/vertep-module-${{ matrix.name }}:buildcache-runtime
+            type=gha,scope=module-${{ matrix.name }}
+          cache-to: |
+            type=registry,ref=ghcr.io/${{ github.repository_owner }}/vertep-module-${{ matrix.name }}:buildcache-runtime,mode=max
+            type=gha,mode=max,scope=module-${{ matrix.name }}
       - name: Save the pinned module image
         shell: bash
         run: |
@@ -269,8 +273,12 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.vertep.inputs=${{ steps.reuse.outputs.fingerprint }}
             org.vertep.built-at=${{ steps.reuse.outputs.built_at }}
-          cache-from: type=gha,scope=${{ matrix.name }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+          cache-from: |
+            type=registry,ref=ghcr.io/${{ github.repository_owner }}/vertep-${{ matrix.name }}:buildcache-runtime
+            type=gha,scope=${{ matrix.name }}
+          cache-to: |
+            type=registry,ref=ghcr.io/${{ github.repository_owner }}/vertep-${{ matrix.name }}:buildcache-runtime,mode=max
+            type=gha,mode=max,scope=${{ matrix.name }}
       - name: Save immutable image metadata
         shell: bash
         run: |

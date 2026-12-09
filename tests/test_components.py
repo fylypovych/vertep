@@ -508,3 +508,37 @@ def test_an_empty_impact_fails_the_component_workflow_instead_of_passing(tmp_pat
     assert lab.returncode == 0 and "full_suite=false\n" in lab.stdout and "components=lab\n" in lab.stdout
     core = classify(["core/pipeline.py"])
     assert core.returncode == 0 and "full_suite=true\n" in core.stdout and "components=core\n" in core.stdout
+    versioned_module = classify(["VERSION", "modules/brands/brands_module.py"])
+    assert versioned_module.returncode == 0
+    assert "full_suite=false\n" in versioned_module.stdout and "components=brands\n" in versioned_module.stdout
+    browser_test = classify(["VERSION", "tests/test_browser_e2e.py"])
+    assert browser_test.returncode == 0
+    assert "full_suite=false\n" in browser_test.stdout and "components=\n" in browser_test.stdout
+
+
+@pytest.mark.parametrize(("paths", "expected"), [
+    (["VERSION", "tests/test_browser_e2e.py"], set()),
+    (["VERSION", "web-v2/src/app/mc/mc-nav-rail.component.ts"], set()),
+    (["modules/brands/manifest.yaml"], {"bootstrap", "media"}),
+    (["deploy/lab/Dockerfile"], set()),
+    (["core/module/gateway.py"], {"bootstrap", "media", "moneyprinter"}),
+    (["unclassified.py"], {"bootstrap", "media", "moneyprinter"}),
+])
+def test_ci_job_groups_use_component_impact(paths, expected):
+    import subprocess
+    import sys
+
+    cli = ROOT / "scripts" / "component-release.py"
+    payload = json.loads(subprocess.check_output([sys.executable, str(cli), "impact", "--files", *paths]))
+    assert {name for name, enabled in payload["ci"].items() if enabled} == expected
+
+
+def test_ci_job_groups_keep_all_coverage_when_base_is_unavailable():
+    import subprocess
+    import sys
+
+    cli = ROOT / "scripts" / "component-release.py"
+    payload = json.loads(subprocess.check_output([
+        sys.executable, str(cli), "impact", "--base", "missing-ci-base-ref",
+    ]))
+    assert payload["full_suite"] and all(payload["ci"].values())

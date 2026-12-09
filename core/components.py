@@ -192,6 +192,9 @@ def impact(changed: list[str], registry: dict | None = None) -> Impact:
         if _matches(path, registry.get("no_test_impact", [])):
             result.ignored.append(path)
             continue
+        if _matches(path, registry.get("external_test_paths", [])):
+            result.reasons.setdefault("external_tests", []).append(path)
+            continue
         if _matches(path, registry["shared_contracts"]):
             for component, spec in components.items():
                 if spec["kind"] == "module":

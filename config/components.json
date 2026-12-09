@@ -28,6 +28,7 @@
     "tests/test_components.py"
   ],
   "no_test_impact": [
+    "VERSION",
     "CHANGELOG.md",
     "README.md",
     "releases/**",
@@ -35,12 +36,13 @@
     "docs/*.md",
     "docs/issues/**"
   ],
+  "external_test_paths": ["tests/test_browser_e2e.py"],
   "components": {
     "core": {
       "kind": "core",
       "version_source": "VERSION",
       "transition": "Continues the shared Vertep sequence (VERSION); runtime releases keep the existing `реліз` workflow and plain A.B.C.D tags.",
-      "paths": ["core/**", "services/**", "db/**", "worker/**", "adapters/**", "VERSION", "Dockerfile",
+      "paths": ["core/**", "services/**", "db/**", "worker/**", "adapters/**", "Dockerfile",
                 "requirements.txt", "requirements-dev.txt", "bootstrap.sh", "installer/**", "deploy/**",
                 "scripts/**", "docker/**", "monitoring/**",
                 "config/deployment-services.json", ".github/**"],

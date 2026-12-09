@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Component releases and change-impact CI (#510).
 
-  impact   --base REF --head REF | --files a b c   -> JSON: full_suite, components, tests
+  impact   --base REF --head REF | --files a b c   -> JSON: component impact and CI job groups
   plan     --components a,b --sha SHA [--releases F] -> JSON: tag per component, collision checks,
                                                        image to build, backfill of packageless releases
   history                                           -> JSON: shared release -> first independent version
@@ -44,21 +44,44 @@ def _tags() -> dict[str, str]:
     return result
 
 
+def ci_job_groups(full_suite: bool, components: list[str], reasons: dict[str, list[str]]) -> dict[str, bool]:
+    # Unknown paths, CORE changes and shared contracts retain all integration coverage.
+    shared = full_suite or "shared_contract" in reasons
+    names = set(components)
+    deployment_files = (
+        path for component in names - {"lab"}
+        for path in reasons.get(f"component:{component}", [])
+    )
+    return {
+        "moneyprinter": shared or bool(names & {"text", "image", "audio"}),
+        "bootstrap": shared or any(Path(path).name in {"manifest.yaml", "Dockerfile"}
+                                   for path in deployment_files),
+        "media": shared or bool(names & {"text", "image", "audio", "publisher", "brands",
+                                        "characters", "storyboard"}),
+    }
+
+
 def cmd_impact(args) -> dict:
     if args.files is not None:
         changed = args.files
-    elif not args.base or set(args.base) == {"0"}:
-        return {"full_suite": True, "components": [], "tests": [], "reasons": {"unknown": ["no base commit"]},
-                "changed_count": 0, "ignored": []}
     else:
-        try:
-            changed = _git("diff", "--name-only", args.base, args.head).splitlines()
-        except subprocess.CalledProcessError:
-            return {"full_suite": True, "components": [], "tests": [], "reasons": {"unknown": ["base not available"]},
-                    "changed_count": 0, "ignored": []}
+        error = None
+        if not args.base or set(args.base) == {"0"}:
+            error = "no base commit"
+        else:
+            try:
+                # Count the deleted and added paths of a rename independently.
+                changed = _git("diff", "--no-renames", "--name-only", args.base, args.head).splitlines()
+            except subprocess.CalledProcessError:
+                error = "base not available"
+        if error:
+            reasons = {"unknown": [error]}
+            return {"full_suite": True, "components": [], "tests": [], "reasons": reasons,
+                    "changed_count": 0, "ignored": [], "ci": ci_job_groups(True, [], reasons)}
     normalized = sorted({n for p in changed if p.strip() and (n := c.normalize_changed_path(p))})
     result = c.impact(normalized)
-    return {**result.to_dict(), "changed_count": len(normalized), "ignored": result.ignored}
+    return {**result.to_dict(), "changed_count": len(normalized), "ignored": result.ignored,
+            "ci": ci_job_groups(result.full_suite, result.components, result.reasons)}
 
 
 def cmd_plan(args) -> dict:

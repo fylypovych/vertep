@@ -16,31 +16,26 @@ jobs:
       moneyprinter: ${{ steps.filter.outputs.moneyprinter }}
       bootstrap: ${{ steps.filter.outputs.bootstrap }}
       media: ${{ steps.filter.outputs.media }}
-      fleet: ${{ steps.filter.outputs.fleet }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
       - id: filter
-        run: |
-          python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import subprocess, os
-          base = os.environ.get("BASE_SHA") or "HEAD~1"
-          try:
-              files = subprocess.check_output(["git", "diff", "--name-only", base, "HEAD"], text=True).splitlines()
-          except Exception:
-              files = []
-          def match(prefixes):
-              if not files:
-                  return "true"
-              return "true" if any(f.startswith(p) for f in files for p in prefixes) else "false"
-          print("moneyprinter=" + match(("engines/moneyprinter", "core/video", "worker/", "deploy/", "tests/test_moneyprinter", ".github/workflows/ci.yml")))
-          print("bootstrap=" + match(("bootstrap.sh", "scripts/apply-deployment", "deploy/", "tests/test_bootstrap", "tests/test_ubuntu_bootstrap", ".github/workflows/ci.yml")))
-          print("media=" + match(("core/media", "worker/", "modules/", "tests/test_media", "tests/test_full_media", ".github/workflows/ci.yml")))
-          print("fleet=" + match(("core/node", "core/module", "core/fleet", "worker/", "tests/test_fleet", "tests/test_update", ".github/workflows/ci.yml")))
-          PY
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          python scripts/component-release.py impact --base "$BASE_SHA" --head HEAD > impact.json
+          cat impact.json
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+
+          for name, enabled in json.load(open("impact.json"))["ci"].items():
+              print(f"{name}={str(enabled).lower()}")
+          PY
 
   gpu-built-inventory:
     runs-on: ubuntu-24.04

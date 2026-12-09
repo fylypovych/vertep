@@ -60,6 +60,8 @@ jobs:
               # released commit): nothing was tested or published, so the run must not be green.
               print("::error::Немає змін між base і head: компоненти не перевірено й не випущено", file=sys.stderr)
               sys.exit(1)
+          if not impact["full_suite"] and not impact["components"]:
+              print("::notice::Зміни не потребують випуску компонентних пакетів", file=sys.stderr)
           print("full_suite=" + ("true" if impact["full_suite"] else "false"))
           print("components=" + ",".join(impact["components"]))
           print("tests=" + " ".join(impact["tests"]))
@@ -169,6 +171,8 @@ jobs:
               ref="ghcr.io/${GITHUB_REPOSITORY_OWNER}/${image_name}"
               docker buildx build --platform linux/amd64,linux/arm64 --push \
                 --tag "${ref}:component-${version}" \
+                --cache-from "type=registry,ref=${ref}:buildcache-component" \
+                --cache-to "type=registry,ref=${ref}:buildcache-component,mode=max" \
                 --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
                 --metadata-file "${out}/image.json" \
                 --file "$(field "$component" image file)" "$(field "$component" image context)"
@@ -181,6 +185,8 @@ jobs:
                 extra_ref="ghcr.io/${GITHUB_REPOSITORY_OWNER}/$(jq -r .name <<<"$extra")"
                 docker buildx build --platform linux/amd64,linux/arm64 --push \
                   --tag "${extra_ref}:component-${version}" \
+                  --cache-from "type=registry,ref=${extra_ref}:buildcache-component" \
+                  --cache-to "type=registry,ref=${extra_ref}:buildcache-component,mode=max" \
                   --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
                   --metadata-file "${out}/image-${index}.json" \
                   --file "$(jq -r .file <<<"$extra")" "$(jq -r .context <<<"$extra")"
