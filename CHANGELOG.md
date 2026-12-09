@@ -1,3 +1,8 @@
+## ПРАВИЛЬНА НАЗВА: 0.0.5.22
+- Виправлено імпорт `AuthApiService` у `web-v2/src/app/mc/mc-nav-rail.component.ts` для збірки Angular (`Browser E2E`, `test_web_ui_container.py`).
+- Додано `store = None` у `core/role_runtime.py` для сумісності з тестами при збереженні лінивого імпорту `core.state.store`.
+- Додано автоматичний вихід `worker/service.py` при втраті NVML/GPU після попередньої успішної ініціалізації для авторестарту контейнера.
+
 ## ПРАВИЛЬНА НАЗВА: 0.0.5.21
 - Виправлено `bootstrap.sh` для завантаження `scripts/vertep-cli.py` із перевіркою SHA256.
 - Узгоджено Browser E2E тест `test_setup_wizard_application_modules_ready_and_relaunch_no_reinstall` (#572 AC5).

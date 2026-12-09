@@ -1,6 +1,6 @@
-import { Component, inject, input, output } from '@angular/core';
+import { Component, inject, input, output, signal } from '@angular/core';
 import { RouterLink, RouterLinkActive } from '@angular/router';
-import { AuthService } from '../core/services/auth.service';
+import { AuthApiService } from '../core/api/auth.api';
 
 interface NavItem { label: string; path: string; adminOnly?: boolean; }
 
@@ -22,7 +22,7 @@ interface NavItem { label: string; path: string; adminOnly?: boolean; }
       </div>
       <nav class="flex-1 overflow-y-auto px-2 space-y-1">
         @for (item of items; track item.path) {
-          @if (!item.adminOnly || auth.isAdmin()) {
+          @if (!item.adminOnly || isAdmin()) {
             <a [routerLink]="item.path" routerLinkActive="bg-accent text-accent-foreground"
                [routerLinkActiveOptions]="{ exact: item.path === '/mc' }"
                (click)="closeMobile.emit()"
@@ -41,9 +41,17 @@ interface NavItem { label: string; path: string; adminOnly?: boolean; }
   `,
 })
 export class McNavRailComponent {
-  protected readonly auth = inject(AuthService);
+  private readonly auth = inject(AuthApiService);
+  protected readonly isAdmin = signal(false);
   mobileOpen = input(false);
   closeMobile = output<void>();
+
+  constructor() {
+    this.auth.getSession().subscribe({
+      next: (session) => this.isAdmin.set(session.role === 'admin'),
+      error: () => this.isAdmin.set(false),
+    });
+  }
 
   items: NavItem[] = [
     { label: 'Дашборд', path: '/mc' },

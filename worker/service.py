@@ -629,6 +629,7 @@ def gpu_info() -> dict:
                                text=True, timeout=10).stdout.strip().splitlines()
         rows = [[part.strip() for part in line.split(",")] for line in query if line.strip()]
         if rows:
+            gpu_info._was_available = True
             profile = gpu_profile(rows[0][0], int(rows[0][1]), rows[0][6])
             info.update({"gpu_name": rows[0][0], "gpu_count": len(rows),
                          # One task runs on one GPU: capacity is the largest single card (#538).
@@ -642,6 +643,9 @@ def gpu_info() -> dict:
                          "gpu_profile": profile["profile_id"], "gpu_available": True})
     except (OSError, ValueError, subprocess.SubprocessError):
         logger.warning("nvidia-smi metrics unavailable")
+        if getattr(gpu_info, "_was_available", False):
+            logger.error("GPU/NVML handle lost after being available; exiting for container restart")
+            raise SystemExit(1)
     return info
 
 

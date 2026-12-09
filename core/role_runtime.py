@@ -21,6 +21,8 @@ from pathlib import Path
 
 from .node_registry import node_roles, registered_nodes
 
+store = None
+
 ROLE_RUNTIME_STATUSES = ("READY", "DEGRADED", "OFFLINE", "UNKNOWN")
 
 # A runtime_status reported by a node self-test or heartbeat that proves the
@@ -199,9 +201,11 @@ def _remote_status(role: str) -> tuple[str, list[dict]]:
     timeout = int(os.getenv("HEARTBEAT_TIMEOUT", "45"))
     workers = {}
     try:
-        from .state import store
+        active_store = store
+        if active_store is None:
+            from .state import store as active_store
 
-        for worker in store.load_workers():
+        for worker in active_store.load_workers():
             workers[worker.get("node_id") or worker.get("node_name")] = worker
     except Exception:
         workers = {}
