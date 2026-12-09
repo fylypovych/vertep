@@ -29,7 +29,7 @@ import { ToastService } from '../core/services/toast.service';
         <button type="button" class="px-3 py-1 bg-emerald-600 text-white rounded text-sm disabled:opacity-50" [disabled]="!policy.can('update_settings').allowed" (click)="connectLab()" data-testid="lab-connect">{{ 'Підключити лабораторію' | t }}</button>
         @if (labCommand()) {
           <pre class="whitespace-pre-wrap break-all bg-slate-50 border border-slate-200 rounded p-2 text-xs select-all" data-testid="lab-connect-command">{{ labCommand() }}</pre>
-          <button type="button" class="text-emerald-700" (click)="loadConnection()">{{ 'Перевірити підключення LAB' | t }}</button>
+          <button type="button" class="px-3 py-1 border border-emerald-600 text-emerald-700 hover:bg-emerald-50 rounded text-sm cursor-pointer" (click)="loadConnection()">{{ 'Перевірити підключення LAB' | t }}</button>
         }
       }
     </div>

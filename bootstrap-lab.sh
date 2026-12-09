@@ -275,6 +275,7 @@ PY
   set_value LAB_VERTEP_URL "$core_url"
   set_value LAB_RESOURCE_URL "$core_url/lab-lease/v1"
   set_value LAB_RESOURCE_TOKEN "$resource_token"
+  chmod 644 "$ca_dir/vertep-core.pem"
   set_value LAB_RESOURCE_CA_FILE /run/lab-ca/vertep-core.pem
   chmod 600 "$env_file"
   connected=1

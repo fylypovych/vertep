@@ -9,7 +9,7 @@ import { McThemeSelectorComponent } from '../mc-theme-selector.component';
   standalone: true,
   imports: [RouterOutlet, McNavRailComponent, McThemeSelectorComponent],
   template: `
-    <div class="flex min-h-screen bg-background text-foreground font-sans">
+    <div class="mc-shell flex min-h-screen bg-background text-foreground font-sans">
       <app-mc-nav-rail [mobileOpen]="mobileMenuOpen()" (closeMobile)="mobileMenuOpen.set(false)" />
       <div class="flex-1 flex flex-col min-w-0">
         <header class="h-14 border-b border-border flex items-center justify-between md:justify-end px-4 gap-2">

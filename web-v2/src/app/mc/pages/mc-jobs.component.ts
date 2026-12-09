@@ -1,15 +1,10 @@
 import { Component } from '@angular/core';
+import { JobsComponent } from '../../jobs/jobs.component';
 
 @Component({
   selector: 'app-mc-jobs',
   standalone: true,
-  template: `
-    <div class="space-y-6">
-      <h1 class="text-2xl font-semibold text-foreground">Jobs</h1>
-      <div class="rounded-lg border border-border bg-card p-6 text-sm text-muted-foreground">
-        MC-вигляд: міграція в процесі.
-      </div>
-    </div>
-  `,
+  imports: [JobsComponent],
+  template: `<app-jobs />`,
 })
 export class McJobsComponent {}

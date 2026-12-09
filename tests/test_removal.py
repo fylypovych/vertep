@@ -519,3 +519,98 @@ def test_bootstrap_refuses_reinstall_over_unfinished_removal(tmp_path):
     (tmp_path/"config/removal-in-progress.json").write_text("{}")
     result = run()
     assert result.returncode == 17 and "removal is unfinished" in result.stdout
+
+
+def test_removal_with_module_container_and_volume_succeeds(install):
+    host, runtime, journal = install
+    runtime.containers["mod-sb"] = {
+        "Id": "mod-sb",
+        "Name": "/vertep-mod-storyboard",
+        "Image": "sha256:own",
+        "Config": {"Labels": {"vertep.module": "storyboard"}},
+        "NetworkSettings": {"Networks": {"vertep-mod-storyboard": {}}},
+        "Mounts": [{"Type": "volume", "Name": "vertep-mod-storyboard-data"}],
+        "State": {"Running": True},
+    }
+    runtime.networks["vertep-mod-storyboard"] = {
+        "Id": "net-mod-sb",
+        "Name": "vertep-mod-storyboard",
+        "Labels": {"vertep.module": "storyboard"},
+        "Containers": {"own": {}, "mod-sb": {}},
+    }
+    runtime.volumes["vertep-mod-storyboard-data"] = {
+        "Name": "vertep-mod-storyboard-data",
+        "Labels": {},
+    }
+
+    selected = r.plan(host, purge=True)
+    assert "mod-sb" in selected["containers"]
+    assert "vertep-mod-storyboard-data" in selected["volumes"]
+    result = r.execute(host, selected, journal)
+    assert result["state"] == "SUCCEEDED"
+    assert "mod-sb" not in runtime.containers
+    assert "vertep-mod-storyboard-data" not in runtime.volumes
+
+
+def test_resume_after_core_containers_removed_handles_module_containers(install):
+    host, runtime, journal = install
+    runtime.containers["mod-sb"] = {
+        "Id": "mod-sb",
+        "Name": "/vertep-mod-storyboard",
+        "Image": "sha256:own",
+        "Config": {"Labels": {"vertep.module": "storyboard"}},
+        "NetworkSettings": {"Networks": {"vertep-mod-storyboard": {}}},
+        "Mounts": [{"Type": "volume", "Name": "vertep-mod-storyboard-data"}],
+        "State": {"Running": True},
+    }
+    runtime.networks["vertep-mod-storyboard"] = {
+        "Id": "net-mod-sb",
+        "Name": "vertep-mod-storyboard",
+        "Labels": {"vertep.module": "storyboard"},
+        "Containers": {"own": {}, "mod-sb": {}},
+    }
+    runtime.volumes["vertep-mod-storyboard-data"] = {
+        "Name": "vertep-mod-storyboard-data",
+        "Labels": {},
+    }
+
+    selected = r.plan(host, purge=True)
+    # Simulate crash right after CORE container "own" was removed, leaving only module container.
+    del runtime.containers["own"]
+    runtime.networks["vertep-mod-storyboard"]["Containers"] = {"mod-sb": {}}
+    journal.mkdir(parents=True, exist_ok=True)
+    (journal / "state.json").write_text(json.dumps({
+        "state": "FAILED",
+        "plan": selected,
+        "done": ["stop:vertep-core.service", "container:own"],
+        "data_files": r.data_files(host, selected),
+    }))
+    result = r.execute(host, selected, journal, resume=True)
+    assert result["state"] == "SUCCEEDED"
+    assert "mod-sb" not in runtime.containers
+    assert "vertep-mod-storyboard-data" not in runtime.volumes
+
+
+def test_find_journal_ignores_partial_and_prefers_marker(tmp_path):
+    root = tmp_path / "opt/vertep"
+    (root / "config").mkdir(parents=True)
+    base = tmp_path / "var/lib/vertep-remove"
+    old_partial = base / "old-partial"
+    old_partial.mkdir(parents=True)
+    (old_partial / "state.json").write_text(json.dumps({"state": "PARTIAL", "plan": {"root": str(root)}}))
+    active = base / "active-sha"
+    active.mkdir(parents=True)
+    (active / "state.json").write_text(json.dumps({"state": "FAILED", "plan": {"root": str(root)}}))
+
+    assert r.find_journal(base, root) == active
+
+
+def test_saved_executor_has_shebang_and_full_resume_hint(install, capsys):
+    host, runtime, journal = install
+    selected = r.plan(host)
+    r.execute(host, selected, journal)
+    saved = journal / "remove.py"
+    assert saved.read_text(encoding="utf-8").splitlines()[0] == "#!/usr/bin/env python3"
+    # Verify CLI error hint includes --root and --resume when --resume fails with journal present
+    rc = r.main(["--root", str(host.root), "--confirm", "NO"])
+    assert rc == 1

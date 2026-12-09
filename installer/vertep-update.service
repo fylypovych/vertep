@@ -22,6 +22,5 @@ PrivateDevices=true
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
-RestrictSUIDSGID=true
 LockPersonality=true
 ReadWritePaths=@VERTEP_ROOT@ /vertep_share /etc/systemd/system

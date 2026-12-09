@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Local installation removal. No shell evaluation; all mutations use a confirmed inventory."""
 import argparse
 import hashlib
@@ -351,6 +352,8 @@ def plan(host, purge=False):
     ours = owned_containers(host, items, root)
     module_names = {name for item in ours if (name := module_container_name(item))}
     module_volumes = {name + "-data" for name in module_names}
+    result["module_containers"] = {item["Id"]: name for item in ours if (name := module_container_name(item))}
+    result["module_volumes"] = sorted(module_volumes)
     foreign = [item for item in items if item not in ours]
     result["foreign_containers"] = {item["Id"]: {"image": item.get("Image"), "running": (item.get("State") or {}).get("Running")}
                                     for item in foreign}
@@ -622,13 +625,18 @@ def find_journal(base, root):
         if path.is_symlink() or path.parent.is_symlink():
             continue
         state = read(path, {})
-        if isinstance(state, dict) and (state.get("plan") or {}).get("root") == str(root) and state.get("state") != "SUCCEEDED":
+        if isinstance(state, dict) and (state.get("plan") or {}).get("root") == str(root) and state.get("state") not in {"SUCCEEDED", "PARTIAL"}:
             found.append(path.parent)
     if not found:
         raise RuntimeError("Немає незавершеного журналу видалення для " + str(root))
+    marker = read(root / "config/removal-in-progress.json", {})
+    if len(found) > 1 and isinstance(marker, dict) and marker.get("plan_sha256"):
+        matched = [item for item in found if item.name == marker["plan_sha256"]]
+        if len(matched) == 1:
+            return matched[0]
     if len(found) > 1:
         raise RuntimeError("Кілька незавершених журналів; запустіть потрібний збережений executor: "
-                           + ", ".join(str(item / "remove.py") for item in found))
+                           + ", ".join(f"sudo python3 {item / 'remove.py'} --root {root} --resume" for item in found))
     return found[0]
 
 
@@ -670,11 +678,15 @@ def _execute(host, selected, journal_dir):
                         raise RuntimeError("Unit змінився після підтвердження")
                     host.command(["systemctl", "disable", "--now", n])
             step("stop:" + name, stop)
+        mod_containers = selected.get("module_containers") or {}
+        mod_volumes = selected.get("module_volumes") or ()
         for ident in selected["containers"]:
             def remove_container(i=ident):
                 current=next((item for item in host.inventory() if item["Id"]==i),None)
                 if current is not None:
-                    if not owned_container(current,host.root):raise RuntimeError("Змінилася належність контейнера")
+                    is_mod = i in mod_containers and module_container_name(current) == mod_containers[i]
+                    if not owned_container(current,host.root) and not is_mod:
+                        raise RuntimeError("Змінилася належність контейнера")
                     host.docker("rm", "-f", i)
             step("container:" + ident, remove_container)
         for kind, plural in [("network", "networks"), ("volume", "volumes"), ("image", "images")]:
@@ -684,10 +696,10 @@ def _execute(host, selected, journal_dir):
                     if i in inventory:
                         if k=="volume":
                             containers=host.inventory()
-                            foreign=[item for item in containers if not owned_container(item,host.root)]
+                            foreign=[item for item in containers if not owned_container(item,host.root) and item["Id"] not in mod_containers]
                             names={m.get("Name") for item in foreign for m in item.get("Mounts",[]) if m.get("Type")=="volume"}
                             value=json.loads(host.docker("volume","inspect",i))[0]
-                            if not volume_exclusive(value,names,foreign):
+                            if not volume_exclusive(value,names,foreign,mod_volumes):
                                 raise RuntimeError("Volume став спільним після підтвердження")
                         host.docker(k,"rm",i)
                 step(kind + ":" + ident, remove_resource)
@@ -846,7 +858,7 @@ def main(argv=None):
     except (EOFError, OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
         print("Видалення заблоковано або не завершено: " + str(error),file=sys.stderr)
         if "journal" in locals() and (journal/"state.json").is_file():
-            print("Збережений executor для продовження: "+str(journal/"remove.py"),file=sys.stderr)
+            print(f"Збережений executor для продовження: sudo python3 {journal / 'remove.py'} --root {host.root} --resume", file=sys.stderr)
         return 1
 
 

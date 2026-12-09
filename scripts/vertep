@@ -553,10 +553,26 @@ print("\x1f".join(str(s.get(k, "")) for k in ("request_id", "state", "progress",
       systemctl enable vertep-startup-recovery.service
     fi
     update_progress 90 VERIFYING "Server restarted; waiting for health checks"
+    core_update_ready() {
+      local raw code body
+      raw=$(curl -sS -w $'\n%{http_code}' "${core_tls[@]}" -u "${ADMIN_USER:-admin}:${ADMIN_PASSWORD:-}" "$core_url/api/health/ready" 2>/dev/null) || return 1
+      code=${raw##*$'\n'}
+      body=${raw%$'\n'*}
+      [[ "$code" == "200" ]] && return 0
+      [[ "$code" == "503" ]] || return 1
+      python3 -c '
+import json, sys
+data = json.loads(sys.stdin.read() or "{}")
+checks = data.get("checks") or {}
+core_ok = all(isinstance(checks.get(k), list) and checks[k][0] is True for k in ("core_api", "postgres", "redis", "docker"))
+non_gpu_failed = [k for k, v in checks.items() if k not in ("gpu", "cuda", "gpu_worker") and isinstance(v, list) and len(v) >= 2 and v[0] is False]
+sys.exit(0 if core_ok and not non_gpu_failed else 1)
+' <<< "$body"
+    }
     for attempt in {1..120}; do
       if [[ "$role" != "core" && "$role" != "core-worker" ]]; then
         "${compose[@]}" ps --status running --services | grep -qx worker && { prune_old_images "$target_version"; exit 0; }
-      elif curl -fsS "${core_tls[@]}" -u "${ADMIN_USER:-admin}:${ADMIN_PASSWORD:-}" "$core_url/api/health/ready" \
+      elif core_update_ready \
           && data_services_ready; then
         prune_old_images "$target_version"
         exit 0

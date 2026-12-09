@@ -1,3 +1,8 @@
+## ПРАВИЛЬНА НАЗВА: 0.0.5.29
+- Виправлено `core/removal.py` для модульних контейнерів і volumes, `--resume` зі старими `PARTIAL`-журналами та shebang/підказки збереженого executor'а (`tests/test_removal.py`).
+- Прибрано `RestrictSUIDSGID=true` з `installer/vertep-update.service`, оновлено `core_update_ready()` у `scripts/vertep` (ігнорування `gpu`/`cuda`/`gpu_worker` при `503` під час оновлення), додано `chmod 644` для `vertep-core.pem` у `bootstrap-lab.sh`.
+- Оновлено кнопку перевірки підключення LAB (`web-v2/src/app/lab/lab-connection.component.ts`), додано `.mc-shell` темізацію та підключено всі `/mc/*` маршрути в `web-v2`.
+
 ## ПРАВИЛЬНА НАЗВА: 0.0.5.28
 - Компонентний реліз публікує лише модулі зі зміненими власними файлами: зміна спільного контракту чи лише тестів запускає перевірки сумісності, але не випуск пакетів (`release_components` у `core/components.py`, `scripts/component-release.py`, `.github/workflows/component-release.yml`).
 

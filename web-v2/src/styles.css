@@ -636,3 +636,27 @@ input[type='file']::file-selector-button:hover {
   background-size: 100% 100%, 20px 20px, 20px 20px;
 }
 
+
+/* MC theme bridge for legacy v2 components rendered inside /mc */
+.mc-shell .bg-white { background-color: var(--card); }
+.mc-shell .bg-slate-50,
+.mc-shell .bg-slate-100 { background-color: var(--muted); }
+.mc-shell .text-slate-900,
+.mc-shell .text-slate-800 { color: var(--foreground); }
+.mc-shell .text-slate-700,
+.mc-shell .text-slate-600,
+.mc-shell .text-slate-500,
+.mc-shell .text-slate-400 { color: var(--muted-foreground); }
+.mc-shell .border-slate-100,
+.mc-shell .border-slate-200,
+.mc-shell .border-slate-300 { border-color: var(--border); }
+.mc-shell .divide-slate-100 > :not([hidden]) ~ :not([hidden]),
+.mc-shell .divide-slate-200 > :not([hidden]) ~ :not([hidden]) { border-color: var(--border); }
+.mc-shell .hover\:bg-slate-50:hover { background-color: var(--muted); }
+.mc-shell input:not([type="checkbox"]):not([type="radio"]),
+.mc-shell select,
+.mc-shell textarea {
+  background-color: var(--card);
+  color: var(--foreground);
+  border-color: var(--border);
+}
