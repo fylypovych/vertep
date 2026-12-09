@@ -1,3 +1,8 @@
+## ПРАВИЛЬНА НАЗВА: 0.0.5.30
+- Додано `fix_lab_state_permissions()` у `bootstrap-lab.sh` для прав тома `vertep-lab-web_lab-web-state`.
+- Додано створення symlink `/usr/local/bin/nvidia-smi` у `bootstrap.sh` для WSL/Hyper-V GPU-P (`/dev/dxg`).
+- Оновлено MC-темізацію та маршрути у `web-v2` і модулях (`#578`).
+
 ## ПРАВИЛЬНА НАЗВА: 0.0.5.29
 - Виправлено `core/removal.py` для модульних контейнерів і volumes, `--resume` зі старими `PARTIAL`-журналами та shebang/підказки збереженого executor'а (`tests/test_removal.py`).
 - Прибрано `RestrictSUIDSGID=true` з `installer/vertep-update.service`, оновлено `core_update_ready()` у `scripts/vertep` (ігнорування `gpu`/`cuda`/`gpu_worker` при `503` під час оновлення), додано `chmod 644` для `vertep-core.pem` у `bootstrap-lab.sh`.

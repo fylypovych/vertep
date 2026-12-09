@@ -37,7 +37,7 @@ ui:
   navigation:
     - {id: brands, label: "Бренди", route: "/brands", group: content}
   files:
-    index.html: "73441c514747b1694c70bdd1f2c8675b558d5ecf94ac325bb815a1736335941c"
+    index.html: "21b510109d999121ceede2838854f1cf0a2f5f7d8b3c3ebd97d744fbae67f6a7"
 permissions: []
 secret_refs: []
 migrations:

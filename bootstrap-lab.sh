@@ -141,8 +141,17 @@ PY
   while IFS='=' read -r name value; do set_value "$name" "$value"; done < "$package/images.env"
   progress "Starting the signed images"
   docker compose --env-file "$env_file" -p vertep-lab-web -f "$LAB_ROOT/docker-compose.yml" pull -q </dev/null
+fix_lab_state_permissions(){
+  local uid gid state_dir
+  uid=$(docker exec vertep-lab-web-lab-control-1 id -u 2>/dev/null || echo 10001)
+  gid=$(docker exec vertep-lab-web-lab-control-1 id -g 2>/dev/null || echo 10001)
+  state_dir=$(docker volume inspect --format '{{.Mountpoint}}' vertep-lab-web_lab-web-state 2>/dev/null || true)
+  [[ -n $state_dir && -d $state_dir ]] && chown -R "$uid:$gid" "$state_dir" || true
+}
+
   docker compose --env-file "$env_file" -p vertep-lab-web -f "$LAB_ROOT/docker-compose.yml" \
     up -d --no-build --wait </dev/null
+  fix_lab_state_permissions
   release_label=$LAB_TAG
 }
 
@@ -170,6 +179,7 @@ chmod -R go+rX "$LAB_ROOT/src"
   docker compose --env-file "$env_file" -p vertep-lab-web \
     -f "$LAB_ROOT/src/deploy/lab/docker-compose.web.yml" \
     -f "$LAB_ROOT/src/deploy/lab/docker-compose.web.build.yml" up -d --build --wait </dev/null
+  fix_lab_state_permissions
   release_label="$REF (з джерел)"
 }
 

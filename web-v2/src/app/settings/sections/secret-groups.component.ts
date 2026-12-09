@@ -1,3 +1,4 @@
+import { panelRoutePrefix } from '../../core/services/ui-version.service';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { Component, Input, OnInit, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
@@ -68,7 +69,7 @@ export interface SecretGroup {
 })
 export class SecretGroupsComponent implements OnInit {
   private readonly router = inject(Router);
-  get routePrefix(): string { return this.router.url.startsWith('/v3') ? '/v3' : ''; }
+  get routePrefix(): string { return panelRoutePrefix(this.router.url); }
   @Input({ required: true }) groups: SecretGroup[] = [];
   secrets = signal<Record<string, boolean> | null>(null);
   loading = signal(false);

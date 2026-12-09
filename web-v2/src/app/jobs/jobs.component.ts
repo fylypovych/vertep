@@ -1,3 +1,4 @@
+import { panelRoutePrefix } from '../core/services/ui-version.service';
 import { TPipe } from '../core/i18n/t.pipe';
 import { Component, Input, OnInit, signal, OnDestroy } from '@angular/core';
 import { CommonModule } from '@angular/common';
@@ -395,7 +396,7 @@ export class JobsComponent implements OnInit, OnDestroy {
   }
 
   get routePrefix(): string {
-    return this.router.url.startsWith('/v3') ? '/v3' : '';
+    return panelRoutePrefix(this.router.url);
   }
 
   applyView(v: 'list' | 'queue'): void {
@@ -405,7 +406,7 @@ export class JobsComponent implements OnInit, OnDestroy {
   }
 
   setView(v: 'list' | 'queue'): void {
-    if (this.router.url.startsWith('/v3')) {
+    if (this.routePrefix === '/v3') {
       this.applyView(v);
       void this.router.navigate(['/v3/jobs'], {
         queryParams: { ...this.route.snapshot.queryParams, tab: v },
@@ -413,7 +414,7 @@ export class JobsComponent implements OnInit, OnDestroy {
       });
       return;
     }
-    void this.router.navigate([v === 'queue' ? '/queue' : '/jobs'], {
+    void this.router.navigate([this.routePrefix + (v === 'queue' ? '/queue' : '/jobs')], {
       queryParams: { ...this.route.snapshot.queryParams, tab: null },
     });
   }

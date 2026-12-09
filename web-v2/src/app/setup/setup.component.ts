@@ -1,3 +1,4 @@
+import { McPublicThemeDirective } from '../mc/mc-public-theme.directive';
 import { TPipe } from '../core/i18n/t.pipe';
 import { Component, computed, OnDestroy, OnInit, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
@@ -51,6 +52,7 @@ type HealthRow = { name: string; status: string; required: boolean; code: string
 @Component({
   selector: 'app-setup',
   standalone: true,
+  hostDirectives: [McPublicThemeDirective],
   imports: [TPipe, CommonModule, FormsModule],
   templateUrl: './setup.component.html',
 })

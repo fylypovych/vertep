@@ -42,7 +42,7 @@ ui:
   navigation:
     - {id: storyboard, label: "Сторіборд"}
   files:
-    index.html: "5329d42c5ebfcfe858132e280f4333d77a8b7025302c956fb3a213380c21e8dc"
+    index.html: "5cad2410d2e1444de68d36bbc0a8d89ff5b365c1a55fa4d51d5d11b9db353db5"
 permissions:
   - storyboard.read
 secret_refs: []

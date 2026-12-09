@@ -36,6 +36,29 @@
   ol { padding-left: 20px; }
   hr { border: 0; border-top: 1px solid #e2e8f0; margin: 14px 0; }
 </style>
+
+<style>
+  :root[data-mc-theme] body { color: hsl(var(--mc-foreground)); background: hsl(var(--mc-background)); }
+  :root[data-mc-theme] :is(.card, .scene-row, .bg-white) { color: hsl(var(--mc-foreground)); background: hsl(var(--mc-card)); border-color: hsl(var(--mc-border)); }
+  :root[data-mc-theme] :is(.muted, .text-slate-500, .text-slate-600, .text-slate-700) { color: hsl(var(--mc-muted-foreground)); }
+  :root[data-mc-theme] :is(h1, h2, h3, .text-slate-800, .text-slate-900) { color: hsl(var(--mc-foreground)); }
+  :root[data-mc-theme] :is(input, select, textarea, .btn) { color: hsl(var(--mc-foreground)); background: hsl(var(--mc-card)); border-color: hsl(var(--mc-border)); }
+  :root[data-mc-theme] :is(.btn-primary, .bg-emerald-600) { color: hsl(var(--mc-primary-foreground)); background: hsl(var(--mc-primary)); border-color: hsl(var(--mc-primary)); }
+  :root[data-mc-theme] :is(input, select, textarea, button, a):focus-visible { outline: 2px solid hsl(var(--mc-ring)); outline-offset: 2px; }
+</style>
+<script>
+  window.addEventListener('message', (event) => {
+    if (event.source !== window.parent || event.data?.type !== 'vertep-module-theme') return;
+    const tokens = event.data.tokens;
+    const names = ['background', 'foreground', 'card', 'muted', 'muted-foreground',
+      'border', 'primary', 'primary-foreground', 'ring'];
+    if (!tokens || !names.every(name => typeof tokens[name] === 'string' &&
+        /^-?[0-9.]+ [0-9.]+% [0-9.]+%$/.test(tokens[name]))) return;
+    const root = document.documentElement;
+    for (const name of names) root.style.setProperty('--mc-' + name, tokens[name]);
+    root.setAttribute('data-mc-theme', '');
+  });
+</script>
 </head>
 <body>
   <h1>Сторіборд</h1>

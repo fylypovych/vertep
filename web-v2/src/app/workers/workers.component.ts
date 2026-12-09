@@ -1,3 +1,4 @@
+import { panelRoutePrefix } from '../core/services/ui-version.service';
 import { TPipe } from '../core/i18n/t.pipe';
 import { ChangeDetectorRef, Component, OnInit, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
@@ -266,7 +267,7 @@ export class WorkersComponent implements OnInit {
   }
 
   private readonly router = inject(Router);
-  get routePrefix(): string { return this.router.url.startsWith('/v3') ? '/v3' : ''; }
+  get routePrefix(): string { return panelRoutePrefix(this.router.url); }
 
   get filteredWorkers(): Worker[] {
     const list = this.workers();

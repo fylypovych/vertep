@@ -1,4 +1,4 @@
-import { Component, ElementRef, HostListener, OnDestroy, OnInit, ViewChild, signal } from '@angular/core';
+import { afterRenderEffect, Component, ElementRef, HostListener, inject, OnDestroy, OnInit, viewChild, signal } from '@angular/core';
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { CommonModule } from '@angular/common';
 import { ActivatedRoute } from '@angular/router';
@@ -7,6 +7,10 @@ import { Subscription, of } from 'rxjs';
 import { map, switchMap } from 'rxjs/operators';
 import { TPipe } from '../core/i18n/t.pipe';
 import { ModulesApiService } from '../core/api/modules.api';
+import { McThemeService } from '../mc/mc-theme.service';
+
+const MODULE_THEME_TOKENS = ['background', 'foreground', 'card', 'muted', 'muted-foreground',
+  'border', 'primary', 'primary-foreground', 'ring'] as const;
 
 type ExtensionState = 'loading' | 'ready' | 'unavailable';
 
@@ -30,7 +34,7 @@ type ExtensionState = 'loading' | 'ready' | 'unavailable';
         </div>
       } @else {
         <iframe #frame data-testid="module-extension-frame" class="w-full h-[70vh] rounded-lg border border-slate-200 dark:border-slate-700"
-                sandbox="allow-scripts" referrerpolicy="no-referrer" [src]="frameUrl()" [title]="moduleId()"></iframe>
+                sandbox="allow-scripts" referrerpolicy="no-referrer" [src]="frameUrl()" [title]="moduleId()" (load)="syncTheme()"></iframe>
       }
     </div>
   `,
@@ -41,10 +45,26 @@ export class ModuleExtensionComponent implements OnInit, OnDestroy {
   moduleId = signal('');
   private apiBase: string | null = null;
   private subscription?: Subscription;
-  @ViewChild('frame') private frame?: ElementRef<HTMLIFrameElement>;
+  private readonly frame = viewChild<ElementRef<HTMLIFrameElement>>('frame');
+  private readonly theme = inject(McThemeService);
 
   constructor(private route: ActivatedRoute, private modules: ModulesApiService, private sanitizer: DomSanitizer,
-              private http: HttpClient) {}
+              private http: HttpClient) {
+    afterRenderEffect(() => {
+      this.theme.theme();
+      this.syncTheme();
+    });
+  }
+
+  protected syncTheme(): void {
+    const frame = this.frame()?.nativeElement;
+    const shell = frame?.closest('.mc-shell');
+    if (!frame?.contentWindow || !shell) return;
+    const styles = getComputedStyle(shell);
+    const tokens = Object.fromEntries(MODULE_THEME_TOKENS.map(name =>
+      [name, styles.getPropertyValue('--' + name).trim()]));
+    frame.contentWindow.postMessage({ type: 'vertep-module-theme', tokens }, '*');
+  }
 
   ngOnInit(): void {
     this.subscription = this.route.paramMap.pipe(
@@ -84,7 +104,7 @@ export class ModuleExtensionComponent implements OnInit, OnDestroy {
    */
   @HostListener('window:message', ['$event'])
   relay(event: MessageEvent): void {
-    const source = this.frame?.nativeElement.contentWindow;
+    const source = this.frame()?.nativeElement.contentWindow;
     const data = event.data;
     if (!source || event.source !== source || !data || data.type !== 'vertep-module-request') return;
     const reply = (status: number, body: unknown) =>

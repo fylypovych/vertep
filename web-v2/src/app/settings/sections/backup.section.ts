@@ -1,3 +1,4 @@
+import { panelRoutePrefix } from '../../core/services/ui-version.service';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { Component, OnInit, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
@@ -104,7 +105,7 @@ export class BackupSectionComponent implements OnInit {
 
 
   private readonly router = inject(Router);
-  get routePrefix(): string { return this.router.url.startsWith('/v3') ? '/v3' : ''; }
+  get routePrefix(): string { return panelRoutePrefix(this.router.url); }
 
   readonly keyFormOpen = signal(false);
   readonly keyBusy = signal(false);

@@ -1,4 +1,4 @@
-import { Injectable, signal, effect } from '@angular/core';
+import { Injectable, signal, computed } from '@angular/core';
 
 export type McTheme = 'void' | 'midnight-blue' | 'synthwave' | 'solarized-dark' | 'catppuccin' | 'dracula' | 'nord' | 'vercel' | 'retro-terminal' | 'light' | 'paper';
 
@@ -9,16 +9,7 @@ const THEME_IDS: McTheme[] = ['void','midnight-blue','synthwave','solarized-dark
 export class McThemeService {
   readonly theme = signal<McTheme>(this.readStored());
 
-  constructor() {
-    effect(() => {
-      const t = this.theme();
-      const root = document.documentElement;
-      THEME_IDS.forEach(id => root.classList.remove(id));
-      root.classList.add(t);
-      const dark = !['light','paper'].includes(t);
-      root.classList.toggle('dark', dark);
-    });
-  }
+  readonly isDark = computed(() => !['light', 'paper'].includes(this.theme()));
 
   setTheme(t: McTheme): void {
     this.theme.set(t);

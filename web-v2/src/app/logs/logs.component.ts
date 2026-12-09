@@ -1,3 +1,4 @@
+import { panelRoutePrefix } from '../core/services/ui-version.service';
 import { TPipe } from '../core/i18n/t.pipe';
 import { Component, OnInit, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
@@ -141,7 +142,7 @@ import { RemoteState } from '../core/state/remote-state';
 })
 export class LogsComponent implements OnInit {
   private readonly router = inject(Router);
-  get routePrefix(): string { return this.router.url.startsWith('/v3') ? '/v3' : ''; }
+  get routePrefix(): string { return panelRoutePrefix(this.router.url); }
   readonly logsState = new RemoteState<LogEntry[]>([]);
   readonly loadingOlder = signal(false);
   readonly hasMore = signal(false);

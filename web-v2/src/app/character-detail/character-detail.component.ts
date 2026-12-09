@@ -1,3 +1,4 @@
+import { panelRoutePrefix } from '../core/services/ui-version.service';
 import { TPipe } from '../core/i18n/t.pipe';
 import { Component, OnInit, signal, ChangeDetectionStrategy } from '@angular/core';
 import { CommonModule } from '@angular/common';
@@ -18,7 +19,7 @@ import { Character, CharacterForm, CharacterVoice, CharacterVisual, CharacterGen
   template: `
     <div class="space-y-5" data-testid="character-detail-page">
       <div class="flex items-center gap-4">
-        <a routerLink="/characters" class="text-emerald-600 hover:text-emerald-700 text-sm font-medium">{{ '&larr; Назад до персонажів' | t }}</a>
+        <a [routerLink]="charactersPath" class="text-emerald-600 hover:text-emerald-700 text-sm font-medium">{{ '&larr; Назад до персонажів' | t }}</a>
         <h2 class="text-xl font-semibold text-slate-900">{{ (name || 'Новий персонаж') | t }}</h2>
       </div>
 
@@ -178,7 +179,7 @@ import { Character, CharacterForm, CharacterVoice, CharacterVisual, CharacterGen
                 class="px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-50 text-sm font-medium">
                 {{ (saving() ? 'Збереження...' : (isEdit ? 'Зберегти' : 'Створити')) | t }}
               </button>
-              <a routerLink="/characters" class="px-4 py-2 text-sm text-slate-600 border border-slate-200 rounded-lg">{{ 'Скасувати' | t }}</a>
+              <a [routerLink]="charactersPath" class="px-4 py-2 text-sm text-slate-600 border border-slate-200 rounded-lg">{{ 'Скасувати' | t }}</a>
             </div>
             @if (isEdit) {
               <button (click)="deleteCharacter()" [disabled]="!canDelete" [title]="(deleteReason || 'Видалити') | t" data-testid="character-delete-btn"
@@ -225,6 +226,10 @@ export class CharacterDetailComponent implements OnInit, CanComponentDeactivate 
       generation: { workflow: 'workflows/image/demo.json', min_vram_mb: 4096, max_retries: 3 },
       publishing: { enabled: false, channels: '' },
     };
+  }
+
+  protected get charactersPath(): string {
+    return panelRoutePrefix(this.router.url) === '/mc' ? '/mc/characters' : '/characters';
   }
 
   constructor(
@@ -308,7 +313,7 @@ export class CharacterDetailComponent implements OnInit, CanComponentDeactivate 
         this.voiceJson = this.stringify(this.voice); this.visualJson = this.stringify(this.visual);
         this.generationJson = this.stringify(this.generation); this.publishingJson = this.stringify(this.publishing);
         this.toast.show(this.isEdit ? 'Персонаж збережено' : 'Персонаж створено', 'success');
-        if (!this.isEdit) { this.router.navigate(['/characters', this.formId]); } else { this.originalSnapshot = this.snapshot(); }
+        if (!this.isEdit) { this.router.navigate([this.charactersPath, this.formId]); } else { this.originalSnapshot = this.snapshot(); }
       },
       error: (err) => { this.saving.set(false); this.toast.show(err.message || 'Помилка збереження', 'error'); },
     });
@@ -319,7 +324,7 @@ export class CharacterDetailComponent implements OnInit, CanComponentDeactivate 
     this.confirm.confirm({ title: 'Видалити персонажа', message: `Видалити ${this.formId}?` }).subscribe((ok) => {
       if (!ok) return;
       this.resources.deleteCharacter(this.formId).subscribe({
-        next: () => { this.toast.show('Персонаж видалено', 'success'); this.router.navigate(['/characters']); },
+        next: () => { this.toast.show('Персонаж видалено', 'success'); this.router.navigate([this.charactersPath]); },
         error: (err) => this.toast.show(err.message || 'Помилка видалення', 'error'),
       });
     });

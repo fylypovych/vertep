@@ -1,3 +1,4 @@
+import { panelRoutePrefix } from '../core/services/ui-version.service';
 import { TPipe } from '../core/i18n/t.pipe';
 import { Component, OnInit, OnDestroy, signal, computed, ChangeDetectionStrategy } from '@angular/core';
 import { CommonModule } from '@angular/common';
@@ -348,7 +349,7 @@ export class WorkerDetailComponent implements OnInit, OnDestroy {
   }
 
   get routePrefix(): string {
-    return this.router.url.startsWith('/v3') ? '/v3' : '';
+    return panelRoutePrefix(this.router.url);
   }
 
   runAction(action: NodeActionPayload): void {

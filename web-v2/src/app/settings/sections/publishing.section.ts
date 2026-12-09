@@ -1,3 +1,4 @@
+import { panelRoutePrefix } from '../../core/services/ui-version.service';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { Component, Input, OnInit, computed, inject, signal } from '@angular/core';
 import { TimeoutError, timeout } from 'rxjs';
@@ -32,7 +33,7 @@ export const PUBLISHING_SAVE_TIMEOUT_MS = 30_000;
 export class PublishingSectionComponent implements OnInit {
   @Input() part: 'all' | 'address' = 'all';
   private readonly router = inject(Router);
-  get routePrefix(): string { return this.router.url.startsWith('/v3') ? '/v3' : ''; }
+  get routePrefix(): string { return panelRoutePrefix(this.router.url); }
   publicUrl = signal('');
   saving = signal(false);
   error = signal<string | null>(null);

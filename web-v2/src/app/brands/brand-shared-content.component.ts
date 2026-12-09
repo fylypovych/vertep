@@ -1,3 +1,4 @@
+import { panelRoutePrefix } from '../core/services/ui-version.service';
 import { TPipe } from '../core/i18n/t.pipe';
 import { Component, Input, OnChanges, signal, ChangeDetectionStrategy } from '@angular/core';
 import { CommonModule } from '@angular/common';
@@ -90,7 +91,7 @@ export class BrandSharedContentComponent implements OnChanges {
     if (hashtags.length) body.hashtags = hashtags;
     if (this.own.cover.trim()) body.cover = this.own.cover.trim();
     this.api.sharedPublication(item.job_id, body)
-      .subscribe({ next: (job) => this.router.navigate(['/jobs', job.job_id]),
+      .subscribe({ next: (job) => this.router.navigate([panelRoutePrefix(this.router.url) + '/jobs', job.job_id]),
                    error: (error) => this.toast.show(error?.message || 'Помилка', 'error') });
   }
 

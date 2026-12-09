@@ -138,3 +138,8 @@ export class UiVersionService {
     };
   }
 }
+
+/** Route prefix for shared pages mounted in more than one panel. */
+export function panelRoutePrefix(url: string): string {
+  return /^\/(?:v3|mc)(?=\/|[?#]|$)/.exec(url)?.[0] ?? '';
+}

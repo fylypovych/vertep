@@ -250,7 +250,7 @@ progress "Detecting hardware"
 gpu_vendor=none; gpu_name="GPU not found"; gpu_vram_mb=0; driver=unavailable; cuda=unavailable
 # Hyper-V GPU-P (GPU-PV) shows the GPU as a Microsoft PCI device (0x1414) behind /dev/dxg
 # (dxgkrnl); the NVIDIA user-mode driver comes from the host in /usr/lib/wsl/lib.
-[[ -c /dev/dxg && -x /usr/lib/wsl/lib/nvidia-smi ]] && PATH=$PATH:/usr/lib/wsl/lib
+[[ -c /dev/dxg && -x /usr/lib/wsl/lib/nvidia-smi ]] && { PATH=$PATH:/usr/lib/wsl/lib; [[ -e /usr/local/bin/nvidia-smi ]] || ln -sf /usr/lib/wsl/lib/nvidia-smi /usr/local/bin/nvidia-smi; }
 # The NVIDIA Container Toolkit mounts nvidia-smi from the driver store into containers;
 # host driver files copied by hand keep 0644 there, and the Worker then sees no GPU.
 if [[ -c /dev/dxg ]]; then

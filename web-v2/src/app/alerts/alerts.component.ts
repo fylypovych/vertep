@@ -1,3 +1,4 @@
+import { panelRoutePrefix } from '../core/services/ui-version.service';
 import { TPipe } from '../core/i18n/t.pipe';
 import { Component, OnInit, OnDestroy, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
@@ -92,7 +93,7 @@ const SEVERITY_LABELS: Record<string, string> = {
 })
 export class AlertsComponent implements OnInit, OnDestroy {
   private readonly router = inject(Router);
-  get routePrefix(): string { return this.router.url.startsWith('/v3') ? '/v3' : ''; }
+  get routePrefix(): string { return panelRoutePrefix(this.router.url); }
   readonly list = new RemoteState<Alert[]>([]);
   readonly acknowledging = signal<string | null>(null);
   private pollTimer: Subscription | null = null;

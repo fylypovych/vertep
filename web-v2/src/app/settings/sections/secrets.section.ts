@@ -1,3 +1,4 @@
+import { panelRoutePrefix } from '../../core/services/ui-version.service';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { Component, ViewChild, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
@@ -39,7 +40,7 @@ import { SecretGroup, SecretGroupsComponent } from './secret-groups.component';
 })
 export class SecretsSectionComponent {
   private readonly router = inject(Router);
-  get routePrefix(): string { return this.router.url.startsWith('/v3') ? '/v3' : ''; }
+  get routePrefix(): string { return panelRoutePrefix(this.router.url); }
   @ViewChild(SecretGroupsComponent) private groups?: SecretGroupsComponent;
   secretSaving = signal(false);
   newSecretName = '';

@@ -1,3 +1,4 @@
+import { McPublicThemeDirective } from '../mc/mc-public-theme.directive';
 import { LanguageSwitchComponent } from '../shared/language-switch.component';
 import { TPipe } from '../core/i18n/t.pipe';
 import { Component, OnInit, signal } from '@angular/core';
@@ -9,6 +10,7 @@ import { AuthApiService } from '../core/api/auth.api';
 @Component({
   selector: 'app-login',
   standalone: true,
+  hostDirectives: [McPublicThemeDirective],
   imports: [LanguageSwitchComponent, TPipe, CommonModule, ReactiveFormsModule, RouterModule],
   template: `
     <div class="min-h-screen flex items-center justify-center bg-slate-50">

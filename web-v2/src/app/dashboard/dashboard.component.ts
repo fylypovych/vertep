@@ -1,8 +1,9 @@
+import { panelRoutePrefix } from '../core/services/ui-version.service';
 import { TPipe } from '../core/i18n/t.pipe';
 import { I18nService } from '../core/i18n/i18n.service';
 import { ChangeDetectorRef, Component, inject, OnInit, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { RouterModule } from '@angular/router';
+import { Router, RouterModule } from '@angular/router';
 import { SystemApiService } from '../core/api/system.api';
 import { WorkersApiService } from '../core/api/workers.api';
 import { JobsApiService } from '../core/api/jobs.api';
@@ -52,7 +53,7 @@ function usedOfCores(used?: number, total?: number): string | null {
               </div>
             </div>
           </div>
-          <a routerLink="/jobs" [queryParams]="{group:'active'}" aria-label="{{ 'Відкрити активні завдання' | t }}" class="block bg-white rounded-xl border border-slate-200 p-5 hover:border-blue-300" data-testid="stat-active-jobs">
+          <a [routerLink]="jobsPath" [queryParams]="{group:'active'}" aria-label="{{ 'Відкрити активні завдання' | t }}" class="block bg-white rounded-xl border border-slate-200 p-5 hover:border-blue-300" data-testid="stat-active-jobs">
             <div class="flex items-center justify-between">
               <div>
                 <p class="text-sm text-slate-500">{{ 'Активні завдання' | t }}</p>
@@ -64,7 +65,7 @@ function usedOfCores(used?: number, total?: number): string | null {
               </div>
             </div>
           </a>
-          <a routerLink="/jobs" [queryParams]="{group:'queued'}" aria-label="{{ 'Відкрити завдання у черзі' | t }}" class="block bg-white rounded-xl border border-slate-200 p-5 hover:border-amber-300" data-testid="stat-queued-jobs">
+          <a [routerLink]="jobsPath" [queryParams]="{group:'queued'}" aria-label="{{ 'Відкрити завдання у черзі' | t }}" class="block bg-white rounded-xl border border-slate-200 p-5 hover:border-amber-300" data-testid="stat-queued-jobs">
             <div class="flex items-center justify-between">
               <div>
                 <p class="text-sm text-slate-500">{{ 'Завдань у черзі' | t }}</p>
@@ -199,6 +200,12 @@ export class DashboardComponent implements OnInit {
   resources: { label: string; value: number | null; color: string; detail: string | null }[] = [];
   resourcesAvailable = false;
   workers: Worker[] = [];
+
+  private readonly router = inject(Router);
+
+  protected get jobsPath(): string {
+    return panelRoutePrefix(this.router.url) + '/jobs';
+  }
 
   constructor(private systemApi: SystemApiService, private workersApi: WorkersApiService, private jobsApi: JobsApiService, private cdr: ChangeDetectorRef) {}
 

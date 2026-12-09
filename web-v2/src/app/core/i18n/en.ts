@@ -870,6 +870,7 @@ export const EN: Record<string, string> = {
   "Готовий": "Ready",
   "Далі": "Next",
   "Дашборд": "Dashboard",
+  "Робочий простір": "Workspace",
   "Працює з проблемами": "Degraded",
   "Не пройшли перевірки:": "Failed checks:",
   "Не запущено служби:": "Services not started:",

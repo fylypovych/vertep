@@ -55,7 +55,7 @@ ui:
   navigation:
     - {id: characters, label: "Персонажі", route: "/characters", group: content}
   files:
-    index.html: "2e36f0521ed450009e9fa6e2810c86e178d80a409759b2c118833298edf01b2f"
+    index.html: "9fdf9e830383e6df50c95eca89f0f3a13fd8ba9223fa98f6593b70a3256ee012"
 permissions:
   - characters.read
   - characters.write

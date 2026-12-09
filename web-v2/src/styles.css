@@ -165,9 +165,67 @@ input[type='file']::file-selector-button:hover {
 }
 
 
+@theme inline {
+  --color-background: hsl(var(--background));
+  --color-foreground: hsl(var(--foreground));
+  --color-card: hsl(var(--card));
+  --color-border: hsl(var(--border));
+  --color-muted-foreground: hsl(var(--muted-foreground));
+  --color-accent: hsl(var(--accent));
+  --color-accent-foreground: hsl(var(--accent-foreground));
+}
+
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("./assets/fonts/inter-latin.woff2") format("woff2");
+  unicode-range: u+00??,u+0131,u+0152-0153,u+02bb-02bc,u+02c6,u+02da,u+02dc,u+0304,u+0308,u+0329,u+2000-206f,u+20ac,u+2122,u+2191,u+2193,u+2212,u+2215,u+feff,u+fffd;
+}
+
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("./assets/fonts/inter-cyrillic.woff2") format("woff2");
+  unicode-range: u+0301,u+0400-045f,u+0490-0491,u+04b0-04b1,u+2116;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 100 800;
+  font-display: swap;
+  src: url("./assets/fonts/jetbrains-mono-latin.woff2") format("woff2");
+  unicode-range: u+00??,u+0131,u+0152-0153,u+02bb-02bc,u+02c6,u+02da,u+02dc,u+0304,u+0308,u+0329,u+2000-206f,u+20ac,u+2122,u+2191,u+2193,u+2212,u+2215,u+feff,u+fffd;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 100 800;
+  font-display: swap;
+  src: url("./assets/fonts/jetbrains-mono-cyrillic.woff2") format("woff2");
+  unicode-range: u+0301,u+0400-045f,u+0490-0491,u+04b0-04b1,u+2116;
+}
+
+.mc-shell {
+  font-family: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --mc-font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --radius-xs: 2px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+}
+.mc-shell :is(code, pre, kbd, samp, .font-mono) {
+  font-family: var(--mc-font-mono);
+}
+
 /* ===== Mission Control theme tokens (MIT, Builderz Labs) ===== */
 @layer base {
-  :root {
+  .mc-shell {
     /* oklch-based color system for perceptual uniformity */
     --background: 0 0% 100%;
     --foreground: 240 10% 3.9%;
@@ -212,7 +270,7 @@ input[type='file']::file-selector-button:hover {
     --surface-3: 240 5% 88%;
   }
 
-  .dark {
+  .mc-shell.mc-dark {
     /* Void palette */
     --background: 215 27% 4%;
     --foreground: 210 20% 92%;
@@ -260,15 +318,15 @@ input[type='file']::file-selector-button:hover {
 
 /* ═══════════════════════════════════════════════════════════════════════
  * Theme overrides — MUST come after @layer base so they win the cascade.
- * Each class is applied to <html> by next-themes alongside the "dark" class.
+ * Theme classes are applied to the Mission Control shell.
  * .void is empty because .dark already defines the void palette.
  * ═══════════════════════════════════════════════════════════════════════ */
 
-.void {
-  /* Inherits from .dark — no overrides needed */
+.mc-shell.void {
+  /* Inherits from .mc-dark — no overrides needed */
 }
 
-.midnight-blue {
+.mc-shell.midnight-blue {
   --background: 222 47% 5%;
   --foreground: 213 20% 92%;
   --card: 222 44% 8%;
@@ -305,7 +363,7 @@ input[type='file']::file-selector-button:hover {
   --surface-3: 222 25% 16%;
 }
 
-.synthwave {
+.mc-shell.synthwave {
   --background: 270 30% 5%;
   --foreground: 300 10% 92%;
   --card: 270 35% 9%;
@@ -342,7 +400,7 @@ input[type='file']::file-selector-button:hover {
   --surface-3: 270 22% 18%;
 }
 
-.solarized-dark {
+.mc-shell.solarized-dark {
   --background: 192 100% 5%;
   --foreground: 44 10% 80%;
   --card: 192 81% 8%;
@@ -379,7 +437,7 @@ input[type='file']::file-selector-button:hover {
   --surface-3: 194 35% 16%;
 }
 
-.catppuccin {
+.mc-shell.catppuccin {
   --background: 240 21% 12%;
   --foreground: 227 68% 88%;
   --card: 240 21% 15%;
@@ -416,7 +474,7 @@ input[type='file']::file-selector-button:hover {
   --surface-3: 240 15% 23%;
 }
 
-.dracula {
+.mc-shell.dracula {
   --background: 231 15% 16%;
   --foreground: 60 30% 96%;
   --card: 232 14% 19%;
@@ -453,7 +511,7 @@ input[type='file']::file-selector-button:hover {
   --surface-3: 232 10% 28%;
 }
 
-.nord {
+.mc-shell.nord {
   --background: 220 16% 16%;
   --foreground: 219 28% 88%;
   --card: 222 16% 19%;
@@ -490,7 +548,7 @@ input[type='file']::file-selector-button:hover {
   --surface-3: 220 12% 28%;
 }
 
-.vercel {
+.mc-shell.vercel {
   --background: 0 0% 0%;
   --foreground: 0 0% 93%;
   --card: 0 0% 7%;
@@ -527,7 +585,7 @@ input[type='file']::file-selector-button:hover {
   --surface-3: 0 0% 15%;
 }
 
-.retro-terminal {
+.mc-shell.retro-terminal {
   --background: 0 0% 2%;
   --foreground: 120 100% 50%;
   --card: 0 0% 5%;
@@ -564,7 +622,7 @@ input[type='file']::file-selector-button:hover {
   --surface-3: 120 10% 13%;
 }
 
-.paper {
+.mc-shell.paper {
   --background: 40 40% 95%;
   --foreground: 30 10% 15%;
   --card: 40 35% 92%;
@@ -602,14 +660,17 @@ input[type='file']::file-selector-button:hover {
 }
 
 /* Themed backgrounds */
-.synthwave-bg {
+.mc-shell:is(.void, .synthwave) main {
+  --mc-spotlight: hsl(var(--void-cyan) / 0.03);
   background-image:
-    radial-gradient(ellipse 60% 30% at 50% 0%, hsl(330 80% 72% / 0.06), transparent),
+    radial-gradient(ellipse 60% 30% at 50% 0%, var(--mc-spotlight), transparent),
     repeating-linear-gradient(0deg, hsl(var(--border) / 0.08) 0px, transparent 1px, transparent 40px),
     repeating-linear-gradient(90deg, hsl(var(--border) / 0.08) 0px, transparent 1px, transparent 40px),
     radial-gradient(circle 0.5px at 0px 0px, hsl(var(--border) / 0.2) 0.5px, transparent 0.5px);
   background-size: 100% 100%, 40px 40px, 40px 40px, 40px 40px;
 }
+
+.mc-shell.synthwave main { --mc-spotlight: hsl(var(--primary) / 0.06); }
 
 @media (prefers-reduced-motion: reduce) {
   .animate-converge-left,
@@ -628,7 +689,7 @@ input[type='file']::file-selector-button:hover {
   }
 }
 
-.terminal-bg {
+.mc-shell.retro-terminal main {
   background-image:
     radial-gradient(ellipse 50% 25% at 50% 0%, hsl(120 100% 50% / 0.04), transparent),
     repeating-linear-gradient(0deg, hsl(120 100% 50% / 0.03) 0px, transparent 1px, transparent 20px),
@@ -638,25 +699,62 @@ input[type='file']::file-selector-button:hover {
 
 
 /* MC theme bridge for legacy v2 components rendered inside /mc */
-.mc-shell .bg-white { background-color: var(--card); }
+.mc-shell .bg-white { background-color: hsl(var(--card)); }
 .mc-shell .bg-slate-50,
-.mc-shell .bg-slate-100 { background-color: var(--muted); }
+.mc-shell .bg-slate-100 { background-color: hsl(var(--muted)); }
 .mc-shell .text-slate-900,
-.mc-shell .text-slate-800 { color: var(--foreground); }
+.mc-shell .text-slate-800 { color: hsl(var(--foreground)); }
 .mc-shell .text-slate-700,
 .mc-shell .text-slate-600,
 .mc-shell .text-slate-500,
-.mc-shell .text-slate-400 { color: var(--muted-foreground); }
+.mc-shell .text-slate-400 { color: hsl(var(--muted-foreground)); }
 .mc-shell .border-slate-100,
 .mc-shell .border-slate-200,
-.mc-shell .border-slate-300 { border-color: var(--border); }
+.mc-shell .border-slate-300 { border-color: hsl(var(--border)); }
 .mc-shell .divide-slate-100 > :not([hidden]) ~ :not([hidden]),
-.mc-shell .divide-slate-200 > :not([hidden]) ~ :not([hidden]) { border-color: var(--border); }
-.mc-shell .hover\:bg-slate-50:hover { background-color: var(--muted); }
+.mc-shell .divide-slate-200 > :not([hidden]) ~ :not([hidden]) { border-color: hsl(var(--border)); }
+.mc-shell .hover\:bg-slate-50:hover { background-color: hsl(var(--muted)); }
 .mc-shell input:not([type="checkbox"]):not([type="radio"]),
 .mc-shell select,
 .mc-shell textarea {
-  background-color: var(--card);
-  color: var(--foreground);
-  border-color: var(--border);
+  background-color: hsl(var(--card));
+  color: hsl(var(--foreground));
+  border-color: hsl(var(--border));
 }
+
+.mc-public {
+  display: block;
+  min-height: 100dvh;
+  background-color: hsl(var(--background));
+  color: hsl(var(--foreground));
+}
+
+.mc-public .bg-emerald-500 {
+  background-color: hsl(var(--primary));
+  color: hsl(var(--primary-foreground));
+}
+.mc-shell :is(button, a).bg-emerald-600 {
+  background-color: hsl(var(--primary));
+  color: hsl(var(--primary-foreground));
+}
+.mc-shell :is(button, a).hover\:bg-emerald-700:hover {
+  background-color: hsl(var(--primary) / 0.85);
+}
+.mc-shell :is(a, button).text-emerald-600,
+.mc-shell :is(a, button).hover\:text-emerald-700:hover {
+  color: hsl(var(--primary));
+}
+.mc-shell :is(a, button, input, select, textarea):focus-visible {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: 2px;
+}
+
+.mc-shell nav [aria-current="page"] { color: hsl(var(--accent-foreground)); }
+.mc-shell app-dashboard .bg-white.rounded-xl { border-radius: var(--radius-lg); }
+.mc-shell app-dashboard .bg-emerald-50 { background-color: hsl(var(--success) / 0.12); }
+.mc-shell app-dashboard .bg-blue-50 { background-color: hsl(var(--info) / 0.12); }
+.mc-shell app-dashboard .bg-amber-50 { background-color: hsl(var(--warning) / 0.12); }
+.mc-shell app-dashboard .text-emerald-600 { color: hsl(var(--success)); }
+.mc-shell app-dashboard .text-blue-600 { color: hsl(var(--info)); }
+.mc-shell app-dashboard .text-amber-600 { color: hsl(var(--warning)); }
+.mc-shell app-dashboard .text-red-600 { color: hsl(var(--destructive)); }
