@@ -140,6 +140,8 @@ def scenarios():
 @router.post("/api/real-tests/run")
 def run_test(payload: RunRequest, request: Request):
     _check_operation()
+    from ..real_tests.scenarios import find_scenario
+
     scenario = find_scenario(rt_id=payload.rt_id)
     requires_confirmation = bool(
         scenario and any(c in _DESTRUCTIVE_CHECKS for c in scenario.get("checks", []))

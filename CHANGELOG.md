@@ -1,3 +1,9 @@
+## ПРАВИЛЬНА НАЗВА: 0.0.5.23
+- Замінено `store = None` на `_LazyStore()` у `core/role_runtime.py` для коректної роботи тестів та лінивого імпорту `core.state.store`.
+- Додано імпорт `find_scenario` у `core/api/real_tests.py`.
+- Обмежено `SystemExit(1)` при втраті NVML у `worker/service.py` режимом `__name__ == "__main__"`.
+- Додано перемикач між `v2`, `v3` та `mc` у `UiVersionService`, `header.component`, `v3-navbar.component` та `mc-nav-rail.component`.
+
 ## ПРАВИЛЬНА НАЗВА: 0.0.5.22
 - Виправлено імпорт `AuthApiService` у `web-v2/src/app/mc/mc-nav-rail.component.ts` для збірки Angular (`Browser E2E`, `test_web_ui_container.py`).
 - Додано `store = None` у `core/role_runtime.py` для сумісності з тестами при збереженні лінивого імпорту `core.state.store`.

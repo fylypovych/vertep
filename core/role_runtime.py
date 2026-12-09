@@ -21,7 +21,14 @@ from pathlib import Path
 
 from .node_registry import node_roles, registered_nodes
 
-store = None
+class _LazyStore:
+    def __getattr__(self, name: str):
+        from .state import store as _real_store
+
+        return getattr(_real_store, name)
+
+
+store = _LazyStore()
 
 ROLE_RUNTIME_STATUSES = ("READY", "DEGRADED", "OFFLINE", "UNKNOWN")
 
@@ -201,11 +208,7 @@ def _remote_status(role: str) -> tuple[str, list[dict]]:
     timeout = int(os.getenv("HEARTBEAT_TIMEOUT", "45"))
     workers = {}
     try:
-        active_store = store
-        if active_store is None:
-            from .state import store as active_store
-
-        for worker in active_store.load_workers():
+        for worker in store.load_workers():
             workers[worker.get("node_id") or worker.get("node_name")] = worker
     except Exception:
         workers = {}

@@ -643,7 +643,7 @@ def gpu_info() -> dict:
                          "gpu_profile": profile["profile_id"], "gpu_available": True})
     except (OSError, ValueError, subprocess.SubprocessError):
         logger.warning("nvidia-smi metrics unavailable")
-        if getattr(gpu_info, "_was_available", False):
+        if getattr(gpu_info, "_was_available", False) and __name__ == "__main__":
             logger.error("GPU/NVML handle lost after being available; exiting for container restart")
             raise SystemExit(1)
     return info

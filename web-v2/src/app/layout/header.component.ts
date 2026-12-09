@@ -92,6 +92,11 @@ export class HeaderComponent implements OnInit, OnDestroy {
     this.router.navigate([target.path], { queryParams: target.queryParams, fragment: target.fragment });
   }
 
+  switchToMc(): void {
+    this.uiVersion.setVersion('mc');
+    this.router.navigate(['/mc']);
+  }
+
   toggleProfileMenu(): void {
     this.showProfileMenu = !this.showProfileMenu;
   }

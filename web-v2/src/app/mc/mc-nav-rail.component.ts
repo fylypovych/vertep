@@ -1,6 +1,7 @@
 import { Component, inject, input, output, signal } from '@angular/core';
-import { RouterLink, RouterLinkActive } from '@angular/router';
+import { Router, RouterLink, RouterLinkActive } from '@angular/router';
 import { AuthApiService } from '../core/api/auth.api';
+import { UiVersionService } from '../core/services/ui-version.service';
 
 interface NavItem { label: string; path: string; adminOnly?: boolean; }
 
@@ -32,16 +33,23 @@ interface NavItem { label: string; path: string; adminOnly?: boolean; }
           }
         }
       </nav>
-      <div class="p-2 border-t border-border">
-        <a routerLink="/" class="block px-3 py-2 rounded-md text-xs text-muted-foreground hover:text-foreground hover:bg-accent/50">
-          Класичний вигляд (v2)
-        </a>
+      <div class="p-2 border-t border-border flex items-center gap-2">
+        <button type="button" (click)="switchTo('v2')" data-testid="switch-to-v2"
+                class="flex-1 px-2.5 py-1.5 rounded-md border border-border text-xs font-semibold text-muted-foreground hover:text-foreground hover:bg-accent/50">
+          v2
+        </button>
+        <button type="button" (click)="switchTo('v3')" data-testid="switch-to-v3"
+                class="flex-1 px-2.5 py-1.5 rounded-md border border-border text-xs font-semibold text-muted-foreground hover:text-foreground hover:bg-accent/50">
+          v3
+        </button>
       </div>
     </aside>
   `,
 })
 export class McNavRailComponent {
   private readonly auth = inject(AuthApiService);
+  private readonly router = inject(Router);
+  private readonly uiVersion = inject(UiVersionService);
   protected readonly isAdmin = signal(false);
   mobileOpen = input(false);
   closeMobile = output<void>();
@@ -51,6 +59,12 @@ export class McNavRailComponent {
       next: (session) => this.isAdmin.set(session.role === 'admin'),
       error: () => this.isAdmin.set(false),
     });
+  }
+
+  switchTo(version: 'v2' | 'v3'): void {
+    this.uiVersion.setVersion(version);
+    this.closeMobile.emit();
+    this.router.navigate([version === 'v3' ? '/v3' : '/']);
   }
 
   items: NavItem[] = [

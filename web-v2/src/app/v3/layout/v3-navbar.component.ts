@@ -79,6 +79,14 @@ const V3_PAGE_TITLES: Record<string, { title: string; subtitle: string }> = {
                 [title]="'Повернутися на v2' | t">
           v2
         </button>
+        <button type="button"
+                (click)="switchToMc()"
+                data-testid="switch-to-mc"
+                class="px-2.5 py-1.5 rounded-full border text-xs font-semibold transition-colors hover:bg-white"
+                style="border-color: var(--v3-border-strong); color: var(--v3-text-muted); background-color: var(--v3-surface-subtle)"
+                [title]="'Перейти на MC' | t">
+          mc
+        </button>
 
         <div class="relative v3-profile-menu-container">
           <button type="button" (click)="toggleProfileMenu()"
@@ -189,6 +197,11 @@ export class V3NavbarComponent implements OnInit, OnDestroy {
     this.uiVersion.setVersion('v2');
     const target = this.uiVersion.toV2Route(this.router.url);
     this.router.navigate([target.path], { queryParams: target.queryParams, fragment: target.fragment });
+  }
+
+  switchToMc(): void {
+    this.uiVersion.setVersion('mc');
+    this.router.navigate(['/mc']);
   }
 
   logout(): void {

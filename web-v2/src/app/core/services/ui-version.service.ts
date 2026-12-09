@@ -1,6 +1,6 @@
 import { Injectable, signal } from '@angular/core';
 
-export type UiVersion = 'v2' | 'v3';
+export type UiVersion = 'v2' | 'v3' | 'mc';
 const STORAGE_KEY = 'vertep_ui_version';
 
 export interface MappedRoute {
@@ -28,8 +28,9 @@ export class UiVersionService {
 
   private readStored(): UiVersion {
     try {
-      // v3 is the default panel; v2 stays only as an explicit choice of the user.
-      return localStorage.getItem(STORAGE_KEY) === 'v2' ? 'v2' : 'v3';
+      const stored = localStorage.getItem(STORAGE_KEY);
+      if (stored === 'v2' || stored === 'mc') return stored;
+      return 'v3';
     } catch {
       return 'v3';
     }
