@@ -698,7 +698,12 @@ async def delete_system_model(name: str, request: Request, node: str | None = No
             return start_delete(name, requested_by=actor, node_name=node)
         except PlacementError as error:
             raise HTTPException(error.status_code, error.message) from error
-    return await _internal_api("DELETE", "OLLAMA_URL", "/api/delete", {"name": name})
+    try:
+        return await _internal_api("DELETE", "OLLAMA_URL", "/api/delete", {"name": name})
+    except HTTPException as exc:
+        if exc.status_code == 502 and "HTTP 404" in str(exc.detail):
+            raise HTTPException(status_code=404, detail=f"Model '{name}' not found") from exc
+        raise
 
 
 # ---------------------------------------------------------------------------

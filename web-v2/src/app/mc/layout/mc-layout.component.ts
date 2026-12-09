@@ -2,6 +2,11 @@ import { Component, computed, inject, signal } from '@angular/core';
 import { Router, RouterOutlet } from '@angular/router';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { LanguageSwitchComponent } from '../../shared/language-switch.component';
+import { LoadingService } from '../../core/services/loading.service';
+import { ConfirmDialogComponent } from '../../shared/confirm-dialog.component';
+import { LoadingStateComponent } from '../../shared/loading-state.component';
+import { PostSetupDialogComponent } from '../../shared/post-setup-dialog.component';
+import { ToastContainerComponent } from '../../shared/toast-container.component';
 import { McThemeService } from '../mc-theme.service';
 import { McNavRailComponent } from '../mc-nav-rail.component';
 import { McThemeSelectorComponent } from '../mc-theme-selector.component';
@@ -9,32 +14,38 @@ import { McThemeSelectorComponent } from '../mc-theme-selector.component';
 @Component({
   selector: 'app-mc-layout',
   standalone: true,
-  imports: [RouterOutlet, McNavRailComponent, McThemeSelectorComponent, LanguageSwitchComponent, TPipe],
+  imports: [
+    RouterOutlet, McNavRailComponent, McThemeSelectorComponent, LanguageSwitchComponent, TPipe,
+    ConfirmDialogComponent, LoadingStateComponent, PostSetupDialogComponent, ToastContainerComponent,
+  ],
   template: `
     <div class="mc-shell flex h-dvh bg-background text-foreground font-sans"
          [class]="theme.theme()" [class.mc-dark]="theme.isDark()">
-      <app-mc-nav-rail [mobileOpen]="mobileMenuOpen()" (closeMobile)="mobileMenuOpen.set(false)" />
+      <app-mc-nav-rail [mobileOpen]="mobileMenuOpen()" (openMobile)="mobileMenuOpen.set(true)" (closeMobile)="mobileMenuOpen.set(false)" />
       <div class="flex-1 flex flex-col min-w-0">
-        <header class="h-14 shrink-0 border-b border-border flex items-center justify-between px-4 gap-2">
-          <button type="button"
-                  class="md:hidden px-2 py-1.5 rounded-md border border-border text-sm text-foreground"
-                  (click)="mobileMenuOpen.set(!mobileMenuOpen())"
-                  data-testid="mc-mobile-menu-toggle"
-                  [attr.aria-expanded]="mobileMenuOpen()" aria-controls="mc-navigation"
-                  aria-label="Меню">☰</button>
+        <header class="h-14 shrink-0 bg-card/80 backdrop-blur-xs border-b border-border flex items-center justify-between px-3 md:px-4 gap-2">
           <span class="min-w-0 flex-1 truncate text-sm font-medium">{{ pageTitle() | t }}</span>
           <app-language-switch />
           <app-mc-theme-selector />
         </header>
-        <main class="flex-1 p-4 md:p-6 overflow-y-auto">
+        <main class="mc-main flex-1 p-4 md:p-6 overflow-y-auto">
           <router-outlet />
         </main>
       </div>
+      <app-toast-container />
+      <app-confirm-dialog />
+      <app-post-setup-dialog />
+      @if (loading.loading()) {
+        <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/40" data-testid="global-loading-overlay">
+          <app-loading-state size="w-16 h-16" />
+        </div>
+      }
     </div>
   `,
 })
 export class McLayoutComponent {
   private readonly router = inject(Router);
+  protected readonly loading = inject(LoadingService);
   protected readonly pageTitle = computed(() => {
     this.router.lastSuccessfulNavigation();
     let route = this.router.routerState.snapshot.root;

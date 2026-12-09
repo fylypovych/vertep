@@ -9,7 +9,7 @@ ENV DEBIAN_FRONTEND=noninteractive PIP_NO_CACHE_DIR=1
 # set -eux so a failed clone/install fails the build instead of being masked.
 RUN set -eux; \
     apt-get update; \
-    apt-get install -y --no-install-recommends ca-certificates curl git libxcb1; \
+    apt-get install -y --no-install-recommends ca-certificates curl git libxcb1 libgl1 libglib2.0-0; \
     rm -rf /var/lib/apt/lists/*; \
     git init /opt/comfyui; \
     git -C /opt/comfyui remote add origin https://github.com/Comfy-Org/ComfyUI.git; \

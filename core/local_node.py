@@ -27,6 +27,28 @@ ENROLLMENT_FILE = "local-worker-enrollment.json"
 TOKEN_TTL_SECONDS = 3600
 
 
+def sync_local_core_server_certificate() -> bool:
+    """Keep local Worker's pinned core-server.crt in sync with renewed vertep.crt."""
+    certificate = Path(os.getenv("CORE_CERTIFICATE_PATH", "/data/tls/vertep.crt"))
+    pki_dir = Path(os.getenv("NODE_PKI_DIR", "/data/config/pki"))
+    core_server_crt = pki_dir / "core-server.crt"
+    if not core_server_crt.is_file() or not certificate.is_file():
+        return False
+    try:
+        new_pem = certificate.read_text(encoding="utf-8")
+        if core_server_crt.read_text(encoding="utf-8") == new_pem:
+            return False
+        tmp = core_server_crt.with_name(f".{core_server_crt.name}.{os.getpid()}.tmp")
+        tmp.write_text(new_pem, encoding="utf-8")
+        os.chmod(tmp, 0o644)
+        tmp.replace(core_server_crt)
+        logger.info("Synchronized local Worker core-server.crt after certificate update")
+        return True
+    except OSError as exc:
+        logger.warning("Failed to synchronize local Worker core-server.crt: %s", exc)
+        return False
+
+
 def _mtls_required() -> bool:
     return os.getenv("NODE_MTLS_REQUIRED", "false").lower() == "true"
 

@@ -13,12 +13,12 @@ import { AuthApiService } from '../core/api/auth.api';
   hostDirectives: [McPublicThemeDirective],
   imports: [LanguageSwitchComponent, TPipe, CommonModule, ReactiveFormsModule, RouterModule],
   template: `
-    <div class="min-h-screen flex items-center justify-center bg-slate-50">
-      <div class="w-full max-w-sm bg-white rounded-xl border border-slate-200 p-6">
-        <div class="flex items-center gap-2 mb-6">
+    <div class="login-screen min-h-screen flex items-center justify-center bg-slate-50">
+      <div class="login-panel w-full max-w-sm bg-white rounded-xl border border-slate-200 p-6">
+        <div class="login-brand flex items-center gap-2 mb-6">
           <div class="w-8 h-8 bg-emerald-500 rounded-lg flex items-center justify-center text-white font-bold">V</div>
           <span class="text-lg font-semibold text-slate-800">Vertep</span>
-          <span class="ml-auto"><app-language-switch /></span>
+          <span class="login-language ml-auto"><app-language-switch /></span>
         </div>
         <h2 class="text-xl font-semibold text-slate-900 mb-1">{{ 'Вхід' | t }}</h2>
         <p class="text-sm text-slate-500 mb-6">{{ 'Увійдіть до панелі адміністратора' | t }}</p>

@@ -30,8 +30,8 @@ const REASON_TEXT: Record<string, string> = {
   standalone: true,
   imports: [CommonModule, TPipe],
   template: `
-  <div class="p-6 space-y-4" data-testid="module-management">
-    <div>
+  <div class="panel-page p-6 space-y-4" data-testid="module-management">
+    <div class="panel-page-heading">
       <h1 class="text-2xl font-semibold text-slate-900 dark:text-slate-100">{{ 'Модулі' | t }}</h1>
       <p class="text-sm text-slate-500">{{ 'Порядок для кожного модуля: встановити → розмістити на вузлі → погодити права → вузол запускає модуль → активувати. Вузол без потрібних ресурсів показує причину й не приймає модуль.' | t }}</p>
     </div>

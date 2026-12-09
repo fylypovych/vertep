@@ -5,6 +5,6 @@ import { SettingsComponent } from '../../settings/settings.component';
   selector: 'app-mc-settings',
   standalone: true,
   imports: [SettingsComponent],
-  template: `<app-settings />`,
+  template: `<app-settings [showSectionNavigation]="true" />`,
 })
 export class McSettingsComponent {}

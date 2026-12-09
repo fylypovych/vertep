@@ -21,8 +21,8 @@ import { RemoteState } from '../core/state/remote-state';
   imports: [TPipe, CommonModule, FormsModule, RouterModule, BrandChannelsComponent, BrandSharedContentComponent, LoadingStateComponent, ErrorStateComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <div class="space-y-5" data-testid="brands-page">
-      <div class="flex items-center justify-between">
+    <div class="panel-page space-y-5" data-testid="brands-page">
+      <div class="panel-page-heading flex items-center justify-between">
         <h2 class="text-xl font-semibold text-slate-900">{{ 'Бренди' | t }}</h2>
         <button (click)="openEditor()" data-testid="create-brand-button" [disabled]="!canCreateBrand" [title]="(createBrandReason || 'Новий бренд') | t"
                 class="px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 text-sm font-medium disabled:opacity-50">
@@ -39,7 +39,7 @@ import { RemoteState } from '../core/state/remote-state';
       } @else {
         <div class="space-y-4">
           @for (brand of brands(); track brand.id) {
-            <div class="bg-white rounded-xl border border-slate-200 p-5">
+            <div class="panel-page-card bg-white rounded-xl border border-slate-200 p-5">
               <div class="flex items-center justify-between mb-3">
                 <div>
                   <h3 class="text-lg font-semibold text-slate-900">{{ brand.name }}</h3>

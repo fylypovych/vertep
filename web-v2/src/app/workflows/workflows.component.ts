@@ -45,8 +45,8 @@ function coerceInputValue(value: unknown, type?: string): unknown {
   imports: [TPipe, CommonModule, FormsModule, RouterModule, LoadingStateComponent, ErrorStateComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <div class="space-y-5" data-testid="workflows-page">
-      <div class="flex items-center justify-between">
+    <div class="panel-page space-y-5" data-testid="workflows-page">
+      <div class="panel-page-heading flex items-center justify-between">
         <h2 class="text-xl font-semibold text-slate-900">{{ 'Шаблони обробки' | t }}</h2>
         <button (click)="openEditor()" data-testid="create-workflow-button" [disabled]="!canCreateWorkflow" [title]="(createWorkflowReason || 'Новий сценарій') | t"
                 class="px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 text-sm font-medium disabled:opacity-50">
@@ -61,7 +61,7 @@ function coerceInputValue(value: unknown, type?: string): unknown {
       } @else if (workflows().length === 0) {
         <div class="text-center text-slate-500 py-10" data-testid="workflows-empty">{{ 'Шаблонів обробки не знайдено' | t }}</div>
       } @else {
-        <div class="overflow-x-auto">
+        <div class="panel-page-table overflow-x-auto">
           <table class="w-full text-sm text-left" data-testid="workflows-table">
             <thead class="text-xs text-slate-500 uppercase bg-slate-50">
               <tr>

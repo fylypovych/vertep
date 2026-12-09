@@ -419,6 +419,8 @@ export const EN: Record<string, string> = {
   "Мін. VRAM (МБ)": "Min. VRAM (MB)",
   "Навантаження": "Load",
   "Навігація": "Navigation",
+  "Згорнути меню": "Collapse sidebar",
+  "Розгорнути меню": "Expand sidebar",
   "Нагадати пізніше": "Remind me later",
   "Назад": "Back",
   "Назва": "Name",

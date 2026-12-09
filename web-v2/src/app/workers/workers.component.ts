@@ -22,15 +22,15 @@ import { RemoteState } from '../core/state/remote-state';
   standalone: true,
   imports: [TPipe, CommonModule, FormsModule, RouterModule, VertepDatePipe, LoadingStateComponent, ErrorStateComponent, LabConnectionComponent],
   template: `
-    <div class="bg-white rounded-xl border border-slate-200 p-5" data-testid="workers-page">
-      <div class="flex items-center justify-between mb-4">
+    <div class="panel-page bg-white rounded-xl border border-slate-200 p-5" data-testid="workers-page">
+      <div class="panel-page-heading flex items-center justify-between mb-4">
         <h3 class="text-lg font-semibold text-slate-900">{{ 'Вузли Vertep' | t }}</h3>
         <button (click)="openWizard()" [disabled]="!policy.can('update_worker').allowed" data-testid="create-worker-button" class="px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 text-sm font-medium disabled:opacity-50">
           {{ 'Додати вузол' | t }}
         </button>
       </div>
 
-      <div class="mb-4">
+      <div class="panel-page-filters mb-4">
         <input [(ngModel)]="search" data-testid="workers-search" placeholder="{{ 'Пошук за назвою або ID...' | t }}" class="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm">
       </div>
 
@@ -39,29 +39,29 @@ import { RemoteState } from '../core/state/remote-state';
       } @else if (workersState.failed()) {
         <app-error-state [message]="workersState.error()!" (retry)="loadWorkers()" />
       } @else {
-        <div class="overflow-x-auto">
-          <table class="w-full text-sm text-left" data-testid="workers-table">
-            <thead class="text-xs text-slate-500 uppercase bg-slate-50">
-              <tr>
-                <th class="px-4 py-3">{{ 'Назва' | t }}</th>
-                <th class="px-4 py-3">{{ 'Тип вузла' | t }}</th>
-                <th class="px-4 py-3">{{ 'Можливості' | t }}</th>
-                <th class="px-4 py-3">{{ 'Статус' | t }}</th>
-                <th class="px-4 py-3">Runtime</th>
-                <th class="px-4 py-3">{{ 'Навантаження' | t }}</th>
-                <th class="px-4 py-3">{{ 'Дії' | t }}</th>
+        <div class="panel-page-table overflow-x-auto">
+          <table role="table" class="panel-list-table w-full text-sm text-left" data-testid="workers-table">
+            <thead role="rowgroup" class="text-xs text-slate-500 uppercase bg-slate-50">
+              <tr role="row">
+                <th role="columnheader" class="px-4 py-3">{{ 'Назва' | t }}</th>
+                <th role="columnheader" class="px-4 py-3">{{ 'Тип вузла' | t }}</th>
+                <th role="columnheader" class="px-4 py-3">{{ 'Можливості' | t }}</th>
+                <th role="columnheader" class="px-4 py-3">Runtime</th>
+                <th role="columnheader" class="px-4 py-3">{{ 'Статус' | t }}</th>
+                <th role="columnheader" class="px-4 py-3">{{ 'Навантаження' | t }}</th>
+                <th role="columnheader" class="px-4 py-3">{{ 'Дії' | t }}</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody role="rowgroup">
                @for (worker of pagedWorkers; track worker.node_id) {
-                 <tr class="border-t border-slate-100">
-                   <td class="px-4 py-3">
+                 <tr role="row" class="border-t border-slate-100">
+                   <td role="cell" [attr.data-label]="'Назва' | t" class="px-4 py-3">
                      <a [routerLink]="[routePrefix + '/workers', worker.node_id]" class="font-medium text-slate-900 hover:text-emerald-600">{{ worker.node_name }}</a>
                      <div class="text-xs text-slate-500">{{ worker.node_id }}</div>
                    </td>
-                  <td class="px-4 py-3">{{ (nodeRoleLabel(worker.role)) | t }}</td>
-                  <td class="px-4 py-3 text-xs text-slate-600">{{ worker.capabilities ? worker.capabilities.join(', ') : '-' }}</td>
-                  <td class="px-4 py-3">
+                  <td role="cell" [attr.data-label]="'Тип вузла' | t" class="px-4 py-3">{{ (nodeRoleLabel(worker.role)) | t }}</td>
+                  <td role="cell" [attr.data-label]="'Можливості' | t" class="px-4 py-3 text-xs text-slate-600">{{ worker.capabilities ? worker.capabilities.join(', ') : '-' }}</td>
+                  <td role="cell" data-label="Runtime" class="px-4 py-3">
                     <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium"
                       [class.bg-emerald-50]="runtimeStatusLabel(worker.runtime_status) === 'Готовий'"
                       [class.text-emerald-700]="runtimeStatusLabel(worker.runtime_status) === 'Готовий'"
@@ -76,7 +76,7 @@ import { RemoteState } from '../core/state/remote-state';
                       <div class="text-xs text-slate-400 mt-0.5">self-test: {{ worker.last_self_test_at | vertepDate }}</div>
                     }
                   </td>
-                  <td class="px-4 py-3">
+                  <td role="cell" [attr.data-label]="'Статус' | t" class="px-4 py-3">
                     <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium"
                       [class.bg-emerald-50]="['READY', 'ONLINE', 'FREE'].includes(worker.status)"
                       [class.text-emerald-700]="['READY', 'ONLINE', 'FREE'].includes(worker.status)"
@@ -91,8 +91,8 @@ import { RemoteState } from '../core/state/remote-state';
                       <div class="text-xs text-red-600 mt-0.5" [attr.data-testid]="'worker-compatibility-' + worker.node_id">{{ worker.compatibility_issue }}</div>
                     }
                   </td>
-                  <td class="px-4 py-3">{{ nodeLoad(worker) | t }}{{ worker.temperature != null ? ' · ' + worker.temperature + '°C' : '' }}</td>
-                  <td class="px-4 py-3">
+                  <td role="cell" [attr.data-label]="'Навантаження' | t" class="px-4 py-3">{{ nodeLoad(worker) | t }}{{ worker.temperature != null ? ' · ' + worker.temperature + '°C' : '' }}</td>
+                  <td role="cell" [attr.data-label]="'Дії' | t" class="px-4 py-3">
                     <a [routerLink]="[routePrefix + '/workers', worker.node_id]"
                        class="text-emerald-600 hover:text-emerald-700 text-sm font-medium mr-2">{{ 'Налаштування' | t }}</a>
                     <button (click)="openActions(worker)" class="text-emerald-600 hover:text-emerald-700 text-sm font-medium mr-2">{{ 'Дії з вузлом' | t }}</button>
@@ -102,7 +102,7 @@ import { RemoteState } from '../core/state/remote-state';
                   </td>
                 </tr>
               } @empty {
-                <tr><td colspan="7" class="px-4 py-6 text-center text-slate-500" data-testid="workers-empty">{{ 'Воркерів не знайдено' | t }}</td></tr>
+                <tr role="row"><td role="cell" colspan="7" class="px-4 py-6 text-center text-slate-500" data-testid="workers-empty">{{ 'Воркерів не знайдено' | t }}</td></tr>
               }
             </tbody>
           </table>

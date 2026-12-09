@@ -17,8 +17,8 @@ import { RemoteState } from '../core/state/remote-state';
   standalone: true,
   imports: [TPipe, CommonModule, RouterLink, VertepDatePipe, LoadingStateComponent, ErrorStateComponent],
   template: `
-    <div class="space-y-6" data-testid="health-page">
-      <div class="flex items-center justify-between">
+    <div class="panel-page space-y-6" data-testid="health-page">
+      <div class="panel-page-heading flex items-center justify-between">
         <h3 class="text-lg font-semibold text-slate-900">{{ 'Стан системи' | t }}</h3>
         <a [href]="grafanaUrl()" target="_blank" class="text-sm text-emerald-600 hover:text-emerald-700 font-medium">Grafana</a>
       </div>

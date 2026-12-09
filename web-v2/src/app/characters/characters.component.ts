@@ -17,8 +17,8 @@ import { ErrorStateComponent } from '../shared/error-state.component';
   standalone: true,
   imports: [TPipe, CommonModule, FormsModule, RouterModule, LoadingStateComponent, ErrorStateComponent],
   template: `
-    <div class="bg-white rounded-xl border border-slate-200 p-5" data-testid="characters-page">
-      <div class="flex items-center justify-between mb-4">
+    <div class="panel-page bg-white rounded-xl border border-slate-200 p-5" data-testid="characters-page">
+      <div class="panel-page-heading flex items-center justify-between mb-4">
         <h3 class="text-lg font-semibold text-slate-900">{{ 'Персонажі' | t }}</h3>
         <div class="flex items-center gap-2">
           @if (policy.can('admin_module_migrate').allowed) {
@@ -30,7 +30,7 @@ import { ErrorStateComponent } from '../shared/error-state.component';
         </div>
       </div>
 
-      <div class="mb-4">
+      <div class="panel-page-filters mb-4">
         <input [(ngModel)]="search" (input)="onSearch()" data-testid="characters-search" placeholder="{{ 'Пошук за ім\\'ям або ID...' | t }}" class="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm">
       </div>
 
@@ -41,7 +41,7 @@ import { ErrorStateComponent } from '../shared/error-state.component';
       } @else {
         <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           @for (character of pagedCharacters; track character.id) {
-            <div class="border border-slate-200 rounded-lg p-4 hover:shadow-md transition-shadow">
+            <div class="panel-page-card border border-slate-200 rounded-lg p-4 hover:shadow-md transition-shadow">
               <div class="flex items-center justify-between mb-2">
                 <h4 class="font-semibold text-slate-900">{{ character.name }}</h4>
                 <div class="flex items-center gap-2">

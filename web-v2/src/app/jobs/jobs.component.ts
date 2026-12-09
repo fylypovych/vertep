@@ -23,8 +23,8 @@ import { RemoteState } from '../core/state/remote-state';
   standalone: true,
   imports: [TPipe, CommonModule, FormsModule, VertepDatePipe, RouterModule, LoadingStateComponent, ErrorStateComponent],
   template: `
-    <div class="bg-white rounded-xl border border-slate-200 p-5" data-testid="jobs-page">
-      <div class="flex items-center justify-between mb-4">
+    <div class="panel-page bg-white rounded-xl border border-slate-200 p-5" data-testid="jobs-page">
+      <div class="panel-page-heading flex items-center justify-between mb-4">
         <h3 class="text-lg font-semibold text-slate-900">{{ 'Завдання' | t }}</h3>
         @if (view() === 'list') {
           <button (click)="openCreateModal()" data-testid="create-job-button" [disabled]="!canCreateJob" [title]="(createJobReason || 'Створити нове завдання') | t" class="px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed">
@@ -34,14 +34,14 @@ import { RemoteState } from '../core/state/remote-state';
       </div>
 
       @if (!hideViewTabs) {
-        <div class="mb-4 flex gap-2 border-b border-slate-200">
+        <div class="panel-page-tabs mb-4 flex gap-2 border-b border-slate-200">
           <button (click)="setView('list')" [class.border-b-2]="view() === 'list'" [class.border-emerald-600]="view() === 'list'" [class.text-emerald-700]="view() === 'list'" class="px-4 py-2 text-sm font-medium text-slate-600 hover:text-slate-900">{{ 'Список' | t }}</button>
           <button (click)="setView('queue')" [class.border-b-2]="view() === 'queue'" [class.border-emerald-600]="view() === 'queue'" [class.text-emerald-700]="view() === 'queue'" class="px-4 py-2 text-sm font-medium text-slate-600 hover:text-slate-900">{{ 'Черга виконання' | t }}</button>
         </div>
       }
 
       @if (view() === 'list') {
-        <div class="mb-4 grid grid-cols-1 md:grid-cols-[1fr_220px] gap-3">
+        <div class="panel-page-filters mb-4 grid grid-cols-1 md:grid-cols-[1fr_220px] gap-3">
           <input [(ngModel)]="search" (ngModelChange)="onSearchChange()" data-testid="jobs-search" placeholder="{{ 'Пошук за ID або темою...' | t }}" class="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm">
           <select [(ngModel)]="statusGroup" (ngModelChange)="onGroupChange()" data-testid="jobs-status-filter" class="px-3 py-2 border border-slate-200 rounded-lg text-sm">
             <option value="">{{ 'Усі стани' | t }}</option><option value="active">{{ 'Активні' | t }}</option><option value="queued">{{ 'У черзі' | t }}</option><option value="waiting">{{ 'Очікують' | t }}</option><option value="completed">{{ 'Завершені' | t }}</option><option value="failed">{{ 'З помилкою' | t }}</option>
@@ -53,23 +53,23 @@ import { RemoteState } from '../core/state/remote-state';
         } @else if (jobsState.failed()) {
           <app-error-state [message]="jobsState.error()!" (retry)="loadJobs()" />
         } @else {
-          <div class="overflow-x-auto">
-            <table class="w-full text-sm text-left" data-testid="jobs-table">
-              <thead class="text-xs text-slate-500 uppercase bg-slate-50">
-                <tr>
-                  <th class="px-4 py-3">ID</th>
-                  <th class="px-4 py-3">{{ 'Тема' | t }}</th>
-                  <th class="px-4 py-3">{{ 'Статус' | t }}</th>
-                  <th class="px-4 py-3">{{ 'Створено' | t }}</th>
-                  <th class="px-4 py-3">{{ 'Дії' | t }}</th>
+          <div class="panel-page-table overflow-x-auto">
+            <table role="table" class="panel-list-table w-full text-sm text-left" data-testid="jobs-table">
+              <thead role="rowgroup" class="text-xs text-slate-500 uppercase bg-slate-50">
+                <tr role="row">
+                  <th role="columnheader" class="px-4 py-3">ID</th>
+                  <th role="columnheader" class="px-4 py-3">{{ 'Тема' | t }}</th>
+                  <th role="columnheader" class="px-4 py-3">{{ 'Статус' | t }}</th>
+                  <th role="columnheader" class="px-4 py-3">{{ 'Створено' | t }}</th>
+                  <th role="columnheader" class="px-4 py-3">{{ 'Дії' | t }}</th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody role="rowgroup">
                 @for (job of pagedJobs(); track job.job_id) {
-                  <tr class="border-t border-slate-100">
-                    <td class="px-4 py-3 font-medium text-slate-900">{{ job.job_id }}</td>
-                    <td class="px-4 py-3 text-slate-700 max-w-xs truncate" [title]="job.topic || ''" data-testid="job-topic">{{ job.topic }}</td>
-                    <td class="px-4 py-3">
+                  <tr role="row" class="border-t border-slate-100">
+                    <td role="cell" [attr.data-label]="'ID' | t" class="px-4 py-3 font-medium text-slate-900">{{ job.job_id }}</td>
+                    <td role="cell" [attr.data-label]="'Тема' | t" class="px-4 py-3 text-slate-700 max-w-xs truncate" [title]="job.topic || ''" data-testid="job-topic">{{ job.topic }}</td>
+                    <td role="cell" [attr.data-label]="'Статус' | t" class="px-4 py-3">
                       <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium"
                         [class.bg-emerald-50]="isActive(job.status)"
                         [class.text-emerald-700]="isActive(job.status)"
@@ -78,8 +78,8 @@ import { RemoteState } from '../core/state/remote-state';
                         {{ (jobStatusLabel(job.status)) | t }}
                       </span>
                     </td>
-                    <td class="px-4 py-3">{{ job.created_at | vertepDate }}</td>
-                    <td class="px-4 py-3">
+                    <td role="cell" [attr.data-label]="'Створено' | t" class="px-4 py-3">{{ job.created_at | vertepDate }}</td>
+                    <td role="cell" [attr.data-label]="'Дії' | t" class="px-4 py-3">
                       <button (click)="openJob(job.job_id)" class="text-emerald-600 hover:text-emerald-700 text-sm font-medium mr-2">{{ 'Відкрити' | t }}</button>
                       <button (click)="editJob(job.job_id)" [disabled]="!policy.can('update_job').allowed" [title]="(policy.disabledReason('update_job') || 'Редагувати') | t" data-testid="list-edit-job" class="text-blue-600 hover:text-blue-700 text-sm font-medium mr-2 disabled:opacity-40 disabled:cursor-not-allowed">{{ 'Редагувати' | t }}</button>
                       @if (allowed('pause', job.status)) {
@@ -95,7 +95,7 @@ import { RemoteState } from '../core/state/remote-state';
                     </td>
                   </tr>
                 } @empty {
-                  <tr><td colspan="4" class="px-4 py-6 text-center text-slate-500" data-testid="jobs-empty">{{ 'Завдань не знайдено' | t }}</td></tr>
+                  <tr role="row"><td role="cell" colspan="5" class="px-4 py-6 text-center text-slate-500" data-testid="jobs-empty">{{ 'Завдань не знайдено' | t }}</td></tr>
                 }
               </tbody>
             </table>

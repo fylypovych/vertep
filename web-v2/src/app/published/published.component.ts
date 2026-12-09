@@ -18,13 +18,13 @@ import { statusLabel } from '../core/presentation';
   standalone: true,
   imports: [TPipe, CommonModule, FormsModule, RouterModule, VertepDatePipe, EmptyStateComponent, LoadingStateComponent, ErrorStateComponent],
   template: `
-    <div class="space-y-6" data-testid="published-page">
-      <div class="flex items-center justify-between">
+    <div class="panel-page space-y-6" data-testid="published-page">
+      <div class="panel-page-heading flex items-center justify-between">
         <h3 class="text-lg font-semibold text-slate-900">{{ 'Опубліковані матеріали' | t }}</h3>
         <button (click)="loadPublished()" class="text-sm text-emerald-600 hover:text-emerald-700 font-medium">{{ 'Оновити' | t }}</button>
       </div>
 
-      <div class="flex gap-4 mb-4">
+      <div class="panel-page-filters flex gap-4 mb-4">
         <select [(ngModel)]="filterChannel" (change)="applyFilter()" class="px-3 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500">
           <option value="">{{ 'Усі канали' | t }}</option>
           @for (ch of distinctChannels(); track ch) {

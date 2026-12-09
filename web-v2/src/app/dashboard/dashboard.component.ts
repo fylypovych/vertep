@@ -34,64 +34,64 @@ function usedOfCores(used?: number, total?: number): string | null {
   standalone: true,
   imports: [TPipe, CommonModule, RouterModule, LoadingStateComponent, ErrorStateComponent],
   template: `
-    <div class="space-y-6" data-testid="dashboard">
+    <div class="dashboard-content space-y-6" data-testid="dashboard">
       @if (dashboardState.loading()) {
         <app-loading-state />
       } @else if (dashboardState.failed()) {
         <app-error-state [message]="dashboardState.error()!" (retry)="loadData()" />
       } @else {
-        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div class="bg-white rounded-xl border border-slate-200 p-5" data-testid="stat-workers">
-            <div class="flex items-center justify-between">
+        <div class="dashboard-metrics grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div class="dashboard-metric dashboard-metric-success bg-white rounded-xl border border-slate-200 p-5" data-testid="stat-workers">
+            <div class="dashboard-metric-body flex items-center justify-between">
               <div>
                 <p class="text-sm text-slate-500">{{ 'Воркери' | t }}</p>
                 <p class="text-2xl font-semibold text-slate-900 mt-1">{{ metric(onlineWorkers) | t }}</p>
                 <p class="text-xs text-slate-400 mt-1">{{ 'У мережі' | t }}</p>
               </div>
-              <div class="w-12 h-12 bg-emerald-50 rounded-lg flex items-center justify-center text-emerald-600">
+              <div class="dashboard-metric-icon w-12 h-12 bg-emerald-50 rounded-lg flex items-center justify-center text-emerald-600">
                 <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
               </div>
             </div>
           </div>
-          <a [routerLink]="jobsPath" [queryParams]="{group:'active'}" aria-label="{{ 'Відкрити активні завдання' | t }}" class="block bg-white rounded-xl border border-slate-200 p-5 hover:border-blue-300" data-testid="stat-active-jobs">
-            <div class="flex items-center justify-between">
+          <a [routerLink]="jobsPath" [queryParams]="{group:'active'}" aria-label="{{ 'Відкрити активні завдання' | t }}" class="block dashboard-metric dashboard-metric-info bg-white rounded-xl border border-slate-200 p-5 hover:border-blue-300" data-testid="stat-active-jobs">
+            <div class="dashboard-metric-body flex items-center justify-between">
               <div>
                 <p class="text-sm text-slate-500">{{ 'Активні завдання' | t }}</p>
                 <p class="text-2xl font-semibold text-slate-900 mt-1">{{ metric(activeJobs) | t }}</p>
                 <p class="text-xs text-slate-400 mt-1">{{ 'В процесі' | t }}</p>
               </div>
-              <div class="w-12 h-12 bg-blue-50 rounded-lg flex items-center justify-center text-blue-600">
+              <div class="dashboard-metric-icon w-12 h-12 bg-blue-50 rounded-lg flex items-center justify-center text-blue-600">
                 <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
               </div>
             </div>
           </a>
-          <a [routerLink]="jobsPath" [queryParams]="{group:'queued'}" aria-label="{{ 'Відкрити завдання у черзі' | t }}" class="block bg-white rounded-xl border border-slate-200 p-5 hover:border-amber-300" data-testid="stat-queued-jobs">
-            <div class="flex items-center justify-between">
+          <a [routerLink]="jobsPath" [queryParams]="{group:'queued'}" aria-label="{{ 'Відкрити завдання у черзі' | t }}" class="block dashboard-metric dashboard-metric-warning bg-white rounded-xl border border-slate-200 p-5 hover:border-amber-300" data-testid="stat-queued-jobs">
+            <div class="dashboard-metric-body flex items-center justify-between">
               <div>
                 <p class="text-sm text-slate-500">{{ 'Завдань у черзі' | t }}</p>
                 <p class="text-2xl font-semibold text-slate-900 mt-1">{{ metric(queuedJobs) | t }}</p>
                 <p class="text-xs text-slate-400 mt-1">{{ 'Очікують' | t }}</p>
               </div>
-              <div class="w-12 h-12 bg-amber-50 rounded-lg flex items-center justify-center text-amber-600">
+              <div class="dashboard-metric-icon w-12 h-12 bg-amber-50 rounded-lg flex items-center justify-center text-amber-600">
                 <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
               </div>
             </div>
           </a>
-          <div class="bg-white rounded-xl border border-slate-200 p-5" data-testid="stat-system-state">
-            <div class="flex items-center justify-between">
+          <div class="dashboard-metric dashboard-metric-success bg-white rounded-xl border border-slate-200 p-5" data-testid="stat-system-state">
+            <div class="dashboard-metric-body flex items-center justify-between">
               <div>
                 <p class="text-sm text-slate-500">{{ 'Стан системи' | t }}</p>
                 <p class="text-2xl font-semibold text-emerald-600 mt-1">{{ (systemStateLabel) | t }}</p>
                 <p class="text-xs text-slate-400 mt-1">{{ (systemReason) | t }}</p>
               </div>
-              <div class="w-12 h-12 bg-emerald-50 rounded-lg flex items-center justify-center text-emerald-600">
+              <div class="dashboard-metric-icon w-12 h-12 bg-emerald-50 rounded-lg flex items-center justify-center text-emerald-600">
                 <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
               </div>
             </div>
           </div>
         </div>
 
-        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div class="dashboard-panels grid grid-cols-1 lg:grid-cols-2 gap-6">
           <div class="bg-white rounded-xl border border-slate-200 p-5">
             <h3 class="text-lg font-semibold text-slate-900 mb-4">{{ 'Архітектура системи' | t }}</h3>
             <div class="space-y-2" data-testid="architecture">

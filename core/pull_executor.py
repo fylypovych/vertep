@@ -373,7 +373,20 @@ def ingest_model_progress(node_name: str, report: dict[str, Any]) -> dict[str, A
 # ---------------------------------------------------------------------------
 
 
-def _check_local_disk_space() -> None:
+def _model_download_bytes(model: str) -> int:
+    if not model:
+        return 0
+    try:
+        from core.model_catalog import load_catalog
+        for entry in (load_catalog().get("models") or []):
+            if isinstance(entry, dict) and model in (entry.get("name"), entry.get("id")):
+                return int(entry.get("download_bytes") or 0)
+    except Exception:
+        pass
+    return 0
+
+
+def _check_local_disk_space(model: str = "") -> None:
     """Reject local model pull when free space on the Ollama models partition is too low."""
     from pathlib import Path
     import shutil
@@ -385,16 +398,17 @@ def _check_local_disk_space() -> None:
     if not check_path.exists():
         return
     min_free = int(os.getenv("OLLAMA_MIN_FREE_BYTES", str(512 * 1024 * 1024)))
-    if min_free <= 0:
+    required = max(min_free, _model_download_bytes(model))
+    if required <= 0:
         return
     try:
         free = shutil.disk_usage(check_path).free
     except OSError:
         return
-    if free < min_free:
+    if free < required:
         raise PlacementError(
             507,
-            f"Insufficient free disk space in {check_path}: {free} bytes available, {min_free} bytes required",
+            f"Insufficient free disk space in {check_path}: {free} bytes available, {required} bytes required",
         )
 
 
@@ -409,7 +423,7 @@ def start_pull(model: str, requested_by: str = "web", node_name: str | None = No
     if node is not None:
         _node_or_raise(node)
     else:
-        _check_local_disk_space()
+        _check_local_disk_space(model)
 
     operation, created = get_or_create_operation(
         "model_pull", requested_by, target=_target_key(node, model),

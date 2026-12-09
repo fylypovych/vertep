@@ -115,3 +115,87 @@ for (const width of [1280, 390]) {
     });
   }
 }
+
+test('MC settings provide links to the existing settings sections', async ({ page }) => {
+  await page.route('**/api/**/session', route => route.fulfill({
+    json: { authenticated: true, user: 'admin', role: 'admin', brands: null },
+  }));
+  await page.route('**/api/system/backups/available', route => route.fulfill({
+    json: { available: false },
+  }));
+  await page.goto('/mc/settings');
+  const sections = page.getByRole('navigation', { name: 'Налаштування' });
+  await expect(sections.getByRole('link')).toHaveCount(13);
+  await expect(sections.getByRole('link', { name: 'Загальне' })).toHaveAttribute('aria-current', 'page');
+  const publishing = sections.getByRole('link', { name: 'Публікація' });
+  await publishing.click();
+  await expect(page).toHaveURL(/\/mc\/settings\?tab=publishing$/);
+  await expect(publishing).toHaveAttribute('aria-current', 'page');
+});
+
+test('MC desktop sidebar collapses to the same accessible sections', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto('/mc/jobs');
+  const menu = page.getByRole('navigation', { name: 'Навігація' });
+  await expect(menu.getByRole('link', { name: 'Завдання' })).toHaveAttribute('aria-current', 'page');
+  const rail = page.locator('.mc-nav-rail');
+  await expect(rail).toHaveCSS('width', '220px');
+  await page.getByRole('button', { name: 'Згорнути меню' }).click();
+  await expect(rail).toHaveCSS('width', '56px');
+  await menu.getByRole('link', { name: 'Модулі' }).click();
+  await expect(page).toHaveURL(/\/mc\/modules$/);
+  await page.getByRole('button', { name: 'Розгорнути меню' }).click();
+  await expect(rail).toHaveCSS('width', '220px');
+});
+
+test('MC shows the worker confirmation dialog without issuing a request when cancelled', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 900 });
+  let revokeCalls = 0;
+  await page.route('**/api/**/session', route => route.fulfill({
+    json: { authenticated: true, user: 'admin', role: 'admin', brands: null },
+  }));
+  await page.route('**/api/workers', route => route.fulfill({
+    json: [{ node_id: 'node-test', node_name: 'Test node', role: 'worker', status: 'READY', capabilities: [] }],
+  }));
+  await page.route('**/api/nodes/node-test/revoke', route => {
+    if (route.request().method() === 'POST') revokeCalls++;
+    return route.fulfill({ json: {} });
+  });
+  await page.goto('/mc/workers');
+  const table = page.getByTestId('workers-table');
+  await expect(table.getByRole('row').last()).toHaveCSS('display', 'grid');
+  const remove = table.getByRole('button', { name: 'Видалити' });
+  await expect(remove).toBeInViewport();
+  await remove.click();
+  const confirm = page.getByRole('dialog', { name: 'Видалити вузол' });
+  await expect(confirm).toBeVisible();
+  await confirm.getByRole('button', { name: 'Скасувати' }).press('Escape');
+  await expect(confirm).toHaveCount(0);
+  expect(revokeCalls).toBe(0);
+});
+
+test('MC shares the existing sign-out flow', async ({ page }) => {
+  let authenticated = true;
+  await page.route('**/api/**/session', route => {
+    if (route.request().method() === 'DELETE') authenticated = false;
+    return route.fulfill({ json: authenticated
+      ? { authenticated, user: 'user', role: 'moderator' }
+      : { authenticated } });
+  });
+  await page.goto('/mc');
+  await page.getByRole('button', { name: 'Вийти' }).click();
+  await expect(page).toHaveURL(/\/login$/);
+  expect(authenticated).toBe(false);
+});
+
+test('MC keeps job actions in the mobile card viewport', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 900 });
+  await page.route('**/api/jobs?*', route => route.fulfill({ json: {
+    items: [{ job_id: 'mobile-job', topic: 'Mobile test job', status: 'READY', created_at: '2026-12-09T12:00:00Z' }],
+    total: 1, page: 1, per_page: 10, pages: 1, has_more: false,
+  } }));
+  await page.goto('/mc/jobs');
+  const row = page.getByTestId('jobs-table').getByRole('row', { name: /Mobile test job/ });
+  await expect(row).toHaveCSS('display', 'grid');
+  await expect(row.getByRole('button', { name: 'Відкрити' })).toBeInViewport();
+});

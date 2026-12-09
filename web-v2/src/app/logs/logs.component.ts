@@ -20,14 +20,14 @@ import { RemoteState } from '../core/state/remote-state';
   standalone: true,
   imports: [TPipe, FormsModule, RouterModule, EmptyStateComponent, ErrorStateComponent, LoadingStateComponent, VertepDatePipe],
   template: `
-    <div class="space-y-5" data-testid="logs-page">
-      <div class="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+    <div class="logs-page space-y-5" data-testid="logs-page">
+      <div class="logs-toolbar flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
         <div>
           <h3 class="text-lg font-semibold text-slate-900">{{ 'Логи' | t }}</h3>
           <p class="mt-1 text-sm text-slate-500">{{ 'Події CORE і підключених вузлів' | t }}</p>
         </div>
 
-        <form class="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5" (ngSubmit)="loadLogs()">
+        <form class="logs-filters grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5" (ngSubmit)="loadLogs()">
           <label class="text-xs text-slate-600">
             {{ 'Рівень' | t }}
             <select [(ngModel)]="level" name="level" class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">
@@ -69,7 +69,7 @@ import { RemoteState } from '../core/state/remote-state';
       } @else if (logsState.data().length === 0) {
         <app-empty-state message="Логів не знайдено" />
       } @else {
-        <div class="overflow-x-auto rounded-xl border border-slate-200 bg-white" data-testid="logs-table">
+        <div class="logs-table overflow-x-auto rounded-xl border border-slate-200 bg-white" data-testid="logs-table">
           <table class="min-w-full divide-y divide-slate-200 text-left text-sm">
             <thead class="bg-slate-50 text-xs uppercase text-slate-500">
               <tr>
