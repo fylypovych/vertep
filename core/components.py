@@ -155,6 +155,7 @@ def declared_version(component: str, root: Path = ROOT, registry: dict | None = 
 class Impact:
     full_suite: bool = False
     components: list[str] = field(default_factory=list)
+    release_components: list[str] = field(default_factory=list)
     tests: list[str] = field(default_factory=list)
     reasons: dict[str, list[str]] = field(default_factory=dict)
     ignored: list[str] = field(default_factory=list)
@@ -184,6 +185,7 @@ def impact(changed: list[str], registry: dict | None = None) -> Impact:
     components = registry["components"]
     result = Impact()
     touched: dict[str, list[str]] = {}
+    releases: set[str] = set()
 
     def note(component: str, path: str) -> None:
         touched.setdefault(component, []).append(path)
@@ -199,6 +201,8 @@ def impact(changed: list[str], registry: dict | None = None) -> Impact:
             for component, spec in components.items():
                 if spec["kind"] == "module":
                     note(component, path)
+                    if _matches(path, spec.get("paths", [])):
+                        releases.add(component)
             result.reasons.setdefault("shared_contract", []).append(path)
             continue
         if path.startswith("tests/"):
@@ -221,11 +225,14 @@ def impact(changed: list[str], registry: dict | None = None) -> Impact:
             continue
         for owner in owners:
             note(owner, path)
+            if components[owner]["kind"] == "module":
+                releases.add(owner)
             if components[owner].get("full_suite"):
                 result.full_suite = True
                 result.reasons.setdefault("core", []).append(path)
 
     result.components = sorted(touched)
+    result.release_components = sorted(releases)
     for component in result.components:
         result.reasons.setdefault(f"component:{component}", []).extend(touched[component])
     if not result.full_suite:

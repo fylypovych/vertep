@@ -77,10 +77,12 @@ def cmd_impact(args) -> dict:
         if error:
             reasons = {"unknown": [error]}
             return {"full_suite": True, "components": [], "tests": [], "reasons": reasons,
-                    "changed_count": 0, "ignored": [], "ci": ci_job_groups(True, [], reasons)}
+                    "changed_count": 0, "ignored": [], "release_components": [],
+                    "ci": ci_job_groups(True, [], reasons)}
     normalized = sorted({n for p in changed if p.strip() and (n := c.normalize_changed_path(p))})
     result = c.impact(normalized)
     return {**result.to_dict(), "changed_count": len(normalized), "ignored": result.ignored,
+            "release_components": result.release_components,
             "ci": ci_job_groups(result.full_suite, result.components, result.reasons)}
 
 

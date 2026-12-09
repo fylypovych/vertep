@@ -35,6 +35,20 @@ def test_a_shared_contract_change_checks_every_dependent_component():
         assert set(REGISTRY["components"][module]["tests"]) <= set(result.tests)
 
 
+def test_shared_contract_checks_do_not_publish_unmodified_components():
+    registry_change = c.impact(["config/components.json"])
+    assert registry_change.components == MODULES
+    assert registry_change.release_components == []
+
+    owned_change = c.impact(["web-v2/src/app/core/api/modules.api.ts", "modules/brands/manifest.yaml"])
+    assert owned_change.components == MODULES
+    assert owned_change.release_components == ["brands", "web-ui"]
+
+    tests_only = c.impact(["tests/test_brands_module.py"])
+    assert tests_only.components == ["brands"]
+    assert tests_only.release_components == []
+
+
 @pytest.mark.parametrize("path", ["core/pipeline.py", "something/unknown.py", "tests/test_not_owned_anywhere.py",
                                   "requirements.txt", ".github/workflows/ci.yml"])
 def test_core_or_unknown_impact_runs_the_full_suite(path):
@@ -216,6 +230,7 @@ def test_the_component_workflow_publishes_only_after_tests_and_never_as_latest()
     jobs = workflow["jobs"]
     assert set(jobs["publish"]["needs"]) == {"impact", "tests"}
     assert "COMPONENT_RELEASES_ENABLED" in jobs["publish"]["if"]  # off until the owner enables it
+    assert "needs.impact.outputs.release_components" in jobs["publish"]["if"]
     assert jobs["tests"]["needs"] == "impact"
     script = "\n".join(step.get("run", "") for step in jobs["publish"]["steps"])
     assert "--latest=false" in script and "plan" in script and "--verify-tag" in script
@@ -496,6 +511,7 @@ def test_an_empty_impact_fails_the_component_workflow_instead_of_passing(tmp_pat
         real = c.impact(files)
         payload = cli.cmd_impact(types.SimpleNamespace(files=files, base=None, head="HEAD"))
         assert payload["reasons"] == real.reasons and payload["ignored"] == real.ignored
+        assert payload["release_components"] == real.release_components
         (tmp_path / "impact.json").write_text(json.dumps(payload))
         return subprocess.run([sys.executable, str(script)], cwd=tmp_path, capture_output=True, text=True)
 
@@ -506,6 +522,7 @@ def test_an_empty_impact_fails_the_component_workflow_instead_of_passing(tmp_pat
     assert docs.returncode == 0 and "full_suite=false\n" in docs.stdout and "components=\n" in docs.stdout
     lab = classify(["deploy/lab/Dockerfile"])
     assert lab.returncode == 0 and "full_suite=false\n" in lab.stdout and "components=lab\n" in lab.stdout
+    assert "release_components=lab\n" in lab.stdout
     core = classify(["core/pipeline.py"])
     assert core.returncode == 0 and "full_suite=true\n" in core.stdout and "components=core\n" in core.stdout
     versioned_module = classify(["VERSION", "modules/brands/brands_module.py"])

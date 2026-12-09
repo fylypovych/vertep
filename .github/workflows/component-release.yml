@@ -32,6 +32,7 @@ jobs:
     outputs:
       full_suite: ${{ steps.impact.outputs.full_suite }}
       components: ${{ steps.impact.outputs.components }}
+      release_components: ${{ steps.impact.outputs.release_components }}
       tests: ${{ steps.impact.outputs.tests }}
     steps:
       - uses: actions/checkout@v7
@@ -64,6 +65,7 @@ jobs:
               print("::notice::Зміни не потребують випуску компонентних пакетів", file=sys.stderr)
           print("full_suite=" + ("true" if impact["full_suite"] else "false"))
           print("components=" + ",".join(impact["components"]))
+          print("release_components=" + ",".join(impact["release_components"]))
           print("tests=" + " ".join(impact["tests"]))
           PY
 
@@ -97,7 +99,7 @@ jobs:
 
   publish:
     needs: [impact, tests]
-    if: vars.COMPONENT_RELEASES_ENABLED == 'true' && needs.impact.outputs.components != ''
+    if: vars.COMPONENT_RELEASES_ENABLED == 'true' && needs.impact.outputs.release_components != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
@@ -122,7 +124,7 @@ jobs:
       - name: Plan versions (collisions, forward-only, images, backfill of packageless releases)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          COMPONENTS: ${{ needs.impact.outputs.components }}
+          COMPONENTS: ${{ needs.impact.outputs.release_components }}
         run: |
           set -euo pipefail
           git fetch --tags --force origin
