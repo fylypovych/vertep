@@ -1,3 +1,6 @@
+## ПРАВИЛЬНА НАЗВА: 0.0.5.26
+- Додано mock `**/api/setup/complete` та перевірку кнопки `Повторна перевірка` у `test_setup_wizard_application_modules_ready_and_relaunch_no_reinstall` (`tests/test_browser_e2e.py`).
+
 ## ПРАВИЛЬНА НАЗВА: 0.0.5.25
 - Додано заповнення пароля адміністратора у `test_setup_wizard_application_modules_ready_and_relaunch_no_reinstall` (`tests/test_browser_e2e.py`).
 - Оновлено версію компонента `web-ui` у `modules/web-ui/manifest.yaml` до `0.0.4.47`.

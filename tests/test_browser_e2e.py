@@ -3490,6 +3490,7 @@ def test_setup_wizard_application_modules_ready_and_relaunch_no_reinstall():
             route.fulfill(json=resp)
 
         page.route("**/api/setup", _handle_setup)
+        page.route("**/api/setup/complete", _handle_setup)
         page.route("**/api/setup/health", lambda route: route.fulfill(json={
             "healthy": True,
             "checks": [{"id": "postgres", "status": "OK"}, {"id": "redis", "status": "OK"}],
@@ -3525,6 +3526,10 @@ def test_setup_wizard_application_modules_ready_and_relaunch_no_reinstall():
                 page.wait_for_timeout(100)
         finish_btn = page.get_by_role("button", name="Завершити налаштування")
         expect(finish_btn).to_be_visible()
+        recheck_btn = page.get_by_role("button", name="Повторна перевірка")
+        if recheck_btn.is_visible():
+            recheck_btn.click()
+            page.wait_for_timeout(200)
         expect(finish_btn).to_be_enabled()
         finish_btn.click()
         page.wait_for_timeout(200)
