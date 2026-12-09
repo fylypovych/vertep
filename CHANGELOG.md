@@ -1,3 +1,6 @@
+## ПРАВИЛЬНА НАЗВА: 0.0.5.24
+- Додано англійський переклад `"Перейти на MC": "Switch to MC"` у `web-v2/src/app/core/i18n/en.ts`.
+
 ## ПРАВИЛЬНА НАЗВА: 0.0.5.23
 - Замінено `store = None` на `_LazyStore()` у `core/role_runtime.py` для коректної роботи тестів та лінивого імпорту `core.state.store`.
 - Додано імпорт `find_scenario` у `core/api/real_tests.py`.

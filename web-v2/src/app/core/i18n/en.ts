@@ -1470,6 +1470,7 @@ export const EN: Record<string, string> = {
   "Загальне і брендинг": "General & Branding",
   "Користувачі та доступ": "Users & Access",
   "Перейти на v3": "Switch to v3",
+  "Перейти на MC": "Switch to MC",
   "Повернутися на v2": "Back to v2",
   "Активні вузли": "Active nodes",
   "Підключені воркери кластера": "Connected cluster workers",
