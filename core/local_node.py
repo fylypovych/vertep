@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
@@ -38,10 +39,15 @@ def sync_local_core_server_certificate() -> bool:
         new_pem = certificate.read_text(encoding="utf-8")
         if core_server_crt.read_text(encoding="utf-8") == new_pem:
             return False
-        tmp = core_server_crt.with_name(f".{core_server_crt.name}.{os.getpid()}.tmp")
-        tmp.write_text(new_pem, encoding="utf-8")
-        os.chmod(tmp, 0o644)
-        tmp.replace(core_server_crt)
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=pki_dir, delete=False) as stream:
+            tmp = Path(stream.name)
+            try:
+                stream.write(new_pem)
+                stream.flush()
+                os.fchmod(stream.fileno(), 0o644)
+                tmp.replace(core_server_crt)
+            finally:
+                tmp.unlink(missing_ok=True)
         logger.info("Synchronized local Worker core-server.crt after certificate update")
         return True
     except OSError as exc:
@@ -80,6 +86,7 @@ def ensure_local_worker_enrollment(now: float | None = None) -> dict:
     node_id = local_node_id()
     if not _mtls_required() or not node_id or not _plan_runs_worker(config):
         return {"state": "not_applicable"}
+    sync_local_core_server_certificate()
     if any(node.get("node_id") == node_id and not node.get("revoked_at") for node in registered_nodes()):
         return {"state": "enrolled", "node_id": node_id}
     path = config / ENROLLMENT_FILE

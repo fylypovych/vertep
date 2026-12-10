@@ -275,7 +275,12 @@ def local_core_connection(core: str, config_path: Path | None = None) -> str:
     pki = config_path.parent / "pki"
     pki.mkdir(parents=True, exist_ok=True)
     ca = pki / "core-server.crt"
-    ca.write_text(offer["core_ca"], encoding="utf-8")
+    # CORE may have rotated the shared pin since it issued this enrollment offer.
+    try:
+        with ca.open("x", encoding="utf-8") as certificate:
+            certificate.write(offer["core_ca"])
+    except FileExistsError:
+        pass
     os.environ["CORE_CA_PATH"] = str(ca)
     if offer.get("pin_certificate"):
         os.environ["VERTEP_CORE_TLS_PINNED"] = "1"

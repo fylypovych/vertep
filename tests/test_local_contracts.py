@@ -259,6 +259,25 @@ def test_worker_heartbeat_exposes_gtx_1660_profile(monkeypatch):
     assert metrics["driver_version"] == "550.54.14"
 
 
+def test_worker_gpu_probe_recovers_after_nvml_failure(monkeypatch):
+    from worker import service
+
+    sample = "NVIDIA GeForce GTX 1660, 6144, 5980, 51, 12, 550.54.14, 7.5"
+    readings = iter([sample, None, sample])
+
+    def run(*args, **kwargs):
+        reading = next(readings)
+        if reading is None:
+            raise subprocess.CalledProcessError(1, args[0])
+        return subprocess.CompletedProcess(args[0], 0, stdout=reading)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(service, "__name__", "__main__")
+    assert service.gpu_info()["gpu_available"]
+    assert not service.gpu_info()["gpu_available"]
+    assert service.gpu_info()["gpu_available"]
+
+
 def test_multi_gpu_worker_reports_the_largest_single_gpu(monkeypatch):
     """#538 AC5: a task needing 10 GB must not land on a node with two 6 GB cards."""
     class Result:

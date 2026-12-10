@@ -161,12 +161,17 @@ def test_recommend_approve_run_progress_journal_and_rollback_in_the_panel(core, 
         # #515 negative: the restored version fails its own check — a failed rollback, not "completed".
         plan = api.post("/api/nodes/module-registry/updates/plan", json={"targets": {"notes": "0.0.0.2"}}).json()
         assert api.post(f"/api/nodes/module-registry/updates/{plan['id']}/approve").status_code == 200
-        api.post(f"/api/nodes/module-registry/updates/{plan['id']}/execute")
+        executed = api.post(f"/api/nodes/module-registry/updates/{plan['id']}/execute")
+        assert executed.is_success, executed.text
+
+        def current_plan():
+            plans = api.get("/api/nodes/module-registry/updates").json()["plans"]
+            return next(item for item in plans if item["id"] == plan["id"])
+
         deadline = time.monotonic() + 60
-        while time.monotonic() < deadline and api.get(
-                "/api/nodes/module-registry/updates").json()["plans"][-1]["status"] != "DONE":
+        while time.monotonic() < deadline and current_plan()["status"] != "DONE":
             time.sleep(0.5)
-        assert api.get("/api/nodes/module-registry/updates").json()["plans"][-1]["status"] == "DONE"
+        assert current_plan()["status"] == "DONE"
         broken.add("0.0.0.1")
         page.reload()
         page.get_by_test_id("rollback-points-notes").click()

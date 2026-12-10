@@ -11,6 +11,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Request
 
 from ..api._internal import _internal_api
+from ..local_node import sync_local_core_server_certificate
 
 router = APIRouter()
 
@@ -18,9 +19,6 @@ router = APIRouter()
 @router.get("/api/system/certificates")
 async def system_certificates():
     return await _internal_api("GET", "CERTIFICATE_MANAGER_URL", "/certificate")
-
-
-from core.local_node import sync_local_core_server_certificate
 
 
 @router.post("/api/system/certificates/renew")

@@ -3569,12 +3569,26 @@ def test_mc_layout_routes_themes_and_responsive():
             ("/mc/jobs", "Завдання"),
             ("/mc/characters", "Персонажі"),
             ("/mc/brands", "Бренди"),
-            ("/mc/storyboard", "Сторіборд"),
             ("/mc/workflows", "Шаблони"),
             ("/mc/settings", "Налаштування"),
         ]:
             page.goto(f"{BASE_URL}{path}")
             expect(page.locator("body")).to_contain_text(heading)
+
+        storyboard_url = "/api/modules/ui/storyboard/index.html"
+        storyboard_html = Path(__file__).resolve().parents[1] / "modules/storyboard/ui/index.html"
+        page.route("**/api/modules/ui-extensions", lambda route: route.fulfill(json={
+            "extensions": [{"module_id": "storyboard", "url": storyboard_url}],
+        }))
+        page.route(f"**{storyboard_url}", lambda route: route.fulfill(
+            content_type="text/html", body=storyboard_html.read_text(encoding="utf-8"),
+            headers={"Content-Security-Policy": "sandbox allow-scripts; default-src 'none'; "
+                     "script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'self'"},
+        ))
+        page.goto(f"{BASE_URL}/mc/storyboard")
+        expect(page).to_have_url(f"{BASE_URL}/mc/modules/storyboard")
+        storyboard = page.frame_locator('[data-testid="module-extension-frame"]')
+        expect(storyboard.get_by_role("heading", name="Бібліотека сценаріїв")).to_be_visible()
 
         page.set_viewport_size({"width": 390, "height": 844})
         page.goto(f"{BASE_URL}/mc")

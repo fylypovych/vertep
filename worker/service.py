@@ -13,6 +13,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 import httpx
 from adapters.comfyui import PromptCancelledError
 from core.script_agent import ScriptStopped
@@ -629,7 +630,6 @@ def gpu_info() -> dict:
                                text=True, timeout=10).stdout.strip().splitlines()
         rows = [[part.strip() for part in line.split(",")] for line in query if line.strip()]
         if rows:
-            gpu_info._was_available = True
             profile = gpu_profile(rows[0][0], int(rows[0][1]), rows[0][6])
             info.update({"gpu_name": rows[0][0], "gpu_count": len(rows),
                          # One task runs on one GPU: capacity is the largest single card (#538).
@@ -643,9 +643,6 @@ def gpu_info() -> dict:
                          "gpu_profile": profile["profile_id"], "gpu_available": True})
     except (OSError, ValueError, subprocess.SubprocessError):
         logger.warning("nvidia-smi metrics unavailable")
-        if getattr(gpu_info, "_was_available", False) and __name__ == "__main__":
-            logger.error("GPU/NVML handle lost after being available; exiting for container restart")
-            raise SystemExit(1)
     return info
 
 
@@ -880,11 +877,17 @@ def main() -> None:
     credential = renew_if_needed(core, payload["node_name"], credential, enrollment_verify or True,
                                  pki, config_path)
     client_options = {"timeout": 5, "headers": {"X-Vertep-Token": credential} if credential else {}}
+    client_cert = None
     if core.startswith("https://") and (pki / "node.crt").is_file():
-        client_options.update(core_tls(enrollment_verify or True, (str(pki / "node.crt"), str(pki / "node.key"))))
-    elif core.startswith("https://"):
-        client_options.update(core_tls(enrollment_verify or True))
-    with httpx.Client(**client_options) as client:
+        client_cert = (str(pki / "node.crt"), str(pki / "node.key"))
+    pin_path = (Path(enrollment_verify) if core.startswith("https://") and enrollment_verify
+                and os.getenv("VERTEP_CORE_TLS_PINNED") == "1" else None)
+    pinned_certificate = pin_path.read_bytes() if pin_path else None
+    if core.startswith("https://"):
+        client_options.update(core_tls(enrollment_verify or True, client_cert))
+    gpu_seen = metrics["gpu_available"]
+    with ExitStack() as connection:
+        client = connection.enter_context(httpx.Client(**client_options))
         desired_state = None
         workflow_execution_enabled = False
         active_self_test_request: dict | None = None
@@ -892,10 +895,22 @@ def main() -> None:
                                              else float(os.getenv("SELF_TEST_INTERVAL_SECONDS", "300")))
         while True:
             try:
+                if pin_path and (current_pin := pin_path.read_bytes()) != pinned_certificate:
+                    options = {**client_options, **core_tls(enrollment_verify, client_cert),
+                               "headers": dict(client.headers)}
+                    replacement = httpx.Client(**options)
+                    connection.close()
+                    client = connection.enter_context(replacement)
+                    client_options = options
+                    pinned_certificate = current_pin
+                    logger.info("Reloaded the local CORE certificate pin")
                 fresh = refresh_node_token(client, core, payload["node_name"], credential, config_path)
                 if fresh != credential:
                     credential = client.headers["X-Vertep-Token"] = fresh
                 metrics = gpu_info()
+                gpu_seen = gpu_seen or metrics["gpu_available"]
+                if gpu_seen and not metrics["gpu_available"]:
+                    metrics.update({"gpu_count": 0, "vram_mb": 0, "free_vram_mb": 0, "gpus": []})
                 payload.update(metrics)
                 payload.update(host_metrics())
                 payload["model_catalog"] = text_model_catalog()
@@ -949,6 +964,7 @@ def main() -> None:
                     future = None
                     active_task = None
                 if (workload_enabled and future is None
+                        and (not gpu_seen or metrics["gpu_available"])
                         and desired_state not in {"DRAINING", "QUARANTINED", "UPDATING", "ROLLBACK", "DISABLED", "RESTARTING", "REVOKED"}):
                     # Also check node status to prevent claims on DISABLED/RESTARTING/REVOKED
                     if payload.get("status") in {"DISABLED", "RESTARTING", "REVOKED", "OFFLINE", "ERROR", "QUARANTINED"}:

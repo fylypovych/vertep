@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import stat
+from pathlib import Path
 
 import pytest
 
@@ -54,6 +55,10 @@ def test_core_offers_its_worker_a_single_use_enrollment_and_the_worker_enrolls_a
     assert url == "https://proxy:8443" and os.environ["VERTEP_CORE_TLS_PINNED"] == "1"
     assert os.environ["REGISTRATION_TOKEN"] == offer["token"]
     assert os.environ["CORE_CA_PATH"].endswith("pki/core-server.crt")
+    pin = Path(os.environ["CORE_CA_PATH"])
+    pin.write_text("renewed certificate", encoding="utf-8")
+    assert local_core_connection("http://core:8080", core_host / "node-credentials.json") == url
+    assert pin.read_text(encoding="utf-8") == "renewed certificate"
 
     # Enrollment with that token gives the node role core with the roles of its plan.
     enrolled = enroll_node(offer["token"], "vertep", ["text_generation", "backup"], {}, "0.0.4.23",
@@ -61,7 +66,11 @@ def test_core_offers_its_worker_a_single_use_enrollment_and_the_worker_enrolls_a
     assert enrolled["role"] == "core" and enrolled["certificate"].startswith("-----BEGIN CERTIFICATE-----")
     assert "text_generation" in enrolled["configuration"]["capabilities"]
     assert [node["node_id"] for node in registered_nodes()] == ["vertep"]
-    assert ensure_local_worker_enrollment()["state"] == "enrolled"
+    monkeypatch_dir = core_host / "pki"
+    with pytest.MonkeyPatch.context() as environment:
+        environment.setenv("NODE_PKI_DIR", str(monkeypatch_dir))
+        assert ensure_local_worker_enrollment()["state"] == "enrolled"
+    assert pin.read_text(encoding="utf-8") == Path(os.environ["CORE_CERTIFICATE_PATH"]).read_text()
 
 
 def test_the_core_role_is_never_offered_through_the_registration_api(core_host):

@@ -1,6 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import shutil
+import ssl
+import subprocess
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -9,6 +15,7 @@ from fastapi import HTTPException
 
 from core import local_node, pull_executor
 from core.api import system as system_api
+from worker import application_supervisor, service
 
 
 def test_sync_local_core_server_certificate_updates_pinned_cert(tmp_path, monkeypatch):
@@ -24,6 +31,82 @@ def test_sync_local_core_server_certificate_updates_pinned_cert(tmp_path, monkey
     assert local_node.sync_local_core_server_certificate() is True
     assert pinned.read_text(encoding="utf-8") == "NEW-CERT"
     assert local_node.sync_local_core_server_certificate() is False
+
+
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="TLS test needs openssl")
+def test_running_worker_reloads_rotated_core_pin(tmp_path, monkeypatch):
+    def certificate(name):
+        key, pem = tmp_path / f"{name}.key", tmp_path / f"{name}.pem"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                        "-subj", "/CN=vertep", "-keyout", str(key), "-out", str(pem)],
+                       check=True, capture_output=True)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(pem, key)
+        return context, pem.read_bytes()
+
+    original_context, original_pem = certificate("original")
+    renewed_context, renewed_pem = certificate("renewed")
+    pin = tmp_path / "core-server.crt"
+    pin.write_bytes(original_pem)
+    heartbeats = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            if self.path == "/api/workers/heartbeat":
+                heartbeats.append(self.headers.get("X-Vertep-Token"))
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+    class Server(ThreadingHTTPServer):
+        tls_context = original_context
+
+        def get_request(self):
+            connection, address = super().get_request()
+            try:
+                return self.tls_context.wrap_socket(connection, server_side=True), address
+            except OSError:
+                connection.close()
+                raise
+
+    class EndWorkerLoop(BaseException):
+        pass
+
+    with Server(("127.0.0.1", 0), Handler) as server:
+        def pause(_):
+            if heartbeats == ["worker-token"] and server.tls_context is original_context:
+                server.tls_context = renewed_context
+                updated = pin.with_suffix(".new")
+                updated.write_bytes(renewed_pem)
+                updated.replace(pin)
+                return
+            raise EndWorkerLoop
+
+        monkeypatch.setenv("CORE_ADDRESS", f"https://127.0.0.1:{server.server_port}")
+        monkeypatch.setenv("CORE_CA_PATH", str(pin))
+        monkeypatch.setenv("VERTEP_CORE_TLS_PINNED", "1")
+        monkeypatch.setenv("WORKER_REQUIRE_GPU", "false")
+        monkeypatch.setenv("NODE_CONFIG_PATH", str(tmp_path / "node.json"))
+        monkeypatch.setattr(service, "time", SimpleNamespace(monotonic=time.monotonic, sleep=pause))
+        monkeypatch.setattr(service, "gpu_info", lambda: {"gpu_available": False})
+        monkeypatch.setattr(service, "system_worker_only", lambda: True)
+        monkeypatch.setattr(service, "role_self_test", lambda *args: {"status": "PASSED"})
+        monkeypatch.setattr(service, "enroll", lambda *_: "worker-token")
+        monkeypatch.setattr(service, "renew_if_needed", lambda *_: "worker-token")
+        monkeypatch.setattr(service, "refresh_node_token", lambda *_: "worker-token")
+        monkeypatch.setattr(service, "text_model_catalog", lambda: [])
+        monkeypatch.setattr(application_supervisor, "enabled", lambda: False)
+        server_thread = threading.Thread(target=server.serve_forever)
+        server_thread.start()
+        try:
+            with pytest.raises(EndWorkerLoop):
+                service.main()
+        finally:
+            server.shutdown()
+            server_thread.join()
+    assert heartbeats == ["worker-token", "worker-token"]
 
 
 def test_delete_missing_ollama_model_returns_404_not_502():

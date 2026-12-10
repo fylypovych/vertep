@@ -406,6 +406,7 @@ export const EN: Record<string, string> = {
   "Логін": "Login",
   "Локальний (CORE)": "Local (CORE)",
   "Макс. спроб": "Max attempts",
+  "Меню": "Menu",
   "Меню користувача": "User menu",
   "Метадані (JSON)": "Metadata (JSON)",
   "Метрики": "Metrics",

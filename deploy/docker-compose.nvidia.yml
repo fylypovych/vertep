@@ -1,22 +1,27 @@
+x-nvidia-device: &nvidia-device
+  driver: "${VERTEP_NVIDIA_DEVICE_DRIVER:-nvidia}"
+  device_ids: ["${VERTEP_NVIDIA_DEVICE_ID:-all}"]
+  capabilities: [gpu]
+
 services:
   worker:
     deploy:
       resources:
         reservations:
-          devices: [{driver: nvidia, count: all, capabilities: [gpu]}]
+          devices: [*nvidia-device]
   comfyui:
     deploy:
       resources:
         reservations:
-          devices: [{driver: nvidia, count: all, capabilities: [gpu]}]
+          devices: [*nvidia-device]
 
   lora-trainer:
     deploy:
       resources:
         reservations:
-          devices: [{driver: nvidia, count: all, capabilities: [gpu]}]
+          devices: [*nvidia-device]
   musetalk:
     deploy:
       resources:
         reservations:
-          devices: [{driver: nvidia, count: all, capabilities: [gpu]}]
+          devices: [*nvidia-device]

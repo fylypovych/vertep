@@ -255,7 +255,7 @@ fake(){{ case "$*" in
   *pg_isready*) return {postgres};;
   *redis-cli*) echo {redis};;
 esac; }}
-compose=(fake); curl(){{ return {core}; }}; sleep(){{ :; }}; role=core; core_url=x; core_tls=()
+compose=(fake); curl(){{ return {core}; }}; core_update_ready(){{ return {core}; }}; sleep(){{ :; }}; role=core; core_url=x; core_tls=()
 {ready}
 {stage}
 """

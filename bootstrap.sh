@@ -370,6 +370,15 @@ elif [[ $gpu_vendor == amd && $existing_runtime == false ]]; then
   fi
 fi
 
+nvidia_device_driver=nvidia
+nvidia_device_id=all
+if [[ $gpu_vendor == nvidia && -c /dev/dxg ]] &&
+   docker info --format '{{json .DiscoveredDevices}}' 2>/dev/null |
+     jq -e 'any(.[]?; .Source == "cdi" and .ID == "nvidia.com/gpu=all")' >/dev/null; then
+  nvidia_device_driver=cdi
+  nvidia_device_id=nvidia.com/gpu=all
+fi
+
 progress "Preparing immutable Vertep runtime"
 install -d -m 0750 "$INSTALL_ROOT"/{data,config,logs,backups,storage,models,runtime,tls}
 # #573: shared Vertep tree on the system disk (owner 04.12.2026); never holds secrets.
@@ -1103,6 +1112,8 @@ UPDATE_REQUIRE_DISTRIBUTED_FENCE=true
 UPDATE_RELEASE_RETENTION=3
 GPU_ENABLED=$([[ $gpu_vendor == nvidia || $gpu_vendor == amd ]] && echo true || echo false)
 GPU_VENDOR=$gpu_vendor
+VERTEP_NVIDIA_DEVICE_DRIVER=$nvidia_device_driver
+VERTEP_NVIDIA_DEVICE_ID=$nvidia_device_id
 LICENSE_MANAGER_URL=http://license-manager:8093
 DISPATCHER_URL=http://dispatcher:8094
 SCHEDULER_URL=http://scheduler:8095
