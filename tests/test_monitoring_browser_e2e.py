@@ -47,13 +47,22 @@ def monitoring_core(tmp_path):
         process = subprocess.Popen([sys.executable, "-m", "uvicorn", "tests.core_app_modules_active:app",
                                     "--host", "0.0.0.0", "--port", str(port)],
                                    cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT)
-        def ready():
-            assert process.poll() is None, (tmp_path / "core-process.log").read_text(encoding="utf-8")
-            try:
-                return httpx.get(base + "/api/session", headers={"Authorization": auth}, timeout=5).status_code == 200
-            except httpx.HTTPError:
-                return False
-        _wait_until(ready, message="disposable CORE process")
+        last_probe = "not attempted"
+        with httpx.Client(base_url=base, headers={"Authorization": auth}, timeout=3,
+                          trust_env=False) as probe:
+            def ready():
+                nonlocal last_probe
+                assert process.poll() is None, (tmp_path / "core-process.log").read_text(encoding="utf-8")
+                try:
+                    response = probe.get("/api/session")
+                    last_probe = f"HTTP {response.status_code}"
+                    return response.status_code == 200
+                except httpx.HTTPError as error:
+                    last_probe = repr(error)
+                    return False
+
+            _wait_until(ready, timeout=90, message="disposable CORE process",
+                        on_timeout=lambda: last_probe)
 
     def stop():
         if process is not None and process.poll() is None:

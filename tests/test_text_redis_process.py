@@ -140,6 +140,17 @@ def contour(tmp_path, monkeypatch, request):
         else:
             stop(name)
         start(name)
+        if name == "redis":
+            # The direct Redis probe can pass before CORE has discarded its
+            # connection to the old process. Wait for CORE to read the queue.
+            def core_reconnected():
+                response = api.get("/api/tasks/queue")
+                if response.status_code in {500, 503}:
+                    return False
+                response.raise_for_status()
+                return True
+
+            wait(core_reconnected, timeout=15)
     try:
         start("redis")
         start("core")

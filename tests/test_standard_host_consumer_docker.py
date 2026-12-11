@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import time
 import uuid
 from pathlib import Path
 
@@ -64,7 +65,16 @@ def _run(*command, **kwargs) -> str:
 
 
 def _pinned(image: str) -> dict:
-    _run("docker", "pull", "-q", image)
+    command = ["docker", "pull", "-q", image]
+    transient_errors = ("i/o timeout", "network is unreachable", "connection reset by peer",
+                        "TLS handshake timeout", "temporary failure in name resolution")
+    for attempt in range(3):
+        result = subprocess.run(command, capture_output=True, text=True)
+        if result.returncode == 0:
+            break
+        if attempt == 2 or not any(marker in result.stderr for marker in transient_errors):
+            pytest.fail(f"{command}: {result.stdout}{result.stderr}")
+        time.sleep(2 ** attempt)
     repo_digest = _run("docker", "image", "inspect", "--format", "{{index .RepoDigests 0}}", image)
     return {"reference": image, "digest": repo_digest.split("@", 1)[1]}
 

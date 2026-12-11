@@ -71,13 +71,14 @@ def _free_port() -> int:
         return probe.getsockname()[1]
 
 
-def _wait_until(predicate, timeout=60, interval=0.2, message="condition"):
+def _wait_until(predicate, timeout=60, interval=0.2, message="condition", on_timeout=None):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if predicate():
             return
         time.sleep(interval)
-    pytest.fail(f"Timed out waiting for {message}")
+    detail = f" ({on_timeout()})" if on_timeout else ""
+    pytest.fail(f"Timed out waiting for {message}{detail}")
 
 
 @pytest.fixture

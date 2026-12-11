@@ -53,16 +53,24 @@ services:
     volumes: ["./config:/data/config", "./storage:/data/storage",
               "./config/ci-docker-info:/usr/local/bin/docker:ro"]
     ports: ["127.0.0.1:${VERTEP_FLEET_CORE_PORT}:8080"]
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
   postgres:
     image: ${VERTEP_POSTGRES_IMAGE}
     environment: {POSTGRES_DB: vertep, POSTGRES_USER: vertep, POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}"}
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U vertep -d vertep"]
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "vertep", "-d", "vertep"]
       interval: 2s
       retries: 60
   redis:
     image: ${VERTEP_REDIS_IMAGE}
     command: ["redis-server", "--requirepass", "${REDIS_PASSWORD}", "--appendonly", "yes"]
+    environment: {REDISCLI_AUTH: "${REDIS_PASSWORD}"}
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      retries: 60
   migrate:
     image: ${VERTEP_CORE_IMAGE}
     command: ["python", "/app/scripts/migrate.py"]

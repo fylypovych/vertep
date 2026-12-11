@@ -44,6 +44,15 @@ required_services_healthy
                                    str(configured).lower(), str(core_failed).lower()],
                                   text=True, capture_output=True, timeout=10)
 
+    def test_bootstrap_leaves_smb_to_the_compose_service(self):
+        source = (ROOT / 'bootstrap.sh').read_text(encoding='utf-8')
+        compose = (ROOT / 'deploy/docker-compose.yml').read_text(encoding='utf-8')
+        samba = re.search(r'^  samba:\n.*?(?=^  \w[\w-]*:|\Z)', compose, re.M | re.S)
+        self.assertIsNotNone(samba)
+        self.assertIn('"445:445"', samba.group())
+        self.assertNotIn('/etc/samba/smb.conf', source)
+        self.assertNotRegex(source, r'(?m)^\s*systemctl [^\n]*(?:smbd|nmbd)')
+
     def test_initial_wizard_accepts_restarting_optional_gpu(self):
         result = self.run_gate()
         self.assertEqual(result.returncode, 0, result.stderr)

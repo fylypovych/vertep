@@ -138,21 +138,27 @@ def test_recommend_approve_run_progress_journal_and_rollback_in_the_panel(core, 
         records = api.get(f"/api/logs?category=UPDATE&operation_id={plan_id}").json()
         assert records and all(r["operation_id"] == plan_id and r["category"] == "UPDATE" for r in records)
 
-        def rollback_response(response):
-            return response.request.method == "POST" and response.url.endswith("/lifecycle/rollback_point")
+        def is_rollback(request):
+            return request.method == "POST" and request.url.endswith("/lifecycle/rollback_point")
+
+        def submit_rollback(point):
+            button = point.get_by_test_id("rollback-to-point")
+            with page.expect_response(lambda response: is_rollback(response.request), timeout=60_000) as answer:
+                with page.expect_request(is_rollback, timeout=20_000):
+                    button.press("Enter")
+            return answer.value
 
         page.get_by_test_id("rollback-points-notes").click()
         point = page.get_by_test_id("rollback-point-0.0.0.1")
         expect(point).to_be_visible()
         point.get_by_test_id("rollback-accept-loss").check()
         # The response follows module drain, restore and readiness checks.
-        with page.expect_response(rollback_response, timeout=60_000) as answer:
-            point.get_by_test_id("rollback-to-point").click()
-        assert answer.value.ok, answer.value.text()
+        answer = submit_rollback(point)
+        assert answer.ok, answer.text()
         catalog = api.get("/api/nodes/module-catalog").json()["modules"]
         assert next(m for m in catalog if m["module_id"] == "notes")["version"] == "0.0.0.1"
         # #515: the rollback is an Update Manager operation of its own, journalled under its id.
-        rollback_id = answer.value.json()["operation_id"]
+        rollback_id = answer.json()["operation_id"]
         assert rollback_id.startswith("rollback-") and rollback_id != plan_id
         expect(page.get_by_test_id("rollback-log")).to_contain_text("UPDATE rollback to point completed",
                                                                    timeout=30_000)
@@ -181,10 +187,9 @@ def test_recommend_approve_run_progress_journal_and_rollback_in_the_panel(core, 
         page.get_by_test_id("rollback-points-notes").click()
         expect(point).to_be_visible()
         point.get_by_test_id("rollback-accept-loss").check()
-        with page.expect_response(rollback_response, timeout=60_000) as failed:
-            point.get_by_test_id("rollback-to-point").click()
-        assert failed.value.status == 409, failed.value.text()
-        body = failed.value.json()
+        failed = submit_rollback(point)
+        assert failed.status == 409, failed.text()
+        body = failed.json()
         assert body["ok"] is False and body["state"] == "FAILED" and body["operation_id"].startswith("rollback-")
         expect(page.get_by_test_id("module-updates-error")).to_contain_text("failed its check")
         expect(page.get_by_test_id("rollback-log")).to_contain_text("UPDATE rollback to point failed", timeout=30_000)
@@ -200,3 +205,4 @@ def test_recommend_approve_run_progress_journal_and_rollback_in_the_panel(core, 
         stop.set()
         thread.join(timeout=5)
         health.shutdown()
+        health.server_close()
