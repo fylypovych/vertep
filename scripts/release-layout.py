@@ -50,7 +50,7 @@ def tree_digest(root: Path) -> str:
     digest = hashlib.sha256()
     for path in sorted(root.rglob("*")):
         relative = path.relative_to(root).as_posix()
-        if _mutable(relative):
+        if relative == ".release.json" or _mutable(relative):
             continue
         if path.is_symlink():
             raise ValueError(f"release payload contains a symlink: {relative}")
@@ -113,6 +113,21 @@ def activate(base: Path, version: str) -> None:
     os.replace(link, current)
     _fsync_dir(base)
     _atomic_json(base / ".activation.json", {"current": version, "previous": previous})
+
+
+def verify_active_payload(base: Path, payload: Path, version: str) -> None:
+    target = base / "current"
+    if not VERSION_RE.fullmatch(version) or target.resolve() != (base / "releases" / version).resolve():
+        raise ValueError("update target is not the active release")
+    metadata = json.loads((target / ".release.json").read_text(encoding="utf-8"))
+    if metadata.get("version") != version or metadata.get("sha256") != tree_digest(payload) \
+            or metadata["sha256"] != tree_digest(target.resolve()):
+        raise ValueError("active release differs from the verified update package")
+    activation = json.loads((base / ".activation.json").read_text(encoding="utf-8"))
+    previous = activation.get("previous")
+    if not isinstance(previous, str) or not (base / previous / "VERSION").is_file() \
+            or (base / previous).resolve() == target.resolve():
+        raise RuntimeError("no previous release is available for update recovery")
 
 
 def rollback(base: Path) -> None:
@@ -188,7 +203,7 @@ def prune(base: Path, keep: int = 3) -> list[str]:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=("prepare", "activate", "rollback", "prune", "discard"))
+    parser.add_argument("command", choices=("prepare", "activate", "verify-active", "rollback", "prune", "discard"))
     parser.add_argument("base", type=Path)
     parser.add_argument("argument", nargs="?")
     args = parser.parse_args()
@@ -197,6 +212,9 @@ def main() -> None:
         print(prepare(args.base.resolve(), Path(payload).resolve(), version))
     elif args.command == "activate":
         activate(args.base.resolve(), args.argument)
+    elif args.command == "verify-active":
+        payload, version = args.argument.split("::", 1)
+        verify_active_payload(args.base.resolve(), Path(payload).resolve(), version)
     elif args.command == "rollback":
         rollback(args.base.resolve())
     elif args.command == "discard":

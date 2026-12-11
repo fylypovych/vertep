@@ -1291,6 +1291,11 @@ for unit in vertep-update.service vertep-update.path vertep-update-check.service
   rm -f "/tmp/$unit"
 done
 systemctl daemon-reload
+# The reload drops the device cgroup rules of running NVIDIA containers (NVML "Generic
+# operating system error"), and `compose up` keeps unchanged containers: restart them.
+mapfile -t gpu_containers < <(docker ps -q --filter label=com.docker.compose.project=vertep \
+  | xargs -r docker inspect --format '{{if .HostConfig.DeviceRequests}}{{.Id}}{{end}}' | grep . || true)
+[[ ${#gpu_containers[@]} -eq 0 ]] || docker restart "${gpu_containers[@]}" >/dev/null
 if [[ ${#host_health_units[@]} -gt 0 ]]; then
   install -d -m 0755 "$INSTALL_ROOT/config/host-health"
   systemctl enable --now vertep-host-health.timer

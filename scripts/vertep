@@ -47,6 +47,14 @@ cleanup_stale_compose_replacements(){
     docker rm -f "$container_id" >/dev/null
   done < <(docker ps -a --filter "label=com.docker.compose.project=$project" --format '{{.ID}} {{.Names}}')
 }
+# A systemd daemon-reload drops the device cgroup rules of running NVIDIA containers
+# (NVML "Generic operating system error"); a restart applies them again.
+restart_gpu_containers(){
+  local ids
+  mapfile -t ids < <(docker ps -q --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME:-vertep}" \
+    | xargs -r docker inspect --format '{{if .HostConfig.DeviceRequests}}{{.Id}}{{end}}' | grep . || true)
+  [[ ${#ids[@]} -eq 0 ]] || docker restart "${ids[@]}" >/dev/null
+}
 # The system is live during a backup. tar exits 1 for a file that changed while being read
 # (the archive is still valid); gzip -t catches a real failure that also exits 1, such as a
 # compose exec into a stopped service.
@@ -143,7 +151,7 @@ for line in sys.stdin:
         continue
     try:
         state = json.loads(path.read_text(encoding="utf-8"))
-        if state.get("state") != "RUNNING" or state.get("phase") != "RESTARTING":
+        if state.get("state") != "RUNNING" or state.get("phase") not in {"DOWNLOADING", "RESTARTING"}:
             continue
         state["activity"] = activity
         state["updated_at"] = datetime.now(timezone.utc).isoformat()
@@ -167,6 +175,27 @@ try:
 except (OSError, ValueError):
     pass
 PY
+}
+release_compose(){
+  local release=$1 env_file=$2
+  compose=(docker compose --env-file "$env_file" -f "$release/docker-compose.yml")
+  if [[ "${GPU_VENDOR:-none}" == amd && -f "$release/docker-compose.amd.yml" ]]; then
+    compose+=(-f "$release/docker-compose.amd.yml")
+  elif [[ "${GPU_VENDOR:-none}" == nvidia && -f "$release/docker-compose.nvidia.yml" ]]; then
+    compose+=(-f "$release/docker-compose.nvidia.yml")
+  fi
+}
+stage_update_payload(){
+  staging=$(mktemp -d "$ROOT/.update-staging.XXXXXX")
+  trap 'rm -rf "$staging"' EXIT
+  python3 "$ROOT/scripts/safe-extract.py" "$package" "$staging"
+  payload="$staging"
+  if [[ ! -f "$staging/VERSION" ]]; then
+    mapfile -t roots < <(find "$staging" -mindepth 1 -maxdepth 1 -type d)
+    if [[ ${#roots[@]} -eq 1 ]]; then payload=${roots[0]}; fi
+  fi
+  [[ -f "$payload/VERSION" && "$(tr -d '[:space:]' < "$payload/VERSION")" == "$target_version" ]] \
+    || { echo "Package VERSION does not match manifest" >&2; exit 1; }
 }
 rollback_runtime_services(){
   python3 - "$ROOT/config/deployment-plan.json" "$ROOT/config/node_roles.json" "${1:-}" <<'PY'
@@ -450,10 +479,66 @@ print("\x1f".join(str(s.get(k, "")) for k in ("request_id", "state", "progress",
     curl -fsS "${core_tls[@]}" "${auth[@]}" -X POST "$core_url/api/system/recovery/normal"
     printf '\nНормальний режим відновлено після перевірки основних сервісів.\n'
     ;;
+  runtime-version)
+    release_root="$ROOT"
+    [[ -L "$ROOT/current" ]] && release_root="$ROOT/current"
+    release_compose "$release_root" "$ROOT/.env"
+    service=worker
+    if [[ "$role" == core* ]]; then service=core; fi
+    # The release the container was created for (.env at `up` time): a container left
+    # running from the previous release keeps the old value. Older containers: image VERSION.
+    "${compose[@]}" exec -T "$service" sh -c 'printenv VERTEP_VERSION || cat /app/VERSION'
+    ;;
+  prefetch-update)
+    package=${2:-}
+    target_version=${3:-}
+    stage_update_payload
+    if [[ -L "$ROOT/current" && "$(readlink -f "$ROOT/current")" == "$ROOT/releases/$target_version" ]]; then
+      python3 "$ROOT/scripts/release-layout.py" verify-active "$ROOT" "$payload::$target_version"
+    fi
+    env_file="$staging/.prefetch.env"
+    install -m 0600 "$ROOT/.env" "$env_file"
+    python3 "$payload/scripts/update-runtime-env.py" "$env_file" "$payload/manifest.json" "$target_version"
+    set -a
+    source "$env_file"
+    set +a
+    release_compose "$payload" "$env_file"
+    mapfile -t services < <(selected_runtime_services)
+    if [[ "$role" == worker ]]; then
+      services=(worker)
+    else
+      if [[ ${#services[@]} -eq 0 ]]; then
+        active_release="$ROOT"
+        [[ -L "$ROOT/current" ]] && active_release="$ROOT/current"
+        mapfile -t services < <(release_compose "$active_release" "$ROOT/.env"; "${compose[@]}" ps --status running --services)
+      fi
+      if [[ "$role" == core* ]]; then services+=(migrate); fi
+    fi
+    [[ ${#services[@]} -gt 0 ]] || { echo "No Vertep services selected for image prefetch" >&2; exit 1; }
+    compose_with_progress pull --policy missing "${services[@]}"
+    ;;
   apply-update)
     package=${2:-}
     target_version=${3:-}
     [[ -f "$package" && -n "$target_version" ]] || { echo "Signed update package and version are required" >&2; exit 2; }
+    resume=false
+    if [[ -L "$ROOT/current" && "$(readlink -f "$ROOT/current")" == "$ROOT/releases/$target_version" ]]; then
+      stage_update_payload
+      python3 "$ROOT/scripts/release-layout.py" verify-active "$ROOT" "$payload::$target_version"
+      previous_backup=$(cat "$ROOT/.vertep-last-good")
+      if [[ -s "$previous_backup/backup.tar.enc" ]]; then
+        mkdir -m 0700 "$staging/previous-backup"
+        open_update_backup "$previous_backup" "$staging/previous-backup"
+        previous_backup="$staging/previous-backup"
+      fi
+      [[ -s "$previous_backup/application.tar.gz" && -s "$previous_backup/SHA256SUMS" \
+         && "$(cat "$previous_backup/target-version")" == "$target_version" ]] \
+        || { echo "A completed backup for this update is required to resume" >&2; exit 1; }
+      (cd "$previous_backup" && sha256sum --quiet -c SHA256SUMS)
+      update_progress 70 UPDATING "Resuming a verified release"
+      resume=true
+    fi
+    if [[ "$resume" == false ]]; then
     mkdir -p "$ROOT/backups"
     stamp=$(date +%Y%m%d-%H%M%S)
     backup_final="$ROOT/backups/update-$stamp"
@@ -500,12 +585,7 @@ print("\x1f".join(str(s.get(k, "")) for k in ("request_id", "state", "progress",
     trap - EXIT
     printf '%s\n' "$backup" > "$ROOT/.vertep-last-good"
     update_progress 58 UPDATING "Backup completed"
-    staging=$(mktemp -d "$ROOT/.update-staging.XXXXXX")
-    trap 'rm -rf "$staging"' EXIT
-    python3 "$ROOT/scripts/safe-extract.py" "$package" "$staging"
-    payload="$staging"
-    [[ $(find "$staging" -mindepth 1 -maxdepth 1 -type d | wc -l) == 1 && ! -f "$staging/VERSION" ]] && payload=$(find "$staging" -mindepth 1 -maxdepth 1 -type d | head -1)
-    [[ -f "$payload/VERSION" && "$(tr -d '[:space:]' < "$payload/VERSION")" == "$target_version" ]] || { echo "Package VERSION does not match manifest" >&2; exit 1; }
+    stage_update_payload
     # Migrate an older mutable installation into the release layout once.  The
     # backup archive is already verified during rollback and excludes releases.
     if [[ ! -L "$ROOT/current" ]]; then
@@ -527,6 +607,7 @@ print("\x1f".join(str(s.get(k, "")) for k in ("request_id", "state", "progress",
     python3 "$ROOT/scripts/release-layout.py" discard "$ROOT" "$target_version" >/dev/null
     python3 "$ROOT/scripts/release-layout.py" prepare "$ROOT" "$payload::$target_version" >/dev/null
     python3 "$ROOT/scripts/release-layout.py" activate "$ROOT" "$target_version"
+    fi
     release_root="$ROOT/current"
     python3 "$release_root/scripts/update-runtime-env.py" \
       "$ROOT/.env" "$release_root/manifest.json" "$target_version"
@@ -599,6 +680,7 @@ print("\x1f".join(str(s.get(k, "")) for k in ("request_id", "state", "progress",
         sed "s|@VERTEP_ROOT@|$ROOT|g" "$release_root/$unit" > "/etc/systemd/system/$unit"
       done
       systemctl daemon-reload
+      restart_gpu_containers
       systemctl enable --now vertep-host-health.timer
       systemctl start vertep-host-health.service
     fi
@@ -612,6 +694,7 @@ print("\x1f".join(str(s.get(k, "")) for k in ("request_id", "state", "progress",
         cp "$release_root/$unit" "/etc/systemd/system/$unit"
       done
       systemctl daemon-reload
+      restart_gpu_containers
       systemctl enable --now vertep-update.path vertep-update.timer vertep-deployment.path vertep-watchdog.timer
       systemctl enable vertep-startup-recovery.service
     fi

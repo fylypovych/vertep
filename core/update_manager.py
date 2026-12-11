@@ -45,6 +45,9 @@ def update_status() -> dict:
     status["current_version"] = application_version()
     if status.get("available_version"):
         status["update_available"] = _version_tuple(status["available_version"]) > _version_tuple(status["current_version"])
+        if status["update_available"] and status.get("action") == "update" and status.get("state") == "SUCCEEDED":
+            status.update({"state": "FAILED", "progress": 0,
+                           "message": "The requested release is not running. Check for updates and try again."})
         if not status["update_available"]:
             # A check from before the last install offered what now runs (or older): there is
             # nothing newer to show until the next check says so.

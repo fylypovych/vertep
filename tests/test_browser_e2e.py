@@ -3472,9 +3472,9 @@ def test_setup_wizard_application_modules_ready_and_relaunch_no_reinstall():
         page_errors, console_errors = _attach_error_collector(page)
         permissions = {
             "brands": [],
-            "characters": ["storage.read"],
-            "storyboard": ["jobs.read"],
-            "monitoring": ["metrics.read"],
+            "characters": ["characters.read", "characters.write", "characters.collaborate"],
+            "storyboard": ["storyboard.read"],
+            "monitoring": ["monitoring.read"],
         }
         labels = ["Бренди", "Персонажі", "Сторіборд", "Моніторинг"]
         selections = []
@@ -3501,7 +3501,14 @@ def test_setup_wizard_application_modules_ready_and_relaunch_no_reinstall():
 
         def module_progress(route):
             assert len(completions) == 1
-            route.fulfill(json={"modules": {module: {"state": "complete"} for module in permissions}})
+            route.fulfill(json={"modules": {module: {"state": "complete", "ready": True} for module in permissions}})
+
+        def modules_status(route):
+            assert len(completions) == 1
+            route.fulfill(json={"modules": [
+                {"module_id": module, "ready": True, "nodes": [{"node_id": "core", "status": "READY"}]}
+                for module in permissions
+            ]})
 
         page.route("**/api/**", lambda route: route.fulfill(json={}))
         _mock_session(page)
@@ -3514,6 +3521,7 @@ def test_setup_wizard_application_modules_ready_and_relaunch_no_reinstall():
             "required": ["postgresql", "redis"],
         }))
         page.route("**/api/setup/module-progress", module_progress)
+        page.route("**/api/modules", modules_status)
         page.route("**/api/setup/models/catalog", lambda route: route.fulfill(json={"models": []}))
         page.route("**/api/setup/models/installed", lambda route: route.fulfill(
             json={"models": [], "ollama_available": True}))

@@ -256,7 +256,7 @@ def host_command(root: Path, action: str, *arguments: str) -> list[str]:
 
 
 def run_fenced(command: list[str], root: Path, state_dir: Path, lease,
-               extra_env: dict[str, str] | None = None) -> str:
+               extra_env: dict[str, str] | None = None, *, timeout: float | None = None) -> str:
     """Run a host mutation that is actually stopped when the fence is lost.
 
     The mutation runs as a child process tree; while it is alive a watchdog
@@ -274,8 +274,8 @@ def run_fenced(command: list[str], root: Path, state_dir: Path, lease,
 
     def drain() -> None:
         try:
-            collected["output"] = _collect(
-                process, float(os.getenv("UPDATE_TIMEOUT_SECONDS", "3600")))
+            command_timeout = timeout if timeout is not None else float(os.getenv("UPDATE_TIMEOUT_SECONDS", "3600"))
+            collected["output"] = _collect(process, command_timeout)
         except BaseException as error:  # noqa: BLE001 - surfaced to the caller below
             collected["error"] = error
 
@@ -659,8 +659,11 @@ def process_request(root: Path, state_dir: Path, request_path: Path,
                 atomic_json(trusted_metadata_path, validated_metadata)
             elif os.getenv("REQUIRE_OFFLINE_ROOT", "false").lower() == "true":
                 raise RuntimeError("Offline-root-signed update metadata is required")
-            validate_manifest(manifest, public_key, expected_channel=channel)
-            current = application_version()
+            managed_runtime = (root / ".env").is_file() and any(
+                (layout / "manifest.json").is_file() for layout in (root / "current", root))
+            current = (run(host_command(root, "runtime-version"), root).strip()
+                       if managed_runtime else application_version())
+            validate_manifest(manifest, public_key, current=current, expected_channel=channel)
             if version_tuple(manifest["version"]) < version_tuple(current):
                 raise RuntimeError("Update server attempted to offer a downgrade")
             replay_path = state_dir / "trusted-release.json"
@@ -678,12 +681,21 @@ def process_request(root: Path, state_dir: Path, request_path: Path,
                           "update_available": version_tuple(manifest["version"]) > version_tuple(current)})
             transition(state_dir, state, "CHECKING", "Signed release manifest verified", 15)
             force_apply = action == "update" and (root / "fail-apply").exists()
-            if action == "update" and (state["update_available"] or force_apply):
+            apply_requested = action == "update" and (state["update_available"] or force_apply)
+            if apply_requested:
                 # Download and verify while the system still serves jobs: maintenance
                 # must only cover the drain, the backup and the apply, never the network.
                 transition(state_dir, state, "DOWNLOADING", "Downloading and verifying update package", 18)
                 package = download_package(
                     manifest, state_dir / "packages" / f"vertep-{manifest['version']}.tar.gz")
+                if managed_runtime:
+                    transition(state_dir, state, "DOWNLOADING", "Downloading runtime images", 20)
+                    run_fenced(host_command(root, "prefetch-update", str(package), manifest["version"]),
+                               root, state_dir, lease,
+                               {"VERTEP_UPDATE_STATUS_FILE": str(state_dir / "status.json")},
+                               timeout=float(os.getenv("UPDATE_IMAGE_PULL_TIMEOUT_SECONDS", "14400")))
+                    state.pop("activity", None)
+                    transition(state_dir, state, "DOWNLOADING", "Runtime images ready", 21)
                 if not skip_drain:
                     wait_for_drain(state_dir, state, lease)
                 transition(state_dir, state, "UPDATING", "Backup and package installation started", 50)
@@ -693,14 +705,20 @@ def process_request(root: Path, state_dir: Path, request_path: Path,
                                     root, state_dir, lease,
                                     {"VERTEP_UPDATE_STATUS_FILE": str(state_dir / "status.json"),
                                      "VERTEP_ROLLBACK_SAFE": rollback_safe_flag(manifest)})
+                if managed_runtime:
+                    installed = run(host_command(root, "runtime-version"), root).strip()
+                    if installed != manifest["version"]:
+                        raise RuntimeError(f"Running runtime is {installed}; expected {manifest['version']}")
                 merge_runtime_progress(state_dir, state)
+                state.update({"current_version": manifest["version"], "update_available": False})
                 state["log"].extend(output.splitlines()[-200:])
                 retention = os.getenv("UPDATE_RELEASE_RETENTION", "3")
                 prune_output = run([sys.executable, str(root / "scripts" / "release-layout.py"),
                                     "prune", str(root), retention], root)
                 state["log"].append(f"Immutable release retention: {prune_output}")
+            completed = "Update completed" if apply_requested else "Requested release is already running"
             state.update({"state": "SUCCEEDED", "phase": "NORMAL", "progress": 100,
-                          "message": "Update completed" if action == "update" else "Update check completed",
+                          "message": completed if action == "update" else "Update check completed",
                           "updated_at": now()})
             set_system_state(SystemState.NORMAL, state["message"],
                              None if action == "check" else request_id, state_dir)
@@ -716,6 +734,8 @@ def process_request(root: Path, state_dir: Path, request_path: Path,
                         {"VERTEP_UPDATE_STATUS_FILE": str(state_dir / "status.json")}
                     ).splitlines()[-100:])
                     verify_restored_release()
+                    if managed_runtime and run(host_command(root, "runtime-version"), root).strip() != current:
+                        raise RuntimeError(f"Rollback did not restore the running release {current}")
                     state.update({"state": "ROLLED_BACK", "phase": "NORMAL", "progress": 100,
                                   "message": "Попередню версію відновлено автоматично"})
                     set_system_state(SystemState.NORMAL, "Automatic rollback completed", request_id, state_dir)

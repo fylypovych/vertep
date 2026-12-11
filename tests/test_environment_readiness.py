@@ -396,7 +396,7 @@ def test_reconcile_initial_modules_continues_after_module_failure(client, monkey
     assert progress["monitoring"]["state"] in {"installing", "installed", "waiting"}
 
 
-def test_setup_activates_selected_modules_only_after_the_local_worker_is_ready(client, monkeypatch):
+def test_setup_activates_all_selected_application_modules_only_after_the_local_worker_is_ready(client, monkeypatch):
     from core import deployment_plan, node_registry, system_state
     from core.first_run import _read, _write
     from core.module.first_run import module_setup_progress, reconcile_initial_modules
@@ -417,11 +417,14 @@ def test_setup_activates_selected_modules_only_after_the_local_worker_is_ready(c
     worker = {**node, "node_name": "local-worker", "status": "READY"}
     monkeypatch.setattr(store, "load_workers", lambda: [worker])
 
+    selected_modules = ["brands", "characters", "storyboard", "monitoring"]
     response = api.post("/api/setup/selection", json={"node_role": "core", "ai_backend": "skip",
-                                                     "selected_modules": ["text", "monitoring", "brands"]})
+                                                     "selected_modules": selected_modules})
     assert response.status_code == 200, response.text
-    assert "brands" in api.get("/api/setup").json()["selected_modules"]
-    assert "brands" not in _read("deployment-request.json")["selected_modules"]
+    assert set(api.get("/api/setup").json()["selected_modules"]) == set(selected_modules)
+    deployed_modules = set(_read("deployment-request.json")["selected_modules"])
+    assert not {"brands", "characters", "storyboard"} & deployed_modules
+    assert "monitoring" in deployed_modules
     password = "Strong-setup-password-2026"
     response = api.post("/api/setup/complete", json={"node_role": "core", "ai_backend": "skip",
                         "installation_name": "Test CORE", "username": "admin", "password": password,
@@ -429,7 +432,13 @@ def test_setup_activates_selected_modules_only_after_the_local_worker_is_ready(c
     assert response.status_code == 200, response.text
     request_id = _read("deployment-request.json")["request_id"]
     assert _read("installation.json")["initial_modules"] == {
-        "deployment_request_id": request_id, "permissions": {"text": [], "monitoring": ["monitoring.read"], "brands": []},
+        "deployment_request_id": request_id,
+        "permissions": {
+            "brands": [],
+            "characters": ["characters.read", "characters.write", "characters.collaborate"],
+            "storyboard": ["storyboard.read"],
+            "monitoring": ["monitoring.read"],
+        },
     }
     from hashlib import sha256
     from core.api.auth import AdminAuthMiddleware
@@ -445,8 +454,10 @@ def test_setup_activates_selected_modules_only_after_the_local_worker_is_ready(c
     assert secured.get("/api/setup/module-progress", headers={"X-Vertep-Setup-Token": "setup-test-code"}).json()[
         "modules"]["brands"] == {"state": "pending"}
     runtime = module_runtime()
+    runtime.lifecycle.self_test = lambda _manifest: True
+    runtime.lifecycle._prepare_data = lambda _record: None
     reconcile_initial_modules()
-    assert set(runtime.lifecycle.records()) == {"text", "monitoring", "brands"}
+    assert set(runtime.lifecycle.records()) == set(selected_modules)
     assert {state["state"] for state in runtime.lifecycle.records().values()} == {"INSTALLED"}
     assert not runtime.modules.placement.placement
 
@@ -456,22 +467,34 @@ def test_setup_activates_selected_modules_only_after_the_local_worker_is_ready(c
     from datetime import datetime, timezone
     worker["last_seen"] = datetime.now(timezone.utc).isoformat()
     reconcile_initial_modules()
-    assert runtime.modules.placement.placement == {name: ["local-worker"] for name in ("text", "monitoring", "brands")}
+    assert runtime.modules.placement.placement == {name: ["local-worker"] for name in selected_modules}
     assert runtime.modules.placement.approvals["monitoring"] == ["monitoring.read"]
 
-    report = {**bundled_manifest("text"), "ready": True, "origin": "bundled", "enabled": False}
-    runtime.modules.report_node("other-worker", [report])
+    reports = []
+    for name in selected_modules:
+        reports.append({**bundled_manifest(name), "ready": True, "origin": "bundled", "enabled": False,
+                        "endpoint": f"http://vertep-mod-{name}:8080"})
+    runtime.modules.report_node("other-worker", reports)
     reconcile_initial_modules()
-    assert runtime.lifecycle.record("text")["state"] == "INSTALLED"
-    runtime.modules.report_node("local-worker", [report])
+    assert all(runtime.lifecycle.record(name)["state"] == "INSTALLED" for name in selected_modules)
+    runtime.modules.report_node("local-worker", reports)
+    for name in selected_modules:
+        runtime.lifecycle.activate(name)
     reconcile_initial_modules()
-    assert runtime.lifecycle.record("text")["state"] == "ACTIVE"
-    assert module_setup_progress() == {"text": {"state": "complete"}, "monitoring": {"state": "waiting"},
-                                       "brands": {"state": "waiting"}}
+    states = {name: runtime.lifecycle.record(name)["state"] for name in selected_modules}
+    reasons = {name: [(item.node_id, item.reported_ready, item.reasons)
+                       for item in runtime.modules.instances(name)] for name in selected_modules}
+    assert all(state == "ACTIVE" for state in states.values()), (states, reasons)
+    assert all(state["state"] == "complete" for state in module_setup_progress().values())
 
-    runtime.lifecycle.deactivate("text")
+    install_count = len(runtime.lifecycle.records())
     reconcile_initial_modules()
-    assert runtime.lifecycle.record("text")["state"] == "INACTIVE"
+    assert len(runtime.lifecycle.records()) == install_count
+    assert all(runtime.lifecycle.record(name)["state"] == "ACTIVE" for name in selected_modules)
+
+    runtime.lifecycle.deactivate("brands")
+    reconcile_initial_modules()
+    assert runtime.lifecycle.record("brands")["state"] == "INACTIVE"
 
 
 @pytest.mark.parametrize('fault', ['none', 'http_only', 'stale', 'revoked', 'missing_registration', 'unrelated_node'])
@@ -568,6 +591,12 @@ def test_health_names_a_missing_image_model(monkeypatch):
     monkeypatch.setattr(store, 'load_workers', lambda: [worker])
     monkeypatch.setattr(node_registry, 'registered_nodes', lambda: [{'node_id': 'local-worker'}])
     assert hc.check_gpu_worker() == (False, 'health_gpu_model_missing')
+    # Waiting for a model does not block readiness, so an update neither fails nor rolls back.
+    checks = {'required': ['postgres', 'gpu_worker'], 'postgres': (True, 'ok'),
+              'gpu_worker': (False, 'health_gpu_model_missing')}
+    assert hc.health_status(checks) == 'HEALTHY'
+    checks['gpu_worker'] = (False, 'health_worker_not_ready')
+    assert hc.health_status(checks) == 'UNHEALTHY'
 
     worker["status"] = "OFFLINE"
     assert hc.check_gpu_worker() == (False, "health_worker_not_ready")

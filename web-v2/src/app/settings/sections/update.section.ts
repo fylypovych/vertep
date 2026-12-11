@@ -203,6 +203,10 @@ export class UpdateSectionComponent implements OnInit, OnDestroy {
   stageLabel(message: string): string {
     const labels: Record<string, string> = {
       'Maintenance mode; waiting for active jobs': 'Підготовка до встановлення оновлення',
+      'Downloading runtime images': 'Завантаження образів служб',
+      'Runtime images ready': 'Образи служб готові',
+      'Resuming a verified release': 'Продовження встановлення перевіреної версії',
+      'The requested release is not running. Check for updates and try again.': 'Потрібна версія не запущена. Перевірте оновлення й повторіть спробу.',
       'Waiting for PostgreSQL and Redis': 'Очікування PostgreSQL і Redis',
       'Applying database migrations': 'Застосування міграцій бази даних',
       'Restarting active Vertep services': 'Перезапуск активних служб Vertep',

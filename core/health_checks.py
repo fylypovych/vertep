@@ -365,10 +365,16 @@ def run_control_checks() -> dict:
             "redis": check_redis(), "core_api": (True, "local")}
 
 
+def _check_passes(value) -> bool:
+    # A GPU that only waits for an image model blocks images and video, not the system:
+    # installs and updates must not fail or roll back on it (the UI names the missing model).
+    return isinstance(value, (tuple, list)) and len(value) == 2 and (
+        value[0] is True or tuple(value) == (False, "health_gpu_model_missing"))
+
+
 def health_status(checks: dict) -> str:
     required = checks.get("required", REQUIRED_HEALTH_CHECKS.get(checks.get("role")))
     if required is not None:
-        return "HEALTHY" if all(isinstance(checks.get(name), (tuple, list)) and len(checks[name]) == 2 and checks[name][0] is True
-            for name in required) else "UNHEALTHY"
+        return "HEALTHY" if all(_check_passes(checks.get(name)) for name in required) else "UNHEALTHY"
     failures = [name for name, value in checks.items() if isinstance(value, (tuple, list)) and len(value) == 2 and value[0] is False]
     return "UNHEALTHY" if failures else "HEALTHY"

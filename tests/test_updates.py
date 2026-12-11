@@ -51,6 +51,62 @@ def test_update_request_is_atomic_and_single_flight(monkeypatch, tmp_path):
     assert not list(tmp_path.rglob("*.tmp"))
 
 
+def test_update_status_does_not_report_success_for_an_old_running_core(monkeypatch, tmp_path):
+    monkeypatch.setenv("UPDATE_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr("core.update_manager.application_version", lambda: "0.0.5.28")
+    (tmp_path / "status.json").write_text(json.dumps({
+        "state": "SUCCEEDED", "action": "update", "progress": 100,
+        "current_version": "0.0.5.34", "available_version": "0.0.5.34",
+    }), encoding="utf-8")
+    status = update_status()
+    assert status["state"] == "FAILED"
+    assert status["progress"] == 0
+    assert status["current_version"] == "0.0.5.28"
+    assert status["update_available"]
+
+
+@pytest.mark.parametrize("running_after_apply", ["0.0.5.28", "0.0.5.34"])
+def test_update_prefetches_then_resumes_an_activated_release(monkeypatch, tmp_path, running_after_apply):
+    import core.update_protocol as protocol
+
+    agent = load_update_agent()
+    release = tmp_path / "releases" / "0.0.5.34"
+    release.mkdir(parents=True)
+    (release / "VERSION").write_text("0.0.5.34\n", encoding="utf-8")
+    (release / "manifest.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "current").symlink_to(release)
+    (tmp_path / ".env").touch()
+    state = tmp_path / "state"
+    state.mkdir()
+    request = state / "request.json"
+    request.write_text(json.dumps({"request_id": "c" * 32, "action": "update"}), encoding="utf-8")
+    monkeypatch.setattr(protocol, "fetch_manifest", lambda channel: {"version": "0.0.5.34"})
+    monkeypatch.setattr(protocol, "validate_manifest", lambda *args, **kwargs: None)
+    monkeypatch.setattr(protocol, "validate_replay_state", lambda *args: None)
+    monkeypatch.setattr(protocol, "download_package", lambda manifest, path: path)
+    commands = []
+    running_versions = iter(["0.0.5.28", running_after_apply, "0.0.5.28"])
+
+    def run(command, root):
+        if command[-1] == "runtime-version":
+            return next(running_versions)
+        return ""
+
+    monkeypatch.setattr(agent, "run", run)
+    monkeypatch.setattr(agent, "run_fenced", lambda command, *args, **kwargs: commands.append(command[2]) or "")
+    monkeypatch.setattr(agent, "wait_for_drain", lambda *args: commands.append("drain"))
+    monkeypatch.setattr(agent, "verify_restored_release", lambda: None)
+    assert agent.process_request(tmp_path, state, request) is (running_after_apply == "0.0.5.34")
+    assert commands[:3] == ["prefetch-update", "drain", "apply-update"]
+    result = json.loads((state / "status.json").read_text(encoding="utf-8"))
+    if running_after_apply == "0.0.5.34":
+        assert result["state"] == "SUCCEEDED"
+        assert result["current_version"] == running_after_apply
+    else:
+        assert commands[-1] == "rollback"
+        assert result["state"] == "ROLLED_BACK"
+
+
 def test_restart_request_has_explicit_progress(monkeypatch, tmp_path):
     monkeypatch.setenv("WEB_UPDATE_ENABLED", "true")
     monkeypatch.setenv("UPDATE_STATE_DIR", str(tmp_path))

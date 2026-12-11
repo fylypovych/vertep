@@ -62,6 +62,23 @@ def test_release_payload_rejects_symlinks_and_existing_version(tmp_path):
         layout.prepare(base, payload, "2.0.0")
 
 
+def test_resume_verifies_active_tree_and_preserves_rollback_target(tmp_path):
+    layout = _module()
+    base = tmp_path / "appliance"
+    base.mkdir()
+    layout.prepare(base, _payload(tmp_path / "old", "1.0.0"), "1.0.0")
+    layout.activate(base, "1.0.0")
+    payload = _payload(tmp_path / "new", "1.1.0")
+    active = layout.prepare(base, payload, "1.1.0")
+    layout.activate(base, "1.1.0")
+
+    layout.verify_active_payload(base, payload, "1.1.0")
+    assert json.loads((base / ".activation.json").read_text())["previous"] == "releases/1.0.0"
+    (active / "application.txt").write_text("different content", encoding="utf-8")
+    with pytest.raises(ValueError, match="differs"):
+        layout.verify_active_payload(base, payload, "1.1.0")
+
+
 def test_prune_preserves_active_previous_and_retention_window(tmp_path):
     layout = _module()
     base = tmp_path / "appliance"

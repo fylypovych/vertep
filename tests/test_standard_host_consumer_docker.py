@@ -36,6 +36,9 @@ services:
   worker:
     image: ${VERTEP_WORKER_IMAGE}
     command: ["python", "-c", "import time; time.sleep(10**9)"]
+    # As in production: the worker gets .env, so `vertep runtime-version` reads the
+    # release it was created for (VERTEP_VERSION).
+    env_file: .env
     volumes:
       - ./:/release:ro
       - ./storage:/data/storage:ro
