@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 COMFY_DIR=/opt/ComfyUI
+# Install system dependencies required by ComfyUI (libxcb, etc.)
+apt-get update && apt-get install -y --no-install-recommends \
+    libxcb1 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 \
+    libxcb-render-util0 libxcb-shape0 libxcb-sync1 libxcb-xfixes0 \
+    libxcb-xinerama0 libxcb-xkb1 libxkbcommon-x11-0 libgl1 \
+    && rm -rf /var/lib/apt/lists/*
 if [[ ! -d "$COMFY_DIR/.git" ]]; then
   git clone --depth 1 https://github.com/comfyanonymous/ComfyUI.git "$COMFY_DIR"
 else

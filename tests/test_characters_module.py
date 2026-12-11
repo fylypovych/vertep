@@ -46,7 +46,7 @@ def api(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def characters_db(api, tmp_path, monkeypatch, module_postgres):
+def characters_db(api, tmp_path, monkeypatch, module_postgres, character_database_pool):
     import pg8000.dbapi
     from modules.characters import characters_logic
 
@@ -63,7 +63,8 @@ def characters_db(api, tmp_path, monkeypatch, module_postgres):
     cursor = connection.cursor()
     cursor.execute(f'CREATE SCHEMA "{schema}"')
     cursor.execute(f'SET search_path TO "{schema}"')
-    monkeypatch.setattr(characters_logic, "database", lambda: connection)
+    character_database_pool["connections"].append(connection)
+    character_database_pool["max_size"] = 1
     characters_root = tmp_path / "characters-db"
     monkeypatch.setenv("CHARACTERS_ROOT", str(characters_root))
     module = characters_logic.CharactersModule()

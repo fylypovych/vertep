@@ -52,12 +52,20 @@ def ci_job_groups(full_suite: bool, components: list[str], reasons: dict[str, li
         path for component in names - {"lab"}
         for path in reasons.get(f"component:{component}", [])
     )
+    # Component categories for conditional CI execution
+    gpu_components = {"lab", "text", "image", "audio"}
+    database_components = {"backup", "publisher", "storyboard", "monitoring", "lab"}
+    infrastructure_components = {"monitoring", "core"}
     return {
         "moneyprinter": shared or bool(names & {"text", "image", "audio"}),
         "bootstrap": shared or any(Path(path).name in {"manifest.yaml", "Dockerfile"}
                                    for path in deployment_files),
         "media": shared or bool(names & {"text", "image", "audio", "publisher", "brands",
                                         "characters", "storyboard"}),
+        "core": shared or "core" in names,
+        "gpu": shared or bool(names & gpu_components),
+        "database": shared or bool(names & database_components),
+        "infrastructure": shared or bool(names & infrastructure_components),
     }
 
 

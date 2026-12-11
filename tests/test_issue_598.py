@@ -128,3 +128,30 @@ def test_start_pull_rejects_when_free_space_below_model_download_bytes(tmp_path,
         with pytest.raises(pull_executor.PlacementError) as exc_info:
             pull_executor.start_pull("qwen2.5:7b")
     assert exc_info.value.status_code == 507
+
+
+def test_ollama_space_check_uses_accessible_models_directory(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    models = tmp_path / ".ollama" / "models"
+    models.mkdir(parents=True)
+    monkeypatch.delenv("OLLAMA_MODELS_DIR", raising=False)
+    monkeypatch.delenv("OLLAMA_MODELS", raising=False)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    real_is_dir = Path.is_dir
+
+    def is_dir(path):
+        if path == Path("/usr/share/ollama/.ollama/models"):
+            return False
+        if path == Path("/root/.ollama/models"):
+            raise PermissionError(path)
+        return real_is_dir(path)
+
+    monkeypatch.setattr(Path, "is_dir", is_dir)
+    monkeypatch.setenv("OLLAMA_MIN_FREE_BYTES", "1")
+    with patch("shutil.disk_usage", return_value=SimpleNamespace(free=0)) as disk_usage:
+        with pytest.raises(pull_executor.PlacementError) as error:
+            pull_executor._check_local_disk_space()
+
+    disk_usage.assert_called_once_with(models)
+    assert error.value.status_code == 507

@@ -1,4 +1,5 @@
 import { McPublicThemeDirective } from '../mc/mc-public-theme.directive';
+import { UiVersionService } from '../core/services/ui-version.service';
 import { LanguageSwitchComponent } from '../shared/language-switch.component';
 import { TPipe } from '../core/i18n/t.pipe';
 import { Component, OnInit, signal } from '@angular/core';
@@ -50,7 +51,7 @@ export class LoginComponent implements OnInit {
   loading = signal(false);
   error = signal<string | null>(null);
 
-  constructor(private fb: FormBuilder, private auth: AuthApiService, private router: Router) {
+  constructor(private fb: FormBuilder, private auth: AuthApiService, private router: Router, private uiVersion: UiVersionService) {
     this.form = this.fb.group({
       login: ['', Validators.required],
       password: ['', Validators.required],
@@ -60,9 +61,15 @@ export class LoginComponent implements OnInit {
   ngOnInit(): void {
     this.auth.getSession().subscribe({
       // Переходимо в панель лише за справжньої авторизованої сесії.
-      next: (session) => { if (session.authenticated) this.router.navigate(['/']); },
+      next: (session) => { if (session.authenticated) this.router.navigate([this.homePath()]); },
       error: () => {},
     });
+  }
+
+  /** After login land in the panel the user chose (v2 / v3 / mc); v2 stays the default. */
+  private homePath(): string {
+    const version = this.uiVersion.version();
+    return version === 'mc' ? '/mc' : version === 'v3' ? '/v3' : '/';
   }
 
   submit(): void {
@@ -73,7 +80,7 @@ export class LoginComponent implements OnInit {
       // Issue #75 S1: a 200 without a valid identity is not a signed-in session.
       next: (session) => {
         if (session.authenticated) {
-          this.router.navigate(['/']);
+          this.router.navigate([this.homePath()]);
           return;
         }
         this.error.set('Не вдалося підтвердити сесію');

@@ -27,15 +27,16 @@ def test_installation_manifest_filters_administrator_from_file(monkeypatch, tmp_
     assert "administrator" not in data
 
 
-def test_characters_logic_reconnects_on_dropped_pg(monkeypatch):
+def test_characters_logic_reconnects_on_dropped_pg(monkeypatch, request):
     """D1: Characters module automatically reconnects to PostgreSQL after a dropped connection."""
     monkeypatch.setenv("VERTEP_CORE_URL", "http://127.0.0.1:8000")
     monkeypatch.setenv("VERTEP_MODULE_TOKEN", "test-token")
     import modules.characters.characters_logic as cl
 
+    character_database_pool = request.getfixturevalue("character_database_pool")
     broken_conn = MagicMock()
     broken_cursor = MagicMock()
-    broken_cursor.execute.side_effect = RuntimeError("connection closed")
+    broken_cursor.execute.side_effect = cl.pg8000.dbapi.InterfaceError("connection closed")
     broken_conn.cursor.return_value = broken_cursor
 
     fresh_conn = MagicMock()
@@ -44,7 +45,8 @@ def test_characters_logic_reconnects_on_dropped_pg(monkeypatch):
     fresh_cursor.fetchall.return_value = [("char-1",)]
     fresh_conn.cursor.return_value = fresh_cursor
 
-    monkeypatch.setitem(cl._DB, "connection", broken_conn)
+    character_database_pool["connections"].append(broken_conn)
+    monkeypatch.setattr(cl, "_calculate_backoff", lambda attempt: 0)
     monkeypatch.setattr(cl, "_core", lambda method, path: {
         "role": "u", "password": "p", "host": "h", "port": 5432, "database": "d",
     })
@@ -52,7 +54,9 @@ def test_characters_logic_reconnects_on_dropped_pg(monkeypatch):
 
     rows = cl.query("SELECT id FROM characters")
     assert rows == [("char-1",)]
-    assert cl._DB["connection"] is fresh_conn
+    broken_conn.close.assert_called_once()
+    assert character_database_pool["connections"] == [fresh_conn]
+    assert character_database_pool["in_use"] == 0
 
 
 def test_removal_uses_installation_network_to_classify_module_resources(tmp_path: Path):

@@ -31,6 +31,7 @@ api:
     - "/characters/{id}/activate"
     - "/characters/{id}/deactivate"
     - "/characters/{id}/can-generate"
+    - "/characters/{id}/knowledge"
     - "/characters/{id}/knowledge/sources"
     - "/characters/{id}/knowledge/sources/{source_id}"
     - "/characters/{id}/knowledge/sources/{source_id}/chunks"

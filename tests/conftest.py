@@ -119,13 +119,35 @@ def pytest_runtest_logreport(report):
         sys.stderr.flush()
 
 
+@pytest.fixture
+def character_database_pool(monkeypatch):
+    """Keep Characters connections and cached credentials local to each test."""
+    import pg8000.dbapi
+    from modules.characters import characters_logic
+
+    pool = {"connections": [], "credentials": None, "in_use": 0, "max_size": 5}
+    monkeypatch.setattr(characters_logic, "_DB_POOL", pool)
+    yield pool
+    for connection in pool["connections"]:
+        try:
+            connection.close()
+        except (pg8000.dbapi.Error, OSError):
+            pass
+
+
 def _finish_executor_work(pool) -> None:
     """Fence both existing worker threads, including their completion callbacks."""
-    barrier = threading.Barrier(3)
-    futures = [pool.submit(barrier.wait, 30) for _ in range(2)]
-    barrier.wait(timeout=30)
-    for future in futures:
-        future.result(timeout=30)
+    for _attempt in range(4):
+        barrier = threading.Barrier(3)
+        futures = [pool.submit(barrier.wait, 30) for _ in range(2)]
+        try:
+            barrier.wait(timeout=30)
+            for future in futures:
+                future.result(timeout=30)
+            return
+        except threading.BrokenBarrierError:
+            continue
+    raise threading.BrokenBarrierError
 
 
 @pytest.fixture(autouse=True)

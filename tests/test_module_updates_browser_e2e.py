@@ -138,12 +138,16 @@ def test_recommend_approve_run_progress_journal_and_rollback_in_the_panel(core, 
         records = api.get(f"/api/logs?category=UPDATE&operation_id={plan_id}").json()
         assert records and all(r["operation_id"] == plan_id and r["category"] == "UPDATE" for r in records)
 
+        def rollback_response(response):
+            return response.request.method == "POST" and response.url.endswith("/lifecycle/rollback_point")
+
         page.get_by_test_id("rollback-points-notes").click()
         point = page.get_by_test_id("rollback-point-0.0.0.1")
         expect(point).to_be_visible()
-        page.get_by_test_id("rollback-accept-loss").check()
-        with page.expect_response(lambda r: r.url.endswith("/lifecycle/rollback_point")) as answer:
-            page.get_by_test_id("rollback-to-point").click()
+        point.get_by_test_id("rollback-accept-loss").check()
+        # The response follows module drain, restore and readiness checks.
+        with page.expect_response(rollback_response, timeout=60_000) as answer:
+            point.get_by_test_id("rollback-to-point").click()
         assert answer.value.ok, answer.value.text()
         catalog = api.get("/api/nodes/module-catalog").json()["modules"]
         assert next(m for m in catalog if m["module_id"] == "notes")["version"] == "0.0.0.1"
@@ -175,10 +179,10 @@ def test_recommend_approve_run_progress_journal_and_rollback_in_the_panel(core, 
         broken.add("0.0.0.1")
         page.reload()
         page.get_by_test_id("rollback-points-notes").click()
-        expect(page.get_by_test_id("rollback-point-0.0.0.1")).to_be_visible()
-        page.get_by_test_id("rollback-accept-loss").check()
-        with page.expect_response(lambda r: r.url.endswith("/lifecycle/rollback_point")) as failed:
-            page.get_by_test_id("rollback-to-point").click()
+        expect(point).to_be_visible()
+        point.get_by_test_id("rollback-accept-loss").check()
+        with page.expect_response(rollback_response, timeout=60_000) as failed:
+            point.get_by_test_id("rollback-to-point").click()
         assert failed.value.status == 409, failed.value.text()
         body = failed.value.json()
         assert body["ok"] is False and body["state"] == "FAILED" and body["operation_id"].startswith("rollback-")

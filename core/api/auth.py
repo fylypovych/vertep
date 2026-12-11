@@ -131,6 +131,8 @@ class AdminAuthMiddleware(BaseHTTPMiddleware):
                 return Response(status_code=307, headers={"Location": "/setup"})
             return Response("Complete the First Run Wizard", 503,
                             {"Retry-After": "30", "X-Vertep-Setup": "required"})
+        if configured and request.url.path == "/setup":
+            return Response(status_code=307, headers={"Location": "/"})
         if (not configured and setup_route) or setup_progress:
             expected_setup = os.getenv("SETUP_TOKEN_HASH", "")
             if expected_setup and request.url.path.startswith("/api/setup"):

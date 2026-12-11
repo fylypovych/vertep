@@ -77,7 +77,7 @@ def _module_connection(dsn: str, credentials: dict):
 
 
 @pytest.fixture
-def knowledge_env(api, tmp_path, monkeypatch, module_postgres):
+def knowledge_env(api, tmp_path, monkeypatch, module_postgres, character_database_pool):
     """Real Characters module on disposable PostgreSQL wired into CORE Gateway."""
     from core.module.gateway import issue_token
     from modules.characters import characters_logic, characters_module
@@ -98,7 +98,8 @@ def knowledge_env(api, tmp_path, monkeypatch, module_postgres):
     assert lifecycle.activate("characters")["state"] == "ACTIVE"
 
     connection = _module_connection(module_postgres, credentials["characters"])
-    monkeypatch.setattr(characters_logic, "database", lambda: connection)
+    character_database_pool["connections"].append(connection)
+    character_database_pool["max_size"] = 1
     files = lifecycle.data_dir("characters") / "files" / "characters"
     monkeypatch.setenv("CHARACTERS_ROOT", str(files))
     module = characters_logic.CharactersModule()

@@ -34,6 +34,9 @@ def backend():
             pass
 
         def do_POST(self):
+            if self.path.startswith("/unavailable/"):
+                self.close_connection = True
+                return
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             calls.append({"path": self.path, "body": body,
                           "authorization": self.headers.get("Authorization")})
@@ -155,7 +158,7 @@ def test_openai_without_key_fails_explicitly(worker_env, monkeypatch):
 def test_unavailable_backend_fails_explicitly(worker_env, monkeypatch, caplog):
     import httpx
     monkeypatch.setenv("VERTEP_LLM_PROVIDER", "openai")
-    monkeypatch.setenv("OPENAI_BASE_URL", "http://127.0.0.1:9/v1")
+    monkeypatch.setenv("OPENAI_BASE_URL", worker_env["url"] + "/unavailable/v1")
     with pytest.raises(httpx.HTTPError) as error:
         role_executor.execute_role_task("text", {**task(), "timeout": 2})
     assert SECRET not in str(error.value)

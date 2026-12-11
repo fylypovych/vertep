@@ -41,7 +41,7 @@ def _module_connection(dsn, credentials):
 
 
 @pytest.fixture
-def installed(api, tmp_path, monkeypatch, module_postgres):
+def installed(api, tmp_path, monkeypatch, module_postgres, character_database_pool):
     from modules.characters import characters_logic, characters_module
     from core.module.gateway import issue_token
     registry = ModuleInstanceRegistry({"core_runtime": "0.0.4.11"}, PlacementStore(tmp_path / "placement.json"))
@@ -54,7 +54,8 @@ def installed(api, tmp_path, monkeypatch, module_postgres):
     registry.approve_permissions("characters", ["characters.read", "characters.write", "characters.collaborate"])
     assert lifecycle.activate("characters")["state"] == "ACTIVE"
     connection = _module_connection(module_postgres, credentials["characters"])
-    monkeypatch.setattr(characters_logic, "database", lambda: connection)
+    character_database_pool["connections"].append(connection)
+    character_database_pool["max_size"] = 1
     files = lifecycle.data_dir("characters") / "files" / "characters"
     monkeypatch.setenv("CHARACTERS_ROOT", str(files))
     module = characters_logic.CharactersModule()
@@ -72,7 +73,13 @@ def installed(api, tmp_path, monkeypatch, module_postgres):
     assert core_registry.ready_instances("characters")
     yield {"lifecycle": lifecycle, "module": module, "server": server, "dsn": module_postgres,
            "credentials": credentials, "files": files, "connection": connection, "api": api}
+    from core.api.real_tests import _run_executor
+    from core.state import executor
+    from tests.conftest import _finish_executor_work
+    _finish_executor_work(_run_executor)
+    _finish_executor_work(executor)
     server.shutdown()
+    server.server_close()
     connection.close()
 
 

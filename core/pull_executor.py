@@ -387,15 +387,39 @@ def _model_download_bytes(model: str) -> int:
 
 
 def _check_local_disk_space(model: str = "") -> None:
-    """Reject local model pull when free space on the Ollama models partition is too low."""
+    """Reject local model pull when free space on the Ollama models partition is too low.
+
+    Uses OLLAMA_MODELS_DIR or OLLAMA_MODELS, then common Ollama model locations."""
     from pathlib import Path
     import shutil
 
-    target = Path(os.getenv("OLLAMA_MODELS_DIR", "/vertep_share/models/ollama"))
-    check_path = target
-    while not check_path.exists() and check_path != check_path.parent:
-        check_path = check_path.parent
-    if not check_path.exists():
+    configured = os.getenv("OLLAMA_MODELS_DIR") or os.getenv("OLLAMA_MODELS")
+    if configured:
+        check_path = Path(configured)
+    else:
+        candidates = [
+            Path("/usr/share/ollama/.ollama/models"),
+            Path("/root/.ollama/models"),
+            Path.home() / ".ollama" / "models",
+            Path("/vertep_share/models/ollama"),
+        ]
+        check_path = candidates[0]
+        for candidate in candidates:
+            try:
+                if candidate.is_dir():
+                    check_path = candidate
+                    break
+            except OSError:
+                continue
+
+    try:
+        while not check_path.is_dir():
+            parent = check_path.parent
+            if parent == check_path:
+                return
+            check_path = parent
+    except OSError:
+        # The Ollama service can use a directory CORE cannot inspect.
         return
     min_free = int(os.getenv("OLLAMA_MIN_FREE_BYTES", str(512 * 1024 * 1024)))
     required = max(min_free, _model_download_bytes(model))

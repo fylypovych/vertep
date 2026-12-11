@@ -382,11 +382,45 @@ fi
 progress "Preparing immutable Vertep runtime"
 install -d -m 0750 "$INSTALL_ROOT"/{data,config,logs,backups,storage,models,runtime,tls}
 # #573: shared Vertep tree on the system disk (owner 04.12.2026); never holds secrets.
+# D11: Explicitly create share root with 0755 for SMB access
+install -d -m 0755 /vertep_share
 install -d -m 0755 /vertep_share/{library,inbox} /vertep_share/work/jobs \
   /vertep_share/assets/{characters,brands,workflows} \
   /vertep_share/models/{ollama,tts,stt,musetalk} \
   /vertep_share/models/comfyui/{checkpoints,loras,vae,clip,clip_vision,unet,diffusion_models,text_encoders,controlnet,upscale_models,embeddings}
 install -d -m 0700 /vertep_share/.vertep/tmp
+# D11: Install and configure Samba for /vertep_share
+if ! dpkg -l samba 2>/dev/null | grep -q '^ii'; then
+  apt-get update -qq && apt-get install -y -qq samba
+fi
+cat > /etc/samba/smb.conf <<'SMB_EOF'
+[global]
+   workgroup = WORKGROUP
+   server string = Vertep Share
+   security = user
+   map to guest = Bad User
+   passdb backend = tdbsam
+   printing = bsd
+   printcap name = /dev/null
+   load printers = no
+   disable spoolss = yes
+   min protocol = SMB2
+   server min protocol = SMB2
+   log file = /var/log/samba/log.%m
+   max log size = 1000
+   panic action = /usr/share/samba/panic-action %d
+
+[vertep_share]
+   path = /vertep_share
+   browseable = yes
+   read only = no
+   force create mode = 0644
+   force directory mode = 0755
+   guest ok = yes
+   guest only = yes
+   public = yes
+SMB_EOF
+systemctl enable --now smbd nmbd 2>/dev/null || true
 
 # An installed system must never be moved to an older release by re-running bootstrap
 # (for example after a release was withdrawn and `latest` fell back): the database may
@@ -1316,7 +1350,13 @@ progress "Starting Vertep $version"
 compose=(docker compose --env-file "$INSTALL_ROOT/.env" -f "$INSTALL_ROOT/docker-compose.yml")
 [[ $gpu_vendor == amd ]] && compose+=(-f "$INSTALL_ROOT/docker-compose.amd.yml")
 [[ $gpu_vendor == nvidia ]] && compose+=(-f "$INSTALL_ROOT/docker-compose.nvidia.yml")
-"${compose[@]}" pull
+pull_attempt=1
+until "${compose[@]}" pull; do
+  [[ $pull_attempt -lt 3 ]] || fail "docker compose pull failed after $pull_attempt attempts"
+  progress "Compose pull failed (attempt $pull_attempt/3); retrying"
+  pull_attempt=$((pull_attempt + 1))
+  sleep 10
+done
 while read -r stale_id stale_name; do
   [[ "$stale_name" =~ ^[0-9a-f]{12}_vertep- ]] || continue
   printf 'Removing stale Compose replacement container %s (%s)\n' "$stale_name" "$stale_id"

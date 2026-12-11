@@ -11,12 +11,14 @@ import hashlib
 import hmac
 import json
 import os
+import random
 import re
 import shutil
 import threading
 import time
 import urllib.error
 import urllib.request
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -28,13 +30,20 @@ TOKEN = os.environ["VERTEP_MODULE_TOKEN"]
 UI_DIR = Path(__file__).with_name("ui")
 #: The ID names the character's directory: the same rule as CORE (core/configuration.SAFE_ID).
 CHARACTER_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{1,63}$")
-_DB_LOCK = threading.Lock()
+_DB_AVAILABLE = threading.Condition()
+_SCHEMA_LOCK = threading.Lock()
 
 
 class InvalidCharacterId(ValueError):
     """A request error (422), not a conflict with an existing character (409)."""
 
-_DB: dict[str, Any] = {"connection": None}
+# D1: Connection pool with exponential backoff for PostgreSQL reconnection
+_DB_POOL: dict[str, Any] = {
+    "connections": [],
+    "max_size": max(1, int(os.getenv("DB_POOL_MAX_SIZE", "5"))),
+    "credentials": None,
+    "in_use": 0,
+}
 
 REQUIRED_PROFILE_FILES = (
     "character.json",
@@ -57,58 +66,125 @@ def _core(method: str, path: str, body: dict | None = None) -> dict:
         return json.loads(response.read())
 
 
-def _reset_connection() -> None:
-    conn = _DB.get("connection")
-    _DB["connection"] = None
-    if conn is not None:
+def _calculate_backoff(failure_count: int) -> float:
+    """Calculate exponential backoff with jitter."""
+    base_delay = 1.0  # seconds
+    max_delay = 60.0  # seconds
+    delay = min(base_delay * (2 ** (failure_count - 1)), max_delay)
+    # Add jitter (±25%)
+    return delay * (0.75 + random.random() * 0.5)
+
+
+def _get_credentials() -> dict | None:
+    """Fetch database credentials from CORE."""
+    try:
+        return _core("GET", "/api/modules/self/database")
+    except (urllib.error.URLError, OSError, ValueError):
+        return None
+
+
+def _create_connection(credentials: dict) -> pg8000.dbapi.Connection:
+    """Create a new database connection."""
+    connection = pg8000.dbapi.connect(
+        user=credentials["role"],
+        password=credentials["password"],
+        host=credentials["host"],
+        port=credentials["port"],
+        database=credentials["database"],
+    )
+    connection.autocommit = True
+    return connection
+
+
+class DatabaseUnavailable(RuntimeError):
+    """CORE has not provisioned the module database or it cannot be reached."""
+
+
+def _release_connection(connection: pg8000.dbapi.Connection, *, reusable: bool) -> None:
+    try:
+        if not reusable:
+            try:
+                connection.close()
+            except (pg8000.dbapi.Error, OSError):
+                pass
+    finally:
+        with _DB_AVAILABLE:
+            _DB_POOL["in_use"] -= 1
+            if reusable:
+                _DB_POOL["connections"].append(connection)
+            else:
+                _DB_POOL["credentials"] = None
+            _DB_AVAILABLE.notify()
+
+
+def _checkout_connection() -> pg8000.dbapi.Connection:
+    attempts = max(1, int(os.getenv("DB_MAX_RETRIES", "3")))
+    for attempt in range(1, attempts + 1):
         try:
-            conn.close()
-        except Exception:
-            pass
+            with _DB_AVAILABLE:
+                _DB_AVAILABLE.wait_for(
+                    lambda: _DB_POOL["in_use"] < _DB_POOL["max_size"]
+                )
+                reused = bool(_DB_POOL["connections"])
+                if reused:
+                    connection = _DB_POOL["connections"].pop()
+                else:
+                    credentials = _DB_POOL["credentials"] or _get_credentials()
+                    if not credentials:
+                        raise DatabaseUnavailable("module database is not provisioned")
+                    try:
+                        connection = _create_connection(credentials)
+                    except (pg8000.dbapi.Error, OSError):
+                        _DB_POOL["credentials"] = None
+                        raise
+                    _DB_POOL["credentials"] = credentials
+                _DB_POOL["in_use"] += 1
+            if reused:
+                try:
+                    cursor = connection.cursor()
+                    try:
+                        cursor.execute("SELECT 1")
+                    finally:
+                        cursor.close()
+                except (pg8000.dbapi.Error, OSError):
+                    _release_connection(connection, reusable=False)
+                    raise
+            return connection
+        except (pg8000.dbapi.Error, OSError) as error:
+            if attempt == attempts:
+                raise DatabaseUnavailable("module database connection failed") from error
+        time.sleep(_calculate_backoff(attempt))
 
 
-def database() -> pg8000.dbapi.Connection | None:
-    """Connection to the module's own schema; None until CORE has provisioned it."""
-    with _DB_LOCK:
-        if _DB["connection"] is not None:
-            try:
-                cur = _DB["connection"].cursor()
-                cur.execute("SELECT 1")
-            except Exception:
-                _reset_connection()
-        if _DB["connection"] is None:
-            try:
-                credentials = _core("GET", "/api/modules/self/database")
-            except (urllib.error.URLError, OSError, ValueError):
-                return None
-            connection = pg8000.dbapi.connect(
-                user=credentials["role"],
-                password=credentials["password"],
-                host=credentials["host"],
-                port=credentials["port"],
-                database=credentials["database"],
-            )
-            connection.autocommit = True
-            _DB["connection"] = connection
-        return _DB["connection"]
+@contextmanager
+def _connection_from_pool():
+    """Lease a connection for exactly one use and release the pool lock during SQL."""
+    connection = _checkout_connection()
+    reusable = True
+    try:
+        yield connection
+    except (pg8000.dbapi.InterfaceError, OSError):
+        reusable = False
+        raise
+    finally:
+        _release_connection(connection, reusable=reusable)
 
 
 def _run_sql(sql: str, args: tuple = (), *, fetch: bool = False) -> list:
-    for attempt in range(2):
-        connection = database()
-        if connection is None:
-            raise RuntimeError("module database is not provisioned")
-        with _DB_LOCK:
-            try:
+    attempts = max(1, int(os.getenv("DB_MAX_RETRIES", "3"))) if fetch else 1
+    for attempt in range(1, attempts + 1):
+        try:
+            with _connection_from_pool() as connection:
                 cursor = connection.cursor()
-                cursor.execute(sql, args)
-                return cursor.fetchall() if (fetch and cursor.description) else []
-            except Exception as exc:
-                _reset_connection()
-                if attempt == 0 and isinstance(exc, (pg8000.dbapi.InterfaceError, OSError)):
-                    continue
+                try:
+                    cursor.execute(sql, args)
+                    return cursor.fetchall() if fetch and cursor.description else []
+                finally:
+                    cursor.close()
+        except (pg8000.dbapi.InterfaceError, OSError):
+            if attempt == attempts:
                 raise
-    return []
+            time.sleep(_calculate_backoff(attempt))
 
 
 def query(sql: str, args: tuple = ()) -> list:
@@ -167,83 +243,85 @@ class CharactersModule:
         self._init_db()
 
     def _init_db(self) -> None:
-        """Initialize database tables."""
-        connection = database()
-        if connection is None:
+        """Initialize database tables through the connection pool."""
+        try:
+            with _SCHEMA_LOCK, _connection_from_pool() as connection:
+                cursor = connection.cursor()
+                # Characters table with ownership
+                cursor.execute("""
+                    CREATE TABLE IF NOT EXISTS characters (
+                        id TEXT PRIMARY KEY,
+                        name TEXT NOT NULL,
+                        language TEXT NOT NULL DEFAULT 'uk',
+                        enabled BOOLEAN NOT NULL DEFAULT TRUE,
+                        workflow TEXT,
+                        owner_brand_id TEXT NOT NULL,
+                        active BOOLEAN NOT NULL DEFAULT FALSE,
+                        created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+                        updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+                    )
+                """)
+                # Character profile files stored as JSONB
+                cursor.execute("""
+                    CREATE TABLE IF NOT EXISTS character_profiles (
+                        character_id TEXT PRIMARY KEY REFERENCES characters(id) ON DELETE CASCADE,
+                        system_prompt TEXT,
+                        voice JSONB,
+                        visual JSONB,
+                        generation JSONB,
+                        publishing JSONB,
+                        updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+                    )
+                """)
+                # References (images)
+                cursor.execute("""
+                    CREATE TABLE IF NOT EXISTS character_references (
+                        character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+                        filename TEXT NOT NULL,
+                        sha256 TEXT NOT NULL,
+                        size INTEGER NOT NULL,
+                        uploaded_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+                        PRIMARY KEY (character_id, filename)
+                    )
+                """)
+                # Collaborations: which brands can use which characters
+                cursor.execute("""
+                    CREATE TABLE IF NOT EXISTS character_collaborations (
+                        character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+                        brand_id TEXT NOT NULL,
+                        granted_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+                        granted_by TEXT NOT NULL,
+                        PRIMARY KEY (character_id, brand_id)
+                    )
+                """)
+                # Audit log
+                cursor.execute("""
+                    CREATE TABLE IF NOT EXISTS character_audit (
+                        id BIGSERIAL PRIMARY KEY,
+                        character_id TEXT NOT NULL,
+                        action TEXT NOT NULL,
+                        actor_brand_id TEXT,
+                        details JSONB,
+                        at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+                    )
+                """)
+                # Knowledge & Memory tables (#506 m002_knowledge_memory), epistemic state (#575 m003_epistemic_state)
+                for name in ("m002_knowledge_memory.sql", "m003_epistemic_state.sql"):
+                    migration_path = Path(__file__).resolve().parent / "migrations" / name
+                    if not migration_path.is_file():
+                        continue
+                    sql_text = migration_path.read_text(encoding="utf-8")
+                    for stmt in sql_text.split(";"):
+                        cleaned = "\n".join(
+                            line for line in stmt.splitlines()
+                            if line.strip() and not line.strip().startswith("--")
+                        ).strip()
+                        if cleaned:
+                            cursor.execute(cleaned)
+        except DatabaseUnavailable:
+            # CORE has not provisioned the module database yet; the first
+            # request retries initialization through the pool.
             return
-        with _DB_LOCK:
-            cursor = connection.cursor()
-            # Characters table with ownership
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS characters (
-                    id TEXT PRIMARY KEY,
-                    name TEXT NOT NULL,
-                    language TEXT NOT NULL DEFAULT 'uk',
-                    enabled BOOLEAN NOT NULL DEFAULT TRUE,
-                    workflow TEXT,
-                    owner_brand_id TEXT NOT NULL,
-                    active BOOLEAN NOT NULL DEFAULT FALSE,
-                    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
-                    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-                )
-            """)
-            # Character profile files stored as JSONB
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS character_profiles (
-                    character_id TEXT PRIMARY KEY REFERENCES characters(id) ON DELETE CASCADE,
-                    system_prompt TEXT,
-                    voice JSONB,
-                    visual JSONB,
-                    generation JSONB,
-                    publishing JSONB,
-                    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-                )
-            """)
-            # References (images)
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS character_references (
-                    character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
-                    filename TEXT NOT NULL,
-                    sha256 TEXT NOT NULL,
-                    size INTEGER NOT NULL,
-                    uploaded_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
-                    PRIMARY KEY (character_id, filename)
-                )
-            """)
-            # Collaborations: which brands can use which characters
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS character_collaborations (
-                    character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
-                    brand_id TEXT NOT NULL,
-                    granted_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
-                    granted_by TEXT NOT NULL,
-                    PRIMARY KEY (character_id, brand_id)
-                )
-            """)
-            # Audit log
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS character_audit (
-                    id BIGSERIAL PRIMARY KEY,
-                    character_id TEXT NOT NULL,
-                    action TEXT NOT NULL,
-                    actor_brand_id TEXT,
-                    details JSONB,
-                    at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-                )
-            """)
-            # Knowledge & Memory tables (#506 m002_knowledge_memory), epistemic state (#575 m003_epistemic_state)
-            for name in ("m002_knowledge_memory.sql", "m003_epistemic_state.sql"):
-                migration_path = Path(__file__).resolve().parent / "migrations" / name
-                if not migration_path.is_file():
-                    continue
-                sql_text = migration_path.read_text(encoding="utf-8")
-                for stmt in sql_text.split(";"):
-                    cleaned = "\n".join(
-                        line for line in stmt.splitlines()
-                        if line.strip() and not line.strip().startswith("--")
-                    ).strip()
-                    if cleaned:
-                        cursor.execute(cleaned)
 
     def _audit(self, character_id: str, action: str, actor_brand_id: str | None, details: dict | None = None) -> None:
         execute(

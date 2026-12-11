@@ -31,9 +31,9 @@ for (const width of [1280, 390]) {
 
     const shell = page.locator('.mc-shell');
     await expect(shell).toHaveCSS('background-color', 'rgb(7, 10, 13)');
-    const themes = shell.locator('header select');
-    await expect(themes.locator('option')).toHaveCount(11);
-    await themes.selectOption('light');
+    await shell.getByTestId('mc-theme-toggle').click();
+    await expect(shell.getByRole('menuitemradio')).toHaveCount(11);
+    await shell.getByTestId('mc-theme-light').click();
     await expect(shell).toHaveCSS('background-color', 'rgb(255, 255, 255)');
 
     if (width === 390) {
@@ -84,7 +84,8 @@ test('the legacy MC storyboard link opens the module host', async ({ page }) => 
   const storyboard = page.frameLocator('[data-testid="module-extension-frame"]');
   await expect(storyboard.getByRole('heading', { name: 'Бібліотека сценаріїв' })).toBeVisible();
   await expect(storyboard.locator('body')).toHaveCSS('background-color', 'rgb(7, 10, 13)');
-  await page.locator('.mc-shell header select').selectOption('light');
+  await page.locator('.mc-shell [data-testid="mc-theme-toggle"]').click();
+  await page.getByTestId('mc-theme-light').click();
   await expect(storyboard.locator('body')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
 });
 

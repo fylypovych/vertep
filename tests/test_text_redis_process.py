@@ -191,7 +191,12 @@ def claim(api):
     return response.json()["task"]
 
 
+def claim_wait(api):
+    return wait(lambda: claim(api))
+
+
 def result(api, task, *, success=True):
+    assert task, "claim returned no task"
     artifacts = execute_role_task("text", task) if success else []
     response = api.post("/api/tasks/result", json={"node_name": NODE, "task_id": task["task_id"],
         "job_id": task["job_id"], "success": success, "artifacts": artifacts,
@@ -268,7 +273,7 @@ def test_storyboard_revision_retry_loss_restart_uses_current_default(contour):
     assert api.post(f"/api/jobs/{job_id}/script/approve", json={"actor": "process"}).status_code == 200
     wait(lambda: get_job(api, job_id)["status"] == "STORYBOARD_QUEUED")
     heartbeat(api)
-    task = claim(api)
+    task = claim_wait(api)
     assert task["revision"] is None
     response, artifacts = result(api, task)
     assert response.status_code == 200, response.text
@@ -389,7 +394,7 @@ def test_failed_text_results_exhaust_budget_without_duplicate_dead_letters(conto
     ids = []
     for attempt in range(2):
         heartbeat(api)
-        task = claim(api)
+        task = claim_wait(api)
         assert task and task["task"] == stage
         ids.append(task["task_id"])
         response, _ = result(api, task, success=False)

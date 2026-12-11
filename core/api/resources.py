@@ -17,7 +17,6 @@ from ..state import store
 router = APIRouter()
 
 
-@router.post("/api/characters", dependencies=[require_module("characters")])
 def create_character(config: CharacterConfig):
     if config.id and not SAFE_ID.fullmatch(config.id):
         raise HTTPException(400, "Invalid character ID")
@@ -26,16 +25,9 @@ def create_character(config: CharacterConfig):
     if directory.exists():
         raise HTTPException(409, "Character already exists")
     save_character(root, config)
-    try:
-        from ..module.gateway import call_module
-
-        call_module("characters", "POST", "/characters", config.model_dump())
-    except Exception:
-        pass
     return config
 
 
-@router.get("/api/characters", dependencies=[require_module("characters")])
 def characters():
     root = Path(os.getenv("CHARACTERS_ROOT", "characters"))
     result = []
@@ -48,7 +40,6 @@ def characters():
     return result
 
 
-@router.get("/api/characters/{character_id}", dependencies=[require_module("characters")])
 def get_character(character_id: str):
     if not SAFE_ID.fullmatch(character_id):
         raise HTTPException(400, "Invalid character ID")
@@ -66,13 +57,11 @@ def _reference_owner(character_id: str) -> str:
     return character_id
 
 
-@router.get("/api/characters/{character_id}/references", dependencies=[require_module("characters")])
 def character_references(character_id: str):
     from ..character_references import list_references
     return list_references(_reference_owner(character_id))
 
 
-@router.post("/api/characters/{character_id}/references", dependencies=[require_module("characters")])
 async def upload_character_reference(character_id: str, request: Request):
     from ..character_references import save_reference
     owner = _reference_owner(character_id)
@@ -91,7 +80,6 @@ def character_reference_file(character_id: str, filename: str):
     return FileResponse(path)
 
 
-@router.delete("/api/characters/{character_id}/references/{filename}", dependencies=[require_module("characters")])
 def delete_character_reference(character_id: str, filename: str):
     from ..character_references import reference_path
     path = reference_path(_reference_owner(character_id), filename)
@@ -101,7 +89,6 @@ def delete_character_reference(character_id: str, filename: str):
     return {"deleted": filename}
 
 
-@router.put("/api/characters/{character_id}", dependencies=[require_module("characters")])
 def put_character(character_id: str, config: CharacterConfig):
     if character_id != config.id:
         raise HTTPException(400, "Character ID cannot be changed")
@@ -109,7 +96,6 @@ def put_character(character_id: str, config: CharacterConfig):
     return config
 
 
-@router.delete("/api/characters/{character_id}", dependencies=[require_module("characters")])
 def delete_character(character_id: str):
     if not SAFE_ID.fullmatch(character_id):
         raise HTTPException(400, "Invalid character ID")

@@ -480,8 +480,16 @@ def test_script_task_cancellation_via_api(monkeypatch):
     client = TestClient(app)
     _heartbeat_text_worker(client)
     job_id = client.post("/api/jobs", json={"topic": "Cancel script"}).json()["job_id"]
-    claimed = client.post("/api/tasks/claim", json={"node_name": "text-worker", "vram_mb": 0},
-                          headers={"X-Vertep-Token": "worker-token"}).json()["task"]
+    deadline = time.monotonic() + 5
+    while True:
+        response = client.post("/api/tasks/claim", json={"node_name": "text-worker", "vram_mb": 0},
+                               headers={"X-Vertep-Token": "worker-token"})
+        assert response.status_code == 200
+        claimed = response.json()["task"]
+        if claimed is not None or time.monotonic() >= deadline:
+            break
+        time.sleep(0.01)
+    assert claimed is not None, "script task did not reach the queue"
     assert claimed["task"] == "script" and claimed["job_id"] == job_id
     assert client.get(f"/api/jobs/{job_id}").json()["status"] == "SCRIPT_GENERATING"
     client.post(f"/api/jobs/{job_id}/cancel")

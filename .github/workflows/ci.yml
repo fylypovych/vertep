@@ -16,6 +16,10 @@ jobs:
       moneyprinter: ${{ steps.filter.outputs.moneyprinter }}
       bootstrap: ${{ steps.filter.outputs.bootstrap }}
       media: ${{ steps.filter.outputs.media }}
+      core: ${{ steps.filter.outputs.core }}
+      gpu: ${{ steps.filter.outputs.gpu }}
+      database: ${{ steps.filter.outputs.database }}
+      infrastructure: ${{ steps.filter.outputs.infrastructure }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -38,6 +42,8 @@ jobs:
           PY
 
   gpu-built-inventory:
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.gpu == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -198,6 +204,8 @@ jobs:
           if-no-files-found: warn
 
   postgres-backfill:
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.database == 'true'
     # Issue #135: the backfill/lifecycle evidence must run against a real,
     # disposable PostgreSQL — a skipped integration test is not a PASS.
     runs-on: ubuntu-24.04
@@ -518,6 +526,8 @@ jobs:
           if-no-files-found: warn
 
   infrastructure-qualification:
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.infrastructure == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -626,6 +636,8 @@ jobs:
           if-no-files-found: error
 
   persistence-trust-acceptance:
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.infrastructure == 'true'
     # #374/#375: these checks must run against the runner's Linux Docker
     # daemon.  A local skipped Docker marker is never acceptance evidence.
     runs-on: ubuntu-24.04

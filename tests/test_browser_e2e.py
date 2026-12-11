@@ -2552,7 +2552,8 @@ def _mock_chrome_data(page):
     """i.0.0.0.28: generic list endpoints so header/sidebar chrome tests avoid page errors."""
     _mock_session(page)
     _mock_status(page)
-    page.route("**/api/jobs*", lambda route: route.fulfill(json=[]))
+    page.route("**/api/jobs?*", lambda route: route.fulfill(
+        json={"items": [], "total": 0, "page": 1, "per_page": 10, "pages": 1, "has_more": False}))
     page.route("**/api/workers*", lambda route: route.fulfill(json=[]))
     page.route("**/api/characters", lambda route: route.fulfill(json=[]))
     page.route("**/api/modules/characters/v1/characters", lambda route: route.fulfill(json=[]))

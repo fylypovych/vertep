@@ -461,14 +461,14 @@ from .deployment_plan import create_plan, deployed_node_kind, deployment_request
 
 
 def public_installation() -> dict:
-    """Return ``installation.json`` without any password hashes (#553 A1)."""
+    """Return installation details with only the administrator's public fields."""
     raw = installation()
     if not isinstance(raw, dict) or not raw:
         return {}
     clean = dict(raw)
-    admin = clean.get("administrator")
+    admin = clean.pop("administrator", None)
     if isinstance(admin, dict):
-        clean["administrator"] = {k: v for k, v in admin.items() if k != "password_hash"}
+        clean["administrator"] = {key: admin[key] for key in ("username", "role") if key in admin}
     return clean
 
 
@@ -559,19 +559,20 @@ def complete_setup(name: str, username: str, password: str, confirmation: str,
     if node_credentials:
         _write("node-credentials.json", node_credentials)
     _write("installation.json", value)
+    # Write INTERNAL_API_KEY and WEB_DOMAIN to .env for services like update-check.service
+    env_path = config_root() / ".env"
+    internal_key = secrets_store.get("internal_api_key", "")
+    lines = []
+    if env_path.exists():
+        text = env_path.read_text(encoding="utf-8")
+        lines = [line for line in text.splitlines()
+                 if not line.startswith("INTERNAL_API_KEY=") and not line.startswith("WEB_DOMAIN=")]
+    if internal_key:
+        lines.append(f"INTERNAL_API_KEY={internal_key}")
     if domain_value is not None:
-        env_path = config_root() / ".env"
-        row = f"WEB_DOMAIN={domain_value}\n"
-        if env_path.exists():
-            text = env_path.read_text(encoding="utf-8")
-            if "WEB_DOMAIN=" in text:
-                text = "\n".join(line for line in text.splitlines() if not line.startswith("WEB_DOMAIN="))
-                text += row
-            else:
-                text += row
-            env_path.write_text(text, encoding="utf-8")
-        else:
-            env_path.write_text(row, encoding="utf-8")
+        lines.append(f"WEB_DOMAIN={domain_value}")
+    if lines:
+        env_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     _write("deployment-request.json", {**deployment_request_fields(plan),
                                         "request_id": deployment_request_id,
                                         "ai_backend": backend,

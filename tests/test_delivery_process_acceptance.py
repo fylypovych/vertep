@@ -10,7 +10,7 @@ import time
 
 import pytest
 
-from tests.test_text_redis_process import contour, heartbeat, create, claim, result, get_job, wait
+from tests.test_text_redis_process import contour, heartbeat, create, claim, claim_wait, result, get_job, wait
 from tests.test_voice_http_acceptance import runtime
 from tests import media_harness as harness
 from tests.acceptance_provenance import acceptance_provenance
@@ -135,7 +135,7 @@ def prepare_media(contour):
     assert api.post(f"/api/jobs/{job_id}/script/approve", json={"actor": "process"}).status_code == 200
     wait(lambda: get_job(api, job_id)["status"] == "STORYBOARD_QUEUED")
     heartbeat(api)
-    response, _ = result(api, claim(api))
+    response, _ = result(api, claim_wait(api))
     assert response.status_code == 200, response.text
     preview = take(api, "process-gpu", ["image"])
     assert preview["kind"] == "image_storyboard"

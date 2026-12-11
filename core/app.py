@@ -25,6 +25,7 @@ from .api.system import router as system_router
 from .api.backups import router as backups_router
 from .api.operations import router as operations_router
 from .api.certificates import router as certificates_router
+from .api.characters import router as characters_router
 
 from .api.auth import router as auth_router
 from .api.events import router as events_router
@@ -52,6 +53,7 @@ app.include_router(system_router)
 app.include_router(backups_router)
 app.include_router(operations_router)
 app.include_router(certificates_router)
+app.include_router(characters_router)
 app.include_router(web_router)
 app.include_router(auth_router)
 app.include_router(events_router)

@@ -43,6 +43,33 @@ class TestCharacterIDGeneration:
 
 
 class TestCharacterCreateAPI:
+    def test_scoped_create_forwards_verified_user_and_skips_legacy_store(self, monkeypatch, tmp_path):
+        from core.api import characters
+        from core.module.gateway import verify_user_context
+
+        def create_in_module(module_id, method, route, *, params, json_body, extra_headers):
+            assert (module_id, method, route) == ("characters", "POST", "/characters")
+            assert params == {"brand_id": "test-brand"}
+            assert json_body == {"name": "Scoped"}
+            assert extra_headers["x-vertep-caller"] == "user"
+            assert extra_headers["x-vertep-brands"] == "*"
+            assert verify_user_context(extra_headers["x-vertep-user-context"], module_id) == ("admin", "admin")
+            return 201, {"id": "module_character", "name": "Scoped"}
+
+        char_root = tmp_path / "characters"
+        monkeypatch.setenv("CHARACTERS_ROOT", str(char_root))
+        monkeypatch.setattr(characters, "call_module", create_in_module)
+
+        response = client.post(
+            "/api/characters?brand_id=test-brand",
+            json={"name": "Scoped"},
+            headers={"x-vertep-user": "forged", "x-vertep-caller": "core"},
+        )
+
+        assert response.status_code == 201
+        assert response.json() == {"id": "module_character", "name": "Scoped"}
+        assert not char_root.exists()
+
     def test_create_character_auto_id(self, tmp_path):
         char_root = tmp_path / "characters"
         os.environ["CHARACTERS_ROOT"] = str(char_root)

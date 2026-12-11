@@ -41,10 +41,27 @@ def _progress(job: Job, text: str) -> None:
     except Exception:
         logger.warning("Telegram progress notification failed", extra={"job_id": job.job_id})
 
+def _test_job_root_writable(root: Path) -> None:
+    """Verify JOB_ROOT is writable by creating and removing a test file.
+
+    Raises OSError if the directory is not writable (e.g., read-only filesystem,
+    permission denied, or disk full). This fails fast at startup instead of
+    producing cryptic errors later during job execution.
+    """
+    test_file = root / f".write-test-{os.getpid()}-{threading.current_thread().ident}"
+    try:
+        test_file.write_text("writable", encoding="utf-8")
+        test_file.unlink()
+    except OSError as error:
+        raise OSError(f"JOB_ROOT {root} is not writable: {error}") from error
+
+
 class JobStore:
     def __init__(self, root: str = "jobs", repository: StateRepository | None = None, executor=None) -> None:
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
+        # D10: Verify JOB_ROOT is writable before proceeding
+        _test_job_root_writable(self.root)
         self._deleted: set[str] = set()
         self.jobs: dict[str, Job] = {}
         self.workers: dict[str, dict] = {}

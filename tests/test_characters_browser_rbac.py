@@ -31,7 +31,7 @@ PROFILE = {"name": "Герой", "language": "uk", "enabled": True, "system_prom
 @requires_openssl
 @pytest.mark.parametrize("config_contour", ["fresh"], indirect=True)
 def test_owner_non_owner_and_admin_through_the_gateway_in_the_browser(module_runtime_env, config_contour,
-                                                                      tmp_path, monkeypatch):
+                                                                      tmp_path, monkeypatch, request):
     from tests.test_media_browser_e2e import sync_playwright, expect
     from tests.test_provider_process_acceptance import PASSWORD
     c = config_contour
@@ -60,6 +60,7 @@ def test_owner_non_owner_and_admin_through_the_gateway_in_the_browser(module_run
     monkeypatch.setenv("VERTEP_MODULE_TOKEN", "pending")
     monkeypatch.setenv("CHARACTERS_ROOT", str(tmp_path / "module-data" / "characters"))
     from modules.characters import characters_logic, characters_module
+    request.getfixturevalue("character_database_pool")
     from core.module.lifecycle import bundled_manifest
     for target in (characters_logic, characters_module):
         monkeypatch.setattr(target, "CORE", url)
@@ -97,7 +98,6 @@ def test_owner_non_owner_and_admin_through_the_gateway_in_the_browser(module_run
         assert issued.status_code == 200, issued.text
         for target in (characters_logic, characters_module):
             monkeypatch.setattr(target, "TOKEN", issued.json()["token"])
-        monkeypatch.setitem(characters_logic._DB, "connection", None)
         characters_logic.CharactersModule()  # provisions its tables in its own schema via CORE credentials
 
         with sync_playwright() as playwright:
@@ -179,3 +179,4 @@ def test_owner_non_owner_and_admin_through_the_gateway_in_the_browser(module_run
         stop.set()
         reporter.join(timeout=5)
         server.shutdown()
+        server.server_close()

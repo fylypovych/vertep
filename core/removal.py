@@ -355,8 +355,23 @@ def plan(host, purge=False):
     result["module_containers"] = {item["Id"]: name for item in ours if (name := module_container_name(item))}
     result["module_volumes"] = sorted(module_volumes)
     foreign = [item for item in items if item not in ours]
-    result["foreign_containers"] = {item["Id"]: {"image": item.get("Image"), "running": (item.get("State") or {}).get("Running")}
-                                    for item in foreign}
+    # D7: Match foreign containers with vertep-mod-* pattern for module containers
+    result["foreign_containers"] = {}
+    for item in foreign:
+        name = module_container_name(item)
+        if name and re.fullmatch(r"vertep-mod-[a-z0-9_.-]+", name):
+            result["foreign_containers"][item["Id"]] = {
+                "image": item.get("Image"),
+                "running": (item.get("State") or {}).get("Running"),
+                "module_name": name.removeprefix("vertep-mod-"),
+                "is_vertep_module": True
+            }
+        else:
+            result["foreign_containers"][item["Id"]] = {
+                "image": item.get("Image"),
+                "running": (item.get("State") or {}).get("Running"),
+                "is_vertep_module": False
+            }
     for item in ours:
         result["containers"].append(item["Id"])
     own_ids = set(result["containers"])

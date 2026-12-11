@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -64,6 +65,25 @@ class ResumeManager:
             return self.storage.verify_chain(snapshot_id)
         except Exception:
             return False
+
+    def refresh_health_after_restore(self, snapshot_id: str) -> dict[str, Any]:
+        """Refresh health after restore (D2); delegates to core.restore.
+
+        Kept on ResumeManager for the existing backup-workflow callers; the
+        implementation lives in ``core.restore`` so the tuple-shaped health
+        report and the CPU-only GPU skip stay in one place.
+        """
+        from ..restore import refresh_health_after_restore as _refresh
+
+        return _refresh()
+
+    def create_module_db_roles(self, snapshot_id: str) -> list[str]:
+        """Create module database roles before restore (D9); delegates to core.restore."""
+        from ..restore import _create_module_db_roles
+
+        _create_module_db_roles()
+        snapshot = self.storage.load_snapshot(snapshot_id)
+        return sorted(snapshot.module_state.keys()) if snapshot.module_state else []
 
     # ── Issue #300 (i.0.0.3.0): module-specific backup and workflow checkpoints ──
 

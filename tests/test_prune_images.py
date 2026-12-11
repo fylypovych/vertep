@@ -154,13 +154,15 @@ def test_real_containerd_store_removes_old_and_untagged_vertep_images_and_keeps_
     import uuid
     repo = f"vertep-prune-{uuid.uuid4().hex[:8]}"
     built = []
+    test_label = f"org.vertep.test.prune={repo}"
+    orphan = None
 
     def build(tag, content):
         context = tmp_path / f"ctx-{content}"
         context.mkdir(exist_ok=True)
         (context / "v.txt").write_text(content)
         (context / "Dockerfile").write_text(
-            f'FROM scratch\nCOPY v.txt /v.txt\nLABEL {prune.SOURCE_LABEL}="{prune.VERTEP_SOURCE}"\n')
+            f'FROM scratch\nCOPY v.txt /v.txt\nLABEL {prune.SOURCE_LABEL}="{prune.VERTEP_SOURCE}" {test_label}\n')
         subprocess.run(["docker", "build", "-q", "-t", tag, str(context)], check=True, capture_output=True)
         built.append(tag)
 
@@ -179,7 +181,12 @@ def test_real_containerd_store_removes_old_and_untagged_vertep_images_and_keeps_
         dangling = subprocess.run(["docker", "images", "-q", "--filter", "dangling=true", "--filter",
                                    f"reference={repo}/*"], capture_output=True, text=True).stdout.split()
 
-        report = prune.prune(host, keep=3)
+        def docker_for_test_images(command, **kwargs):
+            if command[:3] == ["docker", "image", "ls"] or command[:2] == ["docker", "ps"]:
+                command = [*command, "--filter", f"label={test_label}"]
+            return subprocess.run(command, **kwargs)
+
+        report = prune.prune(host, keep=3, runner=docker_for_test_images)
 
         def present(reference):
             return subprocess.run(["docker", "image", "inspect", reference], capture_output=True).returncode == 0
@@ -192,5 +199,7 @@ def test_real_containerd_store_removes_old_and_untagged_vertep_images_and_keeps_
         print(f"dangling=true listed {len(dangling)} image(s) of {repo}")
     finally:
         subprocess.run(["docker", "rm", "-f", f"{repo}-rollback"], capture_output=True)
+        if orphan:
+            subprocess.run(["docker", "image", "rm", orphan], capture_output=True)
         for tag in built:
             subprocess.run(["docker", "image", "rm", "-f", tag], capture_output=True)
