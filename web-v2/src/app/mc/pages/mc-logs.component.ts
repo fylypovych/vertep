@@ -1,29 +1,36 @@
-import { Component } from '@angular/core';
-import { FormsModule } from '@angular/forms';
-import { RouterModule } from '@angular/router';
+import { panelRoutePrefix } from '../../core/services/ui-version.service';
 import { TPipe } from '../../core/i18n/t.pipe';
-import { LogsComponent } from '../../logs/logs.component';
+import { Component, OnInit, inject, signal } from '@angular/core';
+import { FormsModule } from '@angular/forms';
+import { Router, RouterModule } from '@angular/router';
+import { finalize } from 'rxjs';
+import { LogsApiService } from '../../core/api/logs.api';
+import { OperationsApiService } from '../../core/api/operations.api';
+import { ToastService } from '../../core/services/toast.service';
+import { LogEntry } from '../../core/models';
+import { ALERT_STATE_LABELS, ALERT_TYPE_LABELS } from '../../alerts/alerts.component';
 import { EmptyStateComponent } from '../../shared/empty-state.component';
 import { ErrorStateComponent } from '../../shared/error-state.component';
 import { LoadingStateComponent } from '../../shared/loading-state.component';
 import { VertepDatePipe } from '../../shared/vertep-date.pipe';
+import { RemoteState } from '../../core/state/remote-state';
 
 @Component({
   selector: 'app-mc-logs',
   standalone: true,
   imports: [TPipe, FormsModule, RouterModule, EmptyStateComponent, ErrorStateComponent, LoadingStateComponent, VertepDatePipe],
   template: `
-    <div class="space-y-5" data-testid="logs-page">
-      <div class="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+    <div class="logs-page space-y-5" data-testid="logs-page">
+      <div class="logs-toolbar flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
         <div>
           <h3 class="text-lg font-semibold text-foreground">{{ 'Логи' | t }}</h3>
           <p class="mt-1 text-sm text-muted-foreground">{{ 'Події CORE і підключених вузлів' | t }}</p>
         </div>
 
-        <form class="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5" (ngSubmit)="loadLogs()">
+        <form class="logs-filters grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5" (ngSubmit)="loadLogs()">
           <label class="text-xs text-muted-foreground">
             {{ 'Рівень' | t }}
-            <select [(ngModel)]="level" name="level" class="mt-1 w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground">
+            <select [(ngModel)]="level" name="level" class="mt-1 w-full rounded-lg border border-border bg-card px-3 py-2 text-sm">
               <option value="">{{ 'Усі' | t }}</option>
               <option value="DEBUG">DEBUG</option>
               <option value="INFO">INFO</option>
@@ -34,22 +41,22 @@ import { VertepDatePipe } from '../../shared/vertep-date.pipe';
           </label>
           <label class="text-xs text-muted-foreground">
             Job ID
-            <input [(ngModel)]="jobId" name="jobId" class="mt-1 w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground" />
+            <input [(ngModel)]="jobId" name="jobId" class="mt-1 w-full rounded-lg border border-border px-3 py-2 text-sm" />
           </label>
           <label class="text-xs text-muted-foreground">
             {{ 'Вузол' | t }}
-            <input [(ngModel)]="nodeName" name="nodeName" class="mt-1 w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground" />
+            <input [(ngModel)]="nodeName" name="nodeName" class="mt-1 w-full rounded-lg border border-border px-3 py-2 text-sm" />
           </label>
           <label class="text-xs text-muted-foreground">
             {{ 'Кількість' | t }}
-            <select [(ngModel)]="limit" name="limit" class="mt-1 w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground">
+            <select [(ngModel)]="limit" name="limit" class="mt-1 w-full rounded-lg border border-border bg-card px-3 py-2 text-sm">
               <option [ngValue]="100">100</option>
               <option [ngValue]="200">200</option>
               <option [ngValue]="500">500</option>
               <option [ngValue]="1000">1000</option>
             </select>
           </label>
-          <button type="submit" [disabled]="logsState.loading()" class="self-end rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-60">
+          <button type="submit" [disabled]="logsState.loading()" class="self-end rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-emerald-700 disabled:opacity-60">
             {{ 'Оновити' | t }}
           </button>
         </form>
@@ -62,9 +69,9 @@ import { VertepDatePipe } from '../../shared/vertep-date.pipe';
       } @else if (logsState.data().length === 0) {
         <app-empty-state message="Логів не знайдено" />
       } @else {
-        <div class="overflow-x-auto rounded-xl border border-border bg-card" data-testid="logs-table">
-          <table class="min-w-full divide-y divide-border text-left text-sm">
-            <thead class="bg-muted/50 text-xs uppercase text-muted-foreground">
+        <div class="logs-table overflow-x-auto rounded-xl border border-border bg-card" data-testid="logs-table">
+          <table class="min-w-full divide-y divide-slate-200 text-left text-sm">
+            <thead class="bg-slate-50 text-xs uppercase text-muted-foreground">
               <tr>
                 <th class="px-4 py-3 font-medium">{{ 'Час' | t }}</th>
                 <th class="px-4 py-3 font-medium">{{ 'Рівень' | t }}</th>
@@ -73,10 +80,10 @@ import { VertepDatePipe } from '../../shared/vertep-date.pipe';
                 <th class="px-4 py-3 font-medium">{{ 'Зв\\'язок' | t }}</th>
               </tr>
             </thead>
-            <tbody class="divide-y divide-border">
+            <tbody class="divide-y divide-slate-100">
               @for (entry of logsState.data(); track entry.cursor || (entry.timestamp + '_' + entry.logger + '_' + entry.message)) {
-                <tr class="align-top hover:bg-muted/30">
-                  <td class="whitespace-nowrap px-4 py-3 text-xs text-muted-foreground font-mono">{{ entry.timestamp | vertepDate }}</td>
+                <tr class="align-top hover:bg-slate-50">
+                  <td class="whitespace-nowrap px-4 py-3 text-xs text-muted-foreground">{{ entry.timestamp | vertepDate }}</td>
                   <td class="px-4 py-3">
                     <span class="rounded-full px-2 py-1 text-xs font-medium" [class]="levelClass(entry.level)">
                       {{ entry.level }}
@@ -84,24 +91,24 @@ import { VertepDatePipe } from '../../shared/vertep-date.pipe';
                   </td>
                   <td class="px-4 py-3 text-xs text-muted-foreground">
                     @if (entry.node_name) {
-                      <a [routerLink]="['/mc/workers', entry.node_name]" class="block text-primary hover:underline">{{ entry.node_name }}</a>
+                      <a [routerLink]="[routePrefix + '/workers', entry.node_name]" class="block text-emerald-700 hover:underline">{{ entry.node_name }}</a>
                     } @else {
-                      <div class="text-foreground">{{ entry.logger || 'CORE' }}</div>
+                      <div>{{ entry.logger || 'CORE' }}</div>
                     }
                     @if (entry.actor) { <div class="text-muted-foreground">{{ 'Користувач:' | t }} {{ entry.actor }}</div> }
                   </td>
-                  <td class="min-w-80 px-4 py-3 text-foreground">
+                  <td class="min-w-80 px-4 py-3 text-slate-800">
                     @if (entry.alert_type; as type) {
                       <div class="font-medium" [attr.title]="type">{{ (alertTypeLabels[type] || type) | t }}</div>
                     }
                     <div class="whitespace-pre-wrap break-words">{{ (entry.message) | t }}</div>
                     @if (entry.exception) {
-                      <pre class="mt-2 max-h-48 overflow-auto whitespace-pre-wrap rounded bg-destructive/10 p-2 text-xs text-destructive">{{ entry.exception }}</pre>
+                      <pre class="mt-2 max-h-48 overflow-auto whitespace-pre-wrap rounded bg-destructive/10 p-2 text-xs text-red-800">{{ entry.exception }}</pre>
                     }
                   </td>
                   <td class="px-4 py-3 text-xs">
                     @if (entry.job_id) {
-                      <a [routerLink]="['/mc/jobs', entry.job_id]" class="block text-primary hover:underline">Job {{ entry.job_id }}</a>
+                      <a [routerLink]="[routePrefix + '/jobs', entry.job_id]" class="block text-emerald-700 hover:underline">Job {{ entry.job_id }}</a>
                     }
                     @if (entry.action) { <div class="text-muted-foreground">{{ entry.action }}</div> }
                     @if (entry.alert_state; as state) {
@@ -110,7 +117,7 @@ import { VertepDatePipe } from '../../shared/vertep-date.pipe';
                     @if (entry.alert_id && entry.alert_state === 'firing') {
                       <button type="button" (click)="acknowledge(entry.alert_id)" [disabled]="acknowledging() !== null"
                               [attr.data-testid]="'alert-ack-' + entry.alert_id"
-                              class="mt-1 rounded-md border border-border bg-card px-2 py-1 font-medium text-foreground hover:bg-muted/50 disabled:opacity-50">
+                              class="mt-1 rounded-md border border-border px-2 py-1 font-medium hover:bg-slate-50 disabled:opacity-50">
                         {{ 'Підтвердити' | t }}
                       </button>
                     }
@@ -124,7 +131,7 @@ import { VertepDatePipe } from '../../shared/vertep-date.pipe';
           <div class="flex justify-center">
             <button type="button" (click)="loadOlder()" [disabled]="loadingOlder()"
                     data-testid="logs-load-older"
-                    class="rounded-lg border border-border bg-card px-4 py-2 text-sm font-medium text-foreground hover:bg-muted/50 disabled:opacity-50">
+                    class="rounded-lg border border-border bg-card px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50">
               {{ (loadingOlder() ? 'Завантаження…' : 'Показати старіші') | t }}
             </button>
           </div>
@@ -133,4 +140,119 @@ import { VertepDatePipe } from '../../shared/vertep-date.pipe';
     </div>
   `,
 })
-export class McLogsComponent extends LogsComponent {}
+export class McLogsComponent implements OnInit {
+  private readonly router = inject(Router);
+  get routePrefix(): string { return panelRoutePrefix(this.router.url); }
+  readonly logsState = new RemoteState<LogEntry[]>([]);
+  readonly loadingOlder = signal(false);
+  readonly hasMore = signal(false);
+  readonly acknowledging = signal<string | null>(null);
+  readonly alertStateLabels = ALERT_STATE_LABELS;
+  readonly alertTypeLabels = ALERT_TYPE_LABELS;
+  private readonly operations = inject(OperationsApiService);
+  private readonly toast = inject(ToastService);
+
+  level = '';
+  jobId = '';
+  nodeName = '';
+  limit = 200;
+
+  constructor(private readonly logsApi: LogsApiService) {}
+
+  ngOnInit(): void {
+    this.loadLogs();
+  }
+
+  loadLogs(): void {
+    this.logsState.run(() => new Promise<LogEntry[]>((resolve, reject) => {
+      this.logsApi.logs(this.query()).pipe(finalize(() => {})).subscribe({
+        next: (entries) => {
+          resolve(entries);
+          this.hasMore.set(entries.length >= this.limit);
+        },
+        error: (err) => reject(err),
+      });
+    }), 'Не вдалося завантажити логи');
+  }
+
+  loadOlder(): void {
+    const current = this.logsState.data();
+    if (current.length === 0 || this.loadingOlder()) {
+      return;
+    }
+    const last = current[current.length - 1];
+    const oldest = last.cursor || last.timestamp;
+    this.loadingOlder.set(true);
+    this.logsApi.logs({ ...this.query(), before: oldest }).pipe(finalize(() => this.loadingOlder.set(false))).subscribe({
+      next: (older) => {
+        const identity = (entry: LogEntry) => entry.cursor || `${entry.timestamp}_${entry.logger}_${entry.message}`;
+        const seen = new Set(current.map(identity));
+        const appended = older.filter((entry) => !seen.has(identity(entry)));
+        this.logsState.data.set([...current, ...appended]);
+        this.hasMore.set(older.length >= this.limit && appended.length > 0);
+      },
+      error: (error) => this.logsState.error.set(this.errorMessage(error, 'Не вдалося завантажити старіші логи')),
+    });
+  }
+
+  acknowledge(id: string): void {
+    this.acknowledging.set(id);
+    this.operations.acknowledgeAlert(id).pipe(finalize(() => this.acknowledging.set(null))).subscribe({
+      next: (alert) => this.logsState.data.update(entries => entries.map(entry =>
+        entry.alert_id === id ? { ...entry, alert_state: alert.state } : entry)),
+      error: () => this.toast.show('Не вдалося підтвердити алерт', 'error'),
+    });
+  }
+
+  private errorMessage(error: unknown, fallback: string): string {
+    if (typeof error === 'string') {
+      return error || fallback;
+    }
+
+    const payload = (error as { error?: unknown })?.error;
+    if (typeof payload === 'string' && payload.trim()) {
+      return payload;
+    }
+    if (payload && typeof payload === 'object') {
+      const detail = (payload as { detail?: unknown }).detail;
+      if (typeof detail === 'string' && detail.trim()) {
+        return detail;
+      }
+      const message = (payload as { message?: unknown }).message;
+      if (typeof message === 'string' && message.trim()) {
+        return message;
+      }
+    }
+
+    const message = (error as { message?: unknown })?.message;
+    if (typeof message === 'string' && message.trim()) {
+      return message;
+    }
+
+    return fallback;
+  }
+
+  private query() {
+    return {
+      limit: this.limit,
+      level: this.level || undefined,
+      job_id: this.jobId.trim() || undefined,
+      node_name: this.nodeName.trim() || undefined,
+      include_alerts: this.routePrefix === '',
+    };
+  }
+
+  levelClass(level: string): string {
+    switch (level.toUpperCase()) {
+      case 'CRITICAL':
+      case 'ERROR':
+        return 'bg-red-50 text-red-700';
+      case 'WARNING':
+        return 'bg-amber-50 text-amber-700';
+      case 'DEBUG':
+        return 'bg-slate-100 text-slate-600';
+      default:
+        return 'bg-blue-50 text-blue-700';
+    }
+  }
+}
