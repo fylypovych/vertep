@@ -170,6 +170,13 @@ export interface UpdateStatus {
   update_available?: boolean;
   request_id?: string;
   progress: number;
+  activity?: {
+    step: string;
+    subject: string;
+    layer_percent?: number;
+    layer_bytes?: number;
+    layer_total_bytes?: number;
+  };
   log: string[];
   enabled: boolean;
   pending: number;

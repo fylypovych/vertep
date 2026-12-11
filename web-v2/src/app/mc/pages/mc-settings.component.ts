@@ -78,7 +78,7 @@ import { ShareSectionComponent } from '../../settings/sections/share.section';
   `,
 })
 export class McSettingsComponent implements OnInit, OnDestroy {
-  readonly showSectionNavigation = input(false);
+  readonly showSectionNavigation = input(true);
   protected readonly navigation = inject(NavigationStateService);
   readonly activeTab = signal('system');
   settingsState = new RemoteState<any>({});

@@ -89,11 +89,71 @@ path = Path(sys.argv[1])
 value = json.loads(path.read_text(encoding="utf-8"))
 value.update({"progress": max(0, min(100, int(sys.argv[2]))), "phase": sys.argv[3],
               "message": sys.argv[4], "updated_at": datetime.now(timezone.utc).isoformat()})
+value.pop("activity", None)
 value.setdefault("log", []).append(f"{value['updated_at']} {sys.argv[4]}")
 temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
 temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 temporary.replace(path)
 PY
+}
+compose_with_progress(){
+  if [[ ! -f "${VERTEP_UPDATE_STATUS_FILE:-}" ]] || ! docker compose --help | grep -qw json; then
+    "${compose[@]}" "$@"
+    return
+  fi
+  "${compose[@]}" --progress json "$@" 2>&1 | python3 -c '
+import json
+import os
+import re
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from time import monotonic
+
+path = Path(sys.argv[1])
+steps = {
+    "Pulling", "Downloading", "Extracting", "Creating", "Recreating",
+    "Starting", "Stopping", "Waiting", "Started", "Pulled",
+}
+last_written = float("-inf")
+previous = None
+
+for line in sys.stdin:
+    try:
+        event = json.loads(line)
+    except ValueError:
+        sys.stdout.write(line)
+        continue
+    if not isinstance(event, dict):
+        sys.stdout.write(line)
+        continue
+    step = event.get("text", "")
+    subject = event.get("parent_id") or event.get("id", "")
+    subject = re.sub(r"^(Image|Container) ", "", subject) if isinstance(subject, str) else ""
+    if not isinstance(step, str) or step not in steps or not re.fullmatch(r"[a-zA-Z0-9._:/@-]{1,240}", subject):
+        sys.stdout.write(line)
+        continue
+    activity = {"step": step, "subject": subject}
+    current, total = event.get("current"), event.get("total")
+    if step in {"Downloading", "Extracting"} and type(current) is int and type(total) is int and total > 0:
+        activity["layer_percent"] = max(0, min(100, 100 * current // total))
+        activity["layer_bytes"] = max(0, min(current, total))
+        activity["layer_total_bytes"] = total
+    if activity == previous or monotonic() - last_written < 1:
+        continue
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+        if state.get("state") != "RUNNING" or state.get("phase") != "RESTARTING":
+            continue
+        state["activity"] = activity
+        state["updated_at"] = datetime.now(timezone.utc).isoformat()
+        temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        temporary.write_text(json.dumps(state, ensure_ascii=False) + "\n", encoding="utf-8")
+        temporary.replace(path)
+    except (OSError, ValueError):
+        continue
+    previous, last_written = activity, monotonic()
+' "$VERTEP_UPDATE_STATUS_FILE"
 }
 selected_runtime_services(){
   python3 - "$ROOT/config/deployment-plan.json" <<'PY'
@@ -484,6 +544,7 @@ print("\x1f".join(str(s.get(k, "")) for k in ("request_id", "state", "progress",
       && compose+=(-f "$release_root/docker-compose.nvidia.yml")
     cleanup_stale_compose_replacements
     if [[ "$role" == "core" || "$role" == "core-worker" ]]; then
+      update_progress 70 UPDATING "Waiting for PostgreSQL and Redis"
       mapfile -t running_services < <("${compose[@]}" ps --status running --services)
       missing_infra=()
       for service in postgres redis; do
@@ -499,6 +560,7 @@ print("\x1f".join(str(s.get(k, "")) for k in ("request_id", "state", "progress",
         sleep 2
       done
       [[ "$database_ready" == true ]] || { echo "PostgreSQL did not become ready; CORE was not restarted." >&2; exit 1; }
+      update_progress 70 UPDATING "Applying database migrations"
       "${compose[@]}" exec -T postgres psql -v ON_ERROR_STOP=1 -U vertep -d vertep \
         -c "CREATE TABLE IF NOT EXISTS schema_migrations(version TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())"
       for migration in "$release_root"/db/[0-9][0-9][0-9]_*.sql; do
@@ -527,7 +589,8 @@ print("\x1f".join(str(s.get(k, "")) for k in ("request_id", "state", "progress",
       [[ "$service" == postgres || "$service" == redis || "$service" == migrate ]] || restart_services+=("$service")
     done
     update_progress 80 RESTARTING "Restarting active Vertep services"
-    [[ ${#restart_services[@]} -eq 0 ]] || "${compose[@]}" up -d --force-recreate --no-deps --remove-orphans "${restart_services[@]}"
+    [[ ${#restart_services[@]} -eq 0 ]] || compose_with_progress up -d --force-recreate --no-deps --remove-orphans "${restart_services[@]}"
+    update_progress 80 RESTARTING "Updating host services"
     sync_host_runtime "$release_root"
     if command -v systemctl >/dev/null 2>&1 && systemctl show --property=Version --value >/dev/null 2>&1 \
         && [[ -f "$release_root/vertep-host-health.service" ]]; then
@@ -597,7 +660,7 @@ sys.exit(0 if core_ok and not non_gpu_failed else 1)
     done
     [[ ${#restart_services[@]} -gt 0 ]] || { echo "No active Vertep services found" >&2; exit 1; }
     update_progress 80 RESTARTING "Restarting active Vertep services"
-    "${compose[@]}" up -d --force-recreate --no-deps --remove-orphans "${restart_services[@]}"
+    compose_with_progress up -d --force-recreate --no-deps --remove-orphans "${restart_services[@]}"
     update_progress 90 VERIFYING "Server restarted; waiting for health checks"
     for attempt in {1..120}; do
       if [[ "$role" != "core" && "$role" != "core-worker" ]]; then

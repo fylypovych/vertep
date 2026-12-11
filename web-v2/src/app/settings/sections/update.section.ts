@@ -50,16 +50,32 @@ import { ModuleUpdatesComponent } from './module-updates.component';
         </div>
         <div class="mb-4" data-testid="update-progress" role="status" aria-live="polite">
           <div class="flex justify-between text-xs text-slate-600 mb-1">
-            @if (updateStatus()!.message === 'Maintenance mode; waiting for active jobs') {
-              <span>{{ 'Підготовка до встановлення оновлення' | t }}</span>
-            } @else {
-              <span>{{ (updateStatus()!.message || 'Очікування операції') | t }}</span>
-            }
+            <span>{{ 'Загальний прогрес' | t }}</span>
             <span>{{ updateStatus()!.progress || 0 }}%</span>
           </div>
           <div class="h-2 rounded-full bg-slate-200 overflow-hidden" role="progressbar"
                [attr.aria-valuenow]="updateStatus()!.progress || 0" aria-valuemin="0" aria-valuemax="100">
             <div class="h-full bg-emerald-600 transition-all" [style.width.%]="updateStatus()!.progress || 0"></div>
+          </div>
+          <div class="mt-2 text-sm text-slate-700" data-testid="update-stage">
+            <span class="font-medium">{{ 'Поточний етап' | t }}</span>
+            <p class="break-words">
+              @if (updateStatus()!.state === 'RUNNING' && updateStatus()!.activity; as activity) {
+                {{ activityLabel(activity.step) | t }} · {{ activity.subject }}
+                @if (activity.layer_percent != null) {
+                  · {{ 'Шар' | t }} {{ activity.layer_percent }}%
+                  ({{ activity.layer_bytes! / 1048576 | number:'1.0-0' }} /
+                  {{ activity.layer_total_bytes! / 1048576 | number:'1.0-0' }} MiB)
+                }
+              } @else {
+                {{ stageLabel(updateStatus()!.message) | t }}
+              }
+            </p>
+            @if (updateStatus()!.state === 'RUNNING' && updateStatus()!.updated_at) {
+              <p class="text-xs text-slate-500">
+                {{ 'Остання зміна статусу' | t }} · {{ updateStatus()!.updated_at | date:'HH:mm:ss' }}
+              </p>
+            }
           </div>
           @if (updateStatus()!.state === 'FAILED' || updateStatus()!.state === 'ROLLED_BACK') {
             <p class="mt-2 text-sm text-amber-700" data-testid="update-recovery-state">
@@ -147,7 +163,13 @@ export class UpdateSectionComponent implements OnInit, OnDestroy {
   private pollProgress(): void {
     const updating = ['PENDING', 'RUNNING'].includes(this.updateStatus()?.state || '');
     const rolling = ['RUNNING', 'AWAITING_PROMOTION', 'ROLLING_BACK'].includes(this.rollingStatus()?.state || '');
-    if (updating) this.system.updateStatus().subscribe({ next: (s) => this.updateStatus.set(s), error: () => {} });
+    if (updating) this.system.updateStatus().subscribe({
+      next: (status) => {
+        this.updateStatus.set(status);
+        if (status.phase === 'MAINTENANCE') this.loadReadiness();
+      },
+      error: () => {},
+    });
     if (rolling) this.loadRolling();
   }
 
@@ -177,6 +199,34 @@ export class UpdateSectionComponent implements OnInit, OnDestroy {
   }
 
   stateLabel(state?: string): string { return updateStateLabel(state); }
+
+  stageLabel(message: string): string {
+    const labels: Record<string, string> = {
+      'Maintenance mode; waiting for active jobs': 'Підготовка до встановлення оновлення',
+      'Waiting for PostgreSQL and Redis': 'Очікування PostgreSQL і Redis',
+      'Applying database migrations': 'Застосування міграцій бази даних',
+      'Restarting active Vertep services': 'Перезапуск активних служб Vertep',
+      'Updating host services': 'Оновлення системних служб хоста',
+      'Server restarted; waiting for health checks': 'Перевірка готовності служб',
+    };
+    return labels[message] ?? (message || 'Очікування операції');
+  }
+
+  activityLabel(step: string): string {
+    const labels: Record<string, string> = {
+      Pulling: 'Отримання образу',
+      Downloading: 'Завантаження шару образу',
+      Extracting: 'Розпакування шару образу',
+      Creating: 'Створення контейнера',
+      Recreating: 'Перестворення контейнера',
+      Starting: 'Запуск контейнера',
+      Stopping: 'Зупинка контейнера',
+      Waiting: 'Очікування контейнера',
+      Started: 'Контейнер запущено',
+      Pulled: 'Образ отримано',
+    };
+    return labels[step] ?? step;
+  }
 
   phaseLabel(phase?: string): string { return systemStateLabel(phase); }
 

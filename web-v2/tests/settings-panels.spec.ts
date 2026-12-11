@@ -15,6 +15,29 @@ function mockApi(page: any, update: () => Record<string, unknown>, onCheck = () 
 
 const base = { current_version: '1', phase: 'NORMAL', progress: 0, message: '', log: [] };
 
+test('показує прогрес завантаження образу окремо від загального прогресу', async ({ page }) => {
+  const activity = {
+    step: 'Downloading',
+    subject: 'ghcr.io/fylypovych/vertep-comfyui:0.0.5.34',
+    layer_percent: 32,
+    layer_bytes: 128 * 1048576,
+    layer_total_bytes: 400 * 1048576,
+  };
+  await mockApi(page, () => ({
+    ...base, state: 'RUNNING', phase: 'RESTARTING', progress: 80, activity,
+    updated_at: '2026-12-11T15:32:03Z',
+  }));
+  await page.goto('/settings?tab=update');
+  await expect(page.getByTestId('update-progress').getByRole('progressbar')).toHaveAttribute('aria-valuenow', '80');
+  const stage = page.getByTestId('update-stage');
+  await expect(stage).toContainText('Завантаження шару образу');
+  await expect(stage).toContainText(activity.subject);
+  await expect(stage).toContainText('Шар 32% (128 / 400 MiB)');
+  activity.layer_percent = 50;
+  activity.layer_bytes = 200 * 1048576;
+  await expect(stage).toContainText('Шар 50% (200 / 400 MiB)', { timeout: 10000 });
+});
+
 test('ОНОВИТИ активна лише після успішної перевірки з новим релізом', async ({ page }) => {
   let status: Record<string, unknown> = { ...base, state: 'IDLE', available_version: '2', update_available: true };
   let checks = 0;
