@@ -215,6 +215,7 @@ def test_character_create_and_edit_use_localized_form():
             "generation": {"workflow": "workflows/image/demo.json", "min_vram_mb": 4096,
                            "max_retries": 3},
             "publishing": {"enabled": False, "channels": []}, "owner_brand_id": "brand-a",
+            "is_owner": True,
         }
         saved = []
         def handle_character(route):
@@ -236,13 +237,14 @@ def test_character_create_and_edit_use_localized_form():
         page.get_by_role("button", name="Скасувати").click()
         expect(page.locator("[data-testid='character-modal']")).not_to_be_visible()
 
-        page.locator("[data-testid='characters-page']").get_by_role("button", name="Редагувати").first.click()
-        expect(page.locator("[data-testid='character-modal']")).to_be_visible()
-        expect(page.locator("[data-testid='character-name-input']")).to_have_value("Дід Самогонщик")
+        # «Редагувати» opens the character profile, which saves through the module for the owner brand.
+        page.locator("[data-testid='edit-character-button']").first.click()
+        expect(page).to_have_url(re.compile(r"/characters/did_samogon$"))
+        expect(page.locator("[data-testid='character-name']")).to_have_value("Дід Самогонщик")
 
-        page.locator("[data-testid='character-name-input']").fill("Дід Самогонщик оновлений")
-        page.get_by_role("button", name="Зберегти").click()
-        expect(page.locator("[data-testid='character-modal']")).not_to_be_visible()
+        page.locator("[data-testid='character-name']").fill("Дід Самогонщик оновлений")
+        with page.expect_request(lambda request: request.method == "PUT"):
+            page.locator("[data-testid='character-save-btn']").click()
         assert saved[0][1]["name"] == "Дід Самогонщик оновлений"
         assert saved[0][0].endswith("/did_samogon?brand_id=brand-a")
         _assert_no_js_errors(page_errors, console_errors)
