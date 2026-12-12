@@ -3,6 +3,7 @@
 import json
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -138,3 +139,18 @@ def test_existing_job_of_an_incomplete_character_is_still_readable(catalog):
         assert load_character(catalog, "partial-char").id == "partial-char"
     finally:
         store.delete(job.job_id)
+
+
+def test_job_character_absent_from_the_catalog_comes_from_the_characters_module(catalog, monkeypatch):
+    """A Telegram/Web UI job of a module character: script retry, storyboard and TTS load it too."""
+    import core.module.gateway as gateway
+    from core.pipeline import _load_character_prompt
+    profile = {"id": "character_c003cf0d3ba5", "name": "Новий персонаж", "system_prompt": "Ти — дід.",
+               "voice": {}, "visual": {}, "generation": {}, "publishing": {}}
+    monkeypatch.setattr(gateway, "call_module", lambda module, method, route, params=None, **k:
+                        (200, profile) if route == "/characters/character_c003cf0d3ba5" else (404, {}))
+    assert load_character(catalog, "character_c003cf0d3ba5").name == "Новий персонаж"
+    job = SimpleNamespace(character_id="character_c003cf0d3ba5")
+    assert _load_character_prompt(job)[0] == "Ти — дід."
+    with pytest.raises((OSError, ValueError)):
+        load_character(catalog, "absent-char")

@@ -4,8 +4,9 @@ import { AuthApiService } from '../core/api/auth.api';
 import { NavigationStateService } from '../core/services/navigation-state.service';
 import { TPipe } from '../core/i18n/t.pipe';
 import { PolicyService } from '../core/services/policy.service';
+import { MC_SETTINGS_TABS } from './mc-settings-tabs';
 
-interface NavItem { label: string; path: string; adminOnly?: boolean; }
+interface NavItem { label: string; path: string; adminOnly?: boolean; tab?: string; iconPath?: string; }
 
 // Reuse Vertep's existing sidebar icon paths for the compact rail.
 const MODULE_ICON = 'M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4';
@@ -85,14 +86,14 @@ const NAV_ICONS: Record<string, string> = {
               </button>
             </h2>
             @if (compact() || !isCollapsed(group.label)) {
-            @for (item of group.items; track item.path) {
-              <a [routerLink]="item.path" routerLinkActive="bg-accent text-accent-foreground"
-                 [routerLinkActiveOptions]="{ paths: item.path === '/mc' || item.path === '/mc/modules' ? 'exact' : 'subset', queryParams: 'ignored', fragment: 'ignored', matrixParams: 'ignored' }"
+            @for (item of group.items; track item.path + (item.tab ?? '')) {
+              <a [routerLink]="item.path" [queryParams]="item.tab ? { tab: item.tab } : null" routerLinkActive="bg-accent text-accent-foreground"
+                 [routerLinkActiveOptions]="{ paths: item.path === '/mc' || item.path === '/mc/modules' ? 'exact' : 'subset', queryParams: item.tab ? 'exact' : 'ignored', fragment: 'ignored', matrixParams: 'ignored' }"
                  ariaCurrentWhenActive="page" [attr.aria-label]="item.label | t" [title]="item.label | t"
                  (click)="closeMobile.emit()"
                  class="mc-nav-link flex items-center gap-2 px-2 py-1.5 rounded-md text-sm text-muted-foreground hover:text-foreground hover:bg-accent/50">
                 <svg class="size-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" [attr.d]="icon(item.path)" />
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" [attr.d]="item.iconPath ?? icon(item.path)" />
                 </svg>
                 <span class="mc-nav-label truncate">{{ item.label | t }}</span>
               </a>
@@ -140,6 +141,7 @@ export class McNavRailComponent {
   constructor() {
     this.navigation.refreshModules().subscribe();
     this.navigation.refreshLab();
+    this.navigation.refreshBackup();
   }
 
   protected icon(path: string): string {
@@ -176,9 +178,10 @@ export class McNavRailComponent {
         { label: 'Лабораторія', path: '/mc/lab', adminOnly: true },
         { label: 'Профіль', path: '/mc/profile' },
       ] },
-      { label: 'Налаштування', items: [
-        { label: 'Налаштування', path: '/mc/settings', adminOnly: true },
-      ] },
+      { label: 'Налаштування', items: MC_SETTINGS_TABS
+        .filter(tab => tab.id !== 'backup' || this.navigation.backupAvailable())
+        .map(tab => ({ label: tab.label, path: '/mc/settings', tab: tab.id, adminOnly: true,
+                       iconPath: /d="([^"]+)"/.exec(tab.icon)?.[1] })) },
     ];
     return groups.map(group => ({
       ...group,

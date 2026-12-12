@@ -103,6 +103,12 @@ def load_character(root: Path, character_id: str, *, require_complete: bool = Fa
     id keeps loading as before.
     """
     directory = root / character_id
+    if not (directory / "character.json").exists():
+        # #499: with the Characters module in use, a character absent from the
+        # configuration catalog comes from the module (the one library).
+        profile = _module_character(character_id)
+        if profile is not None:
+            return profile
     if require_complete:
         missing = missing_character_files(root, character_id)
         if missing:
@@ -117,6 +123,25 @@ def load_character(root: Path, character_id: str, *, require_complete: bool = Fa
         "publishing": read_json(directory / "publishing.json"),
     })
     return CharacterConfig.model_validate(base)
+
+
+def _module_character(character_id: str) -> CharacterConfig | None:
+    """The character's full profile from a READY Characters module, or None."""
+    from urllib.parse import quote
+
+    import httpx
+
+    from .module.gateway import call_module
+    try:
+        answer = call_module("characters", "GET", f"/characters/{quote(str(character_id), safe='')}")
+    except (httpx.HTTPError, ValueError):
+        return None
+    if answer is None:
+        return None
+    status, profile = answer
+    if status != 200 or not isinstance(profile, dict) or profile.get("id") != character_id:
+        return None
+    return CharacterConfig.model_validate(profile)
 
 
 def save_character(root: Path, config: CharacterConfig) -> None:

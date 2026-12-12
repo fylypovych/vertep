@@ -117,21 +117,24 @@ for (const width of [1280, 390]) {
   }
 }
 
-test('MC settings provide links to the existing settings sections', async ({ page }) => {
+test('MC sidebar «Налаштування» group lists the settings sections', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
   await page.route('**/api/**/session', route => route.fulfill({
     json: { authenticated: true, user: 'admin', role: 'admin', brands: null },
   }));
   await page.route('**/api/system/backups/available', route => route.fulfill({
     json: { available: false },
   }));
-  await page.goto('/mc/settings');
-  const sections = page.getByRole('navigation', { name: 'Налаштування' });
-  await expect(sections.getByRole('link')).toHaveCount(13);
-  await expect(sections.getByRole('link', { name: 'Загальне' })).toHaveAttribute('aria-current', 'page');
-  const publishing = sections.getByRole('link', { name: 'Публікація' });
+  await page.goto('/mc/settings?tab=system');
+  const menu = page.getByRole('navigation', { name: 'Навігація' });
+  await expect(menu.locator('a[href^="/mc/settings?tab="]')).toHaveCount(13);
+  await expect(menu.getByRole('link', { name: 'Загальне' })).toHaveAttribute('aria-current', 'page');
+  const publishing = menu.getByRole('link', { name: 'Публікація' });
   await publishing.click();
   await expect(page).toHaveURL(/\/mc\/settings\?tab=publishing$/);
   await expect(publishing).toHaveAttribute('aria-current', 'page');
+  await expect(menu.getByRole('link', { name: 'Загальне' })).not.toHaveAttribute('aria-current', 'page');
+  await expect(page.locator('.mc-settings-nav')).toHaveCount(0);
 });
 
 test('MC desktop sidebar collapses to the same accessible sections', async ({ page }) => {

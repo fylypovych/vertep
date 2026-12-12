@@ -268,6 +268,8 @@ def _load_character_prompt(job: Job) -> tuple[str, dict | None]:
         character = character.model_dump()
     except Exception:
         pass
+    if not system_prompt and character:
+        system_prompt = character.get("system_prompt") or ""  # a Characters module profile
     return system_prompt, character
 
 def generate_script(store: JobStore, job: Job) -> Job:
