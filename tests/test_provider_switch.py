@@ -1110,3 +1110,21 @@ def test_a_worker_that_cannot_activate_the_switched_provider_keeps_its_previous_
         assert read_model["matrix"]["tts"]["backend"] == "none"
         assert read_model["worker_activation"]["tts"]["mismatches"] == []
         assert read_model["worker_acks"]["voice-01"]["TTS_PROVIDER"] == "none"
+
+
+def test_provider_executor_config_delivers_wizard_ollama_model(isolated_config):
+    """The model chosen in the First Run Wizard must reach the Worker."""
+    from core.provider_switch import provider_executor_config
+
+    install = isolated_config / "installation.json"
+    data = json.loads(install.read_text(encoding="utf-8"))
+    data["ai_backend"] = {"type": "ollama", "url": None, "model": "llama3.2:1b"}
+    install.write_text(json.dumps(data), encoding="utf-8")
+    assert provider_executor_config()["OLLAMA_MODEL"] == "llama3.2:1b"
+
+
+def test_empty_ollama_model_env_falls_back_to_default(monkeypatch):
+    from adapters.llm_clients import OllamaClient
+
+    monkeypatch.setenv("OLLAMA_MODEL", "")
+    assert OllamaClient().model == "llama3.2"

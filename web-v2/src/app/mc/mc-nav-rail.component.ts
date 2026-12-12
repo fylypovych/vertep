@@ -77,7 +77,15 @@ const NAV_ICONS: Record<string, string> = {
       <nav id="mc-navigation" [attr.aria-label]="'Навігація' | t" class="flex-1 overflow-y-auto px-2 space-y-3 pb-3">
         @for (group of groups(); track group.label) {
           <section class="space-y-0.5">
-            <h2 class="mc-nav-label px-2 pt-2 pb-1 text-[11px] font-semibold text-muted-foreground">{{ group.label | t }}</h2>
+            <h2 class="mc-nav-label">
+              <button type="button" (click)="toggleGroup(group.label)"
+                      [attr.aria-expanded]="!isCollapsed(group.label)"
+                      class="flex w-full items-center justify-between px-2 pt-2 pb-1 text-[11px] font-semibold text-muted-foreground hover:text-foreground">
+                {{ group.label | t }}
+                <span aria-hidden="true" class="transition-transform" [class.-rotate-90]="isCollapsed(group.label)">⌄</span>
+              </button>
+            </h2>
+            @if (compact() || !isCollapsed(group.label)) {
             @for (item of group.items; track item.path) {
               <a [routerLink]="item.path" routerLinkActive="bg-accent text-accent-foreground"
                  [routerLinkActiveOptions]="{ paths: item.path === '/mc' || item.path === '/mc/modules' ? 'exact' : 'subset', queryParams: 'ignored', fragment: 'ignored', matrixParams: 'ignored' }"
@@ -89,6 +97,7 @@ const NAV_ICONS: Record<string, string> = {
                 </svg>
                 <span class="mc-nav-label truncate">{{ item.label | t }}</span>
               </a>
+            }
             }
           </section>
         }
@@ -122,6 +131,20 @@ export class McNavRailComponent {
   private readonly uiVersion = inject(UiVersionService);
   protected readonly isAdmin = computed(() => this.policy.userRole() === 'admin');
   protected readonly compact = signal(false);
+  // Collapsed section labels survive reloads, like the original Mission Control rail.
+  private readonly collapsedGroups = signal<string[]>(JSON.parse(localStorage.getItem('mc-nav-collapsed') ?? '[]'));
+
+  protected isCollapsed(label: string): boolean {
+    return this.collapsedGroups().includes(label);
+  }
+
+  protected toggleGroup(label: string): void {
+    const next = this.isCollapsed(label)
+      ? this.collapsedGroups().filter(item => item !== label)
+      : [...this.collapsedGroups(), label];
+    this.collapsedGroups.set(next);
+    localStorage.setItem('mc-nav-collapsed', JSON.stringify(next));
+  }
   mobileOpen = input(false);
   openMobile = output<void>();
   closeMobile = output<void>();
@@ -169,8 +192,10 @@ export class McNavRailComponent {
         { label: 'Логи', path: '/mc/logs' },
         { label: 'Стан системи', path: '/mc/health' },
         { label: 'Лабораторія', path: '/mc/lab', adminOnly: true },
-        { label: 'Налаштування', path: '/mc/settings', adminOnly: true },
         { label: 'Профіль', path: '/mc/profile' },
+      ] },
+      { label: 'Налаштування', items: [
+        { label: 'Налаштування', path: '/mc/settings', adminOnly: true },
       ] },
     ];
     return groups.map(group => ({
@@ -178,6 +203,6 @@ export class McNavRailComponent {
       items: group.items.filter(item =>
         (!item.adminOnly || this.isAdmin()) &&
         (item.path !== '/mc/lab' || this.navigation.labConfigured())),
-    }));
+    })).filter(group => group.items.length > 0);
   });
 }

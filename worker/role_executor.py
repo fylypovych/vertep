@@ -147,7 +147,7 @@ def execute_storyboard(task: dict) -> list[dict]:
     from pathlib import Path
     import json as _json
 
-    model = task.get("model") or os.getenv("OLLAMA_STORYBOARD_MODEL") or os.getenv("OLLAMA_MODEL", "llama3.2")
+    model = task.get("model") or os.getenv("OLLAMA_STORYBOARD_MODEL") or (os.getenv("OLLAMA_MODEL") or "llama3.2")
     timeout = task.get("timeout", 300)
     raw = providers.llm().complete(
         task["prompt"],

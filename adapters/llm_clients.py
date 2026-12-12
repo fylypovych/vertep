@@ -79,7 +79,7 @@ class OllamaClient(LLMClient):
         stream_fn: Callable[..., Any] | None = None,
     ) -> None:
         self.url = (url or os.getenv("OLLAMA_URL", "http://localhost:11434")).rstrip("/")
-        self.model = model or os.getenv("OLLAMA_MODEL", "llama3.2")
+        self.model = model or (os.getenv("OLLAMA_MODEL") or "llama3.2")
         self.timeout = timeout
         self._post_fn = post
         self._stream_fn = stream_fn
@@ -207,11 +207,11 @@ def get_llm_client(
             if model:
                 options["model"] = model
             elif purpose == "script":
-                options["model"] = os.getenv("OLLAMA_SCRIPT_MODEL") or os.getenv("OLLAMA_MODEL", "llama3.2")
+                options["model"] = os.getenv("OLLAMA_SCRIPT_MODEL") or (os.getenv("OLLAMA_MODEL") or "llama3.2")
             elif purpose == "storyboard":
-                options["model"] = os.getenv("OLLAMA_STORYBOARD_MODEL") or os.getenv("OLLAMA_MODEL", "llama3.2")
+                options["model"] = os.getenv("OLLAMA_STORYBOARD_MODEL") or (os.getenv("OLLAMA_MODEL") or "llama3.2")
             else:
-                options["model"] = os.getenv("OLLAMA_MODEL", "llama3.2")
+                options["model"] = (os.getenv("OLLAMA_MODEL") or "llama3.2")
         elif model:
             options["model"] = model
         return OllamaClient(**options)

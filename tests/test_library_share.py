@@ -188,3 +188,20 @@ def test_samba_entrypoint_repairs_share_parents_left_0700():
     from pathlib import Path
     entry = (Path(__file__).parents[1] / "docker" / "samba" / "entrypoint.sh").read_text(encoding="utf-8")
     assert 'for dir in work assets models models/comfyui; do if [ -d "$SHARE/$dir" ]; then chmod 0755' in entry
+
+
+
+def test_samba_entrypoint_gives_admins_full_write_and_keeps_others_read_only(tmp_path):
+    """Owner decision 12.12.2026: administrators write and delete everywhere, moderators stay read-only."""
+    import re
+    import subprocess
+    from pathlib import Path
+    entry = (Path(__file__).parents[1] / "docker" / "samba" / "entrypoint.sh").read_text(encoding="utf-8")
+    assert "   read only = yes\n" in entry and "include = /etc/samba/admins.conf" in entry
+    snippet = re.search(r"^  admins=.*?\n  fi > /etc/samba/admins.conf$", entry, re.M | re.S).group(0)
+    views = tmp_path / "views"
+    views.write_text("vts1 . .\nvts2 library/b1 library/b1\nvts3 . .\n", encoding="utf-8")
+    out = tmp_path / "admins.conf"
+    script = snippet.replace('"$CONF/views"', str(views)).replace("/etc/samba/admins.conf", str(out))
+    subprocess.run(["sh", "-c", script], check=True)
+    assert out.read_text(encoding="utf-8") == "   admin users = vts1 vts3 \n   write list = vts1 vts3 \n"

@@ -11,7 +11,7 @@ class LLMAdapter:
                   "title, description, hashtags, voiceover and scenes. Each scene must contain image prompt, "
                   "video_prompt and duration. Topic:\n" + topic)
         response = httpx.post(f"{os.getenv('OLLAMA_URL', 'http://localhost:11434')}/api/generate",
-                              json={"model": os.getenv("OLLAMA_MODEL", "llama3.2"), "prompt": prompt, "format": "json", "stream": False}, timeout=300)
+                              json={"model": (os.getenv("OLLAMA_MODEL") or "llama3.2"), "prompt": prompt, "format": "json", "stream": False}, timeout=300)
         response.raise_for_status()
         raw = response.json().get("response", "")
         try:

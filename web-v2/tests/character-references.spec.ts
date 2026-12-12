@@ -18,6 +18,7 @@ function mockApi(page: any, uploads: string[]) {
     if (path.endsWith('/session')) return route.fulfill({ json: { authenticated: true, username: 'admin', user: 'admin', role: 'admin' } });
     if (path.endsWith('/status')) return route.fulfill({ json: { system: { state: 'NORMAL', reason: null }, version: '0' } });
     if (path === charactersApi && method === 'GET') return route.fulfill({ json: [{ id: 'old_one', name: 'Старий', language: 'uk' }] });
+    if (path === `${charactersApi}/old_one` && method === 'GET') return route.fulfill({ json: { id: 'old_one', name: 'Старий', language: 'uk', enabled: true } });
     if (path === charactersApi && method === 'POST') return route.fulfill({ json: JSON.parse(request.postData() || '{}') });
     if (path.endsWith('/references') && method === 'POST') {
       uploads.push(path);
@@ -30,15 +31,16 @@ function mockApi(page: any, uploads: string[]) {
   });
 }
 
-test('референс старого персонажа завантажується одразу з вікна редагування', async ({ page }) => {
+test('«Редагувати» відкриває профіль персонажа, де референс завантажується одразу', async ({ page }) => {
   const uploads: string[] = [];
   await mockApi(page, uploads);
   await activeModules(page);
   await page.goto('/characters');
   await page.getByTestId('edit-character-button').click();
+  await expect(page).toHaveURL(/\/characters\/old_one$/);
   await page.getByTestId('character-reference-input').setInputFiles(file);
-  await expect(page.getByTestId('character-reference')).toHaveCount(1);
-  expect(uploads).toEqual([`${charactersApi}/old_one/references`]);
+  await expect(page.getByTestId('character-ref-thumb')).toHaveCount(1);
+  expect(uploads).toEqual(['/api/characters/old_one/references']);
 });
 
 test('референс нового персонажа завантажується лише після збереження', async ({ page }) => {

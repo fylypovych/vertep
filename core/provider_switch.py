@@ -98,6 +98,14 @@ def provider_executor_config() -> dict[str, str]:
     if transaction.get("status") == "ROLLED_BACK" and transaction.get("targets"):
         for key, value in transaction.get("delivery_before", {}).items():
             overrides.setdefault(key, value)
+    # The First Run Wizard model lives only in installation.json; without it the
+    # Worker asks Ollama for an empty/default model name and gets 404.
+    try:
+        backend = json.loads((config_root() / "installation.json").read_text(encoding="utf-8")).get("ai_backend")
+    except (OSError, ValueError, AttributeError):
+        backend = None
+    if isinstance(backend, dict) and backend.get("type") == "ollama" and backend.get("model"):
+        overrides.setdefault("OLLAMA_MODEL", str(backend["model"]))
     return {key: overrides[key] for key in sorted(overrides)
             if key in _PROVIDER_EXECUTOR_ENV_ALLOWLIST}
 

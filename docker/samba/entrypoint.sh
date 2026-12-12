@@ -1,8 +1,9 @@
 #!/bin/sh
 # #573: serves /vertep_share as \\<host>\vertep_share. CORE writes the state to
 # /data/config/samba (read-only here): settings.json, smbpasswd, usermap and views.
-# Each user gets its own view /views/<unix>: administrators the whole tree (read,
-# write only to inbox/), moderators links to the folders of their brands only.
+# Each user gets its own view /views/<unix>: administrators the whole tree with full
+# write and delete (owner decision 12.12.2026), moderators read-only links to the
+# folders of their brands only.
 # Secrets never live in the share.
 set -eu
 CONF=/data/config/samba
@@ -45,7 +46,7 @@ cat > /etc/samba/smb.conf <<EOF
    path = /views/%u
    wide links = yes
    browseable = yes
-   read only = no
+   read only = yes
    guest ok = no
    valid users = @$GROUP
    force group = $GROUP
@@ -53,14 +54,20 @@ cat > /etc/samba/smb.conf <<EOF
    directory mask = 2775
    veto files = /.vertep/
    hide dot files = yes
+   include = /etc/samba/admins.conf
 EOF
+: > /etc/samba/admins.conf
 
-# Unix permissions keep the share read-only: Vertep's files belong to root, only
-# inbox/ is group-writable for $GROUP.
+# The share is read-only; administrators (the accounts whose view is the whole
+# tree, ". ." in views) write and delete everywhere as root via admin users.
 sync_users() {
   : > /etc/samba/usermap
   if [ -f "$CONF/usermap" ]; then cat "$CONF/usermap" > /etc/samba/usermap; fi
   build_views
+  admins=$(awk '$2 == "." { printf "%s ", $1 }' "$CONF/views" 2>/dev/null)
+  if [ -n "$admins" ]; then
+    printf '   admin users = %s\n   write list = %s\n' "$admins" "$admins"
+  fi > /etc/samba/admins.conf
   rm -f /var/lib/samba/private/passdb.tdb
   if [ -s "$CONF/smbpasswd" ]; then
     while IFS=: read -r name uid _rest; do

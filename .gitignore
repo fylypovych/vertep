@@ -88,3 +88,4 @@ node_modules/
 # pytest-testmon data for the local `тест` command (scripts/pytest-affected.py)
 /.testmondata
 /.testmondata-*
+/.openclaw
