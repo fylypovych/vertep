@@ -116,6 +116,9 @@ def disposable_core(tmp_path_factory):
         "WEB_UPDATE_ENABLED": "true",
         "ADMIN_PASSWORD": ADMIN_PASSWORD,
         "COOKIE_SECURE": "false",
+        # CORE reports the active runtime the host agent installs (current/VERSION),
+        # as the appliance does; otherwise it reads this repository's VERSION.
+        "VERTEP_ROOT": str(base / "runtime"),
     }
     env.pop("USERS_JSON", None)
     # The disposable CORE proves the update flow only; an inherited Redis URL
