@@ -11,6 +11,7 @@ and open the module page in the panel.
 import base64
 import json
 import os
+import re
 import threading
 import time
 from datetime import datetime, timezone
@@ -155,11 +156,15 @@ def test_owner_non_owner_and_admin_through_the_gateway_in_the_browser(module_run
                 assert made["name"] == "З панелі" and made["owner_brand_id"] == "brand-a"
                 page.reload()
                 page.get_by_test_id("characters-search").fill("panel-made")
-                page.get_by_role("button", name="Редагувати").first.click()
-                page.get_by_test_id("character-name-input").fill("З панелі 2")
-                page.get_by_role("button", name="Зберегти").click()
-                expect(modal).to_be_hidden()
+                # «Редагувати» opens the character profile, which saves through the module.
+                page.get_by_test_id("edit-character-button").first.click()
+                expect(page).to_have_url(re.compile(r"/characters/panel-made$"))
+                page.get_by_test_id("character-name").fill("З панелі 2")
+                with page.expect_response(lambda r: r.request.method == "PUT" and "/characters/panel-made" in r.url) as edited:
+                    page.get_by_test_id("character-save-btn").click()
+                assert edited.value.ok
                 assert admin.request.get(url + "/api/modules/characters/v1/characters/panel-made?brand_id=brand-a").json()["name"] == "З панелі 2"
+                page.goto(url + "/characters")
                 page.get_by_test_id("create-character-button").click()
                 page.get_by_test_id("character-id-input").fill("panel-made")
                 page.get_by_test_id("character-name-input").fill("Дубль")
