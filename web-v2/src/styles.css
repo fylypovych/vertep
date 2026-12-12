@@ -46,8 +46,9 @@ input[type='file']::file-selector-button:hover {
   @apply bg-slate-200;
 }
 
-/* Web UI v3: light Paper design tokens (scoped to .v3-paper-theme so v2 stays untouched) */
-.v3-paper-theme {
+/* Web UI v3: light Paper design tokens. .v3-paper-theme is the v3 shell; .v3-paper-tokens lets
+   v2 and MC host the shared v3 pages (character profile, account profile) without the shell background. */
+.v3-paper-theme, .v3-paper-tokens {
   --v3-bg: #f4f3ef;
   --v3-surface: #ffffff;
   --v3-surface-subtle: #faf9f6;
@@ -67,6 +68,16 @@ input[type='file']::file-selector-button:hover {
   --v3-danger: #d64545;
   --v3-danger-soft: #fdeeee;
   --v3-shadow-card: 0 6px 14px -6px rgba(37, 36, 34, 0.12), 0 1px 2px rgba(37, 36, 34, 0.05);
+  --v3-coral-ink: #b8512b;
+  --v3-sky-ink: #236e73;
+  --v3-amber-ink: #a35d15;
+  --v3-accent-ink: #0d6e50;
+  --v3-chip: #efede7;
+  --v3-on-accent: #ffffff;
+  color: var(--v3-text);
+}
+
+.v3-paper-theme {
   background-color: var(--v3-bg);
   color: var(--v3-text);
   color-scheme: light;
@@ -85,7 +96,7 @@ input[type='file']::file-selector-button:hover {
   padding: 0.55rem 0.75rem;
   border-radius: 0.5rem;
   border: 1px solid var(--v3-border-strong);
-  background-color: #ffffff;
+  background-color: var(--v3-surface);
   color: var(--v3-text);
   font-size: 0.875rem;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
@@ -110,7 +121,7 @@ input[type='file']::file-selector-button:hover {
   padding: 0.5rem 1rem;
   border-radius: 9999px;
   background-color: var(--v3-accent);
-  color: #ffffff;
+  color: var(--v3-on-accent);
   font-size: 0.8125rem;
   font-weight: 600;
   letter-spacing: 0.01em;
@@ -134,7 +145,7 @@ input[type='file']::file-selector-button:hover {
   padding: 0.5rem 1rem;
   border-radius: 9999px;
   border: 1px solid var(--v3-border-strong);
-  background-color: #ffffff;
+  background-color: var(--v3-surface);
   color: var(--v3-text);
   font-size: 0.8125rem;
   font-weight: 500;
@@ -169,6 +180,48 @@ input[type='file']::file-selector-button:hover {
   cursor: not-allowed;
 }
 
+/* MC hosts the shared v3 pages: map the Paper tokens onto the active MC theme. */
+.mc-shell .v3-paper-tokens {
+  --v3-bg: transparent;
+  --v3-surface: hsl(var(--card));
+  --v3-surface-subtle: hsl(var(--muted));
+  --v3-border: hsl(var(--border));
+  --v3-border-strong: hsl(var(--input));
+  --v3-text: hsl(var(--foreground));
+  --v3-text-muted: hsl(var(--muted-foreground));
+  --v3-text-subtle: hsl(var(--muted-foreground));
+  --v3-accent: hsl(var(--primary));
+  --v3-accent-soft: hsl(var(--primary) / 0.14);
+  --v3-accent-ink: hsl(var(--primary));
+  --v3-on-accent: hsl(var(--primary-foreground));
+  --v3-coral-soft: hsl(var(--warning) / 0.14);
+  --v3-coral-ink: hsl(var(--warning));
+  --v3-sky-soft: hsl(var(--info) / 0.14);
+  --v3-sky-ink: hsl(var(--info));
+  --v3-amber-soft: hsl(var(--warning) / 0.14);
+  --v3-amber-ink: hsl(var(--warning));
+  --v3-danger: hsl(var(--destructive));
+  --v3-danger-soft: hsl(var(--destructive) / 0.14);
+  --v3-chip: hsl(var(--muted));
+  --v3-shadow-card: none;
+}
+
+/* MC scrollbars, as in the original Mission Control. */
+.mc-shell ::-webkit-scrollbar,
+.mc-shell::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+.mc-shell ::-webkit-scrollbar-track {
+  background: transparent;
+}
+.mc-shell ::-webkit-scrollbar-thumb {
+  background-color: hsl(var(--border));
+  border-radius: 9999px;
+}
+.mc-shell ::-webkit-scrollbar-thumb:hover {
+  background-color: hsl(var(--muted-foreground));
+}
 
 @theme inline {
   --color-background: hsl(var(--background));

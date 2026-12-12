@@ -50,7 +50,7 @@ type CharacterCardItem = Character & { references?: { filename: string }[] };
             <div class="flex flex-wrap items-center gap-1.5">
               <button type="button" (click)="selectedBrand.set('')"
                       class="px-3 py-1.5 rounded-full text-xs font-medium border transition-colors"
-                      [style.background-color]="selectedBrand() === '' ? 'var(--v3-accent-soft)' : '#ffffff'"
+                      [style.background-color]="selectedBrand() === '' ? 'var(--v3-accent-soft)' : 'var(--v3-surface)'"
                       [style.color]="selectedBrand() === '' ? 'var(--v3-accent)' : 'var(--v3-text-muted)'"
                       [style.border-color]="selectedBrand() === '' ? 'transparent' : 'var(--v3-border-strong)'">
                 {{ 'Усі бренди' | t }}
@@ -58,8 +58,8 @@ type CharacterCardItem = Character & { references?: { filename: string }[] };
               @for (b of brandFilters(); track b) {
                 <button type="button" (click)="selectedBrand.set(b)"
                         class="px-3 py-1.5 rounded-full text-xs font-medium border transition-colors"
-                        [style.background-color]="selectedBrand() === b ? 'var(--v3-coral-soft)' : '#ffffff'"
-                        [style.color]="selectedBrand() === b ? '#b8512b' : 'var(--v3-text-muted)'"
+                        [style.background-color]="selectedBrand() === b ? 'var(--v3-coral-soft)' : 'var(--v3-surface)'"
+                        [style.color]="selectedBrand() === b ? 'var(--v3-coral-ink)' : 'var(--v3-text-muted)'"
                         [style.border-color]="selectedBrand() === b ? 'transparent' : 'var(--v3-border-strong)'">
                   {{ b }}
                 </button>
@@ -83,7 +83,7 @@ type CharacterCardItem = Character & { references?: { filename: string }[] };
             <article class="v3-paper-card overflow-hidden flex flex-col" [attr.data-testid]="'v3-character-card-' + character.id">
               <div class="p-5 flex items-start gap-4 flex-1">
                 <div class="w-14 h-14 rounded-2xl overflow-hidden flex items-center justify-center text-base font-bold flex-shrink-0 border"
-                     style="background-color: var(--v3-coral-soft); border-color: var(--v3-border); color: #b8512b">
+                     style="background-color: var(--v3-coral-soft); border-color: var(--v3-border); color: var(--v3-coral-ink)">
                   @let avatar = avatarFor(character);
                   @if (avatar && !failedAvatars.has(avatar)) {
                     <img [src]="avatar" [alt]="character.name" (error)="markAvatarFailed(avatar)"
@@ -99,7 +99,7 @@ type CharacterCardItem = Character & { references?: { filename: string }[] };
                       {{ character.name }}
                     </a>
                     <span class="px-2 py-0.5 rounded-full text-[11px] font-medium flex-shrink-0"
-                          [style.background-color]="isActive(character) ? 'var(--v3-accent-soft)' : '#efede7'"
+                          [style.background-color]="isActive(character) ? 'var(--v3-accent-soft)' : 'var(--v3-chip)'"
                           [style.color]="isActive(character) ? 'var(--v3-accent)' : 'var(--v3-text-muted)'">
                       {{ (isActive(character) ? 'Активний' : 'Неактивний') | t }}
                     </span>
@@ -107,16 +107,16 @@ type CharacterCardItem = Character & { references?: { filename: string }[] };
                   <p class="text-xs font-mono truncate mt-0.5" style="color: var(--v3-text-subtle)">{{ character.id }}</p>
 
                   <div class="flex flex-wrap items-center gap-1.5 mt-3">
-                    <span class="px-2 py-0.5 rounded text-[11px] font-medium" style="background-color: var(--v3-sky-soft); color: #236e73">
+                    <span class="px-2 py-0.5 rounded text-[11px] font-medium" style="background-color: var(--v3-sky-soft); color: var(--v3-sky-ink)">
                       {{ (character.language || 'uk').toUpperCase() }}
                     </span>
                     @if (character.owner_brand_id) {
-                      <span class="px-2 py-0.5 rounded text-[11px] font-medium" style="background-color: var(--v3-coral-soft); color: #b8512b">
+                      <span class="px-2 py-0.5 rounded text-[11px] font-medium" style="background-color: var(--v3-coral-soft); color: var(--v3-coral-ink)">
                         {{ character.owner_brand_id }}
                       </span>
                     }
                     @if (character.voice.provider && character.voice.provider !== 'none') {
-                      <span class="px-2 py-0.5 rounded text-[11px]" style="background-color: #efede7; color: var(--v3-text-muted)">
+                      <span class="px-2 py-0.5 rounded text-[11px]" style="background-color: var(--v3-chip); color: var(--v3-text-muted)">
                         {{ character.voice.provider }}
                       </span>
                     }

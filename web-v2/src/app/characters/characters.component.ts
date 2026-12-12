@@ -1,8 +1,10 @@
 import { TPipe } from '../core/i18n/t.pipe';
-import { Component, OnInit, OnDestroy, signal } from '@angular/core';
+import { Component, OnInit, OnDestroy, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { RouterModule } from '@angular/router';
+import { Router, RouterModule } from '@angular/router';
+import { characterAvatarReference } from '../core/presentation';
+import { panelRoutePrefix } from '../core/services/ui-version.service';
 import { catchError, concatMap, from, Observable, of, tap, toArray } from 'rxjs';
 import { CharacterReference, ResourcesApiService, ModuleCharacter, MigrationResult } from '../core/api/resources.api';
 import { ToastService } from '../core/services/toast.service';
@@ -15,23 +17,47 @@ import { ErrorStateComponent } from '../shared/error-state.component';
 @Component({
   selector: 'app-characters',
   standalone: true,
+  host: { class: 'v3-paper-tokens block' },
   imports: [TPipe, CommonModule, FormsModule, RouterModule, LoadingStateComponent, ErrorStateComponent],
   template: `
-    <div class="panel-page bg-white rounded-xl border border-slate-200 p-5" data-testid="characters-page">
-      <div class="panel-page-heading flex items-center justify-between mb-4">
-        <h3 class="text-lg font-semibold text-slate-900">{{ 'Персонажі' | t }}</h3>
+    <div class="panel-page space-y-5" data-testid="characters-page">
+      <div class="panel-page-heading flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <p class="text-xs font-semibold uppercase tracking-wider" style="color: var(--v3-text-subtle)">{{ 'Студія' | t }}</p>
+          <h3 class="text-xl font-semibold" style="color: var(--v3-text)">{{ 'Персонажі' | t }}</h3>
+        </div>
         <div class="flex items-center gap-2">
           @if (policy.can('admin_module_migrate').allowed) {
-            <button (click)="runMigration()" data-testid="migrate-characters-button" class="px-4 py-2 bg-amber-600 text-white rounded-lg hover:bg-amber-700 text-sm font-medium">{{ 'Міграція' | t }}</button>
+            <button (click)="runMigration()" data-testid="migrate-characters-button" class="v3-btn-secondary">{{ 'Міграція' | t }}</button>
           }
-          <button (click)="openCreateModal()" data-testid="create-character-button" [disabled]="!canCreateCharacter" [title]="(createCharacterReason || 'Новий персонаж') | t" class="px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 text-sm font-medium disabled:opacity-50">
-            {{ 'Новий персонаж' | t }}
+          <button (click)="openCreateModal()" data-testid="create-character-button" [disabled]="!canCreateCharacter" [title]="(createCharacterReason || 'Новий персонаж') | t" class="v3-btn-primary">
+            + {{ 'Новий персонаж' | t }}
           </button>
         </div>
       </div>
 
-      <div class="panel-page-filters mb-4">
-        <input [(ngModel)]="search" (input)="onSearch()" data-testid="characters-search" placeholder="{{ 'Пошук за ім\\'ям або ID...' | t }}" class="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm">
+      <div class="panel-page-filters v3-paper-card p-4 flex flex-col md:flex-row gap-3">
+        <input [(ngModel)]="search" (input)="onSearch()" data-testid="characters-search" placeholder="{{ 'Пошук за ім\\'ям або ID...' | t }}" class="v3-input flex-1">
+        @if (brandFilters.length > 1) {
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button type="button" (click)="selectBrand('')"
+                    class="px-3 py-1.5 rounded-full text-xs font-medium border transition-colors"
+                    [style.background-color]="selectedBrand === '' ? 'var(--v3-accent-soft)' : 'var(--v3-surface)'"
+                    [style.color]="selectedBrand === '' ? 'var(--v3-accent)' : 'var(--v3-text-muted)'"
+                    [style.border-color]="selectedBrand === '' ? 'transparent' : 'var(--v3-border-strong)'">
+              {{ 'Усі бренди' | t }}
+            </button>
+            @for (b of brandFilters; track b) {
+              <button type="button" (click)="selectBrand(b)"
+                      class="px-3 py-1.5 rounded-full text-xs font-medium border transition-colors"
+                      [style.background-color]="selectedBrand === b ? 'var(--v3-coral-soft)' : 'var(--v3-surface)'"
+                      [style.color]="selectedBrand === b ? 'var(--v3-coral-ink)' : 'var(--v3-text-muted)'"
+                      [style.border-color]="selectedBrand === b ? 'transparent' : 'var(--v3-border-strong)'">
+                {{ b }}
+              </button>
+            }
+          </div>
+        }
       </div>
 
       @if (loading()) {
@@ -39,45 +65,62 @@ import { ErrorStateComponent } from '../shared/error-state.component';
       } @else if (error()) {
         <app-error-state [message]="error()!" (retry)="loadCharacters()" />
       } @else {
-        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
           @for (character of pagedCharacters; track character.id) {
-            <div class="panel-page-card border border-slate-200 rounded-lg p-4 hover:shadow-md transition-shadow">
-              <div class="flex items-center justify-between mb-2">
-                <h4 class="font-semibold text-slate-900">{{ character.name }}</h4>
-                <div class="flex items-center gap-2">
-                  <span class="text-xs text-slate-500">{{ character.language }}</span>
-                  @if (character.owner_brand_id) {
-                    <span class="px-2 py-0.5 text-xs bg-blue-100 text-blue-700 rounded">{{ character.owner_brand_id }}</span>
-                  }
-                  @if (character.active !== undefined) {
-                    <span class="px-2 py-0.5 text-xs rounded" [class]="character.active ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-500'">
-                      {{ character.active ? 'Активний' : 'Неактивний' }}
-                    </span>
+            <article class="panel-page-card v3-paper-card overflow-hidden flex flex-col" [attr.data-testid]="'character-card-' + character.id">
+              <div class="p-5 flex items-start gap-4 flex-1">
+                <div class="w-14 h-14 rounded-2xl overflow-hidden flex items-center justify-center text-base font-bold flex-shrink-0 border"
+                     style="background-color: var(--v3-coral-soft); border-color: var(--v3-border); color: var(--v3-coral-ink)">
+                  @let avatar = avatarFor(character);
+                  @if (avatar && !failedAvatars.has(avatar)) {
+                    <img [src]="avatar" [alt]="character.name" (error)="failedAvatars.add(avatar)" class="w-full h-full object-cover">
+                  } @else {
+                    <span>{{ initialsFor(character) }}</span>
                   }
                 </div>
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-start justify-between gap-2">
+                    <a [routerLink]="[panel + '/characters', character.id]" class="text-base font-semibold truncate hover:underline" style="color: var(--v3-text)">{{ character.name }}</a>
+                    <span class="px-2 py-0.5 rounded-full text-[11px] font-medium flex-shrink-0"
+                          [style.background-color]="isActive(character) ? 'var(--v3-accent-soft)' : 'var(--v3-chip)'"
+                          [style.color]="isActive(character) ? 'var(--v3-accent)' : 'var(--v3-text-muted)'">
+                      {{ (isActive(character) ? 'Активний' : 'Неактивний') | t }}
+                    </span>
+                  </div>
+                  <p class="text-xs font-mono truncate mt-0.5" style="color: var(--v3-text-subtle)">{{ character.id }}</p>
+                  <div class="flex flex-wrap items-center gap-1.5 mt-3">
+                    <span class="px-2 py-0.5 rounded text-[11px] font-medium" style="background-color: var(--v3-sky-soft); color: var(--v3-sky-ink)">{{ (character.language || 'uk').toUpperCase() }}</span>
+                    @if (character.owner_brand_id) {
+                      <span class="px-2 py-0.5 rounded text-[11px] font-medium" style="background-color: var(--v3-coral-soft); color: var(--v3-coral-ink)">{{ character.owner_brand_id }}</span>
+                    }
+                    @if (character.voice.provider && character.voice.provider !== 'none') {
+                      <span class="px-2 py-0.5 rounded text-[11px]" style="background-color: var(--v3-chip); color: var(--v3-text-muted)">{{ character.voice.provider }}</span>
+                    }
+                  </div>
+                </div>
               </div>
-              <p class="text-sm text-slate-600 mb-3">{{ character.id }}</p>
-              <div class="flex flex-wrap gap-2 mb-2">
-                <button (click)="editCharacter(character)" class="text-sm text-blue-600 hover:text-blue-700 font-medium" data-testid="edit-character-button">{{ 'Редагувати' | t }}</button>
-                <button (click)="deleteCharacter(character.id!)" [disabled]="!canDeleteCharacter" [title]="(deleteCharacterReason || 'Видалити') | t" class="text-sm text-red-600 hover:text-red-700 font-medium disabled:opacity-40" data-testid="delete-character-button">{{ 'Видалити' | t }}</button>
+              <div class="px-5 py-3 border-t flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs font-medium"
+                   style="border-color: var(--v3-border); background-color: var(--v3-surface-subtle)">
+                <a [routerLink]="[panel + '/characters', character.id]" class="font-semibold hover:underline mr-auto" style="color: var(--v3-accent)" [attr.data-testid]="'open-character-' + character.id">{{ 'Відкрити профіль' | t }} →</a>
+                <button (click)="editCharacter(character)" class="hover:underline" style="color: var(--v3-sky-ink)" data-testid="edit-character-button">{{ 'Редагувати' | t }}</button>
                 @if (character.active !== false) {
-                    <button (click)="deactivateCharacter(character.id!)" class="text-sm text-amber-600 hover:text-amber-700 font-medium" data-testid="deactivate-character-button">{{ 'Деактивувати' | t }}</button>
-                  } @else {
-                    <button (click)="activateCharacter(character.id!)" class="text-sm text-emerald-600 hover:text-emerald-700 font-medium" data-testid="activate-character-button">{{ 'Активувати' | t }}</button>
-                  }
-                  <button (click)="manageCollaborations(character)" class="text-sm text-violet-600 hover:text-violet-700 font-medium" data-testid="collaborations-button">{{ 'Співпраця' | t }}</button>
-
+                  <button (click)="deactivateCharacter(character.id!)" class="hover:underline" style="color: var(--v3-amber-ink)" data-testid="deactivate-character-button">{{ 'Деактивувати' | t }}</button>
+                } @else {
+                  <button (click)="activateCharacter(character.id!)" class="hover:underline" style="color: var(--v3-accent)" data-testid="activate-character-button">{{ 'Активувати' | t }}</button>
+                }
+                <button (click)="manageCollaborations(character)" class="hover:underline" style="color: var(--v3-text-muted)" data-testid="collaborations-button">{{ 'Співпраця' | t }}</button>
+                <button (click)="deleteCharacter(character.id!)" [disabled]="!canDeleteCharacter" [title]="(deleteCharacterReason || 'Видалити') | t" class="hover:underline disabled:opacity-40" style="color: var(--v3-danger)" data-testid="delete-character-button">{{ 'Видалити' | t }}</button>
               </div>
-            </div>
+            </article>
           } @empty {
-            <div class="col-span-full text-center text-slate-500 py-6" data-testid="characters-empty">{{ 'Персонажів не знайдено' | t }}</div>
+            <div class="col-span-full v3-paper-card text-center py-8 text-sm" style="color: var(--v3-text-muted)" data-testid="characters-empty">{{ 'Персонажів не знайдено' | t }}</div>
           }
         </div>
         @if (pages > 1) {
-          <div class="flex items-center justify-between mt-4">
-            <button (click)="prevPage()" [disabled]="page === 1" class="px-3 py-1.5 text-sm border border-slate-200 rounded-lg disabled:opacity-50">{{ 'Назад' | t }}</button>
-            <span class="text-sm text-slate-600">{{ 'Сторінка' | t }} {{ page }} {{ 'з' | t }} {{ pages }}</span>
-            <button (click)="nextPage()" [disabled]="page === pages" class="px-3 py-1.5 text-sm border border-slate-200 rounded-lg disabled:opacity-50">{{ 'Вперед' | t }}</button>
+          <div class="flex items-center justify-between">
+            <button (click)="prevPage()" [disabled]="page === 1" class="v3-btn-secondary disabled:opacity-50">{{ 'Назад' | t }}</button>
+            <span class="text-sm" style="color: var(--v3-text-muted)">{{ 'Сторінка' | t }} {{ page }} {{ 'з' | t }} {{ pages }}</span>
+            <button (click)="nextPage()" [disabled]="page === pages" class="v3-btn-secondary disabled:opacity-50">{{ 'Вперед' | t }}</button>
           </div>
         }
       }
@@ -85,24 +128,24 @@ import { ErrorStateComponent } from '../shared/error-state.component';
 
     <!-- Character Form Modal -->
     <div *ngIf="showModal()" data-testid="character-modal" class="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-      <div class="bg-white rounded-xl p-6 w-full max-w-2xl mx-4 max-h-[90vh] overflow-y-auto">
-        <h3 class="text-lg font-semibold text-slate-900 mb-4">{{ (editingId ? 'Редагувати персонажа' : 'Новий персонаж') | t }}</h3>
+      <div class="v3-paper-card p-6 w-full max-w-2xl mx-4 max-h-[90vh] overflow-y-auto">
+        <h3 class="text-lg font-semibold  mb-4">{{ (editingId ? 'Редагувати персонажа' : 'Новий персонаж') | t }}</h3>
         <div class="space-y-4 max-h-[70vh] overflow-y-auto">
           <!-- Base metadata -->
-          <div class="border border-slate-200 rounded-lg p-3">
-            <h4 class="text-xs font-medium text-slate-500 mb-2">{{ 'Основна інформація' | t }}</h4>
+          <div class="v3-paper-card p-3">
+            <h4 class="text-xs font-medium opacity-70 mb-2">{{ 'Основна інформація' | t }}</h4>
             <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
               <div>
-                <label class="block text-sm font-medium text-slate-700 mb-1">{{ 'Назва' | t }}</label>
-                <input [(ngModel)]="form.name" data-testid="character-name-input" placeholder="{{ 'Наприклад, Дід Самогонщик' | t }}" class="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm">
+                <label class="block text-sm font-medium  mb-1">{{ 'Назва' | t }}</label>
+                <input [(ngModel)]="form.name" data-testid="character-name-input" placeholder="{{ 'Наприклад, Дід Самогонщик' | t }}" class="v3-input">
               </div>
               <div>
-                <label class="block text-sm font-medium text-slate-700 mb-1">{{ 'Системний ID' | t }}</label>
-                <input [(ngModel)]="form.id" data-testid="character-id-input" [disabled]="!!editingId" placeholder="{{ 'автоматично згенерований ID' | t }}" class="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm disabled:bg-slate-100">
+                <label class="block text-sm font-medium  mb-1">{{ 'Системний ID' | t }}</label>
+                <input [(ngModel)]="form.id" data-testid="character-id-input" [disabled]="!!editingId" placeholder="{{ 'автоматично згенерований ID' | t }}" class="v3-input">
               </div>
               <div>
-                <label class="block text-sm font-medium text-slate-700 mb-1">{{ 'Мова' | t }}</label>
-                <select [(ngModel)]="form.language" class="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm">
+                <label class="block text-sm font-medium  mb-1">{{ 'Мова' | t }}</label>
+                <select [(ngModel)]="form.language" class="v3-input">
                   <option value="uk">{{ 'Українська' | t }}</option>
                   <option value="en">{{ 'Англійська' | t }}</option>
                   <option value="pl">{{ 'Польська' | t }}</option>
@@ -110,9 +153,9 @@ import { ErrorStateComponent } from '../shared/error-state.component';
                 </select>
               </div>
               <div>
-                  <label class="block text-sm font-medium text-slate-700 mb-1">{{ 'Власник (бренд)' | t }}</label>
+                  <label class="block text-sm font-medium  mb-1">{{ 'Власник (бренд)' | t }}</label>
                   @if (brands().length) {
-                    <select [(ngModel)]="form.owner_brand_id" data-testid="character-owner-brand" class="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm bg-white">
+                    <select [(ngModel)]="form.owner_brand_id" data-testid="character-owner-brand" class="v3-input">
                       @if (form.owner_brand_id && !hasBrand(form.owner_brand_id)) {
                         <option [value]="form.owner_brand_id">{{ form.owner_brand_id }}</option>
                       }
@@ -121,40 +164,40 @@ import { ErrorStateComponent } from '../shared/error-state.component';
                       }
                     </select>
                   } @else {
-                    <input [(ngModel)]="form.owner_brand_id" placeholder="vertep" class="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm">
+                    <input [(ngModel)]="form.owner_brand_id" placeholder="vertep" class="v3-input">
                   }
                 </div>
 
               <div class="flex items-end">
                 <div class="flex items-center gap-2">
                   <input type="checkbox" [(ngModel)]="form.enabled" id="enabled">
-                  <label for="enabled" class="text-sm text-slate-700">{{ 'Персонаж увімкнений (legacy)' | t }}</label>
+                  <label for="enabled" class="text-sm ">{{ 'Персонаж увімкнений (legacy)' | t }}</label>
                 </div>
               </div>
               <div class="flex items-end">
                   <div class="flex items-center gap-2">
                     <input type="checkbox" [(ngModel)]="form.active" id="active">
-                    <label for="active" class="text-sm text-slate-700">{{ 'Модуль активний' | t }}</label>
+                    <label for="active" class="text-sm ">{{ 'Модуль активний' | t }}</label>
                   </div>
                 </div>
 
               <div class="md:col-span-2">
-                <label class="block text-sm font-medium text-slate-700 mb-1">Workflow</label>
-                <input [(ngModel)]="form.workflow" placeholder="workflows/image/demo.json" class="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm">
+                <label class="block text-sm font-medium  mb-1">Workflow</label>
+                <input [(ngModel)]="form.workflow" placeholder="workflows/image/demo.json" class="v3-input">
               </div>
             </div>
           </div>
 
           <!-- System prompt -->
-          <div class="border border-slate-200 rounded-lg p-3">
-            <h4 class="text-xs font-medium text-slate-500 mb-2">{{ 'Системний промпт' | t }}</h4>
-            <textarea [(ngModel)]="form.system_prompt" placeholder="{{ 'Опишіть стиль мовлення, характер, знання та обмеження персонажа.' | t }}" rows="6" class="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm resize-y"></textarea>
+          <div class="v3-paper-card p-3">
+            <h4 class="text-xs font-medium opacity-70 mb-2">{{ 'Системний промпт' | t }}</h4>
+            <textarea [(ngModel)]="form.system_prompt" placeholder="{{ 'Опишіть стиль мовлення, характер, знання та обмеження персонажа.' | t }}" rows="6" class="v3-input resize-y"></textarea>
           </div>
 
           <!-- Reference images -->
-          <div class="border border-slate-200 rounded-lg p-3" data-testid="character-references">
-            <h4 class="text-xs font-medium text-slate-500 mb-2">{{ 'Референси персонажа' | t }}</h4>
-            <p class="text-sm text-slate-500 mb-3">{{ 'Зразки зовнішності. Вони автоматично використовуються в кожній генерації зображень цього персонажа. До 5 файлів PNG, JPEG або WebP, кожен до 10 МБ.' | t }}</p>
+          <div class="v3-paper-card p-3" data-testid="character-references">
+            <h4 class="text-xs font-medium opacity-70 mb-2">{{ 'Референси персонажа' | t }}</h4>
+            <p class="text-sm opacity-70 mb-3">{{ 'Зразки зовнішності. Вони автоматично використовуються в кожній генерації зображень цього персонажа. До 5 файлів PNG, JPEG або WebP, кожен до 10 МБ.' | t }}</p>
             <div class="flex flex-wrap gap-3 mb-3">
               @for (item of references(); track item.filename) {
                 <div class="relative w-24 h-24" data-testid="character-reference">
@@ -171,17 +214,17 @@ import { ErrorStateComponent } from '../shared/error-state.component';
             </div>
             <input type="file" accept="image/png,image/jpeg,image/webp" multiple data-testid="character-reference-input" [disabled]="!canSaveCharacter || saving()" (change)="addReferences($event)">
             @if (!editingId) {
-              <p class="text-xs text-slate-500 mt-2">{{ 'Зображення завантажаться після натискання «Зберегти».' | t }}</p>
+              <p class="text-xs opacity-70 mt-2">{{ 'Зображення завантажаться після натискання «Зберегти».' | t }}</p>
             }
           </div>
 
           <!-- Voice config -->
-          <div class="border border-slate-200 rounded-lg p-3">
-            <h4 class="text-xs font-medium text-slate-500 mb-2">{{ 'Налаштування голосу' | t }}</h4>
+          <div class="v3-paper-card p-3">
+            <h4 class="text-xs font-medium opacity-70 mb-2">{{ 'Налаштування голосу' | t }}</h4>
             <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
               <div>
-                <label class="block text-sm font-medium text-slate-700 mb-1">{{ 'Провайдер' | t }}</label>
-                <select [(ngModel)]="form.voice.provider" class="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm">
+                <label class="block text-sm font-medium  mb-1">{{ 'Провайдер' | t }}</label>
+                <select [(ngModel)]="form.voice.provider" class="v3-input">
                   <option value="none">{{ 'Немає (тимчасово)' | t }}</option>
                   <option value="mock">{{ 'Mock (тест)' | t }}</option>
                   <option value="piper">Piper (MIT)</option>
@@ -189,8 +232,8 @@ import { ErrorStateComponent } from '../shared/error-state.component';
                 </select>
               </div>
               <div>
-                <label class="block text-sm font-medium text-slate-700 mb-1">{{ 'Мова' | t }}</label>
-                <select [(ngModel)]="form.voice.language" class="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm">
+                <label class="block text-sm font-medium  mb-1">{{ 'Мова' | t }}</label>
+                <select [(ngModel)]="form.voice.language" class="v3-input">
                   <option value="uk">{{ 'Українська' | t }}</option>
                   <option value="en">English</option>
                   <option value="pl">Polski</option>
@@ -198,23 +241,23 @@ import { ErrorStateComponent } from '../shared/error-state.component';
                 </select>
               </div>
               <div class="md:col-span-2">
-                <label class="block text-sm font-medium text-slate-700 mb-1">{{ 'Голос (voice ID)' | t }}</label>
-                <input [(ngModel)]="form.voice.voice" placeholder="{{ 'наприклад, uk_Kyiv (або залиште порожнім для дефолту)' | t }}" class="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm">
+                <label class="block text-sm font-medium  mb-1">{{ 'Голос (voice ID)' | t }}</label>
+                <input [(ngModel)]="form.voice.voice" placeholder="{{ 'наприклад, uk_Kyiv (або залиште порожнім для дефолту)' | t }}" class="v3-input">
               </div>
             </div>
           </div>
 
           <!-- Visual config -->
-          <div class="border border-slate-200 rounded-lg p-3">
-            <h4 class="text-xs font-medium text-slate-500 mb-2">{{ 'Візуальний стиль' | t }}</h4>
+          <div class="v3-paper-card p-3">
+            <h4 class="text-xs font-medium opacity-70 mb-2">{{ 'Візуальний стиль' | t }}</h4>
             <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
               <div>
-                <label class="block text-sm font-medium text-slate-700 mb-1">{{ 'Стиль' | t }}</label>
-                <input [(ngModel)]="form.visual.style" placeholder="{{ 'наприклад, warm documentary illustration' | t }}" class="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm">
+                <label class="block text-sm font-medium  mb-1">{{ 'Стиль' | t }}</label>
+                <input [(ngModel)]="form.visual.style" placeholder="{{ 'наприклад, warm documentary illustration' | t }}" class="v3-input">
               </div>
               <div>
-                <label class="block text-sm font-medium text-slate-700 mb-1">{{ 'Співвідношення сторін' | t }}</label>
-                <select [(ngModel)]="form.visual.aspect_ratio" class="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm">
+                <label class="block text-sm font-medium  mb-1">{{ 'Співвідношення сторін' | t }}</label>
+                <select [(ngModel)]="form.visual.aspect_ratio" class="v3-input">
                   <option value="16:9">{{ '16:9 (YouTube, горизонтальне)' | t }}</option>
                   <option value="9:16">{{ '9:16 (Shorts/Reels/TikTok, вертикальне)' | t }}</option>
                   <option value="1:1">{{ '1:1 (квадратне)' | t }}</option>
@@ -222,8 +265,8 @@ import { ErrorStateComponent } from '../shared/error-state.component';
                 </select>
               </div>
               <div class="md:col-span-2">
-                <label class="block text-sm font-medium text-slate-700 mb-1">{{ 'Пресет виводу' | t }}</label>
-                <select [(ngModel)]="form.visual.output_preset" class="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm">
+                <label class="block text-sm font-medium  mb-1">{{ 'Пресет виводу' | t }}</label>
+                <select [(ngModel)]="form.visual.output_preset" class="v3-input">
                   <option value="youtube">YouTube (1080p/720p)</option>
                   <option value="shorts">YouTube Shorts</option>
                   <option value="tiktok">TikTok</option>
@@ -234,91 +277,91 @@ import { ErrorStateComponent } from '../shared/error-state.component';
           </div>
 
           <!-- Generation config -->
-          <div class="border border-slate-200 rounded-lg p-3">
-            <h4 class="text-xs font-medium text-slate-500 mb-2">{{ 'Налаштування генерації' | t }}</h4>
+          <div class="v3-paper-card p-3">
+            <h4 class="text-xs font-medium opacity-70 mb-2">{{ 'Налаштування генерації' | t }}</h4>
             <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
               <div class="md:col-span-2">
-                <label class="block text-sm font-medium text-slate-700 mb-1">{{ 'Workflow (шлях до JSON)' | t }}</label>
-                <input [(ngModel)]="form.generation.workflow" placeholder="workflows/image/demo.json" class="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm font-mono">
+                <label class="block text-sm font-medium  mb-1">{{ 'Workflow (шлях до JSON)' | t }}</label>
+                <input [(ngModel)]="form.generation.workflow" placeholder="workflows/image/demo.json" class="v3-input font-mono">
               </div>
               <div>
-                <label class="block text-sm font-medium text-slate-700 mb-1">{{ 'Мін. VRAM (МБ)' | t }}</label>
-                <input type="number" [(ngModel)]="form.generation.min_vram_mb" min="0" step="512" placeholder="4096" class="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm">
+                <label class="block text-sm font-medium  mb-1">{{ 'Мін. VRAM (МБ)' | t }}</label>
+                <input type="number" [(ngModel)]="form.generation.min_vram_mb" min="0" step="512" placeholder="4096" class="v3-input">
               </div>
               <div>
-                <label class="block text-sm font-medium text-slate-700 mb-1">{{ 'Макс. спроб' | t }}</label>
-                <input type="number" [(ngModel)]="form.generation.max_retries" min="0" max="10" placeholder="3" class="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm">
+                <label class="block text-sm font-medium  mb-1">{{ 'Макс. спроб' | t }}</label>
+                <input type="number" [(ngModel)]="form.generation.max_retries" min="0" max="10" placeholder="3" class="v3-input">
               </div>
             </div>
           </div>
 
           <!-- Publishing config -->
-          <div class="border border-slate-200 rounded-lg p-3">
-            <h4 class="text-xs font-medium text-slate-500 mb-2">{{ 'Публікація' | t }}</h4>
+          <div class="v3-paper-card p-3">
+            <h4 class="text-xs font-medium opacity-70 mb-2">{{ 'Публікація' | t }}</h4>
             <div class="flex items-center gap-2 mb-3">
               <input type="checkbox" [(ngModel)]="form.publishing.enabled" id="pub-enabled">
-              <label for="pub-enabled" class="text-sm text-slate-700">{{ 'Увімкнути автопублікацію' | t }}</label>
+              <label for="pub-enabled" class="text-sm ">{{ 'Увімкнути автопублікацію' | t }}</label>
             </div>
             <div>
-              <label class="block text-sm font-medium text-slate-700 mb-1">{{ 'Канали (через кому)' | t }}</label>
-              <input [(ngModel)]="form.publishing.channels" placeholder="youtube,tiktok,facebook,instagram,threads,telegram" class="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm">
-              <p class="text-xs text-slate-500 mt-1">{{ 'Доступні: youtube, tiktok, facebook, instagram, threads, telegram' | t }}</p>
+              <label class="block text-sm font-medium  mb-1">{{ 'Канали (через кому)' | t }}</label>
+              <input [(ngModel)]="form.publishing.channels" placeholder="youtube,tiktok,facebook,instagram,threads,telegram" class="v3-input">
+              <p class="text-xs opacity-70 mt-1">{{ 'Доступні: youtube, tiktok, facebook, instagram, threads, telegram' | t }}</p>
             </div>
           </div>
 
           <!-- Collaborations -->
-          <div class="border border-slate-200 rounded-lg p-3">
-            <h4 class="text-xs font-medium text-slate-500 mb-2">{{ 'Співпраця' | t }}</h4>
+          <div class="v3-paper-card p-3">
+            <h4 class="text-xs font-medium opacity-70 mb-2">{{ 'Співпраця' | t }}</h4>
             @if (editingId) {
               <div class="space-y-2">
-                <div *ngFor="let collab of collaborations()" class="flex items-center justify-between p-2 bg-slate-50 rounded">
+                <div *ngFor="let collab of collaborations()" class="flex items-center justify-between p-2 rounded">
                   <div>
                     <span class="font-medium">{{ collab }}</span>
                   </div>
                   <button (click)="removeCollaboration(collab)" class="text-sm text-red-600 hover:text-red-700">{{ 'Видалити' | t }}</button>
                 </div>
                 @if (collaborations().length === 0) {
-                  <p class="text-sm text-slate-500">{{ 'Співпраці немає' | t }}</p>
+                  <p class="text-sm opacity-70">{{ 'Співпраці немає' | t }}</p>
                 }
                 <div class="flex gap-2 mt-3">
-                  <input [(ngModel)]="newCollabBrandId" list="character-brand-options" placeholder="ID бренду-партнера" class="flex-1 px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm">
-                  <button (click)="addCollaboration()" class="px-4 py-2 bg-violet-600 text-white rounded-lg hover:bg-violet-700 text-sm font-medium">{{ 'Додати' | t }}</button>
+                  <input [(ngModel)]="newCollabBrandId" list="character-brand-options" placeholder="ID бренду-партнера" class="v3-input flex-1">
+                  <button (click)="addCollaboration()" class="v3-btn-secondary">{{ 'Додати' | t }}</button>
                 </div>
               </div>
             } @else {
-              <p class="text-sm text-slate-500">{{ 'Збережіть персонажа, щоб керувати співпрацею' | t }}</p>
+              <p class="text-sm opacity-70">{{ 'Збережіть персонажа, щоб керувати співпрацею' | t }}</p>
             }
           </div>
         </div>
         <div class="flex justify-end gap-2 mt-6">
-          <button (click)="closeModal()" class="px-4 py-2 text-slate-600 hover:text-slate-800 text-sm font-medium">{{ 'Скасувати' | t }}</button>
-          <button (click)="saveCharacter()" [disabled]="saving() || !canSaveCharacter" [title]="(saveCharacterReason || 'Зберегти') | t" class="px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 text-sm font-medium disabled:opacity-50">{{ (saving() ? 'Збереження...' : 'Зберегти') | t }}</button>
+          <button (click)="closeModal()" class="v3-btn-secondary">{{ 'Скасувати' | t }}</button>
+          <button (click)="saveCharacter()" [disabled]="saving() || !canSaveCharacter" [title]="(saveCharacterReason || 'Зберегти') | t" class="v3-btn-primary">{{ (saving() ? 'Збереження...' : 'Зберегти') | t }}</button>
         </div>
       </div>
     </div>
 
     <!-- Collaborations Modal -->
     <div *ngIf="showCollabModal()" data-testid="collaborations-modal" class="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-      <div class="bg-white rounded-xl p-6 w-full max-w-md mx-4">
-        <h3 class="text-lg font-semibold text-slate-900 mb-4">{{ 'Співпраця для персонажа' | t }}</h3>
+      <div class="v3-paper-card p-6 w-full max-w-md mx-4">
+        <h3 class="text-lg font-semibold  mb-4">{{ 'Співпраця для персонажа' | t }}</h3>
         <div class="space-y-3">
           @for (collab of collaborations(); track collab) {
-            <div class="flex items-center justify-between p-3 border border-slate-200 rounded-lg">
+            <div class="flex items-center justify-between p-3 v3-paper-card">
               <div>
                 <p class="font-medium">{{ collab }}</p>
               </div>
               <button (click)="removeCollaboration(collab)" class="text-sm text-red-600 hover:text-red-700">{{ 'Видалити' | t }}</button>
             </div>
           } @empty {
-            <p class="text-sm text-slate-500 text-center py-4">{{ 'Співпраці немає' | t }}</p>
+            <p class="text-sm opacity-70 text-center py-4">{{ 'Співпраці немає' | t }}</p>
           }
         </div>
         <div class="flex gap-2 mt-4">
-          <input [(ngModel)]="newCollabBrandId" list="character-brand-options" placeholder="ID бренду-партнера" class="flex-1 px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm">
-          <button (click)="addCollaboration()" class="px-4 py-2 bg-violet-600 text-white rounded-lg hover:bg-violet-700 text-sm font-medium">{{ 'Додати' | t }}</button>
+          <input [(ngModel)]="newCollabBrandId" list="character-brand-options" placeholder="ID бренду-партнера" class="v3-input flex-1">
+          <button (click)="addCollaboration()" class="v3-btn-secondary">{{ 'Додати' | t }}</button>
         </div>
         <div class="flex justify-end mt-4">
-          <button (click)="showCollabModal.set(false)" class="px-4 py-2 text-slate-600 hover:text-slate-800 text-sm font-medium">{{ 'Закрити' | t }}</button>
+          <button (click)="showCollabModal.set(false)" class="v3-btn-secondary">{{ 'Закрити' | t }}</button>
         </div>
       </div>
     </div>
@@ -399,12 +442,36 @@ export class CharactersComponent implements OnInit {
     this.resources.brands().subscribe({ next: (brands) => this.brands.set(brands), error: () => this.brands.set([]) });
   }
 
+  private readonly router = inject(Router);
+  /** The list is shared by v2 and MC: profile links stay in the panel it is open in. */
+  get panel(): string { return panelRoutePrefix(this.router.url); }
+
+  selectedBrand = '';
+  failedAvatars = new Set<string>();
+
+  get brandFilters(): string[] {
+    return [...new Set(this.characters.map(c => c.owner_brand_id).filter((id): id is string => !!id))].sort();
+  }
+
+  selectBrand(brand: string): void { this.selectedBrand = brand; this.page = 1; }
+
+  isActive(c: Character): boolean { return c.active !== undefined ? c.active : c.enabled !== false; }
+
+  avatarFor(c: Character & { references?: { filename: string }[] }): string | null {
+    const filename = characterAvatarReference(c.references, c.visual?.primary_reference);
+    return filename && c.id ? this.resources.moduleCharacterReferenceUrl(c.id, filename) : null;
+  }
+
+  initialsFor(c: Character): string {
+    const parts = (c.name || c.id || 'C').trim().split(/\s+/);
+    return (parts.length >= 2 ? parts[0][0] + parts[1][0] : parts[0]?.slice(0, 2) || 'C').toUpperCase();
+  }
+
   get filteredCharacters(): Character[] {
-    if (!this.search.trim()) return this.characters;
-    const term = this.search.toLowerCase();
+    const term = this.search.trim().toLowerCase();
     return this.characters.filter(c =>
-      (c.name || '').toLowerCase().includes(term) ||
-      (c.id || '').toLowerCase().includes(term)
+      (!this.selectedBrand || c.owner_brand_id === this.selectedBrand) &&
+      (!term || (c.name || '').toLowerCase().includes(term) || (c.id || '').toLowerCase().includes(term))
     );
   }
 

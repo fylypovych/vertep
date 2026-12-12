@@ -8,7 +8,8 @@ import { TPipe } from '../../core/i18n/t.pipe';
   imports: [CommonModule, TPipe],
   changeDetection: ChangeDetectionStrategy.OnPush,
   // A custom element is inline by default, so the parent's space-y margins did not apply.
-  host: { class: 'block' },
+  // `title` is an input; without this the host also keeps it as an untranslated native tooltip.
+  host: { class: 'block', '[attr.title]': 'null' },
   template: `
     <section class="v3-paper-card flex flex-col" [attr.data-testid]="testId || null">
       @if (title || subtitle || eyebrow || hasHeader) {

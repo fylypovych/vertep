@@ -160,7 +160,7 @@ def test_update_applies_migrations_before_core_rebuild():
     backfills = script.index("run --rm --no-deps -T migrate")
     assert migration < backfills < core_rebuild
     assert 'exec -T core python3 "$release_root/scripts/migrate.py"' not in script
-    assert "systemctl enable --now vertep-update.path" in script
+    assert "systemctl enable --no-reload --now vertep-update.path" in script
     assert "restart-runtime)" in script
     assert "VERTEP_UPDATE_STATUS_FILE" in script
     assert 'install -m 0640 "$release_root/config/node_roles.json"' in script

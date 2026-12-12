@@ -163,3 +163,28 @@ def test_compose_mounts_the_share_for_backup_and_samba():
     samba = service("samba")
     assert '"/vertep_share:/share"' in samba and '"./config/samba:/data/config/samba:ro"' in samba
     assert '"445:445"' in samba and "privileged" not in samba
+
+
+def test_bootstrap_lists_every_share_parent_explicitly():
+    """uutils install -d (Ubuntu 25.10+) gives the parents it creates 0700 under umask 077,
+    and SMB views read through work/, assets/, models/: every parent must be listed with 0755."""
+    import re
+    import subprocess
+    from pathlib import PurePosixPath
+    from pathlib import Path
+    bootstrap = (Path(__file__).parents[1] / "bootstrap.sh").read_text(encoding="utf-8")
+    block = re.search(r"\ninstall -d -m 0755 /vertep_share/\{library.*?\n(?!  )", bootstrap, re.S).group(0)
+    args = block.split("install -d -m 0755", 1)[1].replace("\\\n", " ")
+    listed = set(subprocess.run(["bash", "-c", f"printf '%s\\n' {args}"], check=True,
+                                capture_output=True, text=True).stdout.split())
+    share = PurePosixPath("/vertep_share")
+    for path in map(PurePosixPath, listed):
+        for parent in path.parents:
+            if parent in (share, PurePosixPath("/")):
+                break
+            assert str(parent) in listed, f"{parent} is created implicitly (0700 under uutils)"
+
+def test_samba_entrypoint_repairs_share_parents_left_0700():
+    from pathlib import Path
+    entry = (Path(__file__).parents[1] / "docker" / "samba" / "entrypoint.sh").read_text(encoding="utf-8")
+    assert 'for dir in work assets models models/comfyui; do if [ -d "$SHARE/$dir" ]; then chmod 0755' in entry

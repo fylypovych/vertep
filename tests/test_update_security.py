@@ -231,8 +231,8 @@ def test_bootstrap_installs_only_checksum_verified_host_update_executor():
                      "vertep-update.service", "vertep-update.path"):
         assert f'.files["{artifact}"].sha256' in bootstrap or 'unit_sha=$(jq' in bootstrap
     assert 'sha256sum -c -' in bootstrap
-    assert 'systemctl enable --now vertep-update.path vertep-update.timer' in bootstrap
-    assert 'systemctl enable vertep-startup-recovery.service' in bootstrap
+    assert 'systemctl enable --no-reload --now vertep-update.path vertep-update.timer' in bootstrap
+    assert 'systemctl enable --no-reload vertep-startup-recovery.service' in bootstrap
     assert 'vertep-watchdog.timer vertep-startup-recovery.service' not in bootstrap
     assert "SETUP_TOKEN_EXPIRES_AT=" in bootstrap
     assert '.schema == 2 and .product == "vertep"' in bootstrap
@@ -250,11 +250,11 @@ def test_bootstrap_defers_background_runtime_writers_until_health_is_recorded():
     guard = bootstrap.index('systemctl show -p ActiveState --value "$executor"')
     start = bootstrap.index('"${compose[@]}" up -d --remove-orphans')
     inventory = bootstrap.index('chmod 0600 "$INSTALL_ROOT/config/runtime-inventory.json"')
-    resume = bootstrap.index('systemctl enable --now vertep-update.path vertep-update.timer')
+    resume = bootstrap.index('systemctl enable --no-reload --now vertep-update.path vertep-update.timer')
     capability_gate = bootstrap.index('systemctl show --property=Version --value')
     assert capability_gate < stop
     assert stop < guard < start < inventory < resume
-    assert bootstrap.count('systemctl enable --now vertep-update.path') == 1
+    assert bootstrap.count('systemctl enable --no-reload --now vertep-update.path') == 1
     assert 'active|activating|deactivating)' in bootstrap
 
 
@@ -1091,3 +1091,15 @@ def test_a_request_waits_for_a_busy_lease_instead_of_failing(tmp_path, monkeypat
     with UpdateLease(tmp_path, "deployment"):
         with pytest.raises(RuntimeError, match="holds the update lease"):  # bounded wait
             agent._wait_for_lease(tmp_path, "b" * 32, dict(state))
+
+
+def test_no_systemd_reload_after_gpu_containers_restart():
+    """`systemctl enable` reloads systemd unless --no-reload; a reload after the GPU
+    restart drops NVIDIA device access again (NVML "Generic operating system error")."""
+    root = Path(__file__).parents[1]
+    for name in ("bootstrap.sh", "scripts/vertep"):
+        text = (root / name).read_text()
+        # The GPU restart directly follows the explicit reload in both scripts.
+        for line in text[text.index("systemctl daemon-reload"):].splitlines():
+            if "systemctl enable" in line:
+                assert "--no-reload" in line, f"{name}: {line.strip()}"

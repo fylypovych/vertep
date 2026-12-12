@@ -1278,3 +1278,194 @@ class TestRunnerWithoutGitHub:
         text = Path(".github/workflows/release.yml").read_text(encoding="utf-8")
         assert "VERTEP_RELEASE_SHA=${{ github.sha }}" in text
         assert "VERTEP_ENVIRONMENT=production" in text
+
+
+class TestS03PrerequisitesAlignment:
+    """Contract test: verify alignment between prerequisites.requires_confirmation
+    and POST /api/real-tests/run guard for rt::S03.
+
+    S03 checks (comfyui_probe, gpu) are NOT destructive — they must not be in
+    DESTRUCTIVE_CHECKS, the prerequisites endpoint must return
+    requires_confirmation=false, and the run endpoint must accept S03 without
+    confirm_destructive.  Conversely, S04 (backup_roundtrip) IS destructive
+    and must require confirmation."""
+
+    def test_s03_checks_not_in_destructive_checks(self):
+        """S03 scenario checks (comfyui_probe, gpu) are NOT in DESTRUCTIVE_CHECKS."""
+        from core.real_tests.runner import DESTRUCTIVE_CHECKS
+        from core.real_tests.scenarios import find_scenario
+
+        scenario = find_scenario(rt_id="rt::S03")
+        assert scenario is not None, "S03 scenario must exist"
+        s03_checks = set(scenario.get("checks", []))
+        assert s03_checks == {"comfyui_probe", "gpu"}, f"S03 checks: {s03_checks}"
+
+        # Verify none of S03 checks are in DESTRUCTIVE_CHECKS
+        for check in s03_checks:
+            assert check not in DESTRUCTIVE_CHECKS, f"{check} must not be destructive"
+
+    def test_s04_checks_in_destructive_checks(self):
+        """S04 scenario check (backup_roundtrip) IS in DESTRUCTIVE_CHECKS."""
+        from core.real_tests.runner import DESTRUCTIVE_CHECKS
+        from core.real_tests.scenarios import find_scenario
+
+        scenario = find_scenario(rt_id="rt::S04")
+        assert scenario is not None, "S04 scenario must exist"
+        s04_checks = set(scenario.get("checks", []))
+        assert s04_checks == {"backup_roundtrip"}, f"S04 checks: {s04_checks}"
+
+        # Verify S04 check IS in DESTRUCTIVE_CHECKS
+        for check in s04_checks:
+            assert check in DESTRUCTIVE_CHECKS, f"{check} must be destructive"
+
+    def test_prerequisites_endpoint_returns_requires_confirmation_false_for_s03(self, admin_client):
+        """GET /api/real-tests/scenarios/rt::S03/prerequisites returns requires_confirmation: false."""
+        resp = admin_client.get(
+            "/api/real-tests/scenarios/rt::S03/prerequisites",
+            auth=("admin", "secret123"),
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert data["checks"] == ["comfyui_probe", "gpu"]
+        assert data["destructive_checks"] == []
+        assert data["requires_confirmation"] is False
+
+    def test_prerequisites_endpoint_returns_requires_confirmation_true_for_s04(self, admin_client):
+        """GET /api/real-tests/scenarios/rt::S04/prerequisites returns requires_confirmation: true."""
+        resp = admin_client.get(
+            "/api/real-tests/scenarios/rt::S04/prerequisites",
+            auth=("admin", "secret123"),
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert data["checks"] == ["backup_roundtrip"]
+        assert data["destructive_checks"] == ["backup_roundtrip"]
+        assert data["requires_confirmation"] is True
+
+    def test_run_endpoint_allows_s03_without_confirm_destructive(self, admin_client, monkeypatch):
+        """POST /api/real-tests/run allows S03 without confirm_destructive."""
+        from core.real_tests.runner import RealTestRunner
+        from core.real_tests.models import TestRun, TestRunStatus, CheckResult, CheckStatus
+        from core.real_tests.storage import get_test_run as _get_run
+        import time
+
+        # Mock runner to complete immediately
+        def mock_start(self, rt_id, initiator="api", **kwargs):
+            run = TestRun(
+                rt_id=rt_id, version="0.0.1.0", commit_sha="abc",
+                environment={}, hardware={}, core_node_id="core-1", targets=[],
+                initiator=initiator
+            )
+            run.checks = []
+            run.progress = "started: 0/2 checks"
+            return run
+
+        def mock_checks(self, run, check_names=None):
+            run.checks.extend([
+                CheckResult(
+                    name="comfyui_probe", status=CheckStatus.PASS,
+                    detail="ok", duration_ms=10, evidence={}, error=None
+                ),
+                CheckResult(
+                    name="gpu", status=CheckStatus.PASS,
+                    detail="ok", duration_ms=10, evidence={}, error=None
+                ),
+            ])
+            run.progress = "progress: 2/2 - gpu"
+            return run
+
+        def mock_finalize(self, run):
+            run.status = TestRunStatus.PASS
+            run.final_result = "PASS"
+            return run
+
+        monkeypatch.setattr(RealTestRunner, "start", mock_start)
+        monkeypatch.setattr(RealTestRunner, "run_checks", mock_checks)
+        monkeypatch.setattr(RealTestRunner, "finalize", mock_finalize)
+
+        # Call WITHOUT confirm_destructive — should succeed for S03
+        resp = admin_client.post(
+            "/api/real-tests/run",
+            json={"rt_id": "rt::S03", "confirm_destructive": False},
+            auth=("admin", "secret123"),
+        )
+        assert resp.status_code == 200, f"S03 should not require confirm_destructive: {resp.text}"
+        data = resp.json()
+        assert data["status"] == "RUNNING"
+
+        # Wait for completion
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            prog = admin_client.get(
+                f"/api/real-tests/runs/{data['test_run_id']}/progress",
+                auth=("admin", "secret123"),
+            ).json()
+            if prog["status"] != TestRunStatus.RUNNING.value:
+                break
+            time.sleep(0.01)
+        assert prog["status"] == "PASS"
+
+    def test_run_endpoint_rejects_s04_without_confirm_destructive(self, admin_client):
+        """POST /api/real-tests/run rejects S04 without confirm_destructive."""
+        resp = admin_client.post(
+            "/api/real-tests/run",
+            json={"rt_id": "rt::S04", "confirm_destructive": False},
+            auth=("admin", "secret123"),
+        )
+        assert resp.status_code == 403, f"S04 must require confirm_destructive: {resp.text}"
+        assert "Destructive confirmation required" in resp.json()["detail"]
+
+    def test_run_endpoint_accepts_s04_with_confirm_destructive(self, admin_client, monkeypatch):
+        """POST /api/real-tests/run accepts S04 WITH confirm_destructive."""
+        from core.real_tests.runner import RealTestRunner
+        from core.real_tests.models import TestRun, TestRunStatus, CheckResult, CheckStatus
+        import time
+
+        def mock_start(self, rt_id, initiator="api", **kwargs):
+            run = TestRun(
+                rt_id=rt_id, version="0.0.1.0", commit_sha="abc",
+                environment={}, hardware={}, core_node_id="core-1", targets=[],
+                initiator=initiator
+            )
+            run.checks = []
+            run.progress = "started: 0/1 checks"
+            return run
+
+        def mock_checks(self, run, check_names=None):
+            run.checks.append(
+                CheckResult(
+                    name="backup_roundtrip", status=CheckStatus.SKIPPED,
+                    detail="procedure not executed", duration_ms=10, evidence={}, error=None
+                )
+            )
+            run.progress = "progress: 1/1 - backup_roundtrip"
+            return run
+
+        def mock_finalize(self, run):
+            run.status = TestRunStatus.PASS
+            run.final_result = "PROCEDURE"
+            return run
+
+        monkeypatch.setattr(RealTestRunner, "start", mock_start)
+        monkeypatch.setattr(RealTestRunner, "run_checks", mock_checks)
+        monkeypatch.setattr(RealTestRunner, "finalize", mock_finalize)
+
+        resp = admin_client.post(
+            "/api/real-tests/run",
+            json={"rt_id": "rt::S04", "confirm_destructive": True},
+            auth=("admin", "secret123"),
+        )
+        assert resp.status_code == 200, f"S04 with confirm_destructive should succeed: {resp.text}"
+        data = resp.json()
+        assert data["status"] == "RUNNING"
+
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            prog = admin_client.get(
+                f"/api/real-tests/runs/{data['test_run_id']}/progress",
+                auth=("admin", "secret123"),
+            ).json()
+            if prog["status"] != TestRunStatus.RUNNING.value:
+                break
+            time.sleep(0.01)
+        assert prog["status"] == "PASS"

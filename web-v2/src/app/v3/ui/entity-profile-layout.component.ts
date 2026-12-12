@@ -1,4 +1,5 @@
-import { ChangeDetectionStrategy, Component, Input, OnChanges, SimpleChanges } from '@angular/core';
+import { ChangeDetectionStrategy, Component, Input, OnChanges, SimpleChanges, inject } from '@angular/core';
+import { I18nService } from '../../core/i18n/i18n.service';
 import { CommonModule } from '@angular/common';
 import { TPipe } from '../../core/i18n/t.pipe';
 
@@ -111,6 +112,7 @@ export class EntityProfileLayoutComponent implements OnChanges {
   @Input() testId = '';
 
   avatarFailed = false;
+  private readonly i18n = inject(I18nService);
 
   ngOnChanges(changes: SimpleChanges): void {
     if (changes['avatarUrl']) this.avatarFailed = false;
@@ -118,7 +120,7 @@ export class EntityProfileLayoutComponent implements OnChanges {
 
   get computedInitials(): string {
     if (this.initials) return this.initials.slice(0, 2).toUpperCase();
-    const parts = (this.displayName || 'V').trim().split(/\s+/);
+    const parts = (this.i18n.t(this.displayName || '') || 'V').trim().split(/\s+/);
     if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
     return (parts[0]?.slice(0, 2) || 'V').toUpperCase();
   }
@@ -135,11 +137,11 @@ export class EntityProfileLayoutComponent implements OnChanges {
 
   badgeStyle(tone?: ProfileBadge['tone']): Record<string, string> {
     switch (tone) {
-      case 'coral':   return { backgroundColor: 'var(--v3-coral-soft)',  color: '#b8512b' };
-      case 'sky':     return { backgroundColor: 'var(--v3-sky-soft)',    color: '#236e73' };
-      case 'amber':   return { backgroundColor: 'var(--v3-amber-soft)',  color: '#a35d15' };
-      case 'slate':   return { backgroundColor: '#efede7',               color: '#66615b' };
-      default:        return { backgroundColor: 'var(--v3-accent-soft)', color: '#0d6e50' };
+      case 'coral':   return { backgroundColor: 'var(--v3-coral-soft)',  color: 'var(--v3-coral-ink)' };
+      case 'sky':     return { backgroundColor: 'var(--v3-sky-soft)',    color: 'var(--v3-sky-ink)' };
+      case 'amber':   return { backgroundColor: 'var(--v3-amber-soft)',  color: 'var(--v3-amber-ink)' };
+      case 'slate':   return { backgroundColor: 'var(--v3-chip)',               color: 'var(--v3-text-muted)' };
+      default:        return { backgroundColor: 'var(--v3-accent-soft)', color: 'var(--v3-accent-ink)' };
     }
   }
 }

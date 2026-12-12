@@ -36,7 +36,7 @@ export interface MemberListItem {
               <p class="text-xs mt-0.5" style="color: var(--v3-text-muted)">{{ subtitle | t }}</p>
             }
           </div>
-          <span class="text-xs font-medium px-2 py-0.5 rounded-full" style="background-color: #efede7; color: var(--v3-text-muted)">
+          <span class="text-xs font-medium px-2 py-0.5 rounded-full" style="background-color: var(--v3-chip); color: var(--v3-text-muted)">
             {{ items.length }}
           </span>
         </div>
@@ -70,7 +70,7 @@ export interface MemberListItem {
                   }
                   @if (item.badge) {
                     <span class="px-1.5 py-0.5 rounded text-[11px] font-medium flex-shrink-0"
-                          style="background-color: var(--v3-sky-soft); color: #236e73">
+                          style="background-color: var(--v3-sky-soft); color: var(--v3-sky-ink)">
                       {{ item.badge | t }}
                     </span>
                   }
@@ -92,13 +92,13 @@ export interface MemberListItem {
                 @if (item.route && item.actionLabel) {
                   <a [routerLink]="item.route"
                      [queryParams]="item.queryParams"
-                     class="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium border transition-colors hover:bg-[#faf9f6]"
+                     class="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium border transition-colors hover:bg-[var(--v3-surface-subtle)]"
                      style="border-color: var(--v3-border-strong); color: var(--v3-accent)">
                     {{ item.actionLabel | t }}
                   </a>
                 } @else if (item.actionLabel) {
                   <button type="button" (click)="actionClick.emit(item)"
-                          class="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium border transition-colors hover:bg-[#faf9f6]"
+                          class="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium border transition-colors hover:bg-[var(--v3-surface-subtle)]"
                           style="border-color: var(--v3-border-strong); color: var(--v3-accent)">
                     {{ item.actionLabel | t }}
                   </button>

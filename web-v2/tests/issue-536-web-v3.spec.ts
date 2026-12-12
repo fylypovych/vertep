@@ -517,15 +517,19 @@ test('#554: миттєве оновлення меню при зміні мод�
   await expect(nav.getByTestId('v3-nav-lab')).toHaveCount(0, { timeout: 20000 });
 });
 
-test.describe('v3 — панель за замовчуванням', () => {
+test.describe('MC (Void) — панель за замовчуванням', () => {
   test.use({ storageState: { cookies: [], origins: [] } });
 
-  test('без вибору користувача v2-маршрути відкриваються у v3, явний вибір v2 зберігається', async ({ page }) => {
+  test('без вибору користувача v2-маршрути відкриваються в MC з темою Void, явний вибір v2 зберігається', async ({ page }) => {
     await setupApiMocks(page, { role: 'admin' });
     await page.goto('/logs');
-    await expect(page).toHaveURL(/\/v3\/monitor\?tab=logs$/);
-    await expect(page.getByTestId('v3-layout')).toBeVisible({ timeout: 20000 });
+    await expect(page).toHaveURL(/\/mc\/logs$/);
+    await expect(page.locator('.mc-shell.void')).toBeVisible({ timeout: 20000 });
+    await page.goto('/settings?tab=system');
+    await expect(page).toHaveURL(/\/mc\/settings\?tab=system$/);
 
+    // MC -> v3 -> v2: the v3 navbar keeps its own v2 switch.
+    await page.goto('/v3/monitor?tab=logs');
     await page.getByTestId('switch-to-v2').click();
     await expect(page).toHaveURL(/\/logs$/);
     await page.goto('/');

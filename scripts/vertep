@@ -681,7 +681,7 @@ print("\x1f".join(str(s.get(k, "")) for k in ("request_id", "state", "progress",
       done
       systemctl daemon-reload
       restart_gpu_containers
-      systemctl enable --now vertep-host-health.timer
+      systemctl enable --no-reload --now vertep-host-health.timer
       systemctl start vertep-host-health.service
     fi
     if [[ "$role" == "core" || "$role" == "core-worker" ]] && command -v systemctl >/dev/null 2>&1; then
@@ -695,8 +695,8 @@ print("\x1f".join(str(s.get(k, "")) for k in ("request_id", "state", "progress",
       done
       systemctl daemon-reload
       restart_gpu_containers
-      systemctl enable --now vertep-update.path vertep-update.timer vertep-deployment.path vertep-watchdog.timer
-      systemctl enable vertep-startup-recovery.service
+      systemctl enable --no-reload --now vertep-update.path vertep-update.timer vertep-deployment.path vertep-watchdog.timer
+      systemctl enable --no-reload vertep-startup-recovery.service
     fi
     update_progress 90 VERIFYING "Server restarted; waiting for health checks"
     core_update_ready() {

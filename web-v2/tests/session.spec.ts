@@ -255,7 +255,7 @@ test.describe('Account fields and password policy — Issue #75 S3', () => {
     });
     await page.goto('/profile');
     await expect(page.getByTestId('profile-page')).toBeVisible({ timeout: 20000 });
-    await expect(page.getByTestId('profile-login')).toHaveText('ciadmin');
+    await expect(page.getByTestId('profile-login')).toHaveValue('ciadmin');
     await expect(page.getByTestId('display-name-input')).toHaveValue('Адмін Тест');
     await expect(page.getByTestId('email-input')).toHaveValue('admin@example.com');
     // Політика береться з сервера, а не з локальної константи.

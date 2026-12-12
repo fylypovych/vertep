@@ -11,6 +11,7 @@ import { ToastService } from '../../core/services/toast.service';
 import { ConfirmService } from '../../core/services/confirm.service';
 import { PolicyService } from '../../core/services/policy.service';
 import { CanComponentDeactivate } from '../../core/services/unsaved-guard.service';
+import { panelRoutePrefix, panelTestId } from '../../core/services/ui-version.service';
 import {
   Character,
   CharacterGeneration,
@@ -39,25 +40,26 @@ import { ErrorStateComponent } from '../../shared/error-state.component';
     ErrorStateComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
+  host: { class: 'v3-paper-tokens block' },
   template: `
-    <div class="space-y-5" data-testid="v3-character-detail-page">
+    <div class="space-y-5" [attr.data-testid]="tid('character-detail-page')">
       <div class="flex items-center justify-between gap-3">
-        <a routerLink="/v3/characters" class="inline-flex items-center gap-1.5 text-sm font-medium hover:underline" style="color: var(--v3-accent)">
+        <a [routerLink]="panel + '/characters'" class="inline-flex items-center gap-1.5 text-sm font-medium hover:underline" style="color: var(--v3-accent)">
           ← {{ 'Назад до персонажів' | t }}
         </a>
         <div class="flex items-center gap-3">
           @if (isEdit()) {
             <button type="button" (click)="deleteCharacter()"
                     [disabled]="!canDelete" [title]="(deleteReason || 'Видалити') | t"
-                    class="v3-btn-danger" data-testid="v3-character-delete-btn">
+                    class="v3-btn-danger" [attr.data-testid]="tid('character-delete-btn')">
               {{ 'Видалити' | t }}
             </button>
           }
-          <a routerLink="/v3/characters" class="v3-btn-secondary">{{ 'Скасувати' | t }}</a>
+          <a [routerLink]="panel + '/characters'" class="v3-btn-secondary">{{ 'Скасувати' | t }}</a>
           <button type="button" (click)="save()"
                   [disabled]="loading() || saving() || !formId || !name || !canSave"
                   [title]="(saveReason || 'Зберегти') | t"
-                  data-testid="v3-character-save-btn"
+                  [attr.data-testid]="tid('character-save-btn')"
                   class="v3-btn-primary">
             {{ (saving() ? 'Збереження...' : (isEdit() ? 'Зберегти' : 'Створити')) | t }}
           </button>
@@ -73,21 +75,21 @@ import { ErrorStateComponent } from '../../shared/error-state.component';
           [displayName]="name || 'Новий персонаж'"
           [subtitle]="formId ? '@' + formId : 'Новий запис'"
           [avatarUrl]="primaryAvatarUrl()"
-          [statusLabel]="enabled ? 'Активний' : 'Неактивний'"
-          [statusTone]="enabled ? 'ok' : 'muted'"
+          [statusLabel]="isActive ? 'Активний' : 'Неактивний'"
+          [statusTone]="isActive ? 'ok' : 'muted'"
           accent="coral"
           [badges]="badges()"
           [stats]="stats()"
-          testId="v3-character-profile">
+          [testId]="tid('character-profile')">
 
           <!-- Left extra card: Quick visual references preview -->
-          <app-v3-paper-card profile-left-extra title="Референси персонажа" eyebrow="Зовнішність" testId="v3-character-refs-summary">
+          <app-v3-paper-card profile-left-extra title="Референси персонажа" eyebrow="Зовнішність" [testId]="tid('character-refs-summary')">
             @if (isEdit()) {
               @if (references().length > 0) {
                 <div class="grid grid-cols-3 gap-2 pt-1 mb-3">
                   @for (ref of references(); track ref.filename) {
                     <div class="min-w-0">
-                      <div class="relative aspect-square rounded-lg overflow-hidden border" style="border-color: var(--v3-border)" data-testid="v3-character-ref-thumb">
+                      <div class="relative aspect-square rounded-lg overflow-hidden border" style="border-color: var(--v3-border)" [attr.data-testid]="tid('character-ref-thumb')">
                         <img [src]="referenceUrl(ref.filename)" [alt]="ref.filename" class="w-full h-full object-cover">
                         <button type="button" (click)="deleteReference(ref.filename)"
                                 [disabled]="!canSave || saving()"
@@ -100,7 +102,7 @@ import { ErrorStateComponent } from '../../shared/error-state.component';
                       } @else if (canSave) {
                         <button type="button" class="mt-1 text-xs font-medium hover:underline"
                                 style="color: var(--v3-accent)" [disabled]="saving()"
-                                [attr.data-testid]="'v3-character-primary-' + ref.filename"
+                                [attr.data-testid]="tid('character-primary-') + ref.filename"
                                 (click)="primaryReference.set(ref.filename)">{{ 'Зробити головним' | t }}</button>
                       }
                     </div>
@@ -112,11 +114,11 @@ import { ErrorStateComponent } from '../../shared/error-state.component';
               <input type="file" accept="image/png,image/jpeg,image/webp" multiple
                      [disabled]="!canSave || saving()"
                      (change)="uploadReferences($event)"
-                     data-testid="v3-character-reference-input"
+                     [attr.data-testid]="tid('character-reference-input')"
                      class="text-xs w-full">
             } @else {
               @if (pendingReferences().length > 0) {
-                <ul class="text-xs pt-1 mb-3 space-y-1" style="color: var(--v3-text-muted)" data-testid="v3-character-pending-refs">
+                <ul class="text-xs pt-1 mb-3 space-y-1" style="color: var(--v3-text-muted)" [attr.data-testid]="tid('character-pending-refs')">
                   @for (file of pendingReferences(); track file.name) {
                     <li class="flex justify-between gap-2"><span class="truncate">{{ file.name }}</span>
                       <button type="button" (click)="removePendingReference(file)" aria-label="{{ 'Видалити референс' | t }}">×</button></li>
@@ -128,7 +130,7 @@ import { ErrorStateComponent } from '../../shared/error-state.component';
               <input type="file" accept="image/png,image/jpeg,image/webp" multiple
                      [disabled]="!canSave || saving()"
                      (change)="addPendingReferences($event)"
-                     data-testid="v3-character-reference-input"
+                     [attr.data-testid]="tid('character-reference-input')"
                      class="text-xs w-full">
             }
           </app-v3-paper-card>
@@ -140,20 +142,20 @@ import { ErrorStateComponent } from '../../shared/error-state.component';
                 <label class="block text-xs font-semibold uppercase tracking-wide mb-1.5" style="color: var(--v3-text-muted)">
                   ID <span style="color: var(--v3-danger)">*</span>
                 </label>
-                <input [(ngModel)]="formId" [disabled]="isEdit()" data-testid="v3-character-id"
+                <input [(ngModel)]="formId" [disabled]="isEdit()" [attr.data-testid]="tid('character-id')"
                        class="v3-input font-mono" placeholder="unicorns-narrator">
               </div>
               <div>
                 <label class="block text-xs font-semibold uppercase tracking-wide mb-1.5" style="color: var(--v3-text-muted)">
                   {{ 'Назва' | t }} <span style="color: var(--v3-danger)">*</span>
                 </label>
-                <input [(ngModel)]="name" data-testid="v3-character-name" class="v3-input">
+                <input [(ngModel)]="name" [attr.data-testid]="tid('character-name')" class="v3-input">
               </div>
               <div>
                 <label class="block text-xs font-semibold uppercase tracking-wide mb-1.5" style="color: var(--v3-text-muted)">
                   {{ 'Мова' | t }}
                 </label>
-                <select [(ngModel)]="language" data-testid="v3-character-language" class="v3-input">
+                <select [(ngModel)]="language" [attr.data-testid]="tid('character-language')" class="v3-input">
                   <option value="uk">{{ 'Українська' | t }}</option>
                   <option value="en">English</option>
                   <option value="pl">Polski</option>
@@ -166,7 +168,7 @@ import { ErrorStateComponent } from '../../shared/error-state.component';
                 </label>
                 @if (brands().length) {
                   <!-- The Characters module never moves a character to another brand: the owner is set once. -->
-                  <select [(ngModel)]="ownerBrandId" [disabled]="isEdit()" data-testid="v3-character-brand" class="v3-input">
+                  <select [(ngModel)]="ownerBrandId" [disabled]="isEdit()" [attr.data-testid]="tid('character-brand')" class="v3-input">
                     @if (ownerBrandId && !hasBrand(ownerBrandId)) {
                       <option [value]="ownerBrandId">{{ ownerBrandId }}</option>
                     }
@@ -175,13 +177,13 @@ import { ErrorStateComponent } from '../../shared/error-state.component';
                     }
                   </select>
                 } @else {
-                  <input [(ngModel)]="ownerBrandId" [disabled]="isEdit()" data-testid="v3-character-brand" class="v3-input font-mono" placeholder="vertep">
+                  <input [(ngModel)]="ownerBrandId" [disabled]="isEdit()" [attr.data-testid]="tid('character-brand')" class="v3-input font-mono" placeholder="vertep">
                 }
               </div>
               <div class="flex items-end pb-2">
                 <label class="inline-flex items-center gap-2 text-sm cursor-pointer" style="color: var(--v3-text)">
-                  <input type="checkbox" [(ngModel)]="enabled" data-testid="v3-character-enabled" class="rounded">
-                  <span>{{ 'Активний' | t }}</span>
+                  <input type="checkbox" [(ngModel)]="enabled" [attr.data-testid]="tid('character-enabled')" class="rounded">
+                  <span>{{ 'Персонаж увімкнений (legacy)' | t }}</span>
                 </label>
               </div>
             </div>
@@ -189,7 +191,7 @@ import { ErrorStateComponent } from '../../shared/error-state.component';
 
           <app-v3-paper-card title="Системний промпт" eyebrow="Сценарій і характер" [headerDivider]="true">
             <div class="pt-3">
-              <textarea [(ngModel)]="systemPrompt" rows="6" data-testid="v3-character-system-prompt"
+              <textarea [(ngModel)]="systemPrompt" rows="6" [attr.data-testid]="tid('character-system-prompt')"
                         class="v3-input font-mono resize-y"
                         placeholder="{{ 'Опишіть стиль мовлення, характер, знання та обмеження персонажа.' | t }}"></textarea>
             </div>
@@ -249,7 +251,7 @@ import { ErrorStateComponent } from '../../shared/error-state.component';
               <div>
                 <label class="block text-xs font-semibold uppercase tracking-wide mb-1.5" style="color: var(--v3-text-muted)">{{ 'Шаблон генерації зображень' | t }}</label>
                 @if (workflows().length) {
-                  <select [(ngModel)]="generation.workflow" data-testid="v3-character-workflow" class="v3-input">
+                  <select [(ngModel)]="generation.workflow" [attr.data-testid]="tid('character-workflow')" class="v3-input">
                     @if (generation.workflow && !hasWorkflow(generation.workflow)) {
                       <option [value]="generation.workflow">{{ generation.workflow }}</option>
                     }
@@ -258,7 +260,7 @@ import { ErrorStateComponent } from '../../shared/error-state.component';
                     }
                   </select>
                 } @else {
-                  <input [(ngModel)]="generation.workflow" data-testid="v3-character-workflow" class="v3-input font-mono" placeholder="workflows/image/demo.json">
+                  <input [(ngModel)]="generation.workflow" [attr.data-testid]="tid('character-workflow')" class="v3-input font-mono" placeholder="workflows/image/demo.json">
                 }
                 <p class="text-xs mt-1" style="color: var(--v3-text-subtle)">{{ 'ComfyUI-шаблон із розділу «Шаблони обробки», яким генеруються кадри персонажа.' | t }}</p>
               </div>
@@ -311,6 +313,8 @@ export class V3CharacterDetailComponent implements OnInit, CanComponentDeactivat
   language = 'uk';
   ownerBrandId = '';
   enabled = true;
+  /** Module activation status; the list card shows the same value. */
+  active: boolean | undefined;
   workflow = '';
   systemPrompt = '';
   voice: CharacterVoice = { provider: 'none', voice: '' };
@@ -345,6 +349,10 @@ export class V3CharacterDetailComponent implements OnInit, CanComponentDeactivat
     private confirm: ConfirmService,
     public policy: PolicyService,
   ) {}
+
+  /** Shared by v3, v2 and MC: links and test ids follow the panel it is open in. */
+  get panel(): string { return panelRoutePrefix(this.router.url); }
+  tid(id: string): string { return panelTestId(this.router.url, id); }
 
   get canSave(): boolean { return this.policy.can(this.isEdit() ? 'update_character' : 'create_character').allowed; }
   get saveReason(): string | null { return this.policy.disabledReason(this.isEdit() ? 'update_character' : 'create_character'); }
@@ -396,6 +404,7 @@ export class V3CharacterDetailComponent implements OnInit, CanComponentDeactivat
         this.language = c.language || 'uk';
         this.ownerBrandId = c.owner_brand_id || '';
         this.enabled = c.enabled !== false;
+        this.active = c.active;
         this.workflow = c.workflow || '';
         this.systemPrompt = c.system_prompt || '';
         this.voice = { provider: 'none', voice: '', ...(c.voice || {}) };
@@ -505,7 +514,7 @@ export class V3CharacterDetailComponent implements OnInit, CanComponentDeactivat
           const id = this.formId;
           this.uploadPendingReferences().subscribe(() => {
             this.isEdit.set(true);
-            this.router.navigate(['/v3/characters', id], { replaceUrl: true });
+            this.router.navigate([this.panel + '/characters', id], { replaceUrl: true });
             this.loadCharacter(id);
           });
         }
@@ -539,7 +548,7 @@ export class V3CharacterDetailComponent implements OnInit, CanComponentDeactivat
         next: () => {
           this.originalSnapshot = this.snapshot();
           this.toast.show('Персонаж видалено', 'success');
-          this.router.navigate(['/v3/characters']);
+          this.router.navigate([this.panel + '/characters']);
         },
         error: err => this.toast.show(err?.message || 'Помилка видалення', 'error'),
       });
@@ -556,6 +565,8 @@ export class V3CharacterDetailComponent implements OnInit, CanComponentDeactivat
     }
     return true;
   }
+
+  get isActive(): boolean { return this.active !== undefined ? this.active : this.enabled; }
 
   private snapshot(): string {
     return JSON.stringify({

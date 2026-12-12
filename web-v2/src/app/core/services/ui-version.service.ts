@@ -29,10 +29,10 @@ export class UiVersionService {
   private readStored(): UiVersion {
     try {
       const stored = localStorage.getItem(STORAGE_KEY);
-      if (stored === 'v2' || stored === 'mc') return stored;
-      return 'v3';
+      if (stored === 'v2' || stored === 'v3') return stored;
+      return 'mc';
     } catch {
-      return 'v3';
+      return 'mc';
     }
   }
 
@@ -46,6 +46,12 @@ export class UiVersionService {
       sp.forEach((value, key) => { params[key] = value; });
     }
     return { path, params, fragment: fragment || undefined };
+  }
+
+  /** MC mirrors the v2 paths under /mc. */
+  toMcRoute(rawUrl: string): MappedRoute {
+    const { path, params, fragment } = this.parseUrl(rawUrl);
+    return { path: path === '/' ? '/mc' : `/mc${path}`, queryParams: Object.keys(params).length ? params : undefined, fragment };
   }
 
   /** Maps any v2 URL (or already-v3 URL) to the canonical v3 route. */
@@ -142,4 +148,9 @@ export class UiVersionService {
 /** Route prefix for shared pages mounted in more than one panel. */
 export function panelRoutePrefix(url: string): string {
   return /^\/(?:v3|mc)(?=\/|[?#]|$)/.exec(url)?.[0] ?? '';
+}
+
+/** Test id of a page shared by panels: v3 keeps its `v3-` ids, v2 and MC keep their own. */
+export function panelTestId(url: string, id: string): string {
+  return panelRoutePrefix(url) === '/v3' ? `v3-${id}` : id;
 }

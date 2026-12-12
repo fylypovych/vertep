@@ -384,7 +384,8 @@ install -d -m 0750 "$INSTALL_ROOT"/{data,config,logs,backups,storage,models,runt
 # #573: shared Vertep tree on the system disk (owner 04.12.2026); never holds secrets.
 # D11: Explicitly create share root with 0755 for SMB access
 install -d -m 0755 /vertep_share
-install -d -m 0755 /vertep_share/{library,inbox} /vertep_share/work/jobs \
+# umask 077: install -d gives parents it creates 0700, so list them explicitly (SMB views read through them).
+install -d -m 0755 /vertep_share/{library,inbox,work,assets,models} /vertep_share/models/comfyui /vertep_share/work/jobs \
   /vertep_share/assets/{characters,brands,workflows} \
   /vertep_share/models/{ollama,tts,stt,musetalk} \
   /vertep_share/models/comfyui/{checkpoints,loras,vae,clip,clip_vision,unet,diffusion_models,text_encoders,controlnet,upscale_models,embeddings}
@@ -1298,14 +1299,14 @@ mapfile -t gpu_containers < <(docker ps -q --filter label=com.docker.compose.pro
 [[ ${#gpu_containers[@]} -eq 0 ]] || docker restart "${gpu_containers[@]}" >/dev/null
 if [[ ${#host_health_units[@]} -gt 0 ]]; then
   install -d -m 0755 "$INSTALL_ROOT/config/host-health"
-  systemctl enable --now vertep-host-health.timer
+  systemctl enable --no-reload --now vertep-host-health.timer
   systemctl start vertep-host-health.service
 fi
 # Enable now, but start only after bootstrap has verified and recorded health.
-systemctl enable vertep-update.path vertep-update.timer vertep-deployment.path vertep-watchdog.timer
+systemctl enable --no-reload vertep-update.path vertep-update.timer vertep-deployment.path vertep-watchdog.timer
 # Startup recovery is a boot-time guard. Running it here would race the initial
 # Compose deployment that bootstrap performs immediately below.
-systemctl enable vertep-startup-recovery.service
+systemctl enable --no-reload vertep-startup-recovery.service
 
 select_bootstrap_health_contract(){
   health_services=("${role_services[@]}")
@@ -1408,7 +1409,7 @@ if [[ $installation_complete == true ]]; then
   chmod 0600 "$installation_tmp"
   mv -f "$installation_tmp" "$INSTALL_ROOT/config/installation.json"
 fi
-systemctl enable --now vertep-update.path vertep-update.timer vertep-deployment.path vertep-watchdog.timer
+systemctl enable --no-reload --now vertep-update.path vertep-update.timer vertep-deployment.path vertep-watchdog.timer
 # #517: the runtime is healthy, so this version counts as installed; old Vertep images outside
 # the last three successful versions are removed (best effort, never fails the bootstrap).
 if [[ -f "$INSTALL_ROOT/scripts/prune-images.py" ]]; then

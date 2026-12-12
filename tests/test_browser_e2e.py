@@ -2751,8 +2751,8 @@ def test_real_backend_admin_profile_password_logout_roundtrip():
             # Профіль показує серверну identity, а не локальні припущення.
             page.goto(f"{BASE_URL}/profile")
             expect(page.get_by_test_id("profile-page")).to_be_visible(timeout=20000)
-            expect(page.get_by_test_id("profile-login")).to_have_text(ADMIN_USER)
-            expect(page.get_by_test_id("profile-role")).to_have_text("Адміністратор")
+            expect(page.get_by_test_id("profile-login")).to_have_value(ADMIN_USER)
+            expect(page.get_by_test_id("profile-role")).to_have_value("Адміністратор")
             expect(page.get_by_test_id("password-policy-hint")).to_contain_text("12")
 
             # Поля імені/email зберігаються на сервері й лишаються після reload.
@@ -2847,7 +2847,7 @@ def test_real_backend_moderator_has_no_admin_access():
             # але доступні самому власнику акаунта.
             page.goto(f"{BASE_URL}/profile")
             expect(page.get_by_test_id("profile-page")).to_be_visible(timeout=20000)
-            expect(page.get_by_test_id("profile-role")).to_have_text("Модератор")
+            expect(page.get_by_test_id("profile-role")).to_have_value("Модератор")
             page.get_by_test_id("display-name-input").fill("Browser E2E Moderator")
             page.get_by_test_id("email-input").fill("browser-e2e-moderator@example.com")
             # Wait for the save itself, not a fixed 500 ms (a slow CI runner reloaded before it).
