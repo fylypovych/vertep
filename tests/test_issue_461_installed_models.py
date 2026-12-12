@@ -127,3 +127,18 @@ def test_local_delete_reaches_ollama(api, monkeypatch):
     assert response.status_code == 200
     assert ollama.requests[-1][:2] == ("DELETE", "/api/delete")
     assert json.loads(ollama.requests[-1][2]) == {"name": "llama3.2:3b"}
+
+
+def test_active_model_is_shown_and_selection_persists(api, monkeypatch):
+    client, root, ollama = api
+    _select_text(root)
+    monkeypatch.setenv("OLLAMA_URL", ollama.url)
+    monkeypatch.setenv("OLLAMA_MODEL", "")  # undone after the test: selection writes os.environ
+    (root / "installation.json").write_text(json.dumps({"completed_at": "now", "node_role": "core",
+                                                         "ai_backend": {"type": "ollama", "model": "llama3.2:1b"}}))
+    assert client.get("/api/system/models").json()["active"] == "llama3.2:1b"  # the First Run Wizard model
+    assert client.post("/api/system/models/active", json={"name": "bad name"}).status_code == 422
+    assert client.post("/api/system/models/active", json={"name": "llama3.2:3b"}).json() == {"active": "llama3.2:3b"}
+    assert client.get("/api/system/models").json()["active"] == "llama3.2:3b"
+    from core.provider_switch import provider_executor_config
+    assert provider_executor_config()["OLLAMA_MODEL"] == "llama3.2:3b"  # delivered to Workers

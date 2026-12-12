@@ -1,4 +1,6 @@
 import { Component, HostListener, inject, signal } from '@angular/core';
+import { Router } from '@angular/router';
+import { UiVersionService } from '../core/services/ui-version.service';
 import { McThemeService, McTheme } from './mc-theme.service';
 import { TPipe } from '../core/i18n/t.pipe';
 
@@ -6,7 +8,7 @@ interface ThemeOption { id: McTheme; label: string; dark: boolean; swatch: strin
 
 /**
  * Mission Control theme selector: palette button + dropdown grouped into
- * Dark / Light, with swatch and checkmark for the active theme
+ * Dark / Light (plus the old v2/v3 interfaces), with swatch and checkmark for the active theme
  * (ported from MC `src/components/ui/theme-selector.tsx`, MIT).
  */
 @Component({
@@ -61,6 +63,16 @@ interface ThemeOption { id: McTheme; label: string; dark: boolean; swatch: strin
               }
             </button>
           }
+          <div class="my-1 border-t border-border"></div>
+          <div class="px-3 py-1.5">
+            <span class="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">{{ 'Старі' | t }}</span>
+          </div>
+          @for (v of oldVersions; track v) {
+            <button type="button" role="menuitem" (click)="switchTo(v)" [attr.data-testid]="'switch-to-' + v"
+                    class="flex w-full items-center gap-2.5 px-3 py-1.5 text-xs text-left hover:bg-secondary">
+              {{ v }}
+            </button>
+          }
         </div>
       }
     </div>
@@ -68,7 +80,10 @@ interface ThemeOption { id: McTheme; label: string; dark: boolean; swatch: strin
 })
 export class McThemeSelectorComponent {
   svc = inject(McThemeService);
+  private readonly router = inject(Router);
+  private readonly uiVersion = inject(UiVersionService);
   readonly open = signal(false);
+  protected readonly oldVersions = ['v2', 'v3'] as const;
 
   private readonly themes: ThemeOption[] = [
     { id: 'void', label: 'Void', dark: true, swatch: '#22D3EE' },
@@ -94,6 +109,12 @@ export class McThemeSelectorComponent {
   select(id: McTheme): void {
     this.svc.setTheme(id);
     this.open.set(false);
+  }
+
+  switchTo(version: 'v2' | 'v3'): void {
+    this.uiVersion.setVersion(version);
+    this.open.set(false);
+    this.router.navigate([version === 'v3' ? '/v3' : '/']);
   }
 
   @HostListener('document:click', ['$event'])

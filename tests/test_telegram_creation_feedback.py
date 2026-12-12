@@ -16,11 +16,11 @@ def test_creation_failure_error_is_sanitized_and_keeps_retry(monkeypatch):
     patch_telegram(monkeypatch, 'TelegramAdapter', lambda: adapter)
     pending = {'audit-chat': {'pending': {}, 'brand_id': 'brand01'}}
     patch_telegram(monkeypatch, '_telegram_pending_character', pending)
-    patch_telegram(monkeypatch, 'load_character', Mock(return_value=None))
+    monkeypatch.setattr('core.api.jobs._check_character_module', Mock(return_value=None))
     leaky = OSError(2, "No such file or directory: "
                     "/data/storage/jobs/2024-000001/job.json api_key=sk-LEAKEDSECRET")
     patch_telegram(monkeypatch, '_create_job_from_telegram', Mock(side_effect=leaky))
-    patch_telegram(monkeypatch, '_queue_storyboard', Mock())
+    patch_telegram(monkeypatch, '_start_job', Mock())
     result = _owner_core_telegram_handlers._handle_character_selection({'id': 'callback'}, 'audit-chat', 'did_samogon')
     assert result['status'] == 'creation_failed'
     assert '/data/storage' not in result['error']
@@ -41,12 +41,12 @@ def test_character_selection_reports_saved_job_or_keeps_retry(monkeypatch, failu
     pending = {'audit-chat': {'pending': {}, 'brand_id': 'brand01'}}
     patch_telegram(monkeypatch, '_telegram_pending_character', pending)
     load = Mock(side_effect=ValueError('invalid') if failure == 'character' else None)
-    patch_telegram(monkeypatch, 'load_character', load)
+    monkeypatch.setattr('core.api.jobs._check_character_module', load)
     job = SimpleNamespace(job_id='job-audit', model_dump=lambda **kw: {'job_id': 'job-audit'})
     create = Mock(side_effect=OSError('storage unavailable') if failure == 'storage' else None, return_value=job)
     patch_telegram(monkeypatch, '_create_job_from_telegram', create)
     queue = Mock()
-    patch_telegram(monkeypatch, '_queue_storyboard', queue)
+    patch_telegram(monkeypatch, '_start_job', queue)
     result = _owner_core_telegram_handlers._handle_character_selection({'id': 'callback'}, 'audit-chat', 'did_samogon')
     messages = [call.args[1] for call in adapter.send_message.call_args_list]
     assert adapter.answer_callback.call_count == 1
@@ -60,4 +60,37 @@ def test_character_selection_reports_saved_job_or_keeps_retry(monkeypatch, failu
         assert result['job_id'] == 'job-audit'
         assert 'audit-chat' not in pending
         assert any('job-audit' in message and 'збережено' in message for message in messages)
-        queue.assert_called_once_with(job, 'audit-chat')
+        queue.assert_called_once_with(job)
+
+
+def test_telegram_job_starts_from_the_script_stage(monkeypatch):
+    """A Telegram job must not skip the script: it is created NEW and dispatched like a Web UI job."""
+    import core.telegram.job_callbacks as callbacks
+    from core import system_state
+    from core.models import JobStatus
+    import core.module.navigation as navigation
+    monkeypatch.setattr(navigation, 'inactive_job_modules', lambda: [])
+    monkeypatch.setattr(system_state, 'jobs_may_be_created', lambda: True)
+    monkeypatch.setattr(system_state, 'dispatch_allowed', lambda: True)
+    monkeypatch.setattr(callbacks.store, 'jobs', {})
+    monkeypatch.setattr(callbacks.store.repository, 'has_telegram_update', lambda *a: False)
+    monkeypatch.setattr(callbacks.store.repository, 'record_telegram_update', lambda *a: None)
+    submitted = []
+    monkeypatch.setattr(callbacks, 'executor', SimpleNamespace(submit=lambda fn, *args: submitted.append((fn, args))))
+    pending = {'text': 'Горілка з петрушки', 'source_id': '9', 'message': {'chat': {'id': 5}}}
+    job = callbacks._create_job_from_telegram(pending, 'brand01', 'did_samogon')
+    assert job.status == JobStatus.NEW
+    assert job.storyboard_task_id is None
+    callbacks._start_job(job)
+    assert submitted == [(callbacks._prepare_and_dispatch, (job,))]
+
+
+def test_storyboard_prompt_is_built_from_the_approved_script():
+    from core.storyboard_prompt import build_storyboard_prompt
+    script = {'title': 'T', 'scenes': [{'prompt': 'хата', 'voiceover': 'Добрий вечір, панове'}]}
+    job = SimpleNamespace(topic='тема', brand_id='b', aspect_ratio='9:16', output_preset='p',
+                          knowledge_snapshot=None, script=script)
+    prompt = build_storyboard_prompt(job, {})
+    assert 'approved_script' in prompt and 'Добрий вечір, панове' in prompt
+    job.script = None
+    assert 'approved_script' not in build_storyboard_prompt(job, {})

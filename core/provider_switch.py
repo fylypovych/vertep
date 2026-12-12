@@ -76,6 +76,7 @@ _PROVIDER_EXECUTOR_ENV_ALLOWLIST = frozenset({
     "VERTEP_COMPUTE_PROVIDER",
     "COMFYUI_URL",
     "COMFYUI_DISTRIBUTED_URL",
+    "COMFYUI_CHECKPOINT",
     "VERTEP_VIDEO_ENGINE",
     "MONEY_PRINTER_URL",
 })
@@ -246,6 +247,16 @@ def _write_overrides(overrides: dict[str, str], actor: str | None = None,
     path = _overrides_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_json(path, payload)
+
+
+def set_executor_override(key: str, value: str, actor: str | None = None, slot: str | None = None) -> None:
+    """Persist one administrator-chosen executor value (model choice); heartbeats deliver it to Workers."""
+    if key not in _PROVIDER_EXECUTOR_ENV_ALLOWLIST:
+        raise ValueError(f"{key} is not an executor setting")
+    overrides = load_provider_overrides()
+    overrides[key] = value
+    _write_overrides(overrides, actor=actor, slot=slot)
+    apply_provider_overrides()
 
 
 def _snapshot_path() -> Path:

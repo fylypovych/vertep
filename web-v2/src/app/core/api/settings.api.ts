@@ -35,6 +35,8 @@ export interface ModelsResponse {
   /** ok: the local list (possibly empty); unavailable: it could not be read (#461). */
   local_status?: 'ok' | 'unavailable' | 'not_configured' | 'not_selected';
   local_error?: string | null;
+  /** The model text tasks use (administrator choice or the First Run Wizard model). */
+  active?: string | null;
 }
 
 export interface ModelNodeInfo {
@@ -189,6 +191,8 @@ export interface ShareSettings {
   users: string[];
 }
 
+export interface ComfyuiCheckpoints { available: boolean; installed: boolean; filename: string | null; models?: string[]; }
+
 @Injectable({ providedIn: 'root' })
 export class SettingsApiService {
   private baseUrl = '/api';
@@ -243,16 +247,25 @@ export class SettingsApiService {
     return this.http.get<ModelsResponse>(`${this.baseUrl}/system/models`, { headers: this.getHeaders() }).pipe(catchError(this.handleError));
   }
 
-  comfyuiCheckpoint(): Observable<{ available: boolean; installed: boolean; filename: string | null }> {
-    return this.http.get<{ available: boolean; installed: boolean; filename: string | null }>(
+  selectActiveModel(name: string): Observable<{ active: string }> {
+    return this.http.post<{ active: string }>(`${this.baseUrl}/system/models/active`, { name }, { headers: this.getHeaders() }).pipe(catchError(this.handleError));
+  }
+
+  comfyuiCheckpoint(): Observable<ComfyuiCheckpoints> {
+    return this.http.get<ComfyuiCheckpoints>(
       `${this.baseUrl}/system/models/comfyui-checkpoint`, { headers: this.getHeaders() }).pipe(catchError(this.handleError));
   }
 
-  uploadComfyuiChunk(chunk: Blob, uploadId: string, offset: number, total: number): Observable<{ received: number; installed: boolean }> {
+  selectComfyuiCheckpoint(name: string): Observable<{ filename: string; installed: boolean }> {
+    return this.http.post<{ filename: string; installed: boolean }>(
+      `${this.baseUrl}/system/models/comfyui-checkpoint/select`, { name }, { headers: this.getHeaders() }).pipe(catchError(this.handleError));
+  }
+
+  uploadComfyuiChunk(chunk: Blob, uploadId: string, offset: number, total: number, name: string): Observable<{ received: number; installed: boolean }> {
     return this.http.post<{ received: number; installed: boolean }>(
       `${this.baseUrl}/system/models/comfyui-checkpoint`, chunk, {
         headers: { ...this.getHeaders(), 'Content-Type': 'application/octet-stream' },
-        params: { upload_id: uploadId, offset, total },
+        params: { upload_id: uploadId, offset, total, name },
       }).pipe(catchError(this.handleError));
   }
 

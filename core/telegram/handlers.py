@@ -121,7 +121,6 @@ from .system_ops import (  # noqa: F401
 )
 from .job_callbacks import (  # noqa: F401
     _create_job_from_telegram,
-    _generate_storyboard_and_notify,
     _handle_approve_job,
     _handle_brand_selection,
     _handle_character_selection,
@@ -132,13 +131,13 @@ from .job_callbacks import (  # noqa: F401
     _handle_storyboard_callback,
     _handle_video_callback,
     _publish_to_channel,
-    _queue_storyboard,
     _regenerate_script_and_notify,
     _regenerate_storyboard_and_notify,
     _sanitize_creation_error,
     _save_telegram_attachments,
     _send_approval_request,
     _send_character_selection,
+    _start_job,
 )
 
 telegram_polling_service = None

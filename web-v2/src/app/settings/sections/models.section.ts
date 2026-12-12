@@ -118,7 +118,15 @@ export function pullFailure(detail: string, status?: number): PullFailure {
       <p *ngIf="!loading() && !error() && localStatus() === 'ok' && !models().length" class="text-sm text-slate-500" data-testid="installed-empty">{{ 'Моделей ще не встановлено' | t }}</p>
       <div *ngIf="!loading() && !error()" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
       <div *ngFor="let model of models()" class="flex justify-between gap-2 border border-slate-200 rounded-xl p-4" [attr.data-testid]="'model-row-' + model.name">
-        <span>{{ model.name }}</span>
+        <span>{{ model.name }}
+          @if (model.name === activeModel()) {
+            <span class="ml-1 text-xs text-emerald-700 font-medium" [attr.data-testid]="'model-active-' + model.name">{{ 'Активна' | t }}</span>
+          }
+        </span>
+        @if (model.name !== activeModel()) {
+          <button type="button" (click)="selectActive(model.name)" [disabled]="!canDeleteModel" class="text-emerald-700 disabled:opacity-40 ml-auto"
+                  [attr.data-testid]="'model-activate-' + model.name">{{ 'Зробити активною' | t }}</button>
+        }
         <button (click)="deleteModel(model.name)" [disabled]="!canDeleteModel" [title]="(deleteModelReason || 'Видалити модель') | t" class="text-red-600 disabled:opacity-40" [attr.data-testid]="'model-delete-' + model.name">{{ 'Видалити' | t }}</button>
       </div>
       </div>
@@ -154,6 +162,7 @@ export function pullFailure(detail: string, status?: number): PullFailure {
 })
 export class ModelsSectionComponent implements OnInit, OnDestroy {
   models = signal<ModelInfo[]>([]);
+  readonly activeModel = signal<string | null>(null);
   catalog = signal<ModelCatalogEntry[]>([]);
   localStatus = signal<string>('ok');
   localError = signal<string | null>(null);
@@ -235,6 +244,7 @@ export class ModelsSectionComponent implements OnInit, OnDestroy {
     this.settings.models().subscribe({
       next: (data) => {
         this.models.set((data['models'] as ModelInfo[]) || []);
+        this.activeModel.set(data.active ?? null);
         this.localStatus.set(data.local_status ?? 'ok');
         this.localError.set(data.local_error ?? null);
         if (data.nodes) this.nodes.set(data.nodes);
@@ -292,6 +302,14 @@ export class ModelsSectionComponent implements OnInit, OnDestroy {
         this.modelName = '';
       },
       error: (err) => { this.pullError.set(pullFailure(err.message || '', err.status)); },
+    });
+  }
+
+  selectActive(name: string): void {
+    if (!this.canDeleteModel) return;
+    this.settings.selectActiveModel(name).subscribe({
+      next: () => { this.activeModel.set(name); this.toast.show('Активну модель змінено', 'success'); },
+      error: (err) => this.toast.show(err.message || 'Не вдалося змінити активну модель', 'error'),
     });
   }
 

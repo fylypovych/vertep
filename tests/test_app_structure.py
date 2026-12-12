@@ -72,6 +72,8 @@ def test_all_method_path_contracts_match_the_before_extraction_snapshot():
         ["GET", "/api/system/models/catalog"],  # #454 Ollama tags available for download.
         ["GET", "/api/system/models/comfyui-checkpoint"],
         ["POST", "/api/system/models/comfyui-checkpoint"],
+        ["POST", "/api/system/models/comfyui-checkpoint/select"],
+        ["POST", "/api/system/models/active"],  # Ollama model used by text tasks.  # active checkpoint from /vertep_share/models.
         ["GET", "/api/nodes/module-registry"],  # #492 node/module/instance registry.
         ["GET", "/api/modules/navigation"],  # owner 23.11.2026: menu entries of READY modules.
         ["POST", "/api/nodes/{node_id}/token"],  # #442 D12: a node renews its 24 h JWT with its secret.

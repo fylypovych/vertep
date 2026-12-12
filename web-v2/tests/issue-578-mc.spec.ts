@@ -45,10 +45,10 @@ for (const width of [1280, 390]) {
     await expect(page).toHaveURL(/\/mc\/modules$/);
     await expect(shell.locator('nav a[href="/mc/settings"]')).toHaveCount(0);
 
-    if (width === 390) {
-      await page.getByTestId('mc-mobile-menu-toggle').click();
-    }
-    await page.getByTestId('switch-to-v2').click();
+    // The old v2/v3 interfaces are in the theme menu under «Старі».
+    await shell.getByTestId('mc-theme-toggle').click();
+    await expect(shell.getByTestId('switch-to-v3')).toBeVisible();
+    await shell.getByTestId('switch-to-v2').click();
     await expect(shell).toHaveCount(0);
     await expect(page.locator('html')).not.toHaveClass(/\b(void|light|mc-dark)\b/);
   });

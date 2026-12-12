@@ -572,7 +572,21 @@ async def system_models():
             # its models live on Text nodes (placement below), not an error here.
             result.update(local_status="not_selected", local_error=None)
     result["nodes"] = model_placement()
+    from ..provider_switch import provider_executor_config
+    # The model text tasks use: the administrator's choice or the First Run Wizard model.
+    result["active"] = provider_executor_config().get("OLLAMA_MODEL") or os.getenv("OLLAMA_MODEL") or None
     return result
+
+
+@router.post("/api/system/models/active")
+async def select_system_model(request: Request):
+    """Make an installed Ollama model the one text tasks use; persisted and delivered to Workers."""
+    name = str((await request.json()).get("name", ""))
+    if not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z._:/+-]{0,127}", name):
+        raise HTTPException(422, "Invalid model name")
+    from ..provider_switch import set_executor_override
+    set_executor_override("OLLAMA_MODEL", name, _actor_from_request(request)[0], "llm")
+    return {"active": name}
 
 
 def _local_ollama_selected() -> bool:
@@ -587,20 +601,40 @@ def _local_ollama_selected() -> bool:
 
 @router.get("/api/system/models/comfyui-checkpoint")
 def comfyui_checkpoint_status():
-    from ..comfyui_checkpoint import checkpoint_target
+    from ..comfyui_checkpoint import checkpoint_dir, installed_checkpoints, selected_checkpoint
 
-    target = checkpoint_target()
-    return {"available": target is not None, "filename": target.name if target else None,
-            "installed": target.is_file() if target else False}
+    directory = checkpoint_dir()
+    models = installed_checkpoints(directory) if directory else []
+    selected = selected_checkpoint()
+    return {"available": directory is not None, "filename": selected,
+            "installed": selected in models, "models": models}
+
+
+@router.post("/api/system/models/comfyui-checkpoint/select")
+async def select_comfyui_checkpoint(request: Request):
+    from ..comfyui_checkpoint import checkpoint_dir, installed_checkpoints, select_checkpoint
+
+    name = str((await request.json()).get("name") or "")
+    directory = checkpoint_dir()
+    if directory is None:
+        raise HTTPException(409, "Local ComfyUI checkpoint storage is unavailable")
+    if name not in installed_checkpoints(directory):
+        raise HTTPException(404, "Checkpoint is not installed")
+    actor, _role = _actor_from_request(request)
+    select_checkpoint(name, actor)
+    return {"filename": name, "installed": True}
 
 
 @router.post("/api/system/models/comfyui-checkpoint")
-async def upload_comfyui_checkpoint(request: Request, upload_id: str, offset: int, total: int):
-    from ..comfyui_checkpoint import CHUNK_BYTES, checkpoint_target, upload_chunk
+async def upload_comfyui_checkpoint(request: Request, upload_id: str, offset: int, total: int,
+                                    name: str | None = None):
+    from ..comfyui_checkpoint import CHUNK_BYTES, checkpoint_target, select_checkpoint, upload_chunk
 
     if not dispatch_allowed():
         raise HTTPException(409, "System is not ready for checkpoint installation")
-    target = checkpoint_target()
+    if name is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*\.safetensors", name):
+        raise HTTPException(422, "Invalid checkpoint file name")
+    target = checkpoint_target(name)
     if target is None:
         raise HTTPException(409, "Local ComfyUI checkpoint storage is unavailable")
     if not re.fullmatch(r"[a-f0-9]{32}", upload_id) or not 0 <= offset < total:
@@ -613,7 +647,10 @@ async def upload_comfyui_checkpoint(request: Request, upload_id: str, offset: in
     if not chunk or offset + len(chunk) > total:
         raise HTTPException(422, "Invalid checkpoint upload size")
     try:
-        return await asyncio.to_thread(upload_chunk, target, upload_id, offset, total, bytes(chunk))
+        result = await asyncio.to_thread(upload_chunk, target, upload_id, offset, total, bytes(chunk))
+        if result["installed"]:
+            select_checkpoint(target.name, _actor_from_request(request)[0])  # a new upload becomes active
+        return result
     except FileExistsError as error:
         raise HTTPException(409, str(error)) from error
     except ValueError as error:

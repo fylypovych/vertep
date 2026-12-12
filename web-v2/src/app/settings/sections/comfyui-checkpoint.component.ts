@@ -1,7 +1,7 @@
 import { AfterViewInit, Component, ElementRef, OnInit, inject, signal } from '@angular/core';
 import { ActivatedRoute } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
-import { SettingsApiService } from '../../core/api/settings.api';
+import { ComfyuiCheckpoints, SettingsApiService } from '../../core/api/settings.api';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { PolicyService } from '../../core/services/policy.service';
 
@@ -15,10 +15,19 @@ const CHUNK_BYTES = 8 * 1024 * 1024;
     <div class="mt-3 pt-3 border-t border-slate-200 space-y-2 text-sm" id="comfyui-checkpoint" data-testid="comfyui-checkpoint">
       <h5 class="font-medium">{{ 'Модель ComfyUI на CORE' | t }}</h5>
       @if (status(); as model) {
-        @if (model.installed) {
-          <p class="text-emerald-700">{{ 'Модель встановлено. Готовність підтверджує самоперевірка вузла.' | t }}</p>
-        } @else if (model.available) {
-          <label class="block" for="comfyui-checkpoint-file">{{ 'Виберіть сумісний файл .safetensors' | t }}</label>
+        @if (model.available) {
+          @if (model.models?.length) {
+            <label class="block" for="comfyui-checkpoint-select">{{ 'Активна модель' | t }}</label>
+            <select id="comfyui-checkpoint-select" class="block w-full border rounded px-2 py-1" data-testid="comfyui-checkpoint-select"
+                    [disabled]="saving() || uploading() || !policy.can('pull_model').allowed"
+                    (change)="select($any($event.target).value)">
+              @if (!model.installed) { <option value="" disabled selected>{{ 'Виберіть модель' | t }}</option> }
+              @for (name of model.models; track name) { <option [value]="name" [selected]="model.installed && name === model.filename">{{ name }}</option> }
+            </select>
+          } @else {
+            <p class="text-slate-500">{{ 'У /vertep_share/models/comfyui/checkpoints ще немає моделей.' | t }}</p>
+          }
+          <label class="block" for="comfyui-checkpoint-file">{{ 'Завантажити з комп’ютера (.safetensors) у /vertep_share/models' | t }}</label>
           <input type="file" id="comfyui-checkpoint-file" accept=".safetensors" class="block w-full text-xs"
                  [disabled]="uploading() || !policy.can('pull_model').allowed" (change)="choose($event)">
           <button type="button" class="px-3 py-1 bg-emerald-600 text-white rounded disabled:opacity-50"
@@ -32,7 +41,6 @@ const CHUNK_BYTES = 8 * 1024 * 1024;
         } @else {
           <p class="text-slate-500">{{ 'Завантаження доступне для локального ComfyUI на CORE.' | t }}</p>
         }
-        @if (model.filename) { <p class="text-xs text-slate-500">{{ model.filename }}</p> }
       }
       @if (error()) {
         <p role="alert" class="text-red-700">{{ error() | t }}</p>
@@ -45,13 +53,18 @@ export class ComfyuiCheckpointComponent implements OnInit, AfterViewInit {
   private readonly route = inject(ActivatedRoute);
   private readonly element = inject<ElementRef<HTMLElement>>(ElementRef);
   readonly policy = inject(PolicyService);
-  readonly status = signal<{ available: boolean; installed: boolean; filename: string | null } | null>(null);
+  readonly status = signal<ComfyuiCheckpoints | null>(null);
+  readonly saving = signal(false);
   readonly selected = signal<File | null>(null);
   readonly error = signal('');
   readonly uploading = signal(false);
   readonly progress = signal(0);
 
   ngOnInit(): void {
+    this.load();
+  }
+
+  private load(): void {
     this.api.comfyuiCheckpoint().subscribe({
       next: value => this.status.set(value),
       error: () => this.error.set('Не вдалося перевірити модель ComfyUI.'),
@@ -62,11 +75,21 @@ export class ComfyuiCheckpointComponent implements OnInit, AfterViewInit {
     if (this.route.snapshot.fragment === 'comfyui-checkpoint') this.element.nativeElement.scrollIntoView();
   }
 
+  select(name: string): void {
+    if (!name) return;
+    this.saving.set(true);
+    this.error.set('');
+    this.api.selectComfyuiCheckpoint(name).subscribe({
+      next: () => { this.saving.set(false); this.load(); },
+      error: () => { this.saving.set(false); this.error.set('Не вдалося вибрати модель ComfyUI.'); this.load(); },
+    });
+  }
+
   choose(event: Event): void {
     const file = (event.target as HTMLInputElement).files?.[0];
-    const valid = !!file?.size && file.name.toLowerCase().endsWith('.safetensors');
+    const valid = !!file?.size && /^[A-Za-z0-9][A-Za-z0-9._-]*\.safetensors$/.test(file.name);
     this.selected.set(valid ? file : null);
-    this.error.set(file && !valid ? 'Виберіть сумісний файл .safetensors' : '');
+    this.error.set(file && !valid ? 'Виберіть файл .safetensors з назвою лише з латинських літер, цифр, «.», «_» або «-».' : '');
   }
 
   async upload(): Promise<void> {
@@ -79,11 +102,11 @@ export class ComfyuiCheckpointComponent implements OnInit, AfterViewInit {
     try {
       for (let offset = 0; offset < file.size; offset += CHUNK_BYTES) {
         const end = Math.min(file.size, offset + CHUNK_BYTES);
-        const result = await firstValueFrom(this.api.uploadComfyuiChunk(file.slice(offset, end), id, offset, file.size));
+        const result = await firstValueFrom(this.api.uploadComfyuiChunk(file.slice(offset, end), id, offset, file.size, file.name));
         this.progress.set(Math.floor(result.received * 100 / file.size));
         if (result.installed) {
-          this.status.update(value => value ? { ...value, installed: true } : value);
           this.selected.set(null);
+          this.load();  // the uploaded file becomes the active model
         }
       }
     } catch (error) {

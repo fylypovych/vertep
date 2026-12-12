@@ -241,6 +241,8 @@ export const API_ERRORS: Record<string, { uk: string; en: string }> = {
   "comfyui_checkpoint_storage_unavailable": { uk: "Локальне сховище моделей ComfyUI недоступне", en: "Local ComfyUI checkpoint storage is unavailable" },
   "invalid_checkpoint_upload": { uk: "Некоректне завантаження файлу моделі", en: "Invalid checkpoint upload" },
   "invalid_checkpoint_upload_size": { uk: "Некоректний розмір файлу моделі", en: "Invalid checkpoint upload size" },
+  "comfyui_checkpoint_not_installed": { uk: "Модель ComfyUI не встановлена", en: "Checkpoint is not installed" },
+  "invalid_checkpoint_file_name": { uk: "Некоректна назва файлу моделі", en: "Invalid checkpoint file name" },
   "checkpoint_upload_chunk_too_large": { uk: "Фрагмент завантаження файлу моделі занадто великий", en: "Checkpoint upload chunk is too large" },
   "invalid_safetensors_checkpoint": { uk: "Файл моделі safetensors пошкоджений або неповний", en: "Invalid or incomplete safetensors checkpoint" },
   "checkpoint_storage_unavailable": { uk: "Сховище файлів моделей недоступне", en: "Checkpoint storage is unavailable" },

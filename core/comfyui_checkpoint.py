@@ -14,15 +14,45 @@ CHUNK_BYTES = 8 * 1024 * 1024
 MAX_HEADER_BYTES = 16 * 1024 * 1024
 
 
-def checkpoint_target() -> Path | None:
+_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.safetensors")
+
+
+def checkpoint_dir() -> Path | None:
+    """The shared ComfyUI checkpoints folder (/vertep_share/models/comfyui/checkpoints)."""
     root = os.getenv("VERTEP_COMFYUI_CHECKPOINT_ROOT")
-    name = os.getenv("COMFYUI_CHECKPOINT", "model.safetensors")
     role, modules = plan_scope(_read("deployment-plan.json"))
-    if (not root or role != "core" or "gpu" not in modules
-            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*\.safetensors", name)):
+    if not root or role != "core" or "gpu" not in modules:
         return None
     directory = Path(root)
-    return directory / name if directory.is_dir() else None
+    return directory if directory.is_dir() else None
+
+
+def valid_name(name: str) -> bool:
+    return bool(_NAME.fullmatch(name or ""))
+
+
+def selected_checkpoint() -> str:
+    """The administrator's choice, persisted in provider overrides and delivered to Workers."""
+    from .provider_switch import load_provider_overrides
+    return load_provider_overrides().get("COMFYUI_CHECKPOINT") or os.getenv("COMFYUI_CHECKPOINT", "model.safetensors")
+
+
+def installed_checkpoints(directory: Path) -> list[str]:
+    return sorted(item.name for item in directory.iterdir() if item.is_file() and valid_name(item.name))
+
+
+def checkpoint_target(name: str | None = None) -> Path | None:
+    directory = checkpoint_dir()
+    name = name or selected_checkpoint()
+    if directory is None or not valid_name(name):
+        return None
+    return directory / name
+
+
+def select_checkpoint(name: str, actor: str | None = None) -> None:
+    """Persist the active checkpoint; heartbeats carry it to the Worker as COMFYUI_CHECKPOINT."""
+    from .provider_switch import set_executor_override
+    set_executor_override("COMFYUI_CHECKPOINT", name, actor, "compute")
 
 
 def _validate_checkpoint(data: bytes, total: int) -> None:

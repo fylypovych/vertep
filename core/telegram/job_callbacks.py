@@ -19,9 +19,7 @@ from core.api.job_helpers import (
 from core.artifacts import register_artifact
 from core.configuration import (
     DefaultCharacterError,
-    IncompleteCharacterError,
     default_character_id,
-    load_character,
     missing_character_files,
     read_json,
 )
@@ -71,11 +69,32 @@ def _handle_brand_selection(callback: dict, chat_id: str, brand_id: str) -> dict
     return _send_character_selection(chat_id, brand_id)
 
 
-def _send_character_selection(chat_id: str, brand_id: str) -> dict:
+_MODULE_UNAVAILABLE = object()
+
+
+def _module_characters(brand_id: str):
+    """Characters the brand may use from the Characters module, as the Web UI lists them.
+
+    None when the optional module is not in use (configuration characters only, like a
+    Web UI job); _MODULE_UNAVAILABLE when a READY module does not answer."""
+    import httpx
+    from core.module.gateway import call_module
+    try:
+        answer = call_module("characters", "GET", "/characters", {"brand_id": brand_id})
+    except (httpx.HTTPError, ValueError):
+        return _MODULE_UNAVAILABLE
+    if answer is None:
+        return None
+    if answer[0] != 200 or not isinstance(answer[1], list):
+        return _MODULE_UNAVAILABLE
+    return [{"id": item["id"], "name": item.get("name") or item["id"]}
+            for item in answer[1] if isinstance(item, dict) and item.get("id") and item.get("enabled", True)]
+
+
+def _configuration_characters() -> list[dict]:
     characters_root = Path(os.getenv("CHARACTERS_ROOT", "characters"))
-    character_dirs = sorted(characters_root.glob("*"), key=lambda p: p.name)
     characters = []
-    for char_dir in character_dirs:
+    for char_dir in sorted(characters_root.glob("*"), key=lambda p: p.name):
         char_config_path = char_dir / "character.json"
         if char_config_path.exists() and not missing_character_files(characters_root, char_dir.name):
             try:
@@ -83,6 +102,18 @@ def _send_character_selection(chat_id: str, brand_id: str) -> dict:
                 characters.append({"id": char_dir.name, "name": config.get("name", char_dir.name)})
             except (ValueError, OSError):
                 continue
+    return characters
+
+
+def _send_character_selection(chat_id: str, brand_id: str) -> dict:
+    characters = _module_characters(brand_id)
+    if characters is _MODULE_UNAVAILABLE:
+        return TelegramAdapter().send_message(chat_id, "Модуль «Персонажі» недоступний. Спробуйте пізніше.")
+    if characters == []:
+        return TelegramAdapter().send_message(
+            chat_id, "Для цього бренду немає персонажів. Створіть персонажа в модулі «Персонажі».")
+    if characters is None:
+        characters = _configuration_characters()
     if not characters:
         try:
             character_id = default_character_id("TELEGRAM_DEFAULT_CHARACTER")
@@ -98,8 +129,8 @@ def _send_character_selection(chat_id: str, brand_id: str) -> dict:
         except HTTPException as error:
             return TelegramAdapter().send_message(chat_id, str(error.detail))
         _telegram_pending_character.pop(chat_id, None)
-        _queue_storyboard(job, chat_id)
-        TelegramAdapter().send_message(chat_id, f"JOB {job.job_id}\nSTATUS: {job.status.value}\nПерсонажів не знайдено, використовується {character_id}. Генерую розкадровку…")
+        _start_job(job)
+        TelegramAdapter().send_message(chat_id, f"JOB {job.job_id}\nSTATUS: {job.status.value}\nПерсонажів не знайдено, використовується {character_id}. Генерую сценарій…")
         return job.model_dump(mode="json")
     keyboard = {"inline_keyboard": [
         [{"text": f"👤 {char['name']}", "callback_data": f"select_character:{char['id']}"}] for char in characters
@@ -282,21 +313,32 @@ def _create_job_from_telegram(pending: dict, brand_id: str, character_id: str | 
     from core.system_state import jobs_may_be_created
     if not jobs_may_be_created():
         raise HTTPException(503, "Створення завдань тимчасово вимкнено поточним станом системи. Спробуйте пізніше.")
-    try:
+    # The character comes from the Characters module, checked exactly as for a Web UI job.
+    from core.api.jobs import _check_character_module, _load_character_for_job
+    characters_root = Path(os.getenv("CHARACTERS_ROOT", "characters"))
+    missing = missing_character_files(characters_root, character_id)
+    if missing and (characters_root / character_id).is_dir():
         # i.0.0.4.85: a Telegram job is a new job too; an incomplete character is refused.
-        character = load_character(Path(os.getenv("CHARACTERS_ROOT", "characters")), character_id,
-                                   require_complete=True)
-    except IncompleteCharacterError as error:
-        raise HTTPException(422, str(error)) from error
+        raise HTTPException(422, f"Character {character_id!r} is incomplete: missing {', '.join(missing)}")
+    character_owner = _check_character_module(character_id, brand_id)
+    try:
+        character = _load_character_for_job(characters_root, character_id)
     except Exception as error:
         raise HTTPException(400, f"Unknown character: {character_id}") from error
     generation = character.generation if hasattr(character, 'generation') else {}
     workflow = generation.get("workflow") if isinstance(generation, dict) else getattr(character, 'workflow', None)
     job = store.create(text, character_id, int(os.getenv("TELEGRAM_DEFAULT_PRIORITY", "5")), source, workflow=workflow)
     job.brand_id = brand_id
-    job.status = JobStatus.STORYBOARD_QUEUED
     job.approval_status = "pending"
-    store.update(job, JobStatus.STORYBOARD_QUEUED, f"STORYBOARD QUEUED for brand {brand_id or 'default'}")
+    if character_owner and character_owner != brand_id:
+        # Material of another brand's character: publication needs that brand's approval.
+        job.character_owner_brand = character_owner
+    # A Telegram job follows the same chain as a Web UI job: NEW -> script -> storyboard.
+    from core.system_state import dispatch_allowed, get_system_state
+    if dispatch_allowed():
+        store.update(job, JobStatus.NEW, f"JOB CREATED for brand {brand_id or 'default'}")
+    else:
+        store.update(job, JobStatus.WAITING_FOR_SYSTEM, f"WAITING FOR SYSTEM: {get_system_state()['state']}")
     if source_id:
         store.repository.record_telegram_update(chat_id, source_id, message)
     if pending.get("attachments"):
@@ -486,23 +528,10 @@ def _handle_video_callback(callback: dict, chat_id: str, action: str, payload: s
 
 
 
-def _queue_storyboard(job, chat_id: str, revision: str | None = None) -> None:
-    from core.storyboard import StoryboardService
-    service = StoryboardService(store)
-    service.store.update(job, JobStatus.STORYBOARD_QUEUED, "STORYBOARD QUEUED")
-    executor.submit(_generate_storyboard_and_notify, job.job_id, chat_id, revision)
-
-
-def _generate_storyboard_and_notify(job_id: str, chat_id: str, revision: str | None = None) -> None:
-    from core.storyboard import StoryboardService
-    try:
-        StoryboardService(store).generate(job_id, revision)
-    except Exception as error:
-        logger.error("Storyboard generation failed: %s", error, extra={"job_id": job_id})
-        try:
-            TelegramAdapter().send_message(chat_id, f"❌ Не вдалося створити розкадровку {job_id}: {error}")
-        except Exception:
-            pass
+def _start_job(job) -> None:
+    """Start a new Telegram job the way the Web UI does: script first, storyboard after approval."""
+    if job.status == JobStatus.NEW:
+        executor.submit(_prepare_and_dispatch, job)
 
 
 def _regenerate_script_and_notify(job_id: str, chat_id: str, revision: str | None = None) -> None:
@@ -547,7 +576,8 @@ def _handle_character_selection(callback: dict, chat_id: str, character_id: str)
     except Exception:
         logger.warning("Telegram callback acknowledgement failed")
     try:
-        load_character(Path(os.getenv("CHARACTERS_ROOT", "characters")), character_id)
+        from core.api.jobs import _check_character_module
+        _check_character_module(character_id, brand_id)
         from .workflows import offer_workflows
         offered = offer_workflows(chat_id, pending_data, character_id)
         if offered is not None:
@@ -564,8 +594,8 @@ def _handle_character_selection(callback: dict, chat_id: str, character_id: str)
     except Exception:
         logger.warning("Telegram Job confirmation failed", extra={"job_id": job.job_id})
     try:
-        _queue_storyboard(job, chat_id)
+        _start_job(job)
     except Exception:
-        logger.exception("Telegram storyboard queue failed", extra={"job_id": job.job_id})
+        logger.exception("Telegram job start failed", extra={"job_id": job.job_id})
         adapter.send_message(chat_id, f"❌ Завдання {job.job_id} збережено, але обробку не вдалося запустити. Перевірте його стан в адмінці.")
     return job.model_dump(mode="json")

@@ -157,24 +157,40 @@ test('налаштування моделей є біля бекендів Ollam
     providers: { llm: { backend: 'ollama', configured: true }, image: { backend: 'vertep-worker', configured: true } },
   } });
   let size = 0;
-  await page.route('**/api/system/models/comfyui-checkpoint*', route => {
-    if (route.request().method() === 'GET') {
-      return route.fulfill({ json: { available: true, filename: 'model.safetensors', installed: false } });
-    }
+  let uploadedName = '';
+  let selectedName = '';
+  let state = { available: true, filename: 'model.safetensors', installed: false, models: ['old.safetensors'] };
+  await page.route('**/api/system/models/comfyui-checkpoint/select', route => {
+    selectedName = route.request().postDataJSON().name;
+    state = { ...state, filename: selectedName, installed: true };
+    return route.fulfill({ json: { filename: selectedName, installed: true } });
+  });
+  await page.route('**/api/system/models/comfyui-checkpoint?*', route => {
     const query = new URL(route.request().url()).searchParams;
     size = route.request().postDataBuffer()?.length || 0;
+    uploadedName = query.get('name') || '';
     expect(query.get('offset')).toBe('0');
     expect(query.get('total')).toBe(String(size));
+    state = { ...state, filename: uploadedName, installed: true, models: [...state.models, uploadedName].sort() };
     return route.fulfill({ json: { received: size, installed: true } });
   });
+  await page.route('**/api/system/models/comfyui-checkpoint', route => route.fulfill({ json: state }));
   await page.goto('/v3/settings');
   await expect(page.getByTestId('backend-row-llm').getByTestId('ollama-models-link'))
     .toHaveAttribute('href', '/v3/pipeline?tab=models');
   const model = page.getByTestId('backend-row-image').getByTestId('comfyui-checkpoint');
+  // Installed models from /vertep_share/models are offered in a list; the choice is saved.
+  const select = model.getByTestId('comfyui-checkpoint-select');
+  await expect(select.locator('option')).toHaveText(['Виберіть модель', 'old.safetensors']);
+  await select.selectOption('old.safetensors');
+  await expect(select).toHaveValue('old.safetensors');
+  expect(selectedName).toBe('old.safetensors');
+  // A file from the computer keeps its name and becomes the active model.
   await model.locator('input[type=file]').setInputFiles({
     name: 'checkpoint.safetensors', mimeType: 'application/octet-stream', buffer: Buffer.from([1, 2, 3]),
   });
   await model.getByRole('button', { name: 'Завантажити модель ComfyUI' }).click();
-  await expect(model).toContainText('Модель встановлено');
+  await expect(select).toHaveValue('checkpoint.safetensors');
+  expect(uploadedName).toBe('checkpoint.safetensors');
   expect(size).toBe(3);
 });

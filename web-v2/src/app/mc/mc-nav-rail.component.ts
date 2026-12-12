@@ -4,7 +4,6 @@ import { AuthApiService } from '../core/api/auth.api';
 import { NavigationStateService } from '../core/services/navigation-state.service';
 import { TPipe } from '../core/i18n/t.pipe';
 import { PolicyService } from '../core/services/policy.service';
-import { UiVersionService } from '../core/services/ui-version.service';
 
 interface NavItem { label: string; path: string; adminOnly?: boolean; }
 
@@ -102,16 +101,6 @@ const NAV_ICONS: Record<string, string> = {
           </section>
         }
       </nav>
-      <div class="mc-nav-versions p-2 border-t border-border flex items-center gap-2">
-        <button type="button" (click)="switchTo('v2')" data-testid="switch-to-v2"
-                class="flex-1 px-2.5 py-1.5 rounded-md border border-border text-xs font-semibold text-muted-foreground hover:text-foreground hover:bg-accent/50">
-          v2
-        </button>
-        <button type="button" (click)="switchTo('v3')" data-testid="switch-to-v3"
-                class="flex-1 px-2.5 py-1.5 rounded-md border border-border text-xs font-semibold text-muted-foreground hover:text-foreground hover:bg-accent/50">
-          v3
-        </button>
-      </div>
       <button type="button" class="mc-nav-link flex items-center gap-2 mx-2 mb-2 px-2 py-1.5 rounded-md text-sm text-muted-foreground hover:bg-accent"
               [attr.aria-label]="'Вийти' | t" [title]="'Вийти' | t" (click)="logout()">
         <svg class="size-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
@@ -128,7 +117,6 @@ export class McNavRailComponent {
   private readonly navigation = inject(NavigationStateService);
   private readonly policy = inject(PolicyService);
   private readonly router = inject(Router);
-  private readonly uiVersion = inject(UiVersionService);
   protected readonly isAdmin = computed(() => this.policy.userRole() === 'admin');
   protected readonly compact = signal(false);
   // Collapsed section labels survive reloads, like the original Mission Control rail.
@@ -163,12 +151,6 @@ export class McNavRailComponent {
       next: () => this.router.navigate(['/login']),
       error: () => this.router.navigate(['/login']),
     });
-  }
-
-  switchTo(version: 'v2' | 'v3'): void {
-    this.uiVersion.setVersion(version);
-    this.closeMobile.emit();
-    this.router.navigate([version === 'v3' ? '/v3' : '/']);
   }
 
   protected readonly groups = computed(() => {

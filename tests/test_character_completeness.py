@@ -65,13 +65,22 @@ def test_incomplete_default_is_refused(catalog, monkeypatch):
     assert TestClient(app).post("/api/jobs", json={"topic": "x"}).status_code == 422
 
 
-def test_telegram_does_not_offer_an_incomplete_character(catalog, monkeypatch):
+def test_telegram_offers_characters_of_the_characters_module(catalog, monkeypatch):
+    """Telegram lists the Characters module's characters for the brand, not the CORE folder."""
+    import core.module.gateway as gateway
+    calls = []
+    module_list = [{"id": "character_c003cf0d3ba5", "name": "Новий персонаж", "enabled": True},
+                   {"id": "off-char", "name": "Вимкнений", "enabled": False}]
+    monkeypatch.setattr(gateway, "call_module",
+                        lambda module, method, route, params=None, **k: calls.append((module, route, params))
+                        or (200, module_list))
     sent = []
     monkeypatch.setattr(callbacks.TelegramAdapter, "send_message",
                         lambda self, chat, text, keyboard=None, *a, **k: sent.append(keyboard) or {"ok": True})
     callbacks._send_character_selection("901", "brand01")
+    assert calls == [("characters", "/characters", {"brand_id": "brand01"})]
     buttons = [row[0]["callback_data"] for row in sent[-1]["inline_keyboard"]]
-    assert buttons == ["select_character:did_samogon"]
+    assert buttons == ["select_character:character_c003cf0d3ba5"]
 
 
 def test_every_shipped_character_is_complete():

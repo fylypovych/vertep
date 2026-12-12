@@ -19,6 +19,13 @@ def build_storyboard_prompt(job: Job, character: dict, brand: dict | None = None
         "target_duration_seconds": target_duration,
         "revision_request": revision,
     }
+    script = getattr(job, "script", None)
+    script_rule = ""
+    if script:
+        # The storyboard is built from the approved script, not from the bare topic.
+        context["approved_script"] = script
+        script_rule = ("CONTEXT.approved_script — затверджений сценарій: побудуй розкадровку саме з нього, "
+                       "збережи його сцени, порядок і текст озвучки. ")
     snap = getattr(job, "knowledge_snapshot", None)
     knowledge_block = ""
     if isinstance(snap, dict) and isinstance(snap.get("formatted_context"), str) and snap["formatted_context"].strip():
@@ -30,6 +37,7 @@ def build_storyboard_prompt(job: Job, character: dict, brand: dict | None = None
         "Поверни лише JSON object без Markdown: title, description, hashtags та scenes. "
         "Кожна scene обов'язково містить prompt, video_prompt, voiceover, duration. "
         "duration має бути додатним числом; сумарна тривалість має бути близькою до target_duration_seconds. "
+        f"{script_rule}"
         "Дотримуйся характеру персонажа, стилю бренду та глобальних правил безпеки.\n"
         f"CONTEXT={json.dumps(context, ensure_ascii=False)}"
         f"{knowledge_block}"

@@ -777,13 +777,15 @@ def test_local_comfyui_checkpoint_upload_only_publishes_a_complete_model(client,
     checkpoint_dir = tmp_path / "checkpoints"
     checkpoint_dir.mkdir()
     monkeypatch.setenv("VERTEP_COMFYUI_CHECKPOINT_ROOT", str(checkpoint_dir))
-    monkeypatch.delenv("COMFYUI_CHECKPOINT", raising=False)
+    # setenv (not delenv) so the selection written into os.environ is undone after the test.
+    monkeypatch.setenv("COMFYUI_CHECKPOINT", "model.safetensors")
     (root / "deployment-plan.json").write_text(json.dumps({
         "schema": 2, "system_components": ["core", "worker"], "selected_modules": ["image"],
     }))
 
     url = "/api/system/models/comfyui-checkpoint"
-    assert api.get(url).json() == {"available": True, "filename": "model.safetensors", "installed": False}
+    assert api.get(url).json() == {"available": True, "filename": "model.safetensors", "installed": False,
+                                   "models": []}
     header = json.dumps({"weight": {"dtype": "U8", "shape": [4], "data_offsets": [0, 4]}}).encode()
     checkpoint = struct.pack("<Q", len(header)) + header + b"\x00\x01\x02\x03"
     params = {"upload_id": "a" * 32, "offset": 0, "total": len(checkpoint)}
@@ -801,3 +803,18 @@ def test_local_comfyui_checkpoint_upload_only_publishes_a_complete_model(client,
     assert api.get(url).json()["installed"]
     assert api.post(url, params=params, content=checkpoint).status_code == 409
     assert main.read_bytes() == checkpoint
+
+    # A file from the administrator's computer keeps its own name and becomes the active model;
+    # the choice persists and reaches Workers as COMFYUI_CHECKPOINT.
+    from core.provider_switch import provider_executor_config
+    assert api.post(url, params={**params, "name": "../evil.safetensors"}, content=checkpoint).status_code == 422
+    named = api.post(url, params={**params, "upload_id": "b" * 32, "name": "sdxl_base.safetensors"}, content=checkpoint)
+    assert named.json() == {"received": len(checkpoint), "installed": True}
+    assert api.get(url).json() == {"available": True, "filename": "sdxl_base.safetensors", "installed": True,
+                                   "models": ["model.safetensors", "sdxl_base.safetensors"]}
+    assert provider_executor_config()["COMFYUI_CHECKPOINT"] == "sdxl_base.safetensors"
+    select = url + "/select"
+    assert api.post(select, json={"name": "missing.safetensors"}).status_code == 404
+    assert api.post(select, json={"name": "model.safetensors"}).json()["filename"] == "model.safetensors"
+    assert api.get(url).json()["filename"] == "model.safetensors"
+    assert provider_executor_config()["COMFYUI_CHECKPOINT"] == "model.safetensors"

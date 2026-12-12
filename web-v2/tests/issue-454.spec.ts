@@ -11,6 +11,8 @@ interface State {
   catalogFail: number;
   installed: string[];
   pulls: any[];
+  active?: string | null;
+  activations?: string[];
   operation: (call: number) => any;
 }
 
@@ -34,9 +36,14 @@ function mockApi(page: any, state: State) {
       return route.fulfill({ json: { operation_id: 'op-1', status: 'QUEUED', progress: 0, current_phase: 'queued', model: body.name, error: null, result: null } });
     }
     if (path.endsWith('/operations/op-1')) return route.fulfill({ json: state.operation(++polls) });
+    if (path.endsWith('/system/models/active') && method === 'POST') {
+      state.active = JSON.parse(request.postData() || '{}').name;
+      state.activations?.push(state.active!);
+      return route.fulfill({ json: { active: state.active } });
+    }
     if (path.endsWith('/system/models') && method === 'GET') {
       if (state.modelsFail > 0) { state.modelsFail--; return route.fulfill({ status: 500, json: { detail: 'Ollama list failed' } }); }
-      return route.fulfill({ json: { models: state.installed.map(name => ({ name })), nodes: [NODE] } });
+      return route.fulfill({ json: { models: state.installed.map(name => ({ name })), nodes: [NODE], active: state.active ?? null } });
     }
     if (path.endsWith('/models/voices')) return route.fulfill({ json: { voices: [] } });
     return route.fulfill({ json: method === 'GET' ? [] : {} });
@@ -129,4 +136,19 @@ test('недоступна Ollama: «Повторити завантаження
   await expect.poll(() => state.pulls.length).toBe(2);
   expect(state.pulls[1]).toEqual({ name: 'llama3.2:3b' });
   await expect(page.getByTestId('model-pull')).toContainText('Download model');
+});
+
+test('встановлені моделі показують активну; іншу можна зробити активною, вибір зберігається', async ({ page }) => {
+  const state: State = { modelsFail: 0, catalogFail: 0, installed: ['llama3.2:3b', 'llama3.2:1b'], pulls: [],
+    operation: () => ({}), active: 'llama3.2:1b', activations: [] };
+  await mockApi(page, state);
+  await page.goto('/settings?tab=models');
+  const installed = page.getByTestId('installed-models');
+  await expect(installed.getByTestId('model-active-llama3.2:1b')).toHaveText('Активна');
+  await expect(installed.getByTestId('model-activate-llama3.2:1b')).toHaveCount(0);
+  await installed.getByTestId('model-activate-llama3.2:3b').click();
+  await expect(installed.getByTestId('model-active-llama3.2:3b')).toBeVisible();
+  expect(state.activations).toEqual(['llama3.2:3b']);
+  await page.reload();
+  await expect(page.getByTestId('installed-models').getByTestId('model-active-llama3.2:3b')).toBeVisible();
 });
