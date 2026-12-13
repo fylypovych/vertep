@@ -164,7 +164,7 @@ class TelegramAdapter:
             return _not_delivered()
         data = {"chat_id": chat_id, "caption": _redact(caption[:1024])}
         if reply_markup:
-            data["reply_markup"] = reply_markup
+            data["reply_markup"] = json.dumps(reply_markup)  # multipart fields must be strings
         with open(photo_path, "rb") as photo_file:
             response = httpx.post(f"{self.base_url}/sendPhoto",
                                   data=data,
@@ -284,6 +284,13 @@ class TelegramPollingService:
                             break
                     try:
                         self.on_update(update)
+                    except httpx.HTTPStatusError as error:
+                        status = error.response.status_code
+                        if status == 429 or status >= 500:
+                            raise
+                        # A permanent refusal (e.g. an expired callback query) never succeeds on retry.
+                        self.last_error = f"Telegram update skipped after HTTP {status}"  # str(error) carries the token URL
+                        logger.warning(self.last_error)
                     except (httpx.HTTPError, OSError, RuntimeError):
                         raise  # transient: keep the offset so the update is retried
                     except Exception as error:

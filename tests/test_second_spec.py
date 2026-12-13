@@ -144,6 +144,17 @@ def test_gpu_bootstrap_contains_production_runtimes():
     assert (root / "deploy/docker-compose.nvidia.yml").is_file()
 
 
+def test_nvidia_overlay_gives_gpu_to_llm_and_stt():
+    import yaml
+    root = Path(__file__).parents[1]
+    services = yaml.safe_load((root / "deploy/docker-compose.nvidia.yml").read_text(encoding="utf-8"))["services"]
+    for name in ("ollama", "stt"):
+        devices = services[name]["deploy"]["resources"]["reservations"]["devices"]
+        assert devices[0]["capabilities"] == ["gpu"], name
+    assert services["stt"]["environment"]["STT_DEVICE"] == "${STT_DEVICE:-cuda}"
+    assert "nvidia-cudnn-cu12" in (root / "docker/stt/Dockerfile").read_text(encoding="utf-8")
+
+
 def test_runtime_configuration_has_no_mutable_source_overlays():
     compose = (Path(__file__).parents[1] / "deploy/docker-compose.yml").read_text(encoding="utf-8")
     for mount in ("./runtime/proxy.conf", "./monitoring/prometheus.yml",

@@ -154,7 +154,8 @@ def _ready_instance(registry, module_id: str, node_id: str | None = None):
 
 def call_module(module_id: str, method: str, route: str, params: dict | None = None,
                 json_body: object | None = None,
-                extra_headers: dict[str, str] | None = None) -> tuple[int, object] | None:
+                extra_headers: dict[str, str] | None = None,
+                raw: bool = False) -> tuple[int, object] | None:
     """CORE-internal call to a READY module's declared API route.
 
     None when the module has no READY instance (optional module not in use);
@@ -175,6 +176,8 @@ def call_module(module_id: str, method: str, route: str, params: dict | None = N
     response = httpx.request(method, f"{instance.endpoint}{route}", params=params, json=json_body, timeout=10,
                              headers=headers)
     audit("module.core_call", "allowed", module=module_id, path=route, status=response.status_code)
+    if raw:
+        return response.status_code, response.content
     try:
         return response.status_code, response.json()
     except ValueError:

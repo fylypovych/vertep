@@ -190,3 +190,21 @@ def test_worker_loop_marks_the_running_task_cancelled():
     text = open(source, encoding="utf-8").read()
     assert 'active_task["cancelled"] = True' in text
     assert 'task["lease_lost"] = True' in text
+
+
+def test_voiceover_longer_than_the_scene_is_regenerated(monkeypatch):
+    """A 5 s scene at 150 wpm fits ~12 words (with slack); a long voiceover is retried."""
+    monkeypatch.setenv("DEMO_MODE", "false")
+    answers = iter([json.dumps(STRUCTURE),
+                    json.dumps({**SCENE, "voiceover": "слово " * 40}),
+                    json.dumps({**SCENE, "voiceover": "коротка озвучка сцени"}),
+                    json.dumps(SCENE), json.dumps(SCENE)])
+    prompts = []
+
+    def complete(prompt):
+        prompts.append(prompt)
+        return next(answers)
+
+    script = ScriptAgent(complete=complete).generate_script("тема", character={"voice": {"speed": 150}})
+    assert script["scenes"][0]["voiceover"] == "коротка озвучка сцени"
+    assert "не більше 12 слів" in prompts[1]

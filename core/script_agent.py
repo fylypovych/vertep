@@ -81,6 +81,15 @@ class ScriptBudget:
         return remaining if timeout is None else min(float(timeout), remaining)
 
 
+def _words_per_second(character: dict | None) -> float:
+    """Speech rate of the character voice (TTS ``speed`` is words per minute, default 150)."""
+    try:
+        speed = float(((character or {}).get("voice") or {}).get("speed") or 150)
+    except (TypeError, ValueError):
+        speed = 150.0
+    return max(speed, 1.0) / 60.0
+
+
 def _scene_attempts() -> int:
     try:
         return max(1, int(os.getenv("SCRIPT_SCENE_MAX_ATTEMPTS", "3")))
@@ -179,6 +188,7 @@ class ScriptAgent:
     def _generate_scene(self, context: dict, structure: dict, number: int, entry: dict) -> dict:
         plan = "\n".join(f"{index}. {item['summary']}"
                          for index, item in enumerate(structure["scenes_plan"], 1))
+        rate = _words_per_second(context.get("character"))
         prompt = self._build_prompt(context, f"{SCENE_STAGE}\nSCENE_INDEX={number}", f"""
 Тема відео: {context['topic']}
 Заголовок: {structure['title']}
@@ -188,6 +198,7 @@ class ScriptAgent:
 
 Згенеруй детальну сцену {number}: {entry['summary']}
 Орієнтовна тривалість: {entry['estimated_duration']:g} секунд.
+Озвучка має вкластися в тривалість сцени: не більше {max(1, int(entry['estimated_duration'] * rate))} слів.
 Поверни лише JSON object без Markdown з полями:
 - prompt: детальний image prompt для генерації зображення
 - video_prompt: короткий опис для відео-анімації
@@ -199,14 +210,14 @@ class ScriptAgent:
         for _ in range(attempts):
             raw = self._complete(prompt)
             try:
-                return self._validate_scene(raw, entry)
+                return self._validate_scene(raw, entry, rate)
             except ScriptGenerationError as error:
                 errors.append(str(error))
         raise ScriptGenerationError(
             f"Scene {number} stayed invalid after {attempts} attempts: {errors[-1]}")
 
     @classmethod
-    def _validate_scene(cls, raw: str, entry: dict) -> dict:
+    def _validate_scene(cls, raw: str, entry: dict, words_per_second: float | None = None) -> dict:
         data = cls._parse_object(raw, "scene")
         prompt = data.get("prompt") or data.get("image_prompt")
         scene = {
@@ -219,9 +230,17 @@ class ScriptAgent:
                          else data["duration"]),
         }
         try:
-            return ScriptScene.model_validate(scene).model_dump()
+            validated = ScriptScene.model_validate(scene).model_dump()
         except ValidationError as error:
             raise ScriptGenerationError(f"invalid scene: {error.errors()[0].get('msg')}") from error
+        if words_per_second:
+            # 25% slack: the TTS voice, not the word count, sets the exact length.
+            limit = max(1, int(float(validated["duration"]) * words_per_second * 1.25))
+            words = len(str(validated.get("voiceover") or "").split())
+            if words > limit:
+                raise ScriptGenerationError(
+                    f"voiceover has {words} words, scene of {validated['duration']:g}s fits {limit}")
+        return validated
 
     # -- Assembly ------------------------------------------------------------
     @staticmethod

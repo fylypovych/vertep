@@ -10,11 +10,12 @@ def _image_task_for(job: Job, storyboard_version: int, scene, image_version: int
     try:
         from .configuration import load_character
         ch = load_character(Path(os.getenv("CHARACTERS_ROOT", "characters")), job.character_id)
-        workflow = getattr(ch, "workflow", None)
+        workflow = getattr(ch, "workflow", None) or (getattr(ch, "generation", None) or {}).get("workflow")
     except Exception:
         workflow = None
     workflow = workflow or job.workflow or "workflows/image/demo.json"
     prompt = scene.image_prompt or scene.prompt or job.topic
+    from .api.job_helpers.scene_tasks import reference_task_fields
     return {
         "job_id": job.job_id, "task": "image", "task_type": "image",
         "kind": "image_storyboard", "storyboard_version": storyboard_version,
@@ -22,6 +23,8 @@ def _image_task_for(job: Job, storyboard_version: int, scene, image_version: int
         "scene_id": getattr(scene, "scene_id", None) or f"sb-{storyboard_version}-{scene.index}",
         "prompt": prompt, "topic": prompt, "workflow": workflow,
         "priority": job.priority, "min_vram_mb": job.min_vram_mb, "task_id": None,
+        # The preview must show the character: same references as the scene images.
+        **reference_task_fields(job.character_id, workflow, "image"),
     }
 
 
@@ -137,8 +140,8 @@ def handle_image_result(store, job: Job, task_id: str, success: bool, image_base
             chat_id = job.source.split(":", 2)[1]
             try:
                 from .storyboard_telegram import send_storyboard_images, storyboard_keyboard, render_storyboard
-                send_storyboard_images(chat_id, job, storyboard, store.root)
-                chunks = render_storyboard(job, storyboard)
+                shown = send_storyboard_images(chat_id, job, storyboard, store.root)
+                chunks = render_storyboard(job, storyboard, shown_with_photo=shown)
                 for index, chunk in enumerate(chunks):
                     markup = storyboard_keyboard(job.job_id, storyboard.version) if index == len(chunks) - 1 else None
                     TelegramAdapter().send_message(chat_id, chunk, markup)

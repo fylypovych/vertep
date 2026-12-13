@@ -118,7 +118,8 @@ def test_telegram_storyboard_rendering_and_versioned_callbacks(job_store):
     assert len(chunks) > 1
     assert all(len(chunk) <= 180 for chunk in chunks)
     callbacks = storyboard_keyboard(job.job_id, storyboard.version)
-    callback_data = [button["callback_data"] for button in callbacks["inline_keyboard"][0]]
+    callback_data = [button["callback_data"] for row in callbacks["inline_keyboard"] for button in row]
+    assert all(len(row) <= 2 for row in callbacks["inline_keyboard"])  # labels must not be cut
     assert f"sb_ok:{job.job_id}:1" in callback_data
     assert f"sb_regen:{job.job_id}:1" in callback_data
     assert f"sb_edit:{job.job_id}:1" in callback_data
@@ -577,3 +578,80 @@ def test_storyboard_rest_contract_is_registered():
     assert "/api/jobs/{job_id}/storyboards/images/approve" in paths
     assert "/api/jobs/{job_id}/storyboards/images/revision" in paths
     assert "/api/jobs/{job_id}/storyboards/images/regenerate" in paths
+
+
+def test_storyboard_photo_is_retried_once_after_a_network_error(tmp_path, monkeypatch):
+    """A short outage used to drop the photos silently: only the text reached the chat."""
+    from types import SimpleNamespace
+    import httpx
+    import adapters.telegram as telegram
+    from core.storyboard_telegram import send_storyboard_images
+    (tmp_path / "J" / "sb").mkdir(parents=True)
+    (tmp_path / "J" / "sb" / "1.png").write_bytes(b"png")
+    calls = []
+
+    def send_photo(self, chat_id, path, caption="", reply_markup=None):
+        calls.append(path)
+        if len(calls) == 1:
+            raise httpx.ConnectError("[Errno 101] Network is unreachable")
+        return {"ok": True}
+
+    monkeypatch.setattr(telegram.TelegramAdapter, "configured", lambda self: True)
+    monkeypatch.setattr(telegram.TelegramAdapter, "send_photo", send_photo)
+    job = SimpleNamespace(job_id="J", artifacts=[SimpleNamespace(artifact_id="a1", kind="storyboard_image", path="sb/1.png")])
+    storyboard = SimpleNamespace(title="T", version=1, image_version=1,
+                                 scenes=[SimpleNamespace(index=1, image_artifact_id="a1", duration=5, voiceover="", prompt="", video_prompt="")])
+    send_storyboard_images("42", job, storyboard, tmp_path)
+    assert len(calls) == 2
+
+
+def test_scene_text_goes_with_its_photo_not_with_artifact_ids(tmp_path, monkeypatch):
+    """The chat showed only text with `art-…` ids: the scene description now rides with its photo."""
+    from types import SimpleNamespace
+    import adapters.telegram as telegram
+    from core.storyboard_telegram import send_storyboard_images
+    (tmp_path / "J" / "sb").mkdir(parents=True)
+    (tmp_path / "J" / "sb" / "1.png").write_bytes(b"png")
+    captions = []
+    monkeypatch.setattr(telegram.TelegramAdapter, "configured", lambda self: True)
+    monkeypatch.setattr(telegram.TelegramAdapter, "send_photo",
+                        lambda self, chat_id, path, caption="", reply_markup=None: captions.append(caption) or {"ok": True})
+    scenes = [SimpleNamespace(index=1, image_artifact_id="art-1", image_version=1, duration=5,
+                              voiceover="Голос", prompt="Кадр один", video_prompt="Рух"),
+              SimpleNamespace(index=2, image_artifact_id=None, image_version=None, duration=5,
+                              voiceover="Другий", prompt="Кадр два", video_prompt="Рух")]
+    job = SimpleNamespace(job_id="J", artifacts=[SimpleNamespace(artifact_id="art-1", kind="storyboard_image", path="sb/1.png")])
+    storyboard = SimpleNamespace(title="T", description="", version=1, image_version=1, image_status="pending", scenes=scenes)
+    shown = send_storyboard_images("42", job, storyboard, tmp_path)
+    assert shown == {1}
+    assert "Текст: Голос" in captions[0] and "Кадр: Кадр один" in captions[0]
+    text = "".join(render_storyboard(job, storyboard, shown_with_photo=shown))
+    assert "Кадр один" not in text and "art-" not in text
+    assert "Сцена 2" in text and "генерується" in text  # a scene without a photo stays in the text
+
+
+def test_storyboard_photo_waits_out_the_telegram_flood_limit(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import httpx
+    import adapters.telegram as telegram
+    import core.storyboard_telegram as st
+    (tmp_path / "J" / "sb").mkdir(parents=True)
+    (tmp_path / "J" / "sb" / "1.png").write_bytes(b"png")
+    calls, slept = [], []
+
+    def send_photo(self, chat_id, path, caption="", reply_markup=None):
+        calls.append(path)
+        if len(calls) == 1:
+            request = httpx.Request("POST", "https://api.telegram.org/sendPhoto")
+            response = httpx.Response(429, json={"ok": False, "parameters": {"retry_after": 3}}, request=request)
+            raise httpx.HTTPStatusError("429", request=request, response=response)
+        return {"ok": True}
+
+    monkeypatch.setattr(telegram.TelegramAdapter, "configured", lambda self: True)
+    monkeypatch.setattr(telegram.TelegramAdapter, "send_photo", send_photo)
+    monkeypatch.setattr(st.time, "sleep", slept.append)
+    job = SimpleNamespace(job_id="J", artifacts=[SimpleNamespace(artifact_id="a1", kind="storyboard_image", path="sb/1.png")])
+    scene = SimpleNamespace(index=1, image_artifact_id="a1", duration=5, voiceover="", prompt="", video_prompt="")
+    storyboard = SimpleNamespace(title="T", version=1, image_version=1, scenes=[scene])
+    assert st.send_storyboard_images("42", job, storyboard, tmp_path) == {1}
+    assert slept == [3.0] and len(calls) == 2

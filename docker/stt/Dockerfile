@@ -9,7 +9,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg curl ca-
 RUN pip install --no-cache-dir \
     fastapi==0.115.6 \
     uvicorn[standard]==0.34.0 \
-    faster-whisper==1.2.1
+    faster-whisper==1.2.1 \
+    nvidia-cublas-cu12==12.4.5.8 \
+    nvidia-cudnn-cu12==9.1.0.70
+# CTranslate2 loads cuBLAS/cuDNN from these wheels when the NVIDIA overlay selects STT_DEVICE=cuda.
+ENV LD_LIBRARY_PATH=/usr/local/lib/python3.12/site-packages/nvidia/cublas/lib:/usr/local/lib/python3.12/site-packages/nvidia/cudnn/lib
 
 ENV STT_MODELS_DIR=/data/models/stt \
     STT_MODEL=small \

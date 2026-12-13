@@ -1503,6 +1503,19 @@ def test_renew_requires_the_owning_worker(assembly_state):
     assert tasks_api.renew_task(TaskRenew(node_name="gpu-01", task_id=task_id), _Request())["renewed"]
 
 
+def test_image_storyboard_scene_lease_is_renewable(assembly_state):
+    """A 409 here made the worker cancel every storyboard image right after the claim."""
+    store, job = assembly_state["store"], assembly_state["job"]
+    worker = _register_worker(store)
+    job.image_storyboard_task_ids["sb-task-1"] = "sb-1-1"
+    worker.update(current_task="sb-task-1", current_job=job.job_id)
+
+    assert "renewed" in tasks_api.renew_task(TaskRenew(node_name="gpu-01", task_id="sb-task-1"), _Request())
+    with pytest.raises(HTTPException) as refusal:
+        tasks_api.renew_task(TaskRenew(node_name="gpu-02", task_id="sb-task-1"), _Request())
+    assert refusal.value.status_code == 409
+
+
 # ---------------------------------------------------------------------------
 # P5/P7: CORE hands the attempt only to a node that can prove it runs the exact
 # configuration the attempt was dispatched with

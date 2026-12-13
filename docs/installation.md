@@ -24,7 +24,7 @@ curl -fsSL https://raw.githubusercontent.com/fylypovych/vertep/main/bootstrap.sh
 
 Персонаж за замовчуванням (варіант «За замовчуванням» у Web, API без `character_id`, Telegram) задається `DEFAULT_CHARACTER` — id наявного каталогу `characters/<id>/`: для автоматизованого встановлення передайте `DEFAULT_CHARACTER` у bootstrap або впишіть його в `.env`; значення, задане в `.env`, зберігається при оновленнях. Без нього job потребує явного вибору персонажа (див. `characters-and-workflows.md`).
 
-Модуль image запускає ComfyUI і потребує NVIDIA або AMD GPU. Якщо bootstrap при повторному запуску не виявить GPU, він прибере image зі списку активних модулів. Налаштувати модуль можна на хості з GPU.
+На хості з NVIDIA overlay `deploy/docker-compose.nvidia.yml` дає GPU також Ollama і STT (STT за замовчуванням `STT_DEVICE=cuda`, `STT_COMPUTE_TYPE=float16`); вони ділять відеопам'ять із ComfyUI. Модуль image запускає ComfyUI і потребує NVIDIA або AMD GPU. Якщо bootstrap при повторному запуску не виявить GPU, він прибере image зі списку активних модулів. Налаштувати модуль можна на хості з GPU.
 
 ## First Run Wizard
 

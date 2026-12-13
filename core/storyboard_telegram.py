@@ -1,6 +1,12 @@
+import logging
+import time
 from pathlib import Path
 
+import httpx
+
 from .models import Job, StoryboardVersion
+
+logger = logging.getLogger(__name__)
 
 
 def render_script(script: dict, job_id: str, limit: int = 3900) -> list[str]:
@@ -89,19 +95,24 @@ def send_video_for_approval(chat_id: str, job: Job) -> None:
         pass
 
 
-def render_storyboard(job: Job, storyboard: StoryboardVersion, limit: int = 3900) -> list[str]:
+def _scene_text(scene) -> str:
+    return (f"Сцена {scene.index} · {scene.duration:g} с\n"
+            f"Текст: {scene.voiceover or '—'}\n"
+            f"Кадр: {scene.prompt}\n"
+            f"Рух: {scene.video_prompt}")
+
+
+def render_storyboard(job: Job, storyboard: StoryboardVersion, limit: int = 3900,
+                      shown_with_photo: set[int] | frozenset[int] = frozenset()) -> list[str]:
+    """Header plus every scene not already sent as a photo with its own caption."""
     header = (f"🎬 Розкадровка {job.job_id}, версія {storyboard.version} · превʼю v{storyboard.image_version} ({storyboard.image_status})\n"
               f"{storyboard.title}\n{storyboard.description}".strip())
     blocks = [header]
     for scene in storyboard.scenes:
-        img = f"Превʼю: {scene.image_artifact_id or 'генерується'} (v{scene.image_version or storyboard.image_version})"
-        blocks.append(
-            f"Сцена {scene.index} · {scene.duration:g} с\n"
-            f"Текст: {scene.voiceover or '—'}\n"
-            f"Кадр: {scene.prompt}\n"
-            f"Рух: {scene.video_prompt}\n"
-            f"{img}"
-        )
+        if scene.index in shown_with_photo:
+            continue
+        status = "" if scene.image_artifact_id else "\nПревʼю: генерується"
+        blocks.append(_scene_text(scene) + status)
     chunks: list[str] = []
     current = ""
     for block in blocks:
@@ -120,11 +131,13 @@ def render_storyboard(job: Job, storyboard: StoryboardVersion, limit: int = 3900
     return chunks
 
 
-def send_storyboard_images(chat_id: str, job: Job, storyboard: StoryboardVersion, store_root: Path) -> None:
+def send_storyboard_images(chat_id: str, job: Job, storyboard: StoryboardVersion, store_root: Path) -> set[int]:
+    """Send each scene preview with the scene text as its caption; return the scenes sent."""
     from adapters.telegram import TelegramAdapter
     adapter = TelegramAdapter()
+    sent: set[int] = set()
     if not adapter.configured():
-        return
+        return sent
     for scene in storyboard.scenes:
         if not scene.image_artifact_id:
             continue
@@ -139,31 +152,52 @@ def send_storyboard_images(chat_id: str, job: Job, storyboard: StoryboardVersion
                            and (store_root / job.job_id / artifact.path).is_file()), None)
         if not photo_path:
             continue
-        caption = f"Сцена {scene.index} · {storyboard.title}"
+        caption = _scene_text(scene)
         markup = image_storyboard_keyboard(job.job_id, storyboard.version, scene.index,
                                            storyboard.image_version)
-        try:
-            adapter.send_photo(str(chat_id), str(photo_path), caption=caption[:1024], reply_markup=markup)
-        except Exception:
-            pass
+        for attempt in (1, 2):
+            try:
+                adapter.send_photo(str(chat_id), str(photo_path), caption=caption[:1024], reply_markup=markup)
+                sent.add(scene.index)
+                break
+            except httpx.TransportError as error:  # e.g. a short network outage: retry once
+                failure = type(error).__name__
+                if attempt == 2:
+                    logger.warning("Storyboard photo for %s scene %s not sent: %s", job.job_id, scene.index, failure)
+            except httpx.HTTPStatusError as error:
+                status = error.response.status_code
+                if status == 429 and attempt == 1:  # Telegram flood limit: wait as told, then retry once
+                    try:
+                        wait = float(error.response.json().get("parameters", {}).get("retry_after", 1))
+                    except ValueError:
+                        wait = 1.0
+                    time.sleep(min(wait, 30))
+                    continue
+                logger.warning("Storyboard photo for %s scene %s not sent: HTTP %s", job.job_id, scene.index, status)
+                break
+            except Exception as error:  # noqa: BLE001 - the text and buttons are still sent
+                # The type and HTTP status only: the error text carries the bot token URL.
+                status = getattr(getattr(error, "response", None), "status_code", "")
+                logger.warning("Storyboard photo for %s scene %s not sent: %s %s",
+                               job.job_id, scene.index, type(error).__name__, status)
+                break
+    return sent
 
 
 def storyboard_keyboard(job_id: str, version: int, image_version: int | None = None) -> dict:
     # Keep legacy callbacks; add image storyboard controls carrying the reviewed
     # image_version so stale image callbacks are rejected server-side (Issue #36).
-    base = [
-        {"text": "✅ Схвалити", "callback_data": f"sb_ok:{job_id}:{version}"},
-        {"text": "🔄 Перегенерувати", "callback_data": f"sb_regen:{job_id}:{version}"},
-        {"text": "✍️ Запросити правки", "callback_data": f"sb_edit:{job_id}:{version}"},
-        {"text": "❌ Відхилити", "callback_data": f"sb_reject:{job_id}:{version}"},
-    ]
+    # Two buttons per row: wider rows cut the labels on a phone.
     reviewed = _imgv(image_version)
-    image_row = [
-        {"text": "🖼️ Схвалити превʼю", "callback_data": f"sb_img_ok:{job_id}:{version}:{reviewed}"},
-        {"text": "🔁 Перегенерувати превʼю", "callback_data": f"sb_img_regen:{job_id}:{version}:{reviewed}"},
-        {"text": "✏️ Правки превʼю", "callback_data": f"sb_img_edit:{job_id}:{version}:{reviewed}"},
-    ]
-    return {"inline_keyboard": [base, image_row]}
+    return {"inline_keyboard": [
+        [{"text": "✅ Схвалити", "callback_data": f"sb_ok:{job_id}:{version}"},
+         {"text": "🔄 Перегенерувати", "callback_data": f"sb_regen:{job_id}:{version}"}],
+        [{"text": "✍️ Запросити правки", "callback_data": f"sb_edit:{job_id}:{version}"},
+         {"text": "❌ Відхилити", "callback_data": f"sb_reject:{job_id}:{version}"}],
+        [{"text": "🖼️ Схвалити превʼю", "callback_data": f"sb_img_ok:{job_id}:{version}:{reviewed}"},
+         {"text": "🔁 Нові превʼю", "callback_data": f"sb_img_regen:{job_id}:{version}:{reviewed}"}],
+        [{"text": "✏️ Правки превʼю", "callback_data": f"sb_img_edit:{job_id}:{version}:{reviewed}"}],
+    ]}
 
 
 def _imgv(image_version: int | None) -> str:

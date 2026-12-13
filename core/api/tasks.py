@@ -500,8 +500,10 @@ def renew_task(payload: TaskRenew, request: Request):
     # Issue #122 P6: an assembly attempt is long-running, so its lease must be
     # renewable too. Ownership is fenced on the Job mapping and the worker
     # record.
+    # Image storyboard scenes are claimed like assembly: the worker record holds the lease.
     assembly_job = next((job for job in store.jobs.values()
-                         if payload.task_id in job.assembly_task_ids), None)
+                         if payload.task_id in job.assembly_task_ids
+                         or payload.task_id in job.image_storyboard_task_ids), None)
     if assembly_job is not None:
         worker = store.workers.get(payload.node_name)
         if not worker or worker.get("current_task") != payload.task_id \
@@ -616,7 +618,7 @@ def save_task_secrets(task_id: str, payload: dict, request: Request):
 @router.get("/api/tasks/{task_id}/character-references/{filename}")
 def task_character_reference(task_id: str, filename: str, request: Request):
     """Serve a character reference to the node currently running that character's task."""
-    from ..character_references import reference_path
+    from ..character_references import reference_bytes
     node_name = request.headers.get("x-vertep-node", "")
     if not node_name or not _valid_worker_request(node_name, request):
         raise HTTPException(401, "Token is not valid for this worker")
@@ -629,10 +631,10 @@ def task_character_reference(task_id: str, filename: str, request: Request):
             not task_queue.inflight_active(task_id)
             or not any(ref["filename"] == filename for ref in operation["references"])):
         raise HTTPException(403, "Reference is not approved for this attempt")
-    path = reference_path(job.character_id, filename)
-    if path is None:
+    data = reference_bytes(job.character_id, filename)
+    if data is None:
         raise HTTPException(404, "Reference not found")
-    return FileResponse(path)
+    return Response(data, media_type="application/octet-stream")
 
 
 @router.get("/api/tasks/{task_id}/inputs/{reference:path}")

@@ -568,6 +568,30 @@ def test_telegram_polling_handler_failure_does_not_advance_offset(tmp_path, monk
     assert reloaded.offset == 99
 
 
+def test_telegram_polling_permanent_4xx_skips_update(tmp_path, monkeypatch):
+    """An expired callback (Telegram 400) must not block every later update."""
+    import httpx
+    from adapters.telegram import TelegramPollingService
+    request = httpx.Request("POST", "https://api.telegram.org/answerCallbackQuery")
+    processed = []
+    def on_update(update):
+        if update["update_id"] == 100:
+            raise httpx.HTTPStatusError("400", request=request, response=httpx.Response(400, request=request))
+        processed.append(update["update_id"])
+        service._running = False  # one batch
+    service = TelegramPollingService(token="test-token", on_update=on_update,
+                                     offset_file=tmp_path / "telegram_polling_state.json")
+    service.offset = 100
+    monkeypatch.setattr(TelegramPollingService, "_delete_webhook", lambda self: None)
+    def one_batch(self):
+        return [{"update_id": 100}, {"update_id": 101}]
+    monkeypatch.setattr(TelegramPollingService, "_get_updates", one_batch)
+    service._running = True
+    service._run()
+    assert processed == [101]
+    assert service.offset == 102
+
+
 def test_telegram_polling_negative_offset_loads(tmp_path):
     from adapters.telegram import TelegramPollingService
     state_file = tmp_path / "telegram_polling_state.json"
@@ -2256,3 +2280,26 @@ def test_backup_availability_follows_the_backup_service(monkeypatch):
     monkeypatch.setattr(httpx.AsyncClient, "get", down)
     response = _tc.get("/api/system/backups/available")
     assert response.status_code == 200 and response.json() == {"available": False}
+
+
+def test_send_photo_encodes_inline_keyboard_for_multipart(tmp_path, monkeypatch):
+    """A dict reply_markup made httpx raise before sending: no storyboard photo ever arrived."""
+    import json as _json
+    import httpx
+    from adapters.telegram import TelegramAdapter
+    photo = tmp_path / "scene.png"
+    photo.write_bytes(b"png")
+    sent = {}
+
+    def fake_post(url, data=None, files=None, timeout=None):
+        httpx.Request("POST", url, data=data, files=files).read()  # the real multipart encoding
+        sent.update(data)
+        return httpx.Response(200, json={"ok": True}, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    monkeypatch.setattr(TelegramAdapter, "configured", lambda self: True)
+    adapter = TelegramAdapter()
+    adapter.base_url = "https://api.telegram.test/bot0"
+    markup = {"inline_keyboard": [[{"text": "ok", "callback_data": "x"}]]}
+    assert adapter.send_photo("1", str(photo), caption="c", reply_markup=markup)["ok"]
+    assert _json.loads(sent["reply_markup"]) == markup

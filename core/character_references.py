@@ -24,10 +24,27 @@ def _suffix(data: bytes) -> str | None:
     return None
 
 
+def _module_get(route: str, *, raw: bool = False):
+    """A READY Characters module's answer (#499: module characters live in its own volume)."""
+    import httpx
+
+    from .module.gateway import call_module
+    try:
+        answer = call_module("characters", "GET", route, raw=raw)
+    except (httpx.HTTPError, ValueError):
+        return None
+    return answer[1] if answer is not None and answer[0] == 200 else None
+
+
 def list_references(character_id: str) -> list[dict]:
     directory = _directory(character_id)
     if not directory.is_dir():
-        return []
+        from urllib.parse import quote
+        listed = _module_get(f"/characters/{quote(character_id, safe='')}/references")
+        return [{"filename": item["filename"], "sha256": item["sha256"], "size": item.get("size")}
+                for item in (listed if isinstance(listed, list) else [])
+                if isinstance(item, dict) and _SAFE_NAME.fullmatch(str(item.get("filename")))
+                and isinstance(item.get("sha256"), str)]
     return [{"filename": path.name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
              "size": path.stat().st_size}
             for path in sorted(directory.iterdir()) if _SAFE_NAME.fullmatch(path.name)]
@@ -50,6 +67,18 @@ def save_reference(character_id: str, data: bytes) -> dict:
     temporary.write_bytes(data)
     temporary.replace(directory / name)
     return {"filename": name, "sha256": digest, "size": len(data)}
+
+
+def reference_bytes(character_id: str, filename: str) -> bytes | None:
+    """The reference image from the character folder, else from the Characters module."""
+    path = reference_path(character_id, filename)
+    if path is not None:
+        return path.read_bytes()
+    if not _SAFE_NAME.fullmatch(filename) or _directory(character_id).is_dir():
+        return None
+    from urllib.parse import quote
+    data = _module_get(f"/characters/{quote(character_id, safe='')}/references/{filename}", raw=True)
+    return data if isinstance(data, bytes) and _suffix(data) else None
 
 
 def reference_path(character_id: str, filename: str) -> Path | None:

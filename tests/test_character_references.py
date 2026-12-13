@@ -85,3 +85,37 @@ def test_worker_fetches_verified_bytes_and_refuses_a_changed_file(monkeypatch):
     assert role_executor._fetch_character_references(task) == [("a.png", PNG_VALID)]
     with pytest.raises(RuntimeError, match="digest"):
         role_executor._fetch_character_references({"task_id": "t", "character_references": [{**good, "sha256": "0"}]})
+
+
+def test_module_character_references_are_listed_and_served(characters, monkeypatch):
+    """#499: a module character's references live in the module volume, not in CHARACTERS_ROOT."""
+    import hashlib
+    from core.module import gateway
+    digest = hashlib.sha256(PNG_VALID).hexdigest()
+    name = f"{digest[:16]}.png"
+
+    def call_module(module_id, method, route, raw=False, **kwargs):
+        assert module_id == "characters" and method == "GET"
+        if route == "/characters/mod_hero/references":
+            return 200, [{"filename": name, "sha256": digest, "size": len(PNG_VALID)},
+                         {"filename": "../evil.png", "sha256": digest}]
+        if route == f"/characters/mod_hero/references/{name}" and raw:
+            return 200, PNG_VALID
+        return 404, None
+
+    monkeypatch.setattr(gateway, "call_module", call_module)
+    assert refs.list_references("mod_hero") == [{"filename": name, "sha256": digest, "size": len(PNG_VALID)}]
+    assert refs.reference_bytes("mod_hero", name) == PNG_VALID
+    assert refs.reference_bytes("mod_hero", "0123456789abcdef.png") is None
+
+
+def test_storyboard_preview_task_carries_the_character_references(characters, monkeypatch):
+    from types import SimpleNamespace
+    from core import image_storyboard
+    refs.save_reference("hero", PNG_VALID)
+    job = SimpleNamespace(job_id="J", character_id="hero", workflow=None, topic="t", priority=5, min_vram_mb=0)
+    scene = SimpleNamespace(index=1, scene_id="sb-1-1", image_prompt=None, prompt="p")
+    task = image_storyboard._image_task_for(job, 1, scene, 1)
+    assert task["workflow"] == "workflows/image/ip-adapter.json"
+    assert [item["filename"] for item in task["character_references"]] == \
+        [item["filename"] for item in refs.list_references("hero")]
