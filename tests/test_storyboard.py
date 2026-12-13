@@ -655,3 +655,21 @@ def test_storyboard_photo_waits_out_the_telegram_flood_limit(tmp_path, monkeypat
     storyboard = SimpleNamespace(title="T", version=1, image_version=1, scenes=[scene])
     assert st.send_storyboard_images("42", job, storyboard, tmp_path) == {1}
     assert slept == [3.0] and len(calls) == 2
+
+
+def test_storyboard_approval_out_of_order_is_explained_in_the_chat(job_store, monkeypatch):
+    """Approve before the previews: the bot used to show only an English popup; the chat stayed silent."""
+    from unittest.mock import Mock
+    import core.telegram.job_callbacks as callbacks
+    job = job_store.create("Нова тема", "hero", 5)
+    service = StoryboardService(job_store)
+    service.queue(job)
+    service.handle_result(job.job_id, job.storyboard_task_id, True, [_storyboard_artifact(1)], None)
+    job.storyboards[0].image_status = "ready"
+    adapter = Mock()
+    monkeypatch.setattr(callbacks, "store", job_store)
+    monkeypatch.setattr(callbacks, "TelegramAdapter", lambda: adapter)
+    callbacks._handle_storyboard_callback({"id": "cb"}, "42", "sb_ok", f"{job.job_id}:1:")
+    sent = adapter.send_message.call_args[0]
+    assert sent[0] == "42" and "Спершу схваліть превʼю" in sent[1]
+    assert job.storyboards[0].status != "approved"

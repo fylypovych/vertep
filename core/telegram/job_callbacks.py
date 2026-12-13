@@ -362,9 +362,14 @@ def _handle_storyboard_callback(callback: dict, chat_id: str, action: str, paylo
     service = StoryboardService(store)
     try:
         if action == "sb_ok":
+            current = store.jobs.get(job_id)
+            sb = next((s for s in current.storyboards if s.version == version), None) if current else None
+            if sb and sb.image_status != "approved":
+                from core.storyboard import StoryboardConflict
+                raise StoryboardConflict("Спершу схваліть превʼю кнопкою «🖼️ Схвалити превʼю», потім натисніть «✅ Схвалити».")
             job = service.approve(job_id, version, f"telegram:{chat_id}", expected_image_version=image_version)
             executor.submit(_prepare_and_dispatch, job)
-            text = f"✅ Розкадровку {version} схвалено. Pipeline продовжено."
+            text = "✅ Розкадровку схвалено. Генерую відео для сцен — надішлю ролик на схвалення, коли буде готовий."
         elif action == "sb_reject":
             service.reject(job_id, version, f"telegram:{chat_id}")
             text = f"❌ Розкадровку {version} відхилено."
@@ -412,14 +417,22 @@ def _handle_storyboard_callback(callback: dict, chat_id: str, action: str, paylo
         else:
             executor.submit(_regenerate_storyboard_and_notify, job_id, version, chat_id)
             text = "🔄 Генерую нову версію розкадровки."
-        return TelegramAdapter().answer_callback(callback_id, text)
+        return _answer_in_chat(callback_id, chat_id, text)
     except KeyError:
-        return TelegramAdapter().answer_callback(callback_id, "Job або розкадровку не знайдено")
+        return _answer_in_chat(callback_id, chat_id, "Job або розкадровку не знайдено")
     except Exception as error:
         from core.storyboard import StoryboardConflict
         if isinstance(error, StoryboardConflict):
-            return TelegramAdapter().answer_callback(callback_id, str(error))
+            return _answer_in_chat(callback_id, chat_id, f"⚠️ {error}")
         raise
+
+
+def _answer_in_chat(callback_id: str, chat_id: str, text: str) -> dict:
+    # A callback answer is only a brief popup: the outcome also stays in the chat.
+    adapter = TelegramAdapter()
+    result = adapter.answer_callback(callback_id, text)
+    adapter.send_message(chat_id, text)
+    return result
 
 
 def _handle_script_callback(callback: dict, chat_id: str, action: str, payload: str) -> dict:
