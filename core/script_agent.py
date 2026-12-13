@@ -17,6 +17,7 @@ is cut to the remaining budget, which is the real upper bound of a stop.
 """
 
 import json
+import math
 import os
 import time
 from collections.abc import Callable
@@ -238,8 +239,8 @@ class ScriptAgent:
             limit = max(1, int(float(validated["duration"]) * words_per_second * 1.25))
             words = len(str(validated.get("voiceover") or "").split())
             if words > limit:
-                raise ScriptGenerationError(
-                    f"voiceover has {words} words, scene of {validated['duration']:g}s fits {limit}")
+                # Owner's decision: the scene grows to fit its voiceover instead of failing the script.
+                validated["duration"] = float(min(600, math.ceil(words / words_per_second)))
         return validated
 
     # -- Assembly ------------------------------------------------------------
