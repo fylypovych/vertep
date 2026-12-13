@@ -69,6 +69,8 @@ def test_all_method_path_contracts_match_the_before_extraction_snapshot():
         ["POST", "/api/setup/models/pull/{operation_id}/cancel"],
         ["GET", "/api/settings/share"],  # #573 /vertep_share SMB settings.
         ["PUT", "/api/settings/share"],
+        ["GET", "/api/settings/request-limit"],  # 0.0.5.49: request size limit (Settings → Загальне).
+        ["PUT", "/api/settings/request-limit"],
         ["GET", "/api/system/models/catalog"],  # #454 Ollama tags available for download.
         ["GET", "/api/system/models/comfyui-checkpoint"],
         ["POST", "/api/system/models/comfyui-checkpoint"],
