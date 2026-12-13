@@ -1,3 +1,4 @@
+import pytest
 """Tests for the formalized Provider Layer (Phase 1)."""
 
 from adapters.publisher import PUBLISHERS
@@ -99,3 +100,55 @@ def test_provider_registry_replace_swaps_implementation():
     other = Fake()
     reg.replace("llm", other)
     assert reg.llm() is other
+
+def test_still_scene_is_fed_once_so_zoompan_makes_exactly_its_duration(tmp_path, monkeypatch):
+    """A looped still made zoompan emit d frames per input frame: a 20 s scene ran ~3 h."""
+    import subprocess
+    from pathlib import Path
+    from adapters.ffmpeg import FFmpegAdapter
+    commands = []
+    monkeypatch.setattr(FFmpegAdapter, "_executable", lambda self: "ffmpeg")
+    def run(command, **kw):
+        commands.append(command)
+        Path(command[-1]).write_bytes(b"x" * 200)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(FFmpegAdapter, "probe", lambda self, path: {})
+    image = tmp_path / "a.png"
+    image.write_bytes(b"png")
+    FFmpegAdapter().assemble(tmp_path / "out.mp4", images=[image, image], durations=[5.0, 20.0])
+    command = commands[-1]
+    assert "-loop" not in command
+    graph = command[command.index("-filter_complex") + 1]
+    assert ":d=125:" in graph and ":d=500:" in graph  # duration x 25 fps
+
+
+def test_cancel_stops_only_the_ffmpeg_of_the_cancelled_native_assembly(tmp_path, monkeypatch):
+    """Cancelling a job left the native FFmpeg render running for minutes and kept the node busy."""
+    import os
+    import worker.service as service
+    proc = tmp_path / "proc"
+    for pid, command in {"101": b"/usr/bin/ffmpeg\0-y\0/w/final/.video-v1.abcdef12.part.mp4",
+                         "102": b"/usr/bin/ffmpeg\0-y\0/w/final/.video-v1.99999999.part.mp4",
+                         "103": b"python3\0.video-v1.abcdef12.part.mp4", "self": b"x"}.items():
+        (proc / pid).mkdir(parents=True)
+        (proc / pid / "cmdline").write_bytes(command)
+    killed = []
+    monkeypatch.setattr(os, "kill", lambda pid, sig: killed.append(pid))
+    assert service._stop_native_assembly("abcdef1234567890", proc_root=proc) == 1
+    assert killed == [101]
+
+
+def test_request_limit_defaults_to_256_mb_and_is_saved_by_the_administrator(tmp_path, monkeypatch):
+    """A finished video (base64 in the result) above ~22 MB hit the old 30 MB limit: 413 forever."""
+    import core.request_limit as limit
+    monkeypatch.setattr(limit, "config_root", lambda: tmp_path)
+    monkeypatch.delenv("MAX_REQUEST_BYTES", raising=False)
+    monkeypatch.setattr(limit, "_cached", None)
+    assert limit.max_request_bytes() == 256 * 1024 * 1024
+    assert limit.save_request_limit(64)["max_request_mb"] == 64
+    monkeypatch.setattr(limit, "_cached", None)
+    assert limit.max_request_bytes() == 64 * 1024 * 1024  # read back from the saved file
+    for bad in (0, 257, "64", True, 1.5):
+        with pytest.raises(ValueError):
+            limit.save_request_limit(bad)

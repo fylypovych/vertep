@@ -111,6 +111,25 @@ def put_publishing_settings(payload: dict):
         raise HTTPException(400, str(error)) from error
 
 
+@router.get("/api/settings/request-limit")
+def get_request_limit():
+    from ..request_limit import request_limit_settings
+    return request_limit_settings()
+
+
+@router.put("/api/settings/request-limit")
+def put_request_limit(payload: dict, request: Request):
+    from ..module.gateway import audit
+    from ..request_limit import save_request_limit
+    try:
+        updated = save_request_limit(payload.get("max_request_mb"))
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+    identity = getattr(request.state, "vertep_identity", None)
+    audit("settings.request_limit", "updated", actor=identity[0] if identity else None, limit_mb=updated["max_request_mb"])
+    return updated
+
+
 @router.get("/api/settings/workflow-mode")
 def get_workflow_mode():
     from ..workflow.mode import workflow_mode_state

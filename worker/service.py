@@ -1,4 +1,5 @@
 import os
+import signal
 import time
 import base64
 import hashlib
@@ -780,6 +781,8 @@ def cancel_video_engine(submit_key: str | None = None, *, task_id: str | None = 
     try:
         engine = providers.video_engine()
         if getattr(engine, "engine_id", "native") == "native":
+            stopped = _stop_native_assembly(task_id)
+            logger.info("Native assembly cancelled", extra={"task_id": task_id, "stopped": stopped})
             return
         stopped = engine.cancel(task_id, submit_key=submit_key) if hasattr(engine, "cancel") else False
         logger.info("Assembly cancellation forwarded to the engine runtime",
@@ -787,6 +790,33 @@ def cancel_video_engine(submit_key: str | None = None, *, task_id: str | None = 
     except Exception as error:  # noqa: BLE001 - cancellation is best effort
         logger.warning("Assembly cancellation could not be forwarded",
                        extra={"task_id": task_id, "error": str(error)})
+
+
+def _stop_native_assembly(task_id: str | None, proc_root: Path = Path("/proc")) -> int:
+    """Stop the FFmpeg process rendering this attempt; returns how many were signalled.
+
+    The native engine renders in-process through a blocking FFmpeg call, so nothing else
+    can interrupt it. Its output name carries the attempt's task id (``.<id8>.part``),
+    which singles out exactly this attempt's process.
+    """
+    if not task_id:
+        return 0
+    marker = f".{task_id[:8]}.part".encode()
+    stopped = 0
+    for entry in proc_root.iterdir() if proc_root.is_dir() else ():
+        if not entry.name.isdigit():
+            continue
+        try:
+            command = (entry / "cmdline").read_bytes()
+        except OSError:
+            continue
+        if b"ffmpeg" in command.split(b"\0", 1)[0] and marker in command:
+            try:
+                os.kill(int(entry.name), signal.SIGTERM)
+                stopped += 1
+            except OSError:
+                continue
+    return stopped
 
 
 def claim_video_engine_state() -> dict:

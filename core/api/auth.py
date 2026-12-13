@@ -235,7 +235,8 @@ class AdminAuthMiddleware(BaseHTTPMiddleware):
                 return Response("Invalid Content-Length", 400)
             if content_length < 0:
                 return Response("Invalid Content-Length", 400)
-            if content_length > int(os.getenv("MAX_REQUEST_BYTES", "30000000")):
+            from core.request_limit import max_request_bytes
+            if content_length > max_request_bytes():
                 return Response("Request too large", 413)
         password = os.getenv("ADMIN_PASSWORD", "")
         machine = ("/api/workers/heartbeat", "/api/tasks/claim", "/api/tasks/renew",

@@ -82,7 +82,9 @@ class FFmpegAdapter:
 
         command = [self._executable(), "-y"]
         for source, duration in zip(sources, scene_durations):
-            command.extend(["-loop", "1", "-t", str(max(0.2, duration)), "-i", str(source)])
+            # One input frame: zoompan emits `d` frames for EVERY input frame, so a looped
+            # still multiplied each scene by its own frame count (a 20 s scene ran ~3 h).
+            command.extend(["-i", str(source)])
         watermark_index = None
         if watermark and watermark.is_file():
             watermark_index = len(sources)
@@ -99,7 +101,7 @@ class FFmpegAdapter:
         filters = []
         video_labels = []
         for index, duration in enumerate(scene_durations[:len(sources)]):
-            frames = max(5, int(duration * 25))
+            frames = max(5, round(duration * fps))
             label = f"v{index}"
             filters.append(
                 f"[{index}:v]scale={width}:{height}:force_original_aspect_ratio=decrease,"
@@ -130,7 +132,7 @@ class FFmpegAdapter:
         command.extend(["-filter_complex", ";".join(filters), "-map", f"[{output_label}]"])
         if audio_label:
             command.extend(["-map", f"[{audio_label}]", "-c:a", "aac", "-shortest"])
-        command.extend(["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-r", str(fps),
+        command.extend(["-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-r", str(fps),
                         "-movflags", "+faststart", str(output)])
         subprocess.run(command, check=True, capture_output=True)
         if not output.exists() or output.stat().st_size < 100:

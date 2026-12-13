@@ -184,6 +184,8 @@ export interface WorkflowModeState {
 
 export interface PublishingSettings { public_url: string; }
 
+export interface RequestLimitSettings { max_request_mb: number; min_mb?: number; max_mb?: number; }
+
 export interface ShareSettings {
   enabled: boolean;
   share: string;
@@ -368,6 +370,18 @@ export class SettingsApiService {
   publishingSettings(): Observable<PublishingSettings> {
     return this.http
       .get<PublishingSettings>(`${this.baseUrl}/settings/publishing`, { headers: this.getHeaders() })
+      .pipe(catchError(this.handleError));
+  }
+
+  requestLimitSettings(): Observable<RequestLimitSettings> {
+    return this.http
+      .get<RequestLimitSettings>(`${this.baseUrl}/settings/request-limit`, { headers: this.getHeaders() })
+      .pipe(catchError(this.handleError));
+  }
+
+  saveRequestLimitSettings(value: RequestLimitSettings): Observable<RequestLimitSettings> {
+    return this.http
+      .put<RequestLimitSettings>(`${this.baseUrl}/settings/request-limit`, value, { headers: this.getHeaders() })
       .pipe(catchError(this.handleError));
   }
 

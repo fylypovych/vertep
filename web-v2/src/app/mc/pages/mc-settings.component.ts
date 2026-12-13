@@ -6,6 +6,7 @@ import { NavigationEnd, Router, RouterLink } from '@angular/router';
 import { filter, Subscription } from 'rxjs';
 import { RemoteState } from '../../core/state/remote-state';
 import { SystemInfoSectionComponent } from '../../settings/sections/system-info.section';
+import { RequestLimitSectionComponent } from '../../settings/sections/request-limit.section';
 import { TelegramSectionComponent } from '../../settings/sections/telegram.section';
 import { SecretsSectionComponent } from '../../settings/sections/secrets.section';
 import { ModelsSectionComponent } from '../../settings/sections/models.section';
@@ -28,6 +29,7 @@ import { MC_SETTINGS_TABS } from '../mc-settings-tabs';
     imports: [
     CommonModule, RouterLink, TPipe,
     SystemInfoSectionComponent,
+    RequestLimitSectionComponent,
     TelegramSectionComponent,
     SecretsSectionComponent,
     ModelsSectionComponent,
@@ -60,7 +62,7 @@ import { MC_SETTINGS_TABS } from '../mc-settings-tabs';
         }
         <div class="min-w-0">
           @switch (activeTab()) {
-            @case ('system') { <app-settings-system-info /> }
+            @case ('system') { <app-settings-system-info /> <div class="mt-4"><app-settings-request-limit /></div> }
             @case ('telegram') { <app-settings-telegram /> }
             @case ('publishing') { <app-settings-publishing /> }
             @case ('secrets') { <app-settings-secrets /> }
