@@ -37,7 +37,8 @@ def _progress(job: Job, text: str) -> None:
         return
     chat_id = job.source.split(":", 2)[1]
     try:
-        TelegramAdapter().send_message(chat_id, f"{job.job_id}: {text}")
+        from .job_status_text import job_status_text
+        TelegramAdapter().send_message(chat_id, f"{job.job_id}: {job_status_text(text)}")
     except Exception:
         logger.warning("Telegram progress notification failed", extra={"job_id": job.job_id})
 

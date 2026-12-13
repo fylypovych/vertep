@@ -33,6 +33,7 @@ from core.configuration import (
     BrandConfig,
     read_json,
 )
+from core.job_status_text import job_status_text, scene_status_text
 from core.models import JobStatus
 from core.operations import get_operation
 from core.pipeline import _finalize_video_regenerate
@@ -273,7 +274,7 @@ def _handle_telegram_callback(callback: dict) -> dict:
                 callback_id, "Доступ заборонено: лише для адміністраторів."
             )
         cancel_job(job_id)
-    text = f"{job_id}: {job.status.value}" if job else "Job not found"
+    text = f"{job_id}: {job_status_text(job.status)}" if job else "Завдання не знайдено"
     return TelegramAdapter().answer_callback(callback_id, text)
 
 
@@ -309,7 +310,7 @@ def _handle_telegram_message(chat_id: str, source_id: str, text: str, message: d
             chat_id, f"Jobs: {len(store.jobs)}\nActive: {active}\nQueue: {task_queue.depth()}")
     if text.startswith("/jobs"):
         latest = list(store.jobs.values())[-10:]
-        summary = "\n".join(f"{job.job_id} {job.status.value} — {job.topic[:50]}" for job in latest) or "No jobs"
+        summary = "\n".join(f"{job.job_id} {job_status_text(job.status)} — {job.topic[:50]}" for job in latest) or "Завдань немає"
         return TelegramAdapter().send_message(chat_id, summary)
     if text.startswith("/workers"):
         summary = "\n".join(f"{worker['node_name']} {worker['status']} {worker.get('gpu_name','')}"
@@ -318,17 +319,17 @@ def _handle_telegram_message(chat_id: str, source_id: str, text: str, message: d
     if text.startswith("/job "):
         job = store.jobs.get(text.split(maxsplit=1)[1].strip())
         if not job:
-            return TelegramAdapter().send_message(chat_id, "Job not found")
-        scenes = "\n".join(f"{scene.scene_id}: {scene.status.value} ({len(scene.attempts)} attempt(s))"
-                            for scene in job.scenes) or "Scenes are not planned yet"
-        return TelegramAdapter().send_message(chat_id, f"{job.job_id}: {job.status.value}\n{scenes}")
+            return TelegramAdapter().send_message(chat_id, "Завдання не знайдено")
+        scenes = "\n".join(f"Сцена {scene.index}: {scene_status_text(scene.status)} (спроб: {len(scene.attempts)})"
+                            for scene in job.scenes) or "Сцени ще не сплановано"
+        return TelegramAdapter().send_message(chat_id, f"{job.job_id}: {job_status_text(job.status)}\n{scenes}")
     if any(text.startswith(command + " ") for command in ("/retry", "/cancel", "/approve", "/publish")):
         if not is_admin_chat(chat_id):
             return TelegramAdapter().send_message(chat_id, "Доступ заборонено.")
         command, job_id = text.split(maxsplit=1)
         job = store.jobs.get(job_id.strip())
         if not job:
-            return TelegramAdapter().send_message(chat_id, "Job not found")
+            return TelegramAdapter().send_message(chat_id, "Завдання не знайдено")
         if command == "/retry":
             retry_job(job.job_id)
         elif command == "/cancel":
@@ -337,7 +338,7 @@ def _handle_telegram_message(chat_id: str, source_id: str, text: str, message: d
             approve_job(job.job_id)
         else:
             publish_job(job.job_id)
-        return TelegramAdapter().send_message(chat_id, f"{job.job_id}: {job.status.value}")
+        return TelegramAdapter().send_message(chat_id, f"{job.job_id}: {job_status_text(job.status)}")
     revision_job = next((job for job in store.jobs.values()
                          if job.storyboard_revision_chat_id == chat_id), None)
     if revision_job and revision_job.storyboard_revision_version:

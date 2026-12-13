@@ -673,3 +673,21 @@ def test_storyboard_approval_out_of_order_is_explained_in_the_chat(job_store, mo
     sent = adapter.send_message.call_args[0]
     assert sent[0] == "42" and "Спершу схваліть превʼю" in sent[1]
     assert job.storyboards[0].status != "approved"
+
+
+def test_every_job_status_has_a_plain_chat_text():
+    """The bot sent raw statuses like `ASSEMBLY`; every status now has Ukrainian wording."""
+    from core.job_status_text import JOB_STATUS_TEXT, job_status_text
+    from core.models import JobStatus
+    assert set(JOB_STATUS_TEXT) == {status.value for status in JobStatus}
+    assert job_status_text(JobStatus.ASSEMBLY) == "🎬 Монтую ролик…"
+
+
+def test_progress_message_uses_the_plain_status_text(monkeypatch):
+    from types import SimpleNamespace
+    import core.pipeline as pipeline
+    sent = []
+    monkeypatch.setattr(pipeline, "TelegramAdapter",
+                        lambda: SimpleNamespace(send_message=lambda chat, text, *a: sent.append((chat, text))))
+    pipeline._progress(SimpleNamespace(job_id="2026-1", source="telegram:42"), "ASSEMBLY")
+    assert sent == [("42", "2026-1: 🎬 Монтую ролик…")]

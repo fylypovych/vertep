@@ -886,7 +886,7 @@ class TestCallbackRouting:
         cb = {"id": "cb-unk", "data": "unknown_action", "message": {"chat": {"id": "42"}}}
         _owner_core_telegram_handlers._handle_telegram_callback(cb)
         callback_id, text = adapter.answer_callback.call_args[0][:2]
-        assert callback_id == "cb-unk" and text == "Job not found"  # answered, nothing acted on
+        assert callback_id == "cb-unk" and text == "Завдання не знайдено"  # answered, nothing acted on
 
 
 class TestDurableCallbackCrashRecovery:

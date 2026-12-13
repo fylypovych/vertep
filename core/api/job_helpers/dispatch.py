@@ -64,7 +64,7 @@ def _finalize_and_notify(job, image: Path | list[Path]) -> None:
         if len(parts) == 3 and parts[1] != "unknown":
             try:
                 TelegramAdapter().send_message(
-                    parts[1], f"JOB {job.job_id}\nSTATUS: READY")
+                    parts[1], f"✅ Завдання {job.job_id} готове.")
             except httpx.HTTPError as error:
                 store.event(job, f"TELEGRAM NOTIFICATION FAILED: {error}")
 

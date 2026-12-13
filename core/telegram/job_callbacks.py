@@ -23,6 +23,7 @@ from core.configuration import (
     missing_character_files,
     read_json,
 )
+from core.job_status_text import job_status_text
 from core.models import (
     JobStatus,
     StageName,
@@ -130,7 +131,7 @@ def _send_character_selection(chat_id: str, brand_id: str) -> dict:
             return TelegramAdapter().send_message(chat_id, str(error.detail))
         _telegram_pending_character.pop(chat_id, None)
         _start_job(job)
-        TelegramAdapter().send_message(chat_id, f"JOB {job.job_id}\nSTATUS: {job.status.value}\nПерсонажів не знайдено, використовується {character_id}. Генерую сценарій…")
+        TelegramAdapter().send_message(chat_id, f"Завдання {job.job_id}: {job_status_text(job.status)}\nПерсонажів не знайдено, використовується {character_id}. Генерую сценарій…")
         return job.model_dump(mode="json")
     keyboard = {"inline_keyboard": [
         [{"text": f"👤 {char['name']}", "callback_data": f"select_character:{char['id']}"}] for char in characters
@@ -469,7 +470,7 @@ def _handle_script_callback(callback: dict, chat_id: str, action: str, payload: 
                 executor.submit(_prepare_and_dispatch, job)
                 text = "🔄 Перегенеровую сценарій…"
             else:
-                text = f"Неможливо перегенерувати (status={job.status.value})"
+                text = f"Неможливо перегенерувати: {job_status_text(job.status)}"
         elif action == "sc_reject":
             store.update(job, JobStatus.CANCELLED, "SCRIPT REJECTED via Telegram")
             text = f"❌ Сценарій {job_id} відхилено."
@@ -515,7 +516,7 @@ def _handle_video_callback(callback: dict, chat_id: str, action: str, payload: s
             if job.status == JobStatus.VIDEO_PENDING_APPROVAL:
                 job = request_video_revision(store, job, "regenerate", f"telegram:{chat_id}")
             elif job.status != JobStatus.VIDEO_REVISION_REQUESTED:
-                text = f"Неможливо перегенерувати (status={job.status.value})"
+                text = f"Неможливо перегенерувати: {job_status_text(job.status)}"
                 return TelegramAdapter().answer_callback(callback_id, text)
             try:
                 claim_video_regeneration(store, job, f"telegram:{chat_id}")
