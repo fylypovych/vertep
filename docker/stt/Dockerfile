@@ -6,12 +6,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg curl ca-
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --home /nonexistent vertep
 
+# CUDA wheels exist only for amd64; the arm64 image runs STT on CPU.
+ARG TARGETARCH
 RUN pip install --no-cache-dir \
     fastapi==0.115.6 \
     uvicorn[standard]==0.34.0 \
     faster-whisper==1.2.1 \
-    nvidia-cublas-cu12==12.4.5.8 \
-    nvidia-cudnn-cu12==9.1.0.70
+    && if [ "$TARGETARCH" = "amd64" ]; then \
+        pip install --no-cache-dir nvidia-cublas-cu12==12.4.5.8 nvidia-cudnn-cu12==9.1.0.70; \
+    fi
 # CTranslate2 loads cuBLAS/cuDNN from these wheels when the NVIDIA overlay selects STT_DEVICE=cuda.
 ENV LD_LIBRARY_PATH=/usr/local/lib/python3.12/site-packages/nvidia/cublas/lib:/usr/local/lib/python3.12/site-packages/nvidia/cudnn/lib
 
