@@ -53,7 +53,7 @@ import { RemoteState } from '../core/state/remote-state';
                 <div class="flex items-center gap-2">
                   <span class="text-xs text-slate-500" [attr.title]="check.value[1]">{{ checkReason(check.value[1]) | t }}</span>
                   @if (check.value[1] === 'health_gpu_model_missing' && policy.userRole() === 'admin') {
-                    <a [routerLink]="settingsPath()" fragment="comfyui-checkpoint" class="text-xs text-emerald-700 hover:underline"
+                    <a [routerLink]="settingsPath()" [queryParams]="comfyuiQueryParams()" fragment="comfyui-checkpoint" class="text-xs text-emerald-700 hover:underline"
                        data-testid="health-comfyui-settings">{{ 'Налаштувати модель ComfyUI' | t }}</a>
                   }
                   @if (check.required === false && check.value[0] !== null) { <span class="text-xs text-slate-500">{{ 'Необов’язкова перевірка' | t }}</span> }
@@ -157,6 +157,9 @@ export class HealthComponent implements OnInit, OnDestroy {
   private readonly router = inject(Router);
   /** Settings of the panel the page is open in (MC, v3 or v2). */
   settingsPath(): string { return panelRoutePrefix(this.router.url) + '/settings'; }
+  comfyuiQueryParams(): Record<string, string> | null {
+    return panelRoutePrefix(this.router.url) === '/mc' ? { tab: 'models' } : null;
+  }
   readonly healthState = new RemoteState<HealthCheck | null>(null);
   readonly metricsState = new RemoteState<MetricsResponse>({
     jobs_total: 0, queue_ready: 0, queue_inflight: 0, queue_dead_letter: 0, workers_online: 0, jobs_scheduled: 0, jobs_by_status: {}, scenes_by_status: {}

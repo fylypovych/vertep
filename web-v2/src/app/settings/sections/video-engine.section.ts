@@ -157,8 +157,8 @@ export class VideoEngineSectionComponent implements OnInit, OnDestroy {
 
   /** What "ready" covers: the assembly engine, not every generator of the pipeline. */
   readonly scopeNote = computed(() => this.config()?.effective === 'native'
-    ? 'Готовність стосується лише складання: Vertep Native збирає відео в CORE через FFmpeg і не потребує GPU. Сценарій, озвучка й зображення — окремі етапи; їх стан показано на вкладці «Ролі». Режим системи NORMAL не означає готовність усіх генераторів.'
-    : 'Готовність стосується лише runtime складання; стан інших етапів конвеєра показано на вкладці «Ролі». Режим системи NORMAL не означає готовність усіх генераторів.');
+    ? 'Готовність стосується лише складання: Vertep Native збирає відео в CORE через FFmpeg і не потребує GPU. Сценарій, озвучка й зображення — окремі етапи; їх стан показано на сторінці «Вузли». Режим системи NORMAL не означає готовність усіх генераторів.'
+    : 'Готовність стосується лише runtime складання; стан інших етапів конвеєра показано на сторінці «Вузли». Режим системи NORMAL не означає готовність усіх генераторів.');
 
   readonly deploymentPhase = computed(() => ({ QUEUED: 'очікує системного виконавця', APPLYING: 'контейнер завантажується й запускається' } as Record<string, string>)[this.config()?.local_runtime?.deployment_state || ''] || '');
 

@@ -179,7 +179,6 @@ export class McNavRailComponent {
         { label: 'Профіль', path: '/mc/profile' },
       ] },
       { label: 'Налаштування', items: MC_SETTINGS_TABS
-        .filter(tab => tab.id !== 'backup' || this.navigation.backupAvailable())
         .map(tab => ({ label: tab.label, path: '/mc/settings', tab: tab.id, adminOnly: true,
                        iconPath: /d="([^"]+)"/.exec(tab.icon)?.[1] })) },
     ];

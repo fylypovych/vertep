@@ -1,4 +1,5 @@
 import { Router, RouterLink } from '@angular/router';
+import { panelRoutePrefix } from '../../core/services/ui-version.service';
 import { ComfyuiCheckpointComponent } from './comfyui-checkpoint.component';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { inject, Component, OnInit, computed, signal } from '@angular/core';
@@ -96,7 +97,7 @@ export class SystemInfoSectionComponent implements OnInit {
   turnTimeout = 45;
   private policy = inject(PolicyService);
   private readonly router = inject(Router);
-  get modelsRoute(): string { return this.router.url.startsWith('/v3/') ? '/v3/pipeline' : '/settings'; }
+  get modelsRoute(): string { return this.router.url.startsWith('/v3/') ? '/v3/pipeline' : panelRoutePrefix(this.router.url) + '/settings'; }
 
   canSaveTurnTimeout(): boolean { return this.policy.can('update_settings').allowed; }
 

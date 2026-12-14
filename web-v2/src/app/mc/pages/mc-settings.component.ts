@@ -5,86 +5,147 @@ import { CommonModule } from '@angular/common';
 import { NavigationEnd, Router, RouterLink } from '@angular/router';
 import { filter, Subscription } from 'rxjs';
 import { RemoteState } from '../../core/state/remote-state';
-import { SystemInfoSectionComponent } from '../../settings/sections/system-info.section';
+import { PublishingSectionComponent } from '../../settings/sections/publishing.section';
 import { RequestLimitSectionComponent } from '../../settings/sections/request-limit.section';
+import { ShareSectionComponent } from '../../settings/sections/share.section';
+import { BrandingSectionComponent } from '../../settings/sections/branding.section';
+import { ProvidersSectionComponent } from '../../settings/sections/providers.section';
+import { VideoEngineSectionComponent } from '../../settings/sections/video-engine.section';
+import { WorkflowModeSectionComponent } from '../../settings/sections/workflow-mode.section';
+import { ModelsSectionComponent } from '../../settings/sections/models.section';
+import { ComfyuiCheckpointComponent } from '../../settings/sections/comfyui-checkpoint.component';
+import { DispatchSectionComponent } from '../../settings/sections/dispatch.section';
+import { LabConnectionComponent } from '../../lab/lab-connection.component';
 import { TelegramSectionComponent } from '../../settings/sections/telegram.section';
 import { SecretsSectionComponent } from '../../settings/sections/secrets.section';
-import { ModelsSectionComponent } from '../../settings/sections/models.section';
-import { UpdateSectionComponent } from '../../settings/sections/update.section';
-import { PublishingSectionComponent } from '../../settings/sections/publishing.section';
-import { BackupSectionComponent } from '../../settings/sections/backup.section';
-import { SecuritySectionComponent } from '../../settings/sections/security.section';
-import { BrandingSectionComponent } from '../../settings/sections/branding.section';
-import { IntegrationsSectionComponent } from '../../settings/sections/integrations.section';
-import { WorkflowModeSectionComponent } from '../../settings/sections/workflow-mode.section';
 import { UsersSectionComponent } from '../../settings/sections/users.section';
-import { VideoEngineSectionComponent } from '../../settings/sections/video-engine.section';
-import { ShareSectionComponent } from '../../settings/sections/share.section';
+import { SecuritySectionComponent } from '../../settings/sections/security.section';
+import { UpdateSectionComponent } from '../../settings/sections/update.section';
+import { BackupSectionComponent } from '../../settings/sections/backup.section';
+import { MaintenanceSectionComponent } from '../../settings/sections/maintenance.section';
 import { MC_SETTINGS_TABS } from '../mc-settings-tabs';
 
+const LEGACY_TAB_MAP: Record<string, string> = {
+  system: 'general',
+  publishing: 'general',
+  branding: 'general',
+  share: 'general',
+  providers: 'pipeline',
+  'video-engine': 'pipeline',
+  'workflow-mode': 'pipeline',
+  models: 'models',
+  dispatch: 'dispatch',
+  lab: 'dispatch',
+  telegram: 'integrations',
+  secrets: 'integrations',
+  users: 'access',
+  security: 'access',
+  update: 'maintenance',
+  backup: 'maintenance',
+};
 
 @Component({
   selector: 'app-mc-settings',
   standalone: true,
-    imports: [
+  imports: [
     CommonModule, RouterLink, TPipe,
-    SystemInfoSectionComponent,
+    PublishingSectionComponent,
     RequestLimitSectionComponent,
-    TelegramSectionComponent,
-    SecretsSectionComponent,
-    ModelsSectionComponent,
-    UpdateSectionComponent, PublishingSectionComponent,
-    BackupSectionComponent,
-    SecuritySectionComponent,
+    ShareSectionComponent,
     BrandingSectionComponent,
-    IntegrationsSectionComponent,
+    ProvidersSectionComponent,
     VideoEngineSectionComponent,
     WorkflowModeSectionComponent,
+    ModelsSectionComponent,
+    ComfyuiCheckpointComponent,
+    DispatchSectionComponent,
+    LabConnectionComponent,
+    TelegramSectionComponent,
+    SecretsSectionComponent,
     UsersSectionComponent,
-    ShareSectionComponent,
+    SecuritySectionComponent,
+    UpdateSectionComponent,
+    BackupSectionComponent,
+    MaintenanceSectionComponent,
   ],
   template: `
     <div class="space-y-6" data-testid="settings-page">
-        @if (showSectionNavigation()) {
-          <nav [attr.aria-label]="'Налаштування' | t"
-               class="mc-settings-nav flex flex-wrap gap-1 border-b border-border pb-2">
-            @for (tab of tabs; track tab.id) {
-              @if (tab.id !== 'backup' || navigation.backupAvailable()) {
-                <a routerLink="." [queryParams]="{ tab: tab.id }"
-                   [attr.aria-current]="activeTab() === tab.id ? 'page' : null"
-                   [class.bg-accent]="activeTab() === tab.id"
-                   class="rounded-md px-3 py-2 text-sm text-muted-foreground hover:bg-accent hover:text-foreground">
-                  {{ tab.label | t }}
-                </a>
-              }
-            }
-          </nav>
-        }
-        <div class="min-w-0">
-          @switch (activeTab()) {
-            @case ('system') { <app-settings-system-info /> <div class="mt-4"><app-settings-request-limit /></div> }
-            @case ('telegram') { <app-settings-telegram /> }
-            @case ('publishing') { <app-settings-publishing /> }
-            @case ('secrets') { <app-settings-secrets /> }
-            @case ('models') { <app-settings-models /> }
-            @case ('update') { <app-settings-update /> }
-            @case ('backup') { <app-settings-backup /> }
-            @case ('security') { <app-settings-security /> }
-            @case ('users') { <app-settings-users /> }
-            @case ('branding') { <app-settings-branding /> }
-            @case ('integrations') { <app-settings-integrations /> }
-            @case ('video-engine') { <app-settings-video-engine /> }
-            @case ('workflow-mode') { <app-settings-workflow-mode /> }
-            @case ('share') { <app-settings-share /> }
+      @if (showSectionNavigation()) {
+        <nav [attr.aria-label]="'Налаштування' | t"
+             class="mc-settings-nav flex flex-wrap gap-1 border-b border-border pb-2">
+          @for (tab of tabs; track tab.id) {
+            <a routerLink="." [queryParams]="{ tab: tab.id }"
+               [attr.aria-current]="activeTab() === tab.id ? 'page' : null"
+               [class.bg-accent]="activeTab() === tab.id"
+               class="rounded-md px-3 py-2 text-sm text-muted-foreground hover:bg-accent hover:text-foreground">
+              {{ tab.label | t }}
+            </a>
           }
-        </div>
+        </nav>
+      }
+      <div class="min-w-0">
+        @switch (activeTab()) {
+          @case ('general') {
+            <div class="space-y-6">
+              <app-settings-publishing />
+              <app-settings-request-limit />
+              <app-settings-share />
+              <app-settings-branding />
+            </div>
+          }
+          @case ('pipeline') {
+            <div class="space-y-6">
+              <app-settings-providers />
+              <app-settings-video-engine />
+              <app-settings-workflow-mode />
+            </div>
+          }
+          @case ('models') {
+            <div class="space-y-6">
+              <app-settings-models />
+              <div class="bg-white rounded-xl border border-slate-200 p-5">
+                <h3 class="text-lg font-semibold mb-2">{{ 'Моделі зображень (ComfyUI)' | t }}</h3>
+                <app-comfyui-checkpoint />
+              </div>
+            </div>
+          }
+          @case ('dispatch') {
+            <div class="space-y-6">
+              <app-settings-dispatch />
+              <div class="bg-white rounded-xl border border-slate-200 p-5">
+                <h3 class="text-lg font-semibold mb-2">{{ 'Лабораторія (LAB)' | t }}</h3>
+                <app-lab-connection />
+              </div>
+            </div>
+          }
+          @case ('integrations') {
+            <div class="space-y-6">
+              <app-settings-telegram />
+              <app-settings-secrets [showTelegramHint]="false" />
+            </div>
+          }
+          @case ('access') {
+            <div class="space-y-6">
+              <app-settings-users />
+              <app-settings-security />
+            </div>
+          }
+          @case ('maintenance') {
+            <div class="space-y-6">
+              <app-settings-update />
+              <app-settings-backup />
+              <app-settings-maintenance />
+            </div>
+          }
+        }
+      </div>
     </div>
   `,
 })
 export class McSettingsComponent implements OnInit, OnDestroy {
   readonly showSectionNavigation = input(false);
   protected readonly navigation = inject(NavigationStateService);
-  readonly activeTab = signal('system');
+  readonly activeTab = signal('general');
   settingsState = new RemoteState<any>({});
   private routeSubscription?: Subscription;
 
@@ -101,7 +162,12 @@ export class McSettingsComponent implements OnInit, OnDestroy {
   ngOnDestroy(): void { this.routeSubscription?.unsubscribe(); }
 
   private selectTab(tab: string | null): void {
-    this.activeTab.set(tab && this.tabs.some(item => item.id === tab) ? tab : 'system');
+    if (tab === 'connection-status') {
+      this.router.navigate(['/mc/health'], { replaceUrl: true });
+      return;
+    }
+    const mapped = tab ? (LEGACY_TAB_MAP[tab] ?? tab) : 'general';
+    this.activeTab.set(this.tabs.some(item => item.id === mapped) ? mapped : 'general');
   }
 
   readonly tabs = MC_SETTINGS_TABS;

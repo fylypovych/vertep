@@ -184,6 +184,13 @@ export interface WorkflowModeState {
 
 export interface PublishingSettings { public_url: string; }
 
+export interface DispatchPolicy {
+  worker_turn_timeout_seconds: number;
+  require_self_test: boolean;
+  allow_core_worker_execution: boolean;
+  capability_nodes: Record<string, string[]>;
+}
+
 export interface RequestLimitSettings { max_request_mb: number; min_mb?: number; max_mb?: number; }
 
 export interface ShareSettings {
@@ -321,9 +328,15 @@ export class SettingsApiService {
     ).pipe(catchError(this.handleError));
   }
 
-  dispatchSettings(): Observable<{ worker_turn_timeout_seconds: number }> {
+  dispatchSettings(): Observable<DispatchPolicy> {
     return this.http
-      .get<{ worker_turn_timeout_seconds: number }>(`${this.baseUrl}/settings/dispatch`, { headers: this.getHeaders() })
+      .get<DispatchPolicy>(`${this.baseUrl}/settings/dispatch`, { headers: this.getHeaders() })
+      .pipe(catchError(this.handleError));
+  }
+
+  saveDispatchPolicy(payload: Partial<DispatchPolicy>): Observable<DispatchPolicy> {
+    return this.http
+      .put<DispatchPolicy>(`${this.baseUrl}/settings/dispatch`, payload, { headers: this.getHeaders() })
       .pipe(catchError(this.handleError));
   }
 

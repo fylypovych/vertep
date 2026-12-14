@@ -1,12 +1,14 @@
 import { TPipe } from '../../core/i18n/t.pipe';
-import { Component, OnDestroy, OnInit, signal } from '@angular/core';
+import { Component, OnDestroy, OnInit, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
+import { FormsModule } from '@angular/forms';
 import { SystemApiService } from '../../core/api/system.api';
+import { WorkersApiService } from '../../core/api/workers.api';
 import { Observable } from 'rxjs';
 import { ConfirmService } from '../../core/services/confirm.service';
 import { ToastService } from '../../core/services/toast.service';
 import { PolicyService } from '../../core/services/policy.service';
-import { UpdateStatus, UpdateReadiness, RollingStatus } from '../../core/models';
+import { UpdateStatus, UpdateReadiness, RollingStatus, Worker } from '../../core/models';
 import { LoadingStateComponent } from '../../shared/loading-state.component';
 import { ErrorStateComponent } from '../../shared/error-state.component';
 import { systemStateLabel, updateStateLabel } from '../../core/presentation';
@@ -15,7 +17,7 @@ import { ModuleUpdatesComponent } from './module-updates.component';
 @Component({
   selector: 'app-settings-update',
   standalone: true,
-  imports: [TPipe, CommonModule, LoadingStateComponent, ErrorStateComponent, ModuleUpdatesComponent],
+  imports: [TPipe, CommonModule, FormsModule, LoadingStateComponent, ErrorStateComponent, ModuleUpdatesComponent],
   template: `
     <div class="bg-white rounded-xl border border-slate-200 p-5" data-testid="settings-update">
       <h3 class="text-lg font-semibold text-slate-900 mb-4">{{ 'Оновлення' | t }}</h3>
@@ -128,6 +130,64 @@ import { ModuleUpdatesComponent } from './module-updates.component';
           }
           <button (click)="recoverToNormal()" [disabled]="!policy.can('start_recovery').allowed" [title]="(policy.disabledReason('start_recovery') || 'Відновити нормальний стан') | t" data-testid="update-recover-normal" class="px-3 py-1.5 text-sm border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50">{{ 'Відновити нормальний стан' | t }}</button>
         </div>
+        @if (!['RUNNING', 'AWAITING_PROMOTION', 'ROLLING_BACK'].includes(rollingStatus()?.state || '')) {
+          <details class="mt-5 border-t border-slate-200 pt-4" data-testid="rolling-update-start">
+            <summary class="cursor-pointer text-sm font-semibold text-slate-900 select-none">
+              {{ 'Поетапне оновлення вузлів (Rolling Update)' | t }}
+            </summary>
+            <div class="mt-3 space-y-3 text-sm">
+              <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <label class="block">
+                  <span class="block text-xs text-slate-500 mb-1">{{ 'Цільова версія' | t }}</span>
+                  <input type="text" [(ngModel)]="rollingTargetVersion" placeholder="1.2.3"
+                         class="w-full px-3 py-1.5 border border-slate-200 rounded-lg text-sm" data-testid="rolling-target-version">
+                </label>
+                <label class="block">
+                  <span class="block text-xs text-slate-500 mb-1">{{ 'Порядок оновлення' | t }}</span>
+                  <select [(ngModel)]="rollingOrder" class="w-full px-3 py-1.5 border border-slate-200 rounded-lg text-sm" data-testid="rolling-order">
+                    <option value="workers-first">{{ 'Спочатку воркери' | t }}</option>
+                    <option value="core-first">{{ 'Спочатку CORE' | t }}</option>
+                    <option value="custom">{{ 'Довільний порядок' | t }}</option>
+                  </select>
+                </label>
+                <label class="block">
+                  <span class="block text-xs text-slate-500 mb-1">{{ 'Таймаут вузла, с' | t }}</span>
+                  <input type="number" min="60" max="86400" [(ngModel)]="rollingTimeoutSeconds"
+                         class="w-full px-3 py-1.5 border border-slate-200 rounded-lg text-sm" data-testid="rolling-timeout">
+                </label>
+              </div>
+              <div>
+                <span class="block text-xs text-slate-500 mb-1">{{ 'Вузли для оновлення' | t }}</span>
+                @if (availableNodes().length) {
+                  <div class="flex flex-wrap gap-3">
+                    @for (node of availableNodes(); track node.node_id) {
+                      <label class="inline-flex items-center gap-1.5">
+                        <input type="checkbox" [checked]="rollingSelectedNodes.includes(node.node_id)"
+                               (change)="toggleRollingNode(node.node_id, $event)"
+                               [attr.data-testid]="'rolling-node-' + node.node_id">
+                        <span>{{ node.node_name || node.node_id }}</span>
+                      </label>
+                    }
+                  </div>
+                } @else {
+                  <p class="text-xs text-slate-500">{{ 'Немає зареєстрованих активних вузлів.' | t }}</p>
+                }
+              </div>
+              <label class="inline-flex items-center gap-2">
+                <input type="checkbox" [(ngModel)]="rollingCanary" data-testid="rolling-canary">
+                <span>{{ 'Canary-режим (перевірка на першому вузлі)' | t }}</span>
+              </label>
+              <div>
+                <button type="button" (click)="startRollingUpdate()"
+                        [disabled]="!policy.can('start_update').allowed || !rollingTargetVersion.trim() || !rollingSelectedNodes.length || startingRolling()"
+                        class="px-3 py-1.5 text-sm bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-50"
+                        data-testid="update-start-rolling">
+                  {{ (startingRolling() ? 'Запуск...' : 'Запустити поетапне оновлення') | t }}
+                </button>
+              </div>
+            </div>
+          </details>
+        }
       }
       <app-module-updates />
     </div>
@@ -145,10 +205,19 @@ export class UpdateSectionComponent implements OnInit, OnDestroy {
       || ['PENDING', 'RUNNING', 'CHECKING', 'DOWNLOADING', 'DRAINING', 'UPDATING'].includes(status.state || ''));
   }
   rollingStatus = signal<RollingStatus | null>(null);
+  availableNodes = signal<Worker[]>([]);
+  rollingTargetVersion = '';
+  rollingSelectedNodes: string[] = [];
+  rollingOrder: 'workers-first' | 'core-first' | 'custom' = 'workers-first';
+  rollingCanary = false;
+  rollingTimeoutSeconds = 600;
+  startingRolling = signal(false);
   loading = signal(false);
   error = signal<string | null>(null);
   installing = signal(false);
   checkRequested = signal(false);
+
+  private readonly workersApi = inject(WorkersApiService);
 
   constructor(private system: SystemApiService, private toast: ToastService, readonly policy: PolicyService, private confirm: ConfirmService) {}
 
@@ -238,8 +307,20 @@ export class UpdateSectionComponent implements OnInit, OnDestroy {
     this.loading.set(true);
     this.error.set(null);
     this.system.updateStatus().subscribe({
-      next: (s) => { this.updateStatus.set(s); this.loading.set(false); this.loadReadiness(); this.loadRolling(); },
+      next: (s) => {
+        this.updateStatus.set(s);
+        if (!this.rollingTargetVersion && s.available_version) {
+          this.rollingTargetVersion = s.available_version;
+        }
+        this.loading.set(false);
+        this.loadReadiness();
+        this.loadRolling();
+      },
       error: (err) => { this.error.set(err.message); this.loading.set(false); },
+    });
+    this.workersApi.nodes().subscribe({
+      next: (nodes) => this.availableNodes.set((nodes || []).filter(node => !node.revoked_at)),
+      error: () => {},
     });
   }
 
@@ -280,5 +361,42 @@ export class UpdateSectionComponent implements OnInit, OnDestroy {
   recoverToNormal(): void {
     if (!this.policy.can('start_recovery').allowed) return;
     this.system.recoverToNormal().subscribe({ next: () => { this.policy.refresh(); this.loadAll(); }, error: (err) => this.error.set(err.message) });
+  }
+
+  toggleRollingNode(nodeId: string, event: Event): void {
+    const checked = (event.target as HTMLInputElement).checked;
+    this.rollingSelectedNodes = checked
+      ? [...new Set([...this.rollingSelectedNodes, nodeId])]
+      : this.rollingSelectedNodes.filter(id => id !== nodeId);
+  }
+
+  startRollingUpdate(): void {
+    const version = this.rollingTargetVersion.trim();
+    if (!version || !this.rollingSelectedNodes.length || this.startingRolling() || !this.policy.can('start_update').allowed) return;
+    this.confirm.confirm({
+      title: 'Поетапне оновлення вузлів',
+      message: `Оновити вибрані вузли (${this.rollingSelectedNodes.length}) до версії ${version}?`,
+    }).subscribe((ok) => {
+      if (!ok) return;
+      this.startingRolling.set(true);
+      this.error.set(null);
+      this.system.startRolling({
+        target_version: version,
+        node_ids: this.rollingSelectedNodes,
+        order: this.rollingOrder,
+        update_timeout_seconds: Number(this.rollingTimeoutSeconds) || 600,
+        canary: this.rollingCanary,
+      }).subscribe({
+        next: () => {
+          this.startingRolling.set(false);
+          this.toast.show('Поетапне оновлення запущено', 'success');
+          this.loadRolling();
+        },
+        error: (err) => {
+          this.startingRolling.set(false);
+          this.error.set(err?.error?.detail || err?.message || 'Не вдалося запустити поетапне оновлення');
+        },
+      });
+    });
   }
 }

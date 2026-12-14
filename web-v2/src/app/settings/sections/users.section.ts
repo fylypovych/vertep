@@ -45,11 +45,27 @@ interface AccessUser {
             <td class="text-right whitespace-nowrap">
               @if (item.editable) {
                 <button type="button" class="text-blue-600 text-xs mr-2" (click)="edit(item)" [disabled]="savingEdit()">{{ 'Редагувати' | t }}</button>
-                <button class="text-blue-600 text-xs mr-2" (click)="resetPassword(item)">{{ 'Новий пароль' | t }}</button>
-                <button class="text-red-600 text-xs" (click)="remove(item)">{{ 'Видалити' | t }}</button>
+                <button type="button" class="text-blue-600 text-xs mr-2" (click)="resetPassword(item)" [disabled]="savingReset()">{{ 'Новий пароль' | t }}</button>
+                <button type="button" class="text-red-600 text-xs" (click)="remove(item)">{{ 'Видалити' | t }}</button>
               }
             </td>
           </tr>
+          @if (resetForm; as rForm) {
+            @if (rForm.user === item.user) {
+              <tr>
+                <td colspan="4" class="pb-3">
+                  <fieldset class="rounded bg-slate-50 p-3 flex flex-wrap items-center gap-2" [disabled]="savingReset()" data-testid="user-reset-password-form">
+                    <span class="text-sm font-medium">{{ 'Новий пароль' | t }} · {{ item.user }}</span>
+                    <input type="password" class="border rounded px-2 py-1 text-sm min-w-56" [(ngModel)]="rForm.password"
+                           placeholder="{{ 'Новий пароль (від 12 символів)' | t }}" data-testid="user-reset-password-input">
+                    <button type="button" class="px-3 py-1.5 bg-emerald-600 text-white rounded text-xs disabled:opacity-50"
+                            [disabled]="!rForm.password || savingReset()" (click)="saveResetPassword()" data-testid="user-reset-password-save">{{ 'Зберегти пароль' | t }}</button>
+                    <button type="button" class="text-xs text-slate-600" (click)="resetForm = null">{{ 'Скасувати' | t }}</button>
+                  </fieldset>
+                </td>
+              </tr>
+            }
+          }
           @if (editForm; as form) {
             @if (form.user === item.user) {
               <tr>
@@ -134,6 +150,8 @@ export class UsersSectionComponent implements OnInit {
   brandsState = signal<'loading' | 'ready' | 'error'>('loading');
   editForm: { user: string; role: AccessUser['role']; brands: string[] } | null = null;
   savingEdit = signal(false);
+  resetForm: { user: string; password: string } | null = null;
+  savingReset = signal(false);
   form = { user: '', role: 'moderator' as 'admin' | 'moderator', password: '', brands: [] as string[] };
 
   constructor(private http: HttpClient, private base: BaseApiService, private resources: ResourcesApiService,
@@ -209,10 +227,24 @@ export class UsersSectionComponent implements OnInit {
   }
 
   resetPassword(item: AccessUser): void {
-    const password = prompt('Новий пароль (від 12 символів)');
-    if (password) this.update(item.user, { password }).subscribe({
-      next: () => this.load(),
-      error: (error) => { this.toast.show(error?.message || 'Помилка', 'error'); this.load(); },
+    this.resetForm = { user: item.user, password: '' };
+  }
+
+  saveResetPassword(): void {
+    const form = this.resetForm;
+    if (!form || !form.password || this.savingReset()) return;
+    this.savingReset.set(true);
+    this.update(form.user, { password: form.password }).subscribe({
+      next: () => {
+        this.savingReset.set(false);
+        this.resetForm = null;
+        this.toast.show('Пароль оновлено', 'success');
+        this.load();
+      },
+      error: (error) => {
+        this.savingReset.set(false);
+        this.toast.show(error?.message || 'Помилка', 'error');
+      },
     });
   }
 
