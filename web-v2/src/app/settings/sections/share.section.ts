@@ -31,7 +31,7 @@ import { ToastService } from '../../core/services/toast.service';
 
       <div class="text-sm">
         <p class="font-medium text-slate-900 mb-1">{{ 'Облікові записи з доступом' | t }}</p>
-        @if (settings().users.length) {
+        @if (settings().users?.length) {
           <p class="text-slate-600" data-testid="share-users">{{ settings().users.join(', ') }}</p>
         } @else {
           <p class="text-slate-500">{{ 'Поки немає. Доступ з’являється після входу користувача у Web UI або зміни пароля.' | t }}</p>

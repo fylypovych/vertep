@@ -1,3 +1,6 @@
+## ПРАВИЛЬНА НАЗВА: 0.0.5.56
+- Додано optional chaining `settings().users?.length` у `web-v2/src/app/settings/sections/share.section.ts` для уникнення `TypeError` на `/mc/settings?tab=system` у `issue-536-web-v3.spec.ts`.
+
 ## ПРАВИЛЬНА НАЗВА: 0.0.5.55
 - Оновлено версію компонента `web-ui` у `modules/web-ui/manifest.yaml` до `0.0.4.56` та додано захист від `undefined` при зверненні до `.length` у `dashboard.component.ts` і `logs.component.ts`.
 
