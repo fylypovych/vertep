@@ -1,3 +1,7 @@
+## ПРАВИЛЬНА НАЗВА: 0.0.5.60
+- Агент оновлення (`scripts/update-agent.py`): помилка команди більше не потрапляє в «Поточний етап» як сирий хвіст виводу `docker compose pull` (сотні JSON-рядків прогресу шарів). Нова функція `readable_failure` залишає лише повідомлення про помилки, мережеві збої (TLS/таймаут/недоступний хост) пояснює українською, а оновлення, зупинене до встановлення, прямо повідомляє, що система працює на попередній версії. Повний вивід, як і раніше, лишається в журналі.
+- Тест `tests/test_update_agent_readable_failure.py` на реальному виводі збою стенду (TLS handshake timeout до ghcr.io).
+
 ## ПРАВИЛЬНА НАЗВА: 0.0.5.59
 - Секція «Спільна мережева тека» (`web-v2/src/app/settings/sections/share.section.ts`) обробляє помилку завантаження `GET /api/settings/share` і показує повідомлення; раніше збій запиту (напр. 401) вилітав неперехопленим винятком `HttpErrorResponse` — це давало нестабільний `pageerror: ['D']` у Browser E2E `test_mc_layout_routes_themes_and_responsive`.
 - Browser E2E: у спільних моках сесії `tests/test_browser_e2e.py` додано `GET /api/settings/share`.

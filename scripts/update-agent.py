@@ -222,6 +222,38 @@ def _get_group_pids(pgid: int) -> list[int]:
     return pids
 
 
+_NETWORK_ERRORS = ("TLS handshake timeout", "i/o timeout", "connection refused", "connection reset",
+                   "no such host", "network is unreachable", "Client.Timeout", "context deadline exceeded")
+
+
+def readable_failure(output: str) -> str:
+    """The failure an operator can read: docker's JSON progress stream reduced to its errors.
+
+    `docker compose pull --progress json` reports every layer as a JSON line; the
+    raw tail is unreadable in the Update Center, so only error messages and plain
+    text lines are kept (the full stream still goes to the log).
+    """
+    errors, plain = [], []
+    for line in output.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            plain.append(line)
+            continue
+        if isinstance(event, dict) and (event.get("error") or event.get("errorDetail")):
+            message = str(event.get("message") or event.get("errorDetail") or event.get("error"))
+            errors.append(f"{event['parent_id']}: {message}" if event.get("parent_id") else message)
+    detail = "; ".join(dict.fromkeys(errors)) or "\n".join(plain)
+    detail = detail[-1500:]
+    if any(marker.lower() in detail.lower() for marker in _NETWORK_ERRORS):
+        return ("Не вдалося завантажити образи оновлення: немає стабільного з'єднання з реєстром "
+                f"образів. Перевірте мережу й запустіть оновлення ще раз. Деталі: {detail}")
+    return detail
+
+
 def _collect(process, timeout: float) -> str:
     """Drain a spawned command, enforcing the update timeout and exit status."""
     try:
@@ -230,9 +262,7 @@ def _collect(process, timeout: float) -> str:
         _terminate_process(process)
         raise RuntimeError(f"Command timed out after {timeout} seconds") from error
     if process.returncode != 0:
-        detail = html.unescape(
-            ((stdout or "") + (stderr or "")).strip()[-4000:]
-        )
+        detail = readable_failure(html.unescape((stdout or "") + (stderr or "")))
         raise RuntimeError(detail or f"Command failed with exit code {process.returncode}")
     return ((stdout or "") + (stderr or "")).strip()
 
@@ -753,7 +783,10 @@ def process_request(root: Path, state_dir: Path, request_path: Path,
                 state.update({"state": "FAILED", "phase": "NORMAL"})
                 _record_system_state(state, SystemState.NORMAL, "Update stopped before installation",
                                      None if action == "check" else request_id, state_dir)
-            state.update({"message": str(error), "updated_at": now()})
+            message = str(error)
+            if state.get("phase") == "NORMAL" and state.get("state") == "FAILED" and action != "check":
+                message = f"Оновлення зупинено до встановлення, система працює на попередній версії. {message}"
+            state.update({"message": message, "updated_at": now()})
             return False
         finally:
             # The terminal outcome joins the tamper-evident journal: status.json is
