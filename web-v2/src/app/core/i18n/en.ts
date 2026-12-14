@@ -747,6 +747,7 @@ export const EN: Record<string, string> = {
   "Увага: Регенерація завдання": "Warning: regenerating the job",
   "Увійдіть до панелі адміністратора": "Sign in to the admin panel",
   "Запам'ятати на цьому комп'ютері": "Remember me on this computer",
+  "Не вдалося завантажити налаштування спільного доступу": "Could not load the network share settings",
   "Увімкнути": "Enable",
   "Увімкнути автопублікацію": "Enable auto-publishing",
   "Українська": "Ukrainian",

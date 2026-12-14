@@ -101,6 +101,11 @@ def _mock_session(page, role="admin"):
     page.route("**/api/shared-content?**", lambda route: (
         route.fulfill(json={"brand_id": "", "items": []}) if route.request.method == "GET" else route.fallback()
     ))
+    # The settings «Загальне» tab loads the SMB share state; unmocked it is a 401.
+    page.route("**/api/settings/share", lambda route: (
+        route.fulfill(json={"enabled": False, "share": "vertep_share", "users": []})
+        if route.request.method == "GET" else route.fallback()
+    ))
     page.route("**/api/session", lambda route: route.fulfill(json={
         "authenticated": True, "user": "ci", "role": role,
     }))

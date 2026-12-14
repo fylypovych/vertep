@@ -1,3 +1,8 @@
+## ПРАВИЛЬНА НАЗВА: 0.0.5.59
+- Секція «Спільна мережева тека» (`web-v2/src/app/settings/sections/share.section.ts`) обробляє помилку завантаження `GET /api/settings/share` і показує повідомлення; раніше збій запиту (напр. 401) вилітав неперехопленим винятком `HttpErrorResponse` — це давало нестабільний `pageerror: ['D']` у Browser E2E `test_mc_layout_routes_themes_and_responsive`.
+- Browser E2E: у спільних моках сесії `tests/test_browser_e2e.py` додано `GET /api/settings/share`.
+- Оновлено версію компонента `web-ui` у `modules/web-ui/manifest.yaml` до `0.0.4.59`.
+
 ## ПРАВИЛЬНА НАЗВА: 0.0.5.58
 - Вхід у панель: поля логіну й пароля позначено `autocomplete="username"`/`"current-password"`, тож браузер пропонує зберегти й підставляти облікові дані; Vertep пароль не зберігає.
 - Додано чекбокс «Запам'ятати на цьому комп'ютері»: `POST /api/session` з `{"remember": true}` видає сесію й cookie на 7 днів, без нього — `SESSION_TTL` (8 годин); облікові дані, як і раніше, лише в `Authorization: Basic` (рішення власника 14.12.2026).

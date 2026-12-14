@@ -15,6 +15,7 @@ import { ToastService } from '../../core/services/toast.service';
     <h3 class="text-lg font-semibold mb-4">{{ 'Спільна мережева тека /vertep_share' | t }}</h3>
     <p class="text-sm text-slate-600 mb-4">{{ 'Доступ по мережі (SMB) до моделей, готових відео й матеріалів Vertep.' | t }}</p>
 
+    @if (error()) { <p class="text-sm text-red-600 mb-3" data-testid="share-error">{{ error() }}</p> }
     <div class="space-y-3">
       <label class="flex items-center gap-2 text-sm text-slate-700">
         <input type="checkbox" data-testid="share-enabled" [checked]="settings().enabled" [disabled]="saving()"
@@ -44,10 +45,15 @@ import { ToastService } from '../../core/services/toast.service';
 export class ShareSectionComponent {
   readonly settings = signal<ShareSettings>({ enabled: false, share: 'vertep_share', users: [] });
   readonly saving = signal(false);
+  readonly error = signal<string | null>(null);
   readonly address = `\\\\${window.location.hostname}\\vertep_share`;
 
   constructor(private api: SettingsApiService, private toast: ToastService) {
-    api.shareSettings().subscribe(s => this.settings.set(s));
+    // Without an error handler a failed load (e.g. 401) escapes as an uncaught exception.
+    api.shareSettings().subscribe({
+      next: (s) => this.settings.set(s),
+      error: (err) => this.error.set(err?.message || 'Не вдалося завантажити налаштування спільного доступу'),
+    });
   }
 
   async setEnabled(enabled: boolean): Promise<void> {
