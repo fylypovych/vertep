@@ -13,6 +13,7 @@ from core.security import password_policy_violations
 from core.security import profile_field_violations
 from core.security import save_account_profile
 from core.security import session_response
+from core.security import session_ttl
 from core.security import set_account_password
 from core.state import logger
 from core.state import request_windows
@@ -453,7 +454,7 @@ def session_info(request: Request):
 
 
 @router.post("/api/session")
-def login(request: Request, response: Response):
+def login(request: Request, response: Response, payload: dict | None = None):
     auth = request.headers.get("Authorization", "")
     if not auth:
         return _json_error("Missing Authorization", 401)
@@ -469,12 +470,13 @@ def login(request: Request, response: Response):
     if role is None:
         return _json_error("Unauthorized", 401)
     _remember_share_password(user, supplied, role)
-    token = _session_token(user, role)
+    ttl = session_ttl(bool((payload or {}).get("remember")))
+    token = _session_token(user, role, ttl)
     secure = _https_request(request)
-    response.set_cookie("vertep_session", token, httponly=True, samesite="Strict", max_age=28800,
+    response.set_cookie("vertep_session", token, httponly=True, samesite="Strict", max_age=ttl,
                         secure=secure)
     csrf = hmac.new(supplied.encode("utf-8"), token.encode("utf-8"), hashlib.sha256).hexdigest()
-    response.set_cookie("vertep_csrf", csrf, samesite="Strict", max_age=28800, secure=secure)
+    response.set_cookie("vertep_csrf", csrf, samesite="Strict", max_age=ttl, secure=secure)
     return session_response((user, role))
 
 

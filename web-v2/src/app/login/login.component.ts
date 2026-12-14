@@ -27,14 +27,18 @@ import { AuthApiService } from '../core/api/auth.api';
         <form [formGroup]="form" (ngSubmit)="submit()" class="space-y-4">
           <div>
             <label class="block text-sm font-medium text-slate-700 mb-1">{{ 'Логін' | t }}</label>
-            <input type="text" formControlName="login" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+            <input type="text" formControlName="login" name="username" autocomplete="username" data-testid="login-username" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500" />
             <p class="text-xs text-red-600 mt-1" *ngIf="form.controls['login'].touched && form.controls['login'].invalid">{{ 'Обов\\'язкове поле' | t }}</p>
           </div>
           <div>
             <label class="block text-sm font-medium text-slate-700 mb-1">{{ 'Пароль' | t }}</label>
-            <input type="password" formControlName="password" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+            <input type="password" formControlName="password" name="password" autocomplete="current-password" data-testid="login-password" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500" />
             <p class="text-xs text-red-600 mt-1" *ngIf="form.controls['password'].touched && form.controls['password'].invalid">{{ 'Обов\\'язкове поле' | t }}</p>
           </div>
+          <label class="flex items-center gap-2 text-sm text-slate-700">
+            <input type="checkbox" formControlName="remember" data-testid="login-remember" />
+            {{ 'Запам\\'ятати на цьому комп\\'ютері' | t }}
+          </label>
           <div class="text-sm text-red-600" *ngIf="error()" data-testid="login-error">{{ error() }}</div>
           <button type="submit" [disabled]="loading() || form.invalid" class="w-full bg-emerald-600 text-white rounded-lg py-2 text-sm font-medium hover:bg-emerald-700 disabled:opacity-50">
             {{ (loading() ? 'Завантаження...' : 'Увійти') | t }}
@@ -55,6 +59,7 @@ export class LoginComponent implements OnInit {
     this.form = this.fb.group({
       login: ['', Validators.required],
       password: ['', Validators.required],
+      remember: [false],
     });
   }
 

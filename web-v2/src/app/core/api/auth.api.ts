@@ -79,8 +79,8 @@ export class AuthApiService {
     );
   }
 
-  createSession(payload: { login: string; password: string }): Observable<{ authenticated: boolean }> {
-    return this.http.post<SessionEnvelope>(`${this.baseUrl}/session`, null, {
+  createSession(payload: { login: string; password: string; remember?: boolean }): Observable<{ authenticated: boolean }> {
+    return this.http.post<SessionEnvelope>(`${this.baseUrl}/session`, { remember: !!payload.remember }, {
       headers: { ...this.getHeaders(), Authorization: `Basic ${this.basicAuth(payload.login, payload.password)}` },
     }).pipe(
       map((session) => ({ authenticated: resolveSessionIdentity(session) !== null })),

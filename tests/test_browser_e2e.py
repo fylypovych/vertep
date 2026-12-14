@@ -114,7 +114,8 @@ def _attach_error_collector(page):
     """
     page_errors = []
     console_errors = []
-    page.on("pageerror", lambda error: page_errors.append(str(error)))
+    # Stack and URL: a bare message (CI showed only 'D') does not say where the error is.
+    page.on("pageerror", lambda error: page_errors.append(f"{error} @ {page.url}\n{error.stack or ''}"))
     def collect_console_error(msg):
         # Chromium вважає HTTP 4xx/5xx console errors. Їх перевіряють через
         # явний error state сторінки; цей колектор відстежує runtime-помилки JS.

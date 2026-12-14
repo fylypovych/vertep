@@ -746,6 +746,7 @@ export const EN: Record<string, string> = {
   "У черзі": "Queued",
   "Увага: Регенерація завдання": "Warning: regenerating the job",
   "Увійдіть до панелі адміністратора": "Sign in to the admin panel",
+  "Запам'ятати на цьому комп'ютері": "Remember me on this computer",
   "Увімкнути": "Enable",
   "Увімкнути автопублікацію": "Enable auto-publishing",
   "Українська": "Ukrainian",

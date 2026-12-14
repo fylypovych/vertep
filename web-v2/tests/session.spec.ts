@@ -144,7 +144,8 @@ test('admin: бачить Settings та header показує «Адмін»', a
 
     await expect(capturedAuth).not.toBeNull();
     expect(capturedAuth).toBe(`Basic ${Buffer.from('ciadmin:secret').toString('base64')}`);
-    expect(capturedPostBody).toBeNull();
+    // Credentials stay in Basic; the body carries only the «Запам'ятати» flag.
+    expect(capturedPostBody).toBe('{"remember":false}');
   });
 
   // Issue #75 S1: Basic credentials are UTF-8 encoded, not latin-1: кирилиця

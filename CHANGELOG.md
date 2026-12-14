@@ -1,3 +1,10 @@
+## ПРАВИЛЬНА НАЗВА: 0.0.5.58
+- Вхід у панель: поля логіну й пароля позначено `autocomplete="username"`/`"current-password"`, тож браузер пропонує зберегти й підставляти облікові дані; Vertep пароль не зберігає.
+- Додано чекбокс «Запам'ятати на цьому комп'ютері»: `POST /api/session` з `{"remember": true}` видає сесію й cookie на 7 днів, без нього — `SESSION_TTL` (8 годин); облікові дані, як і раніше, лише в `Authorization: Basic` (рішення власника 14.12.2026).
+- Тест `tests/test_session_remember.py`; оновлено контракт тіла входу в `web-v2/tests/session.spec.ts`.
+- Browser E2E: колектор помилок сторінки в `tests/test_browser_e2e.py` записує URL і стек, щоб знайти джерело нестабільного `pageerror: ['D']` у `test_mc_layout_routes_themes_and_responsive`.
+- Оновлено версію компонента `web-ui` у `modules/web-ui/manifest.yaml` до `0.0.4.58`.
+
 ## ПРАВИЛЬНА НАЗВА: 0.0.5.57
 - Browser E2E: у спільних моках сесії `tests/test_browser_e2e.py` додано `GET /api/nodes`; секція «Оновлення» з `0.0.5.53` запитує вузли, і незамоканий 401 від CORE розлогінював панель посеред трьох тестів Update Center і MC.
 - Оновлено версію компонента `web-ui` у `modules/web-ui/manifest.yaml` до `0.0.4.57` для змін `web-v2` з `0.0.5.56` (усуває відмову `Component releases` через зайнятий тег `web-ui.0.0.4.56`).

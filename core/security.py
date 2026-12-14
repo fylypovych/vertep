@@ -101,11 +101,18 @@ def _valid_worker_request(node_name: str, request) -> bool:
                                request.headers.get("x-vertep-client-serial", ""))
 
 
-def _session_token(user: str = "admin", role: str = "admin") -> str:
+REMEMBER_SESSION_TTL = 7 * 24 * 3600  # «Запам'ятати на цьому комп'ютері» (owner, 14.12.2026)
+
+
+def session_ttl(remember: bool = False) -> int:
+    return REMEMBER_SESSION_TTL if remember else int(os.getenv("SESSION_TTL", "28800"))
+
+
+def _session_token(user: str = "admin", role: str = "admin", ttl: int | None = None) -> str:
     secret = session_secret()
     if not secret:
         raise ValueError("Session secret is not configured")
-    expiry = str(int(time.time()) + int(os.getenv("SESSION_TTL", "28800")))
+    expiry = str(int(time.time()) + (session_ttl() if ttl is None else ttl))
     # The token travels in a cookie, so the payload must stay ASCII-safe and must
     # not contain the ':' delimiter: a configured username may be non-ASCII.
     # The nonce makes every login its own token, so a logout revokes only that session (#442 D8).
