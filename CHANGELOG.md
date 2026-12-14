@@ -1,3 +1,7 @@
+## ПРАВИЛЬНА НАЗВА: 0.0.5.57
+- Browser E2E: у спільних моках сесії `tests/test_browser_e2e.py` додано `GET /api/nodes`; секція «Оновлення» з `0.0.5.53` запитує вузли, і незамоканий 401 від CORE розлогінював панель посеред трьох тестів Update Center і MC.
+- Оновлено версію компонента `web-ui` у `modules/web-ui/manifest.yaml` до `0.0.4.57` для змін `web-v2` з `0.0.5.56` (усуває відмову `Component releases` через зайнятий тег `web-ui.0.0.4.56`).
+
 ## ПРАВИЛЬНА НАЗВА: 0.0.5.56
 - Додано optional chaining `settings().users?.length` у `web-v2/src/app/settings/sections/share.section.ts` для уникнення `TypeError` на `/mc/settings?tab=system` у `issue-536-web-v3.spec.ts`.
 
