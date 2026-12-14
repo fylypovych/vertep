@@ -54,7 +54,7 @@ import { ErrorStateComponent } from '../../shared/error-state.component';
               {{ (res.dry_run ? 'Попередній перегляд (без видалення)' : 'Очищення виконано') | t }}
             </p>
             <p class="text-slate-600">{{ 'Завершених завдань до очищення:' | t }} {{ res.count }} ({{ 'термін' | t }}: {{ res.retention_days }} {{ 'дн.' | t }})</p>
-            <p class="text-slate-600">{{ 'Тимчасових файлів:' | t }} {{ res.temporary_files.length }}</p>
+            <p class="text-slate-600">{{ 'Тимчасових файлів:' | t }} {{ res.temporary_files?.length ?? 0 }}</p>
           </div>
         }
       </section>
@@ -112,7 +112,7 @@ import { ErrorStateComponent } from '../../shared/error-state.component';
               <div class="grid grid-cols-1 md:grid-cols-3 gap-2 text-xs text-slate-600">
                 @if (tr.nodes) {
                   <div class="bg-white rounded border border-slate-200 p-2">
-                    <span class="font-semibold block text-slate-800">{{ 'Вузли:' | t }} {{ tr.nodes.length }}</span>
+                    <span class="font-semibold block text-slate-800">{{ 'Вузли:' | t }} {{ tr.nodes?.length ?? 0 }}</span>
                   </div>
                 }
                 @if (tr.certificates; as certs) {

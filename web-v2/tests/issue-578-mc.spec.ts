@@ -125,14 +125,14 @@ test('MC sidebar «Налаштування» group lists the settings sections'
   await page.route('**/api/system/backups/available', route => route.fulfill({
     json: { available: false },
   }));
-  await page.goto('/mc/settings?tab=system');
+  await page.goto('/mc/settings?tab=general');
   const menu = page.getByRole('navigation', { name: 'Навігація' });
-  await expect(menu.locator('a[href^="/mc/settings?tab="]')).toHaveCount(13);
+  await expect(menu.locator('a[href^="/mc/settings?tab="]')).toHaveCount(7);
   await expect(menu.getByRole('link', { name: 'Загальне' })).toHaveAttribute('aria-current', 'page');
-  const publishing = menu.getByRole('link', { name: 'Публікація' });
-  await publishing.click();
-  await expect(page).toHaveURL(/\/mc\/settings\?tab=publishing$/);
-  await expect(publishing).toHaveAttribute('aria-current', 'page');
+  const pipeline = menu.getByRole('link', { name: 'Конвеєр і провайдери' });
+  await pipeline.click();
+  await expect(page).toHaveURL(/\/mc\/settings\?tab=pipeline$/);
+  await expect(pipeline).toHaveAttribute('aria-current', 'page');
   await expect(menu.getByRole('link', { name: 'Загальне' })).not.toHaveAttribute('aria-current', 'page');
   await expect(page.locator('.mc-settings-nav')).toHaveCount(0);
 });

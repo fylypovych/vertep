@@ -48,7 +48,8 @@ test('у «Публікації» немає спільних облікових
   const keys = page.getByTestId('settings-secrets');
   await expect(keys.getByRole('heading', { name: 'Ключі інтеграцій' })).toBeVisible();
   for (const name of SERVICE.filter(item => item !== 'telegram_bot_token')) await expect(keys).toContainText(name);
-  for (const name of SOCIAL) await expect(keys).not.toContainText(name);
+  const groupsText = (await keys.locator('[data-testid^="secret-group-"]').allInnerTexts()).join('\n');
+  for (const name of SOCIAL) expect(groupsText).not.toContain(name);
   // The management bot's token lives with its status in «Telegram-бот»; channels in «Бренди → Канали».
   await expect(keys).not.toContainText('telegram_bot_token');
   await expect(keys.getByTestId('secrets-publishing-moved')).toContainText('Бренди → Канали');

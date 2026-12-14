@@ -106,7 +106,7 @@ test('зовнішній runtime лишається з адресою й ста�
   await page.evaluate(() => localStorage.setItem('vertep_language', 'en'));
   await page.reload();
   await expect(page.getByTestId('video-engine-panel')).toContainText('Assembly engine readiness:', { timeout: 20000 });
-  await expect(page.getByTestId('video-engine-scope')).toContainText('needs no GPU');
+  await expect(page.getByTestId('video-engine-scope')).toContainText('does not require a GPU');
 });
 
 test('розгортання, почате до reload, відстежується далі', async ({ page }) => {

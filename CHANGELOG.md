@@ -1,3 +1,6 @@
+## ПРАВИЛЬНА НАЗВА: 0.0.5.54
+- Виправлено 4 тести `web-v2` (`issue-453.spec.ts`, `issue-456.spec.ts`, `issue-578-mc.spec.ts`) та захищено `.length` від `undefined` у `mc-logs.component.ts` і `maintenance.section.ts`.
+
 ## ПРАВИЛЬНА НАЗВА: 0.0.5.53
 - Оновлено версію модуля Web UI у `modules/web-ui/manifest.yaml` до `0.0.4.55` для змін `web-v2` з `0.0.5.52` (усуває відмову публікації в `Component releases` через зайнятий тег `web-ui.0.0.4.54`).
 - CI (`.github/workflows/ci.yml`, job `web-ui-tests`): прибрано ручний `apt-get install ... libasound2` (пакет відсутній в Ubuntu 24.04; системні залежності Chromium встановлює `playwright install --with-deps chromium`), переключено Python-залежності на `requirements-browser.txt`, додано збірку `web-v2` та `VERTEP_REQUIRE_MEDIA_BROWSER_E2E=1` для `tests/test_module_ui_browser_e2e.py`.
