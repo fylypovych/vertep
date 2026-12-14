@@ -105,8 +105,8 @@ function usedOfCores(used?: number, total?: number): string | null {
                     <div class="flex items-center text-sm">
                       <span class="w-2 h-2 rounded-full bg-emerald-400 mr-2"></span>
                       <span class="text-slate-700">{{ (item.label) | t }}</span>
-                      @if (item.capabilities.length > 0) {
-                        <span class="ml-2 text-xs text-slate-400">({{ item.capabilities.slice(0, 3).join(', ') }}{{ item.capabilities.length > 3 ? '...' : '' }})</span>
+                      @if (item.capabilities?.length) {
+                        <span class="ml-2 text-xs text-slate-400">({{ (item.capabilities || []).slice(0, 3).join(', ') }}{{ (item.capabilities?.length ?? 0) > 3 ? '...' : '' }})</span>
                       }
                       <span class="ml-auto text-emerald-600 font-medium">{{ item.count }}</span>
                     </div>

@@ -66,7 +66,7 @@ import { RemoteState } from '../core/state/remote-state';
         <app-loading-state />
       } @else if (logsState.failed()) {
         <app-error-state [message]="logsState.error()!" (retry)="loadLogs()" />
-      } @else if (logsState.data().length === 0) {
+      } @else if (!logsState.data()?.length) {
         <app-empty-state message="Логів не знайдено" />
       } @else {
         <div class="logs-table overflow-x-auto rounded-xl border border-slate-200 bg-white" data-testid="logs-table">

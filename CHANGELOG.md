@@ -1,3 +1,6 @@
+## ПРАВИЛЬНА НАЗВА: 0.0.5.55
+- Оновлено версію компонента `web-ui` у `modules/web-ui/manifest.yaml` до `0.0.4.56` та додано захист від `undefined` при зверненні до `.length` у `dashboard.component.ts` і `logs.component.ts`.
+
 ## ПРАВИЛЬНА НАЗВА: 0.0.5.54
 - Виправлено 4 тести `web-v2` (`issue-453.spec.ts`, `issue-456.spec.ts`, `issue-578-mc.spec.ts`) та захищено `.length` від `undefined` у `mc-logs.component.ts` і `maintenance.section.ts`.
 
