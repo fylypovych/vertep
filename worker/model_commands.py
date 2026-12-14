@@ -4,8 +4,10 @@ import json
 import os
 import re
 import socket
+import shutil
 import threading
 import time
+from pathlib import Path
 
 import httpx
 
@@ -88,6 +90,82 @@ def _close_on_cancel(cancel_event: threading.Event, done_event: threading.Event,
             return
 
 
+# ---------------------------------------------------------------------------
+# Disk-space guard for model pulls
+# ---------------------------------------------------------------------------
+
+OLLAMA_CATALOG_PATH = Path(__file__).resolve().parents[1] / "core" / "ollama_catalog.json"
+
+
+def _model_download_bytes(model: str) -> int:
+    """Return the catalogued download size, or zero for an unknown model."""
+    try:
+        catalog = json.loads(OLLAMA_CATALOG_PATH.read_text(encoding="utf-8"))
+        for entry in catalog.get("models", []):
+            if isinstance(entry, dict) and entry.get("name") == model:
+                return max(0, int(entry.get("download_bytes", 0)))
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    return 0
+
+
+def _resolve_ollama_models_path() -> Path:
+    """Resolve the Ollama models directory path, mirroring CORE's logic."""
+    configured = os.getenv("OLLAMA_MODELS_DIR") or os.getenv("OLLAMA_MODELS")
+    if configured:
+        check_path = Path(configured)
+    else:
+        candidates = [
+            Path("/vertep_share/models/ollama"),
+            Path("/usr/share/ollama/.ollama/models"),
+            Path("/root/.ollama/models"),
+            Path.home() / ".ollama" / "models",
+        ]
+        check_path = candidates[0]
+        for candidate in candidates:
+            try:
+                if candidate.is_dir():
+                    check_path = candidate
+                    break
+            except OSError:
+                continue
+    # Walk up until we find an existing directory (the partition mount point)
+    try:
+        while not check_path.is_dir():
+            parent = check_path.parent
+            if parent == check_path:
+                return check_path
+            check_path = parent
+    except OSError:
+        pass
+    return check_path
+
+
+def _check_worker_disk_space(model: str) -> None:
+    """Reject model pull when free space on the Ollama models partition is too low.
+
+    Uses OLLAMA_MIN_FREE_BYTES env var (default 512 MiB) and the model's
+    download size from the catalog. Raises RuntimeError with a descriptive
+    message if insufficient space.
+    """
+    check_path = _resolve_ollama_models_path()
+    min_free = int(os.getenv("OLLAMA_MIN_FREE_BYTES", str(512 * 1024 * 1024)))
+    model_size = _model_download_bytes(model)
+    required = max(min_free, model_size)
+    if required <= 0:
+        return
+    try:
+        free = shutil.disk_usage(check_path).free
+    except OSError:
+        # Cannot determine free space; allow the pull to proceed.
+        return
+    if free < required:
+        raise RuntimeError(
+            f"Insufficient free disk space in {check_path}: {free} bytes available, "
+            f"{required} bytes required (min_free={min_free}, model_size={model_size})"
+        )
+
+
 def _run_model_command(core: str, node_name: str, command: dict,
                        client_options: dict, cancel_event: threading.Event) -> None:
     """Execute a node-local Ollama pull/delete and stream progress to CORE."""
@@ -150,6 +228,12 @@ def _run_model_command(core: str, node_name: str, command: dict,
             return
 
         if stop_requested("RUNNING", "pull", 0):
+            return
+        # Disk-space guard: check free space before starting the pull
+        try:
+            _check_worker_disk_space(model)
+        except RuntimeError as error:
+            report("FAILED", "pull", state["last_progress"], str(error), force=True)
             return
         with client.stream("POST", f"{base}/api/pull",
                            json={"name": model, "stream": True},

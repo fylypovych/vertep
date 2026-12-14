@@ -99,10 +99,9 @@ import { ErrorStateComponent } from '../shared/error-state.component';
                   </div>
                 </div>
               </div>
-              <div class="px-5 py-3 border-t flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs font-medium"
+              <div class="px-5 py-3 border-t flex flex-nowrap items-center gap-x-3 text-xs font-medium whitespace-nowrap"
                    style="border-color: var(--v3-border); background-color: var(--v3-surface-subtle)">
-                <a [routerLink]="[panel + '/characters', character.id]" class="font-semibold hover:underline mr-auto" style="color: var(--v3-accent)" [attr.data-testid]="'open-character-' + character.id">{{ 'Відкрити профіль' | t }} →</a>
-                <a [routerLink]="[panel + '/characters', character.id]" class="hover:underline" style="color: var(--v3-sky-ink)" data-testid="edit-character-button">{{ 'Редагувати' | t }}</a>
+                <a [routerLink]="[panel + '/characters', character.id]" class="font-semibold hover:underline mr-auto" style="color: var(--v3-sky-ink)" data-testid="edit-character-button">{{ 'Редагувати' | t }}</a>
                 @if (character.active !== false) {
                   <button (click)="deactivateCharacter(character.id!)" class="hover:underline" style="color: var(--v3-amber-ink)" data-testid="deactivate-character-button">{{ 'Деактивувати' | t }}</button>
                 } @else {

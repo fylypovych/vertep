@@ -1,0 +1,4 @@
+# SMB client test container
+FROM alpine:3.20
+RUN apk add --no-cache samba-client bash coreutils
+WORKDIR /scripts

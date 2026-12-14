@@ -66,6 +66,7 @@ def ci_job_groups(full_suite: bool, components: list[str], reasons: dict[str, li
         "gpu": shared or bool(names & gpu_components),
         "database": shared or bool(names & database_components),
         "infrastructure": shared or bool(names & infrastructure_components),
+        "web-ui": shared or "web-ui" in names,
     }
 
 

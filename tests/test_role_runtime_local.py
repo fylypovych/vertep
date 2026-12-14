@@ -1,4 +1,4 @@
-"""Additional roles run on this node; leftover containers do not degrade it."""
+"""Additional modules run on this node; leftover containers do not degrade it."""
 
 import json
 
@@ -12,8 +12,10 @@ def inventory(monkeypatch, tmp_path):
     path = tmp_path / "inventory.json"
     monkeypatch.setenv("RUNTIME_INVENTORY_PATH", str(path))
     monkeypatch.setenv("NODE_ROLE", "core")
-    monkeypatch.setenv("NODE_ADDITIONAL_ROLES", "voice")
     monkeypatch.setenv("CONFIG_ROOT", str(tmp_path))
+    (tmp_path / "deployment-plan.json").write_text(json.dumps({
+        "schema": 2, "system_components": ["core", "worker"], "selected_modules": ["audio"],
+    }))
     from core import health_checks
     monkeypatch.setattr(health_checks, "run_checks", lambda role: {
         "tts": (True, "ready"), "required": ["tts"]})
@@ -26,21 +28,21 @@ def inventory(monkeypatch, tmp_path):
     return write
 
 
-def test_running_additional_role_is_ready(inventory):
+def test_running_additional_module_is_ready(inventory):
     inventory({"worker": "running", "tts": "running"})
     assert role_runtime.role_runtime_status("voice")["runtime_status"] == "READY"
 
 
 @pytest.mark.parametrize("states", [{"worker": "running"}, {"worker": "running", "tts": "exited"}])
-def test_missing_or_stopped_service_degrades_the_role(inventory, states):
+def test_missing_or_stopped_service_degrades_the_module(inventory, states):
     inventory(states)
     assert role_runtime.role_runtime_status("voice")["runtime_status"] == "DEGRADED"
 
 
-def test_additional_role_without_inventory_is_unknown(inventory):
+def test_additional_module_without_inventory_is_unknown(inventory):
     assert role_runtime.role_runtime_status("voice")["runtime_status"] == "UNKNOWN"
 
 
-def test_unselected_role_is_not_measured_locally(inventory):
+def test_unselected_module_is_not_measured_locally(inventory):
     inventory({"worker": "running"})
     assert role_runtime.role_runtime_status("gpu")["evidence"]["source"] == "nodes"

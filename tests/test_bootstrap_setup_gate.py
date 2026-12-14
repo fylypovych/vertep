@@ -77,3 +77,36 @@ required_services_healthy
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def test_update_check_waits_for_control_plane_readiness(tmp_path):
+    import os
+    import shlex
+    import subprocess
+    from pathlib import Path
+
+    unit = Path("installer/vertep-update-check.service").read_text()
+    command = next(line.removeprefix("ExecStartPre=") for line in unit.splitlines()
+                   if line.startswith("ExecStartPre="))
+    retries = tmp_path / "attempts"
+    environment = tmp_path / "shell-env"
+    environment.write_text(
+        'sleep() { :; }\n'
+        'curl() {\n'
+        '  [[ ${!#} == */api/health/control ]] || return 2\n'
+        '  echo attempt >> "$ATTEMPTS"\n'
+        '  [[ $(wc -l < "$ATTEMPTS") -ge $READY_AFTER ]]\n'
+        '}\n'
+    )
+    env = dict(os.environ, BASH_ENV=str(environment), ATTEMPTS=str(retries))
+    delayed = subprocess.run(shlex.split(command), env=dict(env, READY_AFTER="4"),
+                             capture_output=True, text=True, timeout=10)
+    assert delayed.returncode == 0, delayed.stderr
+    assert retries.read_text().splitlines() == ["attempt"] * 4
+
+    retries.write_text("")
+    unavailable = subprocess.run(shlex.split(command), env=dict(env, READY_AFTER="61"),
+                                 capture_output=True, text=True, timeout=10)
+    assert unavailable.returncode == 1
+    assert "CORE not ready" in unavailable.stderr
+    assert retries.read_text().splitlines() == ["attempt"] * 60

@@ -1,0 +1,45 @@
+# Docker Compose for SMB integration tests
+# Run with: docker compose -f tests/docker-compose.smb-test.yml up --build --abort-on-container-exit
+
+services:
+  samba:
+    build:
+      context: ..
+      dockerfile: docker/samba/Dockerfile
+    image: vertep-samba-test
+    container_name: vertep-smb-test
+    ports:
+      - "1445:445"
+    environment:
+      - SMB_HOSTS_ALLOW=0.0.0.0/0
+    volumes:
+      - smb_share:/share
+      - smb_config:/data/config
+    healthcheck:
+      test: ["CMD", "sh", "-c", "find /tmp/vertep-samba.alive -mmin -1 | grep -q ."]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  smb-client:
+    build:
+      context: ..
+      dockerfile: tests/Dockerfile.smb-client
+    image: vertep-smb-client
+    container_name: vertep-smb-client
+    depends_on:
+      samba:
+        condition: service_healthy
+    environment:
+      - SMB_HOST=samba
+      - SMB_PORT=445
+      - SMB_SHARE=vertep_share
+    volumes:
+      - smb_share:/share:ro
+      - ./smb_test_scripts:/scripts:ro
+    entrypoint: ["bash", "/scripts/run_tests.sh"]
+
+volumes:
+  smb_share:
+  smb_config:

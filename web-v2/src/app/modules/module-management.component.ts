@@ -45,6 +45,7 @@ const REASON_TEXT: Record<string, string> = {
         </div>
       }
     }
+    <div class="grid gap-4 lg:grid-cols-2 2xl:grid-cols-3 items-start" data-testid="module-grid">
     @for (module of modules(); track module.module_id) {
       <section class="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 p-4 space-y-3" [attr.data-testid]="'module-' + module.module_id">
         <div class="flex flex-wrap items-center gap-2">
@@ -124,7 +125,7 @@ const REASON_TEXT: Record<string, string> = {
           }
           <ol class="space-y-2 text-sm" [attr.data-testid]="'steps-' + module.module_id">
             <li class="flex flex-wrap items-center gap-2">
-              <span class="w-5 text-slate-500">1.</span><span class="w-40">{{ 'Встановлення' | t }}</span>
+              <span class="w-5 text-slate-500">1.</span><span class="w-32">{{ 'Встановлення' | t }}</span>
               @if (module.state === 'NOT_INSTALLED') {
                 @if (module.bundled) {
                   <button class="px-3 py-1.5 rounded-lg bg-emerald-600 text-white disabled:opacity-50" [disabled]="busy()" (click)="run('install', { bundled: module.module_id })" [attr.data-testid]="'install-' + module.module_id">{{ 'Встановити' | t }}</button>
@@ -132,12 +133,12 @@ const REASON_TEXT: Record<string, string> = {
               } @else { <span class="text-emerald-700">✓ {{ 'Встановлено' | t }}</span> }
             </li>
             <li class="flex flex-wrap items-center gap-2">
-              <span class="w-5 text-slate-500">2.</span><span class="w-40">{{ 'Вузол' | t }}</span>
+              <span class="w-5 text-slate-500">2.</span><span class="w-32">{{ 'Вузол' | t }}</span>
               @if (module.placement.length) { <span class="text-emerald-700">✓ {{ module.placement.join(', ') }}</span> }
               @else { <span class="text-slate-500">{{ 'Натисніть «Розмістити тут» біля вузла в таблиці вище' | t }}</span> }
             </li>
             <li class="flex flex-wrap items-center gap-2">
-              <span class="w-5 text-slate-500">3.</span><span class="w-40">{{ 'Права' | t }}</span>
+              <span class="w-5 text-slate-500">3.</span><span class="w-32">{{ 'Права' | t }}</span>
               @if (!module.permissions.length) { <span class="text-emerald-700">✓ {{ 'Не потрібні' | t }}</span> }
               @else if (approved(module)) { <span class="text-emerald-700">✓ {{ module.permissions.join(', ') }}</span> }
               @else {
@@ -145,13 +146,13 @@ const REASON_TEXT: Record<string, string> = {
               }
             </li>
             <li class="flex flex-wrap items-center gap-2">
-              <span class="w-5 text-slate-500">4.</span><span class="w-40">{{ 'Запуск на вузлі' | t }}</span>
+              <span class="w-5 text-slate-500">4.</span><span class="w-32">{{ 'Запуск на вузлі' | t }}</span>
               @if (reported(module)) { <span class="text-emerald-700">✓ {{ 'Вузол повідомив модуль' | t }}</span> }
               @else if (module.placement.length && approved(module)) { <span class="text-slate-500" [attr.data-testid]="'waiting-node-' + module.module_id">{{ 'Очікуємо, поки вузол запустить модуль і повідомить про нього' | t }}</span> }
               @else { <span class="text-slate-400">—</span> }
             </li>
             <li class="flex flex-wrap items-center gap-2">
-              <span class="w-5 text-slate-500">5.</span><span class="w-40">{{ 'Активація' | t }}</span>
+              <span class="w-5 text-slate-500">5.</span><span class="w-32">{{ 'Активація' | t }}</span>
               @if (module.state === 'ACTIVE') {
                 <span class="text-emerald-700">✓ {{ 'Активний' | t }}</span>
               } @else {
@@ -171,6 +172,7 @@ const REASON_TEXT: Record<string, string> = {
         }
       </section>
     }
+    </div>
   </div>`,
 })
 export class ModuleManagementComponent implements OnInit, OnDestroy {

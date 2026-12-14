@@ -535,11 +535,11 @@ def test_an_empty_impact_fails_the_component_workflow_instead_of_passing(tmp_pat
 
 @pytest.mark.parametrize(("paths", "expected"), [
     (["VERSION", "tests/test_browser_e2e.py"], set()),
-    (["VERSION", "web-v2/src/app/mc/mc-nav-rail.component.ts"], set()),
+    (["VERSION", "web-v2/src/app/mc/mc-nav-rail.component.ts"], {"web-ui"}),
     (["modules/brands/manifest.yaml"], {"bootstrap", "media"}),
     (["deploy/lab/Dockerfile"], {"database", "gpu"}),
-    (["core/module/gateway.py"], {"bootstrap", "core", "database", "gpu", "infrastructure", "media", "moneyprinter"}),
-    (["unclassified.py"], {"bootstrap", "core", "database", "gpu", "infrastructure", "media", "moneyprinter"}),
+    (["core/module/gateway.py"], {"bootstrap", "core", "database", "gpu", "infrastructure", "media", "moneyprinter", "web-ui"}),
+    (["unclassified.py"], {"bootstrap", "core", "database", "gpu", "infrastructure", "media", "moneyprinter", "web-ui"}),
 ])
 def test_ci_job_groups_use_component_impact(paths, expected):
     import subprocess

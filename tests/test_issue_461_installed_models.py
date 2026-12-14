@@ -129,6 +129,18 @@ def test_local_delete_reaches_ollama(api, monkeypatch):
     assert json.loads(ollama.requests[-1][2]) == {"name": "llama3.2:3b"}
 
 
+def test_local_delete_404_on_missing_model(api, monkeypatch):
+    client, root, ollama = api
+    monkeypatch.setenv("OLLAMA_URL", ollama.url)
+    ollama.status = 404
+    ollama.body = json.dumps({"error": "model 'nonexistent-model' not found"})
+    response = client.delete("/api/system/models/nonexistent-model")
+    assert response.status_code == 404
+    assert "Model 'nonexistent-model' not found" in response.json()["detail"]
+    assert ollama.requests[-1][:2] == ("DELETE", "/api/delete")
+    assert json.loads(ollama.requests[-1][2]) == {"name": "nonexistent-model"}
+
+
 def test_active_model_is_shown_and_selection_persists(api, monkeypatch):
     client, root, ollama = api
     _select_text(root)

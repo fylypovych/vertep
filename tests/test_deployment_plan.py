@@ -40,12 +40,12 @@ def test_plan_tampering_and_unknown_roles_fail():
 
 
 def test_packaged_service_inventory_writes_plans_without_role_fields():
-    from core.deployment_plan import execution_profiles, plan_scope
+    from core.deployment_plan import MODULE_ROLES, execution_profiles, plan_scope
     planner = module()
     inventory = json.loads(Path("config/deployment-services.json").read_text())
     roles = execution_profiles(inventory)
     selections = [(role, []) for role, definition in roles.items() if isinstance(definition, dict)]
-    selections.append(("core", ["gpu", "text", "voice", "backup", "monitoring", "publisher"]))
+    selections.append(("core", ["image", "text", "audio", "backup", "monitoring", "publisher"]))
     for role, extras in selections:
         expected = planner.create_plan(roles, role, "1.2.3", extras)
         actual = planner.create_plan(roles, role, "1.2.3", extras, inventory=inventory)
@@ -57,7 +57,7 @@ def test_packaged_service_inventory_writes_plans_without_role_fields():
         assert actual["capabilities"] == expected["capabilities"]
         assert actual["schema"] == 2 and planner.verify_plan(actual)
         assert {"role", "additional_roles"}.isdisjoint(actual)
-        assert plan_scope(actual) == (role, sorted(extras))
+        assert plan_scope(actual) == (role, sorted(MODULE_ROLES.get(item, item) for item in extras))
 
 
 def test_unassigned_worker_plan_has_only_system_services():
@@ -74,12 +74,13 @@ def test_unassigned_worker_plan_has_only_system_services():
         planner.create_plan({}, "worker", "1.2.3", ["image"], inventory=inventory)
 
 
-def test_core_plan_can_combine_additional_roles_deterministically():
+def test_core_plan_can_combine_modules_deterministically():
     from core.deployment_plan import deployment_services, execution_profiles
     planner = module()
-    roles = execution_profiles(deployment_services(Path("config/deployment-services.json")))
-    plan = planner.create_plan(roles, "core", "1.2.3", ["text", "gpu", "text"])
-    assert plan["additional_roles"] == ["gpu", "text"]
+    inventory = deployment_services(Path("config/deployment-services.json"))
+    roles = execution_profiles(inventory)
+    plan = planner.create_plan(roles, "core", "1.2.3", ["text", "image", "text"], inventory=inventory)
+    assert plan["selected_modules"] == ["image", "text"]
     assert {"core", "worker", "comfyui", "ollama"} <= set(plan["services"])
     assert {"image_generation", "text_generation"} <= set(plan["capabilities"])
     assert planner.verify_plan(plan)

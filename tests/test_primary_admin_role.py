@@ -77,6 +77,9 @@ def test_unconfigured_backend_requires_setup_routes_only(monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
     from core.app import app
     client = TestClient(app, raise_server_exceptions=False)
+    root = client.get("/", follow_redirects=False)
+    assert root.status_code == 307
+    assert root.headers["Location"] == "/setup"
     assert client.get("/api/setup").status_code == 200
     assert client.get("/api/health").status_code == 200
     blocked = client.get("/api/jobs")

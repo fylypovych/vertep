@@ -6,8 +6,10 @@ reporting (role gating + cache) and heartbeat model command execution
 """
 
 import json
+import shutil
 import threading
 import time
+from pathlib import Path
 
 import httpx
 import pytest
@@ -426,3 +428,159 @@ class TestRunModelCommand:
                            {}, cancel)
         with _MODEL_COMMANDS_LOCK:
             assert operation_id not in _MODEL_COMMANDS
+
+
+# ---------------------------------------------------------------------------
+# Disk-space guard
+# ---------------------------------------------------------------------------
+
+
+class TestDiskSpaceGuard:
+    """Tests for _check_worker_disk_space and _model_download_bytes."""
+
+    def test_model_download_bytes_known_model(self, monkeypatch, tmp_path):
+        catalog_path = tmp_path / "ollama_catalog.json"
+        catalog_path.write_text(json.dumps({
+            "schema": 1,
+            "models": [{"name": "llama3.2:1b", "download_bytes": 1321098329}],
+        }))
+        monkeypatch.setattr(model_commands, "OLLAMA_CATALOG_PATH", catalog_path)
+        assert model_commands._model_download_bytes("llama3.2:1b") == 1321098329
+        assert model_commands._model_download_bytes("unknown:model") == 0
+
+    def test_model_download_bytes_missing_catalog(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(model_commands, "OLLAMA_CATALOG_PATH", tmp_path / "missing.json")
+        assert model_commands._model_download_bytes("llama3.2:1b") == 0
+
+    def test_resolve_ollama_models_path_from_env(self, monkeypatch, tmp_path):
+        """OLLAMA_MODELS_DIR env var is respected."""
+        models_dir = tmp_path / "ollama_models"
+        models_dir.mkdir()
+        monkeypatch.setenv("OLLAMA_MODELS_DIR", str(models_dir))
+        path = model_commands._resolve_ollama_models_path()
+        assert path == models_dir
+
+    def test_resolve_ollama_models_path_fallback(self, monkeypatch, tmp_path):
+        """Falls back to first existing candidate directory."""
+        monkeypatch.delenv("OLLAMA_MODELS_DIR", raising=False)
+        monkeypatch.delenv("OLLAMA_MODELS", raising=False)
+        # Create a candidate directory at one of the default locations
+        candidate = tmp_path / ".ollama" / "models"
+        candidate.mkdir(parents=True)
+        # Patch Path.home to return our temp path
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        is_dir = Path.is_dir
+        monkeypatch.setattr(Path, "is_dir", lambda path: is_dir(path) if path.is_relative_to(tmp_path) else False)
+        path = model_commands._resolve_ollama_models_path()
+        assert path == candidate
+
+    def test_check_worker_disk_space_sufficient(self, monkeypatch, tmp_path):
+        """Sufficient space passes without error."""
+        models_dir = tmp_path / "ollama_models"
+        models_dir.mkdir()
+        monkeypatch.setenv("OLLAMA_MODELS_DIR", str(models_dir))
+        monkeypatch.setenv("OLLAMA_MIN_FREE_BYTES", "1000")
+        monkeypatch.setattr(shutil, "disk_usage", lambda p: type("du", (), {"free": 10_000_000})())
+        monkeypatch.setattr(model_commands, "_model_download_bytes", lambda m: 0)
+        model_commands._check_worker_disk_space("unknown:model")
+
+    def test_check_worker_disk_space_insufficient(self, monkeypatch, tmp_path):
+        """Insufficient space raises RuntimeError."""
+        models_dir = tmp_path / "ollama_models"
+        models_dir.mkdir()
+        monkeypatch.setenv("OLLAMA_MODELS_DIR", str(models_dir))
+        monkeypatch.setenv("OLLAMA_MIN_FREE_BYTES", "1000")
+        monkeypatch.setattr(shutil, "disk_usage", lambda p: type("du", (), {"free": 500})())
+        monkeypatch.setattr(model_commands, "_model_download_bytes", lambda m: 0)
+        with pytest.raises(RuntimeError, match="Insufficient free disk space"):
+            model_commands._check_worker_disk_space("unknown:model")
+
+    def test_check_worker_disk_space_uses_model_size(self, monkeypatch, tmp_path):
+        """Required space is max of min_free and model download size."""
+        models_dir = tmp_path / "ollama_models"
+        models_dir.mkdir()
+        monkeypatch.setenv("OLLAMA_MODELS_DIR", str(models_dir))
+        monkeypatch.setenv("OLLAMA_MIN_FREE_BYTES", "1000")
+        monkeypatch.setattr(shutil, "disk_usage", lambda p: type("du", (), {"free": 5000})())
+        monkeypatch.setattr(model_commands, "_model_download_bytes", lambda m: 8000)
+        with pytest.raises(RuntimeError, match="Insufficient free disk space"):
+            model_commands._check_worker_disk_space("llama3.2:1b")
+
+    def test_check_worker_disk_space_disk_usage_error_allows_pull(self, monkeypatch, tmp_path):
+        """OSError from disk_usage allows the pull to proceed."""
+        models_dir = tmp_path / "ollama_models"
+        models_dir.mkdir()
+        monkeypatch.setenv("OLLAMA_MODELS_DIR", str(models_dir))
+        def _raise_oserror(p):
+            raise OSError("permission denied")
+        monkeypatch.setattr(shutil, "disk_usage", _raise_oserror)
+        model_commands._check_worker_disk_space("unknown:model")
+
+    def test_run_model_command_disk_space_failure_reports_failed(self, monkeypatch):
+        """Disk space failure in _run_model_command reports FAILED status."""
+        calls = []
+
+        def _report(client, core, node_name, operation_id, status, phase,
+                    progress, error=None):
+            calls.append({"status": status, "phase": phase,
+                          "progress": progress, "error": error})
+            return False
+
+        monkeypatch.setattr(model_commands, "_report_model_progress", _report)
+        def _raise_runtime_error(m):
+            raise RuntimeError("disk full")
+        monkeypatch.setattr(model_commands, "_check_worker_disk_space", _raise_runtime_error)
+        monkeypatch.setattr(worker_service.httpx, "Client", _FakeClient)
+        _FakeClient.lines = []
+
+        _run_model_command("http://core", "node",
+                           {"operation_id": _op_id(), "action": "pull", "model": "m"},
+                           {}, threading.Event())
+
+        statuses = [c["status"] for c in calls]
+        assert statuses == ["RUNNING", "FAILED"]
+        assert "disk full" in calls[-1]["error"]
+
+    def test_delete_404_reports_failed_not_completed(self, monkeypatch):
+        """Ollama DELETE 404 for missing model reports FAILED with status code.
+
+        Issue: When a model doesn't exist, Ollama returns 404. The worker must
+        report FAILED with the 404 status and error message, not COMPLETED.
+        """
+        calls = []
+
+        def _report(client, core, node_name, operation_id, status, phase,
+                    progress, error=None):
+            calls.append({"status": status, "phase": phase,
+                          "progress": progress, "error": error})
+            return False
+
+        monkeypatch.setattr(model_commands, "_report_model_progress", _report)
+
+        class _FakeDelete404Client:
+            def __init__(self, *_args, **_kwargs):
+                pass
+
+            def request(self, method, url, *_args, **_kwargs):
+                assert method == "DELETE"
+                assert url.endswith("/api/delete")
+                response = _FakeResponse({})
+                response.status_code = 404
+                response.text = '{"error": "model \"missing\" not found"}'
+                return response
+
+            def close(self):
+                return None
+
+        monkeypatch.setattr(worker_service.httpx, "Client", _FakeDelete404Client)
+        _run_model_command("http://core", "node",
+                           {"operation_id": _op_id(), "action": "delete", "model": "missing"},
+                           {}, threading.Event())
+
+        statuses = [c["status"] for c in calls]
+        assert "COMPLETED" not in statuses, f"Expected no COMPLETED, got {statuses}"
+        assert "FAILED" in statuses
+        failed_call = next(c for c in calls if c["status"] == "FAILED")
+        assert "404" in failed_call["error"], f"404 not in error: {failed_call['error']}"
+        assert "not found" in failed_call["error"].lower()
+        assert failed_call["phase"] == "delete"

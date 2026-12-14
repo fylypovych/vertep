@@ -97,6 +97,7 @@ def create_plan(roles: dict, role: str, version: str,
                 additional_roles: list[str] | None = None,
                 engine_runtimes: list[str] | None = None, *,
                 inventory: dict | None = None) -> dict:
+    role = MODULE_ROLES.get(role, role)
     if role == "worker" and inventory is not None:
         if additional_roles or engine_runtimes:
             raise ValueError("An unassigned node cannot request runtime functions during enrollment")
@@ -112,7 +113,7 @@ def create_plan(roles: dict, role: str, version: str,
     definition = roles[role]
     if not isinstance(definition, dict) or "services" not in definition:
         raise ValueError(f"Invalid role definition: {role}")
-    extras = sorted(set(additional_roles or []))
+    extras = sorted({MODULE_ROLES.get(item, item) for item in additional_roles or []})
     if extras and role != "core":
         raise ValueError("Additional roles can only be activated on Core")
     if role in extras or any(extra not in roles or extra == "core" for extra in extras):

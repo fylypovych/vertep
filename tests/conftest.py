@@ -72,6 +72,7 @@ def pytest_configure(config):
     config.addinivalue_line("markers", "strict_module_pages: module pages need a READY module")
     config.addinivalue_line("markers", "lease_seconds(n): CORE task lease for a process test")
     config.addinivalue_line("markers", "render_timeout_seconds(n): bridge render timeout for a process test")
+    config.addinivalue_line("markers", "smb_integration: SMB integration test with real smbclient and Samba container")
     _TEST_STATE_ROOT = Path(tempfile.mkdtemp(prefix="vertep-tests-"))
     config_root_dir = _TEST_STATE_ROOT / "config"
     os.environ["JOB_ROOT"] = str(_TEST_STATE_ROOT / "jobs")
@@ -700,7 +701,9 @@ _XDIST_TOGETHER = {"test_backup_process_acceptance", "test_worker_roles",
                    "test_provider_process_acceptance",
                    "test_web_state_browser_e2e", "test_update_operation_lifecycle",
                    # Its tests flush the one shared Redis database.
-                   "test_queue_redis_contract"}
+                   "test_queue_redis_contract",
+                   # SMB integration tests use Docker and smbclient
+                   "test_smb_integration"}
 
 
 @pytest.hookimpl(tryfirst=True)  # xdist turns the mark into a group in its own hook of this name
