@@ -66,14 +66,26 @@ class UnifiedMemory:
 
     def dataset(self, brand, character, scope, query, *, now: datetime, grant=None):
         result = self._invoke(brand, character, scope, {"operation": "read", "query": query, "provenance": True}, grant)
+        return self._dataset(scope, result, now)
+
+    def reflection_dataset(self, brand, character, scope, *, through: int, now: datetime, grant=None):
+        """Read a bounded #506 evidence snapshot for an explicit private turn."""
+        result = self._invoke(brand, character, scope, {"operation": "reflect", "through": through}, grant)
+        if set(result) != {"items"}:
+            raise MemoryUnavailable("invalid reflection evidence result")
+        return self._dataset(scope, result, now, acquired_only=True)
+
+    @staticmethod
+    def _dataset(scope, result, now, *, acquired_only=False):
         rows = result.get("items")
-        if type(rows) is not list or len(rows) > 12:
+        if type(rows) is not list or len(rows) > (6 if acquired_only else 12):
             raise MemoryUnavailable("invalid unified memory result")
         records, text = [], {}
+        kinds = ("acquired",) if acquired_only else ("canon", "acquired")
         for item in rows:
             if (type(item) is not dict or set(item) != {"id", "kind", "text", "source"}
                     or type(item["id"]) is not str or not _DIGEST.fullmatch(item["id"])
-                    or item["id"] in text or item["kind"] not in {"canon", "acquired"}
+                    or item["id"] in text or item["kind"] not in kinds
                     or type(item["text"]) is not str or not 1 <= len(item["text"]) <= 900):
                 raise MemoryUnavailable("invalid unified memory item")
             ident = item["id"]

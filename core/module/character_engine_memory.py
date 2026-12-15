@@ -57,6 +57,18 @@ def grant_for_update(node: str, message: dict):
             item = _hash(f"character-text:{message['chat']['id']}:{message['message_id']}")
             if type(date) is not int:
                 op = None
+        elif text == "/reflect":
+            chat, sender = message.get("chat"), message.get("from")
+            date = message.get("date")
+            if (type(chat) is dict and chat.get("type") == "private"
+                    and type(chat.get("id")) is int and 1 <= chat["id"] < 2**53
+                    and type(sender) is dict and sender.get("is_bot") is False
+                    and type(sender.get("id")) is int and sender["id"] == chat["id"]
+                    and type(message.get("message_id")) is int and 1 <= message["message_id"] < 2**53
+                    and _telegram_time(date)):
+                op, query = "reflect", "/reflect"
+            else:
+                op = None
         elif text.lstrip().startswith("/"):
             op = None
         if op:
@@ -84,7 +96,10 @@ def accept(grant: str | None, node: str, body: dict) -> bool:
             return False
         if op == "remember" and (item.memory_id != body["memory_id"] or item.occurred_at != body["occurred_at"]):
             return False
-        if _hash(body["text" if op == "remember" else "query"]) != item.request_hash:
+        if op == "reflect":
+            if item.occurred_at != body["through"]:
+                return False
+        elif _hash(body["text" if op == "remember" else "query"]) != item.request_hash:
             return False
         if item.scope is None:
             item.scope = scope
@@ -103,6 +118,10 @@ def _text(value):
             and len(value.encode("utf-8")) <= 4096)
 
 
+def _telegram_time(value):
+    return type(value) is int and 1 <= value <= int(time.time()) + 15
+
+
 def body_with_scope(body, brand, character):
     if (type(body) is not dict or not _IDENT.fullmatch(brand) or not _IDENT.fullmatch(character)
             or type(body.get("conversation")) is not str or not _DIGEST.fullmatch(body["conversation"])):
@@ -116,8 +135,11 @@ def body_with_scope(body, brand, character):
     elif op == "remember":
         if (set(body) != fields | {"memory_id", "text", "occurred_at"} or not _text(body["text"])
                 or type(body["memory_id"]) is not str or not _DIGEST.fullmatch(body["memory_id"])
-                or type(body["occurred_at"]) is not int or not 1 <= body["occurred_at"] <= int(time.time()) + 15):
+                or not _telegram_time(body["occurred_at"])):
             raise ValueError("invalid source")
+    elif op == "reflect":
+        if set(body) != fields | {"through"} or not _telegram_time(body["through"]):
+            raise ValueError("invalid evidence window")
     else:
         raise ValueError("invalid operation")
     return {**body, "brand": brand, "character": character}

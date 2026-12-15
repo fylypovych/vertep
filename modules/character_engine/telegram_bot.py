@@ -137,13 +137,78 @@ class CharacterTextBot:
                         return None
                     if self._directory.current(sender) != selected:
                         return None
-                    if not self._memory.remember(selected.brand, selected.character, scope, ident, value.strip(), date, grant=memory_grant):
+                    memory_id = hashlib.sha256(f"character-text:{sender}:{incoming.message_id}".encode()).hexdigest()
+                    if not self._memory.remember(selected.brand, selected.character, scope, memory_id,
+                                                 value.strip(), date, grant=memory_grant):
                         return None
                 except MemoryUnavailable:
                     return respond("Памʼять персонажа зараз недоступна.")
                 except (Conflict, NotFound, ValueError):
                     return None
                 return respond("Збережено в памʼяті персонажа.")
+            if incoming.text == "/reflect":
+                selected = self._directory.current(sender)
+                if selected is None or self._modes is None or self._memory is None:
+                    return None
+                mode = self._modes.current(selected.brand, selected.character)
+                if mode.name != "advanced":
+                    return respond("Рефлексія доступна лише в розширеному режимі.")
+                through = update["message"].get("date")
+                if type(through) is not int or not 1 <= through <= int(time.time()) + 15:
+                    return None
+                scope = selected.scope()
+                digest = hashlib.sha256(
+                    f"reflection-v1:{self._bot_scope}:{sender}:{incoming.message_id}".encode()
+                ).hexdigest()
+                con = selected.conversation()
+                if not self._history.bind_inbound(con.peer, con.character_id, con.context_id,
+                                                  delivery_digest=digest):
+                    return None
+                if self._directory.current(sender) != selected:
+                    return None
+                key = TurnKey(scope, selected.brand, selected.character, digest)
+                ledger = SupportLedger(self._connect, brand_id=selected.brand,
+                                       character_id=selected.character, scope=scope, mode_aware=True)
+
+                def load_evidence():
+                    return self._memory.reflection_dataset(selected.brand, selected.character, scope,
+                                                           through=through, now=datetime.now(timezone.utc),
+                                                           grant=memory_grant)
+
+                try:
+                    revision = ledger.snapshot().policy_revision
+                    if revision < selected.policy_revision:
+                        return None
+                    initial = load_evidence()
+                except MemoryUnavailable:
+                    return respond("Памʼять персонажа зараз недоступна.")
+                except NotFound:
+                    return None
+                evidence = frozenset(entry.memory_id for entry in initial.records)
+                if not evidence:
+                    return respond("За цей період немає збережених спогадів для рефлексії.")
+
+                def grant(request):
+                    if (request != key or self._directory.current(sender) != selected
+                            or self._modes.current(selected.brand, selected.character) != mode):
+                        return None
+                    try:
+                        if ledger.snapshot().policy_revision != revision:
+                            return None
+                    except NotFound:
+                        return None
+                    return LiveGrant(key, int(time.time()), selected.model, revision, evidence)
+
+                from .reflection import run_private_reflection
+                answer = run_private_reflection(
+                    key, connect=self._connect, modes=self._modes, resolve_live_grant=grant,
+                    read_dataset=load_evidence,
+                    question="Коротко осмисли набуті спогади персонажа, спираючись лише на наведені джерела.",
+                    **self._settings)
+                if answer is not None and grant(key) is not None:
+                    return respond(answer)
+                return None
+
             if command == "/history" and not value:
                 selected = self._directory.current(sender)
                 if selected is None:

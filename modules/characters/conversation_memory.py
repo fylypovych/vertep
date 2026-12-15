@@ -6,7 +6,7 @@ import hmac
 import json
 import re
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from . import characters_logic as db
 from .knowledge_logic import CharacterKnowledgeStore, KnowledgeError, _tokens
@@ -45,6 +45,12 @@ def _text(p):
     return type(p) is str and p.strip() and len(p.encode("utf-8")) <= 4096 and "\0" not in p
 
 
+def _acquired_item(row):
+    ident, text, occurred_at = row
+    return {"id": ident, "kind": "acquired", "text": text[:900],
+            "source": {"date": occurred_at.astimezone(timezone.utc).date().isoformat()}}
+
+
 def execute(store: CharacterKnowledgeStore, payload: dict) -> dict:
     if type(payload) is not dict:
         raise ValueError("invalid private memory request")
@@ -59,6 +65,11 @@ def execute(store: CharacterKnowledgeStore, payload: dict) -> dict:
                 or type(payload["memory_id"]) is not str or not _DIGEST.fullmatch(payload["memory_id"])
                 or type(payload["occurred_at"]) is not int or not 1 <= payload["occurred_at"] <= int(time.time()) + 15):
             raise ValueError("invalid acquired memory")
+    elif op == "reflect":
+        through = payload.get("through")
+        if (set(payload) != required | {"through"} or type(through) is not int
+                or not 1 <= through <= int(time.time()) + 15):
+            raise ValueError("invalid evidence window")
     else:
         raise ValueError("unavailable memory operation")
     character, brand, conversation = _identity(payload)
@@ -84,6 +95,20 @@ def execute(store: CharacterKnowledgeStore, payload: dict) -> dict:
             if not saved:
                 raise KnowledgeError("private memory unavailable", 409)
         return {"stored": True}
+
+    if op == "reflect":
+        # Explicit acquired memories only, never raw history, canon, or a
+        # shared/editorial cache. The caller cannot set the window size.
+        end = datetime.fromtimestamp(through, timezone.utc)
+        rows = db.query("""SELECT m.item_id,m.body,m.occurred_at FROM character_conversation_memory m
+            JOIN characters c ON c.id=m.character_id AND c.owner_brand_id=m.owner_brand_id
+            WHERE m.character_id=%s AND m.owner_brand_id=%s AND m.conversation_digest=%s
+              AND m.revoked_at IS NULL AND m.occurred_at BETWEEN %s AND %s
+            ORDER BY m.occurred_at DESC,m.item_id LIMIT 6""",
+            (character, brand, conversation, end - timedelta(days=7), end))
+        if store._character_row(character)["owner_brand_id"] != brand:
+            raise KnowledgeError("private memory unavailable", 403)
+        return {"items": [_acquired_item(row) for row in rows]}
 
     # Reuse #506 rights/provenance checks, not a second copy of canon. Avoid
     # sharing and avoid putting a private dialogue query in the editorial cache.
@@ -114,8 +139,7 @@ def execute(store: CharacterKnowledgeStore, payload: dict) -> dict:
     ranked = sorted(acquired, key=lambda row: len(terms.intersection(_tokens(row[1]))), reverse=True)
     for ident, text, occurred_at in ranked[:6]:
         if not terms or terms.intersection(_tokens(text)):
-            unified.append({"id": ident, "kind": "acquired", "text": text[:900],
-                            "source": {"date": occurred_at.astimezone(timezone.utc).date().isoformat()}})
+            unified.append(_acquired_item((ident, text, occurred_at)))
     if store._character_row(character)["owner_brand_id"] != brand:
         raise KnowledgeError("private memory unavailable", 403)
     if payload.get("provenance") is not True:

@@ -40,7 +40,8 @@ def test_signed_two_mode_packages_and_restore(module_postgres, tmp_path):
     ui = (root / "extension/index.html").read_bytes()
     migration_ids = [bundle.MIGRATION_ID, bundle.RUNTIME_MIGRATION_ID, bundle.SUPPORT_MIGRATION_ID,
                      bundle.DISPATCH_MIGRATION_ID, bundle.SESSION_MIGRATION_ID, bundle.BOT_MIGRATION_ID,
-                     bundle.MODE_MIGRATION_ID, bundle.CONDITION_MIGRATION_ID, bundle.CYCLE_MIGRATION_ID, bundle.GOAL_MIGRATION_ID]
+                     bundle.MODE_MIGRATION_ID, bundle.CONDITION_MIGRATION_ID, bundle.CYCLE_MIGRATION_ID, bundle.GOAL_MIGRATION_ID,
+                     bundle.REFLECTION_MIGRATION_ID]
     paths = [f"migrations/{name}.sql" for name in migration_ids]
     files = {bundle.UI: ui, **{path: (root / path).read_bytes() for path in paths}}
     digests = [hashlib.sha256(files[path]).hexdigest() for path in paths]
@@ -48,7 +49,8 @@ def test_signed_two_mode_packages_and_restore(module_postgres, tmp_path):
                 migration_sha256=digests[0], runtime_migration_sha256=digests[1],
                 support_migration_sha256=digests[2], dispatch_migration_sha256=digests[3],
                 session_migration_sha256=digests[4], bot_migration_sha256=digests[5],
-                mode_migration_sha256=digests[6], unified_memory=True, condition_migration_sha256=digests[7], cycle_migration_sha256=digests[8], goal_migration_sha256=digests[9])
+                mode_migration_sha256=digests[6], unified_memory=True, condition_migration_sha256=digests[7], cycle_migration_sha256=digests[8], goal_migration_sha256=digests[9],
+                reflection_migration_sha256=digests[10])
     data = manifest(q)
     data["api"]["routes"] += [bundle.RUNTIME_ROUTE, bundle.MODE_ROUTE]
     data["migrations"] = [{"id": name, "version": data["version"]} for name in migration_ids]

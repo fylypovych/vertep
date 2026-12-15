@@ -95,3 +95,13 @@ For the optional owner-controlled goal store append m010_character_goals
 and provide --goal-migration plus --goal-migration-sha256 for creation
 (digest only for validation). The model can refer to a bounded list of
 scoped active goals in advanced mode, but cannot create or modify them.
+
+For explicit reflection append m011_character_reflection and supply
+--reflection-migration plus --reflection-migration-sha256 at build time
+(digest only at validation). This profile requires unified #506 and the
+advanced storage profile. A private /reflect command in advanced mode
+is the only supported trigger. It reads a bounded seven-day window of
+non-revoked acquired memories from the currently authorized dialogue.
+It does not grant background access, read the raw transcript, or write
+to canon. Its model reply remains ephemeral in the reflection ledger;
+the ledger stores integrity and evidence metadata only.

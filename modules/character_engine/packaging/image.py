@@ -18,7 +18,7 @@ ADAPTER = PREFIX + "module_app.py"
 UI = PREFIX + "extension/index.html"
 RUNTIME_FILES = ("ce5_postgres.py", "ce5_runtime.py", "ce5_support_postgres.py", "characters_gateway.py", "cognition.py", "condition.py", "cycle_journal.py",
                  "dbapi.py", "domain.py", "evolution.py", "goals.py", "memory.py", "modes.py", "package.py", "postgres_store.py",
-                 "session_postgres.py", "sessions.py", "simulation.py", "simulation_runtime.py", "store.py",
+                 "reflection.py", "session_postgres.py", "sessions.py", "simulation.py", "simulation_runtime.py", "store.py",
                  "telegram_bot.py", "telegram_internal.py", "telegram_text.py", "text_gateway.py",
                  "turn_runtime.py", "turn_service.py", "unified_memory.py")
 WHEELS = {

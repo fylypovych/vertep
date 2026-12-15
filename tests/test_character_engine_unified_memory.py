@@ -14,7 +14,7 @@ import pytest
 
 from core.module import character_engine_memory as policy, gateway
 from modules.character_engine.memory import Scope
-from modules.character_engine.unified_memory import UnifiedMemory
+from modules.character_engine.unified_memory import MemoryUnavailable, UnifiedMemory
 
 pytest_plugins = ("tests.module_postgres",)
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,6 +30,59 @@ def test_broker_cannot_retarget_scope_or_modify_canon():
                                 "brand": "other"}, "brand", "hero")
     with pytest.raises(ValueError):
         policy.body_with_scope({"operation": "publish", "conversation": scope}, "brand", "hero")
+
+
+def _reflect_update(date):
+    return {"text": "/reflect", "message_id": 3, "date": date,
+            "chat": {"type": "private", "id": 101}, "from": {"is_bot": False, "id": 101}}
+
+
+def test_reflection_requires_a_live_exact_private_command():
+    date = int(time.time())
+    event = _reflect_update(date)
+    request = {"operation": "reflect", "conversation": "a" * 64, "through": date}
+    body = policy.body_with_scope(request, "brand", "hero")
+    for extra in ({"days": 90}, {"query": "canary"}, {"through": True}):
+        with pytest.raises(ValueError):
+            policy.body_with_scope({**request, **extra}, "brand", "hero")
+    for change in ({"text": "/reflect anything"}, {"text": " /reflect"}, {"text": "/characters"},
+                   {"chat": {"type": "group", "id": 101}}, {"from": {"id": 102, "is_bot": False}},
+                   {"date": None}, {"date": date + 86400}):
+        with policy.grant_for_update("engine-node", {**event, **change}) as grant:
+            assert grant is None
+    with policy.grant_for_update("engine-node", {**event, "text": "reflect"}) as read_grant:
+        assert not policy.accept(read_grant, "engine-node", body)
+    with policy.grant_for_update("engine-node", event) as grant:
+        assert not policy.accept(grant, "other-node", body)
+        assert not policy.accept(grant, "engine-node", {**body, "through": date - 1})
+        assert policy.accept(grant, "engine-node", body)
+        assert not policy.accept(grant, "engine-node", {**body, "conversation": "b" * 64})
+        assert not policy.accept(grant, "engine-node", {**body, "character": "other"})
+        assert not policy.accept(grant, "engine-node", {**body, "operation": "read", "query": "/reflect"})
+    assert not policy.accept(grant, "engine-node", body)
+
+
+def test_reflection_projection_rejects_canonical_evidence(monkeypatch):
+    memory = UnifiedMemory(origin="http://127.0.0.1:1", module_token=b"fixture")
+    scope = Scope("instance", "session", "peer", "hero")
+    now = datetime.now(timezone.utc)
+    sent = {"operation": "reflect", "through": int(now.timestamp())}
+    item = {"id": "a" * 64, "kind": "acquired", "source": {"date": now.date().isoformat()}, "text": "One memory."}
+    items = [item]
+
+    def response(brand, character, actual_scope, data, grant):
+        assert (brand, character, actual_scope, data, grant) == ("brand", "hero", scope, sent, "live")
+        return {"items": items}
+
+    monkeypatch.setattr(memory, "_invoke", response)
+    def reflect():
+        return memory.reflection_dataset("brand", "hero", scope, through=sent["through"], now=now, grant="live")
+    dataset = reflect()
+    assert len(dataset.records) == 1
+    assert dataset.read_text(dataset.records[0]).endswith(item["text"])
+    items[0] = {**item, "kind": "canon", "source": {"title": "book", "page": 1, "version": 1}}
+    with pytest.raises(MemoryUnavailable):
+        reflect()
 
 
 @pytest.mark.skipif(os.getenv("VERTEP_CE5_DISPATCH_POSTGRES") != "1",
@@ -130,6 +183,28 @@ def test_real_506_two_sources_one_context_isolation_and_revocation(module_postgr
             with connection() as conn:
                 assert conn.execute("SELECT COUNT(*) FROM character_conversation_memory").fetchone()[0] == 1
                 conn.execute("UPDATE character_knowledge_sources SET rights_status='revoked' WHERE source_id='book'")
+                for scope_id, item_id, message, stamp in [
+                    (first, "c" * 64, "Too old.", date - 7 * 86400 - 1),
+                    (first, "d" * 64, "Window boundary.", date - 7 * 86400),
+                    (first, "e" * 64, "Too new.", date + 1),
+                    (second, "f" * 64, "Other dialogue.", date),
+                ]:
+                    conn.execute("""INSERT INTO character_conversation_memory
+                        (character_id,owner_brand_id,conversation_digest,item_id,body,occurred_at)
+                        VALUES ('hero','brand',%s,%s,%s,to_timestamp(%s))""",
+                        (scope_id, item_id, message, stamp))
+            reflection = {"operation": "reflect", "conversation": first, "through": date}
+            with policy.grant_for_update("engine-node", _reflect_update(date)) as grant:
+                headers = {policy.GRANT_HEADER: grant}
+                projection = client.post(route, json=reflection, headers=headers)
+                assert projection.status_code == 200 and projection.headers["cache-control"] == "private, no-store"
+                assert [item["id"] for item in projection.json()["items"]] == [ref, "d" * 64]
+                assert {item["kind"] for item in projection.json()["items"]} == {"acquired"}
+                assert client.post(route, json={**reflection, "conversation": second}, headers=headers).status_code == 403
+                with connection() as conn:
+                    conn.execute("UPDATE character_conversation_memory SET revoked_at=NOW() WHERE item_id=%s", ("d" * 64,))
+                projected = client.post(route, json=reflection, headers=headers).json()["items"]
+                assert [item["id"] for item in projected] == [ref]
             with policy.grant_for_update("engine-node", read_update) as grant:
                 headers = {policy.GRANT_HEADER: grant}
                 items = client.post(route, json=request, headers=headers).json()["items"]

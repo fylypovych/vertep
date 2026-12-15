@@ -102,30 +102,46 @@ def handle_character_text_update(update, *, send):
         send(reply["chat_id"], reply["text"], reply_to_message_id=reply["reply_to_message_id"])
 
 
-def poll_batch(*, offset: int, get_updates, send, checkpoint=None) -> int:
-    """One explicit poll for the dedicated bot, using its own offset owner.
-
-    No auto-start or global service-bot settings. A transient delivery error is
-    surfaced to its explicit caller. A configured checkpoint advances after
-    the Engine handles an update but before sending its reply: a lost response
-    may lose a reply, but cannot repeat a possibly delivered one.
-    """
-    if type(offset) is not int or offset < 0:
+def poll_batch(*, offset: int, get_updates, send, checkpoint=None, outbox=None,
+               stopped=lambda: False) -> int:
+    """One explicit poll. The deployed worker journals before checkpointing."""
+    if type(offset) is not int or not 0 <= offset <= 2**53:
         raise ValueError("invalid private bot offset")
+    if outbox is not None:
+        if checkpoint is None:
+            raise ValueError("durable Telegram polling requires a checkpoint")
+        offset = outbox.recover(offset, checkpoint, send, stopped=stopped)
+    if stopped():
+        return offset
     page = get_updates(offset, timeout=15, allowed_updates='["message"]')
     if type(page) is not dict or page.get("ok") is not True or type(page.get("result")) is not list:
         raise RuntimeError("private Telegram polling unavailable")
     for update in page["result"]:
+        if stopped():
+            break
         if type(update) is not dict or type(update.get("update_id")) is not int:
             continue
         seq = update["update_id"]
         if not offset <= seq < 2**53:
             continue
+        pending = outbox is not None and _private_message(update) is not None
+        if pending:
+            outbox.begin(seq + 1)
         reply = compose_character_text_reply(update, require_available=True)
+        if reply is not None and outbox is not None:
+            # Do not let a mismatched reply become durable even if composition changes.
+            if _private_message(update) != (reply["chat_id"], reply["reply_to_message_id"]):
+                raise ValueError("private Telegram reply address mismatch")
+            outbox.stage(seq + 1, reply)
+        elif pending:
+            outbox.handled(seq + 1)
         next_offset = seq + 1
         if checkpoint is not None:
             checkpoint(next_offset)
         offset = next_offset
         if reply is not None:
-            send(reply["chat_id"], reply["text"], reply_to_message_id=reply["reply_to_message_id"])
+            if outbox is not None:
+                outbox.recover(offset, checkpoint, send, stopped=stopped, authorize_staged=True)
+            else:
+                send(reply["chat_id"], reply["text"], reply_to_message_id=reply["reply_to_message_id"])
     return offset
