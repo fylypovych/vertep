@@ -37,6 +37,11 @@ class PreparedTurn:
 @dataclass(frozen=True)
 class TurnProjection:
     expected_revision: int
+    expected_policy_revision: int
+    scope_digest: str
+    character_id: str
+    base_state_digest: str
+    base_spent_digest: str
     operation_id: str
     state: dict
     spent: dict
@@ -105,5 +110,11 @@ def project_turn(
         raise CognitionError("trusted context for the operation is required")
     next_state, changes, next_spent = reduce_proposals(
         state, proposals, spent=spent, evidence_ids=base.evidence_ids, event_context=event_context)
-    return TurnProjection(state_revision, operation_id, next_state, next_spent, tuple(changes),
-                          committed.result.reply, committed.result.observations, committed.result.intents)
+    return TurnProjection(
+        expected_revision=state_revision, expected_policy_revision=policy_revision,
+        scope_digest=base.scope_id, character_id=base.character_id,
+        base_state_digest=prepared.state_fingerprint, base_spent_digest=_fingerprint(spent),
+        operation_id=operation_id, state=next_state, spent=next_spent, changes=tuple(changes),
+        reply=committed.result.reply, observations=committed.result.observations,
+        intents=committed.result.intents,
+    )
