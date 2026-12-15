@@ -453,7 +453,8 @@ def test_runtime_update_switches_signed_images_without_rotating_secrets(tmp_path
     assert "VERTEP_UPDATE_SERVER=https://api.github.com/repos/fylypovych/vertep/releases" in result
 
 
-def test_update_agent_persists_signed_check_result_and_removes_request(monkeypatch, tmp_path):
+@pytest.mark.parametrize("existing_state", [None, b'{"state":"MAINTENANCE","operation_id":"restore:active"}'])
+def test_update_agent_persists_signed_check_result_and_removes_request(monkeypatch, tmp_path, existing_state):
     agent = load_update_agent()
     import core.update_protocol as protocol
     root = tmp_path / "repo"
@@ -463,12 +464,18 @@ def test_update_agent_persists_signed_check_result_and_removes_request(monkeypat
     requests.mkdir(parents=True)
     request_path = requests / ("a" * 32 + ".json")
     request_path.write_text(json.dumps({"request_id": "a" * 32, "action": "check"}), encoding="utf-8")
+    operating_state = state / "system-state.json"
+    if existing_state is not None:
+        operating_state.write_bytes(existing_state)
     monkeypatch.setattr(protocol, "fetch_manifest", lambda channel, version=None: {
         "version": "99.0.0", "required": False, "package": "packages/vertep.tar.gz",
         "sha256": "1" * 64, "signature": "signed"})
     monkeypatch.setattr(protocol, "validate_manifest", lambda manifest, public_key, **kwargs: manifest)
-    agent.process_request(root, state, request_path)
-    assert (state / "system-state.json").is_file()
+    assert agent.process_request(root, state, request_path) is True
+    if existing_state is None:
+        assert not operating_state.exists(), "a read-only check must not own the operating mode"
+    else:
+        assert operating_state.read_bytes() == existing_state
     result = json.loads((state / "status.json").read_text(encoding="utf-8"))
     assert result["state"] == "SUCCEEDED"
     assert result["update_available"] is True

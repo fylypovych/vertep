@@ -40,9 +40,12 @@ class Engine:
 @pytest.fixture
 def worker_env(monkeypatch, tmp_path):
     for name, value in {"DEMO_MODE": "true", "NODE_ROLE": "core", "PUBLISHER_MOCK": "true",
-                        "NODE_ADDITIONAL_ROLES": "text,voice,gpu,publisher",
                         "JOB_ROOT": str(tmp_path / "jobs")}.items():
         monkeypatch.setenv(name, value)
+    from core.deployment_plan import create_modular_plan, deployment_services
+    plan = create_modular_plan(deployment_services(), "core", "0.0.3.57", ["audio", "image", "publisher", "text"])
+    (tmp_path / "deployment-plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    monkeypatch.setenv("NODE_CONFIG_PATH", str(tmp_path / "node-credentials.json"))
     monkeypatch.delenv("PUBLISHER_DEFAULT_CHANNEL", raising=False)
     monkeypatch.setattr(role_executor, "providers", type("_P", (), {
         "compute": staticmethod(Compute), "video_engine": staticmethod(Engine)}))

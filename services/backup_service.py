@@ -26,7 +26,7 @@ from fastapi.responses import StreamingResponse
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
-from core.system_state import RESTORE_ADMISSION_MARKER
+from core.restore_contract import RESTORE_ADMISSION_MARKER
 
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent

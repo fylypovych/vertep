@@ -1239,7 +1239,26 @@ def test_native_ffmpeg_cpu_worker_loss_recovers_the_same_assembly_attempt(
         return subprocess.run(command, capture_output=True, check=True, timeout=30).stdout
 
     assert decoded_stream(output_path, "v:0") == decoded_stream(reference_path, "v:0")
-    assert decoded_stream(output_path, "a:0") == decoded_stream(reference_path, "a:0")
+    # AAC is lossy, and its last frames can differ slightly across invocations
+    # when FFmpeg terminates the padded audio at the last video frame. Compare
+    # decoded duration and waveform, rather than requiring identical PCM bytes.
+    actual_pcm = decoded_stream(output_path, "a:0")
+    expected_pcm = decoded_stream(reference_path, "a:0")
+    actual_samples = [sample for (sample,) in struct.iter_unpack("<h", actual_pcm)]
+    expected_samples = [sample for (sample,) in struct.iter_unpack("<h", expected_pcm)]
+    # One native AAC frame at the 16 kHz sample rate used by this fixture.
+    assert abs(len(actual_samples) - len(expected_samples)) <= 1024
+    for start in range(0, min(len(actual_samples), len(expected_samples)), 1600):
+        actual_window = actual_samples[start:start + 1600]
+        expected_window = expected_samples[start:start + 1600]
+        pairs = list(zip(actual_window, expected_window))
+        expected_energy = sum(expected ** 2 for _, expected in pairs)
+        error_energy = sum((actual - expected) ** 2 for actual, expected in pairs)
+        # 20 dB minimum signal-to-error ratio (10% RMS waveform error), with
+        # a small absolute noise allowance for an encoder's silent padding.
+        assert error_energy <= expected_energy / 100 + len(pairs) * 32 ** 2, (
+            f"audio differs at {start / 16000:.2f}s: {error_energy=} {expected_energy=}"
+        )
 
 
 def test_a_separate_worker_process_renders_the_dispatched_attempt(

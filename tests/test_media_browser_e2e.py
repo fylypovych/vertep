@@ -110,8 +110,21 @@ def _character_catalog(base, monkeypatch):
                     return True, []
             return False, ["Missing or inactive fixture character"]
 
+    class FixtureKnowledgeStore:
+        """The harness profiles have no approved knowledge or saved snapshots."""
+
+        def __init__(self, characters_root):
+            assert characters_root == FixtureCatalog.characters_root
+
+        def query_context(self, character_id, body, *, actor, actor_brand, actor_role):
+            if not any(profile["id"] == character_id for profile in resources.characters()):
+                raise characters_module.KnowledgeError("Unknown fixture character", 404)
+            return {"items": [], "no_grounded_sources": True,
+                    "profile": body["profile"], "timeline_id": body["timeline_id"]}
+
     monkeypatch.setattr(characters_module, "TOKEN", token)
     monkeypatch.setattr(characters_module, "CharactersModule", FixtureCatalog)
+    monkeypatch.setattr(characters_module, "CharacterKnowledgeStore", FixtureKnowledgeStore)
     with ThreadingHTTPServer(("127.0.0.1", 0), characters_module.Handler) as server:
         manifest = ModuleManifest.from_dict(bundled_manifest("characters"))
         instance = ModuleInstance(harness.TEXT_NODE, manifest, True, state="READY",
@@ -251,11 +264,11 @@ def test_browser_job_creation_and_script_review_are_persisted(core, browser):
     modal = page.get_by_test_id("create-job-modal")
     expect(modal).to_be_visible()
     modal.get_by_test_id("job-topic-input").fill("Browser created job")
-    modal.locator("select").first.select_option(core["character_id"])
+    modal.get_by_test_id("job-character-select").select_option(core["character_id"])
     with page.expect_response(
             lambda response: response.request.method == "POST"
             and response.url.endswith("/api/jobs")) as created:
-        modal.get_by_role("button").last.click()
+        modal.get_by_test_id("job-create-submit").click()
     assert created.value.ok, created.value.text()
     job_id = created.value.json()["job_id"]
     expect(modal).to_be_hidden()

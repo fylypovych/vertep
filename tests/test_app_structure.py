@@ -62,6 +62,8 @@ def test_all_method_path_contracts_match_the_before_extraction_snapshot():
         ["GET", "/api/health/control"],  # Management remains reachable without a ready GPU.
         ["POST", "/api/setup/selection"],  # #445 stages the wizard's selected services.
         ["GET", "/api/setup/module-progress"],
+        ["GET", "/api/production/task-board"],  # #616: read-only Production board.
+        ["GET", "/api/real-tests/scenarios/{rt_id}/lab-confirmation"],
         ["GET", "/api/setup/models/catalog"],  # #573 Ollama model choice and pull in the wizard.
         ["GET", "/api/setup/models/installed"],
         ["GET", "/api/setup/operations/{operation_id}"],

@@ -237,7 +237,7 @@ def test_run_without_an_executor_is_blocked_not_completed(paths, capsys):
     rc = main([*paths["base"], "status"])
     status = json.loads(capsys.readouterr().out)
     assert rc == 0
-    assert status["executor"] == {"configured": False}
+    assert status["executor"] == {"configured": False, "supported_task_kinds": None}
 
 
 @pytest.fixture()

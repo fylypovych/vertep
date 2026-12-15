@@ -1696,7 +1696,25 @@ export const EN: Record<string, string> = {
   "Швидка перевірка CORE, PostgreSQL, Redis і сховища, або повна перевірка з вузлами, сертифікатами й провайдерами.": "Quick check of CORE, PostgreSQL, Redis and storage, or full check including nodes, certificates and providers.",
   "Якщо для можливості задано вузли, задачу візьмуть лише вони. Порожній список означає будь-який сумісний вузол.": "When nodes are assigned to a capability, only they can claim its tasks. An empty list allows any compatible node.",
   "дн.": "d",
-  "термін": "retention"
+  "термін": "retention",
+  "TTS": "TTS",
+  "Відкрити завдання ": "Open task ",
+  "Готове до публікації": "Ready to publish",
+  "Дошка завдань": "Task board",
+  "Дошка завдань · Production": "Task board · Production",
+  "Заблоковано системою": "Blocked by the system",
+  "Завершено / скасовано": "Completed / canceled",
+  "Заплановано / наступний етап": "Scheduled / next stage",
+  "Не вдалося завантажити workflow": "Could not load workflow",
+  "Не вдалося завантажити модераторів": "Could not load moderators",
+  "Невідомий статус": "Unknown status",
+  "Озвучення готове": "Voice-over ready",
+  "Потребує рішення / на паузі": "Needs a decision / paused",
+  "Розкадровку відхилено, потребує рішення": "Storyboard rejected; decision required",
+  "Створення озвучення": "Creating voice-over",
+  "Сцена:": "Scene:",
+  "У роботі": "In progress",
+  "не підтверджено": "not confirmed"
 };
 /** Texts built at run time: the values stay as they are. */
 export const EN_PATTERNS: [RegExp, string][] = [

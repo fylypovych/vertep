@@ -1279,14 +1279,15 @@ while read -r stale_id stale_name; do
   docker rm -f "$stale_id" >/dev/null
 done < <(docker ps -a --format '{{.ID}} {{.Names}}')
 "${compose[@]}" up -d --remove-orphans "${role_services[@]}"
-# `up` only starts the selected services and never stops one whose role was dropped (a
-# switched-off gpu role left ComfyUI crash-looping). Remove the containers of services
-# that neither the node roles nor the applied plan (it carries the engine runtimes) select.
+# `up` starts selected services but does not stop existing unselected ones.
+# Preserve plan-owned engine runtimes while enforcing the current GPU prerequisite.
 mapfile -t kept_services < <({ printf '%s\n' "${role_services[@]}"
   jq -r '.services[]?' "$applied_plan" 2>/dev/null || true; } | awk 'NF && !seen[$0]++')
 while read -r running_service; do
   [[ -z $running_service ]] && continue
-  printf '%s\n' "${kept_services[@]}" | grep -qx "$running_service" && continue
+  if [[ $running_service != comfyui || $gpu_vendor != none ]]; then
+    printf '%s\n' "${kept_services[@]}" | grep -qx "$running_service" && continue
+  fi
   printf 'VERTEP: removing service %s; no selected role runs it\n' "$running_service" >&2
   "${compose[@]}" rm -sf "$running_service" >/dev/null
 done < <("${compose[@]}" ps -a --services 2>/dev/null || true)

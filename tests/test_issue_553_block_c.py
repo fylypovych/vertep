@@ -339,6 +339,7 @@ def test_c29_apply_deployment_atomic_rollback_preserves_0600_and_backup_cleans_o
     monkeypatch.setenv("BACKUP_ENCRYPTION_KEY", "a" * 64)
     monkeypatch.setattr(bs, "_sources", lambda: [])
     monkeypatch.setattr(bs, "_archive", lambda path, include_files=True: path.write_bytes(b"tar-bytes"))
+    monkeypatch.setenv("BACKUP_REMOTE_CMD", "synthetic-transfer")
     monkeypatch.setattr(bs, "_remote_copy", lambda path: (_ for _ in ()).throw(RuntimeError("remote upload failed")))
     with pytest.raises(RuntimeError, match="remote upload failed"):
         bs._create_snapshot("full")
@@ -351,8 +352,12 @@ def test_c29_apply_deployment_atomic_rollback_preserves_0600_and_backup_cleans_o
 
 def test_c30_component_workflow_draft_check_governance_pagination_webui_compat_and_tar(tmp_path):
     comp_wf = (ROOT / ".github" / "workflows" / "component-release.yml").read_text(encoding="utf-8")
-    assert "select(.draft | not)" in comp_wf
-    assert "--draft" in comp_wf and "draft=false" in comp_wf
+    draft_publisher = (ROOT / "scripts" / "publish-component-draft.sh").read_text(encoding="utf-8")
+    assert "draft: .draft" in comp_wf  # The planner sees both draft and published releases.
+    assert "bash scripts/publish-component-draft.sh" in comp_wf
+    assert draft_publisher.index("-F draft=true") < draft_publisher.index("git push origin")
+    assert draft_publisher.index("if .draft then") < draft_publisher.index("-F draft=false")
+    assert draft_publisher.index('[[ $(read_tag) == "$sha" ]]') < draft_publisher.index("-F draft=false")
 
     # GitHubApiTransport.find_duplicates & comment_issue paginate > 100 entries.
     pages = {

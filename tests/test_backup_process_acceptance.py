@@ -69,7 +69,8 @@ def backup_process(tmp_path):
             "--host", "127.0.0.1", "--port", str(port)], cwd=ROOT,
             env={**env, **(overrides or {})}, stdout=log, stderr=subprocess.STDOUT)
         processes.append(process)
-        api = httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=30, headers=headers)
+        # The disposable service is loopback-only, regardless of ambient proxies.
+        api = httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=30, headers=headers, trust_env=False)
         clients.append(api)
         def ready():
             assert process.poll() is None, "Backup process exited; see process log"
@@ -551,11 +552,14 @@ def test_crash_and_competing_process_keep_restore_fence(backup_process):
             guard = json.loads(guard_path.read_text(encoding="utf-8"))
             guard["started_at"] = 0  # TTL expiry must not steal this live mutation.
             guard_path.write_text(json.dumps(guard), encoding="utf-8")
-            assert data.read_text(encoding="utf-8") == "approved before backup"
+            # Files are untouched until the PostgreSQL restore succeeds.
+            assert data.read_text(encoding="utf-8") == "mutation"
             response = competitor.post(f"/snapshots/{sid}/restore/confirm", params={"token": competitor_token})
             assert response.status_code == 409, response.text
             assert competitor.get(f"/snapshots/{sid}/restore/progress").json()["status"] == "running"
-            stop_process(process)
+            # Crash immediately; graceful shutdown can wait for the blocked restore.
+            process.kill()
+            process.wait(timeout=15)
         finally:
             (root / "tool-release").write_text("release own test transport", encoding="utf-8")
         with pytest.raises(httpx.HTTPError):
@@ -563,6 +567,7 @@ def test_crash_and_competing_process_keep_restore_fence(backup_process):
     _, restarted = backup_process["launch"](overrides)
     progress = restarted.get(f"/snapshots/{sid}/restore/progress").json()
     assert progress["status"] == "error"
+    assert data.read_text(encoding="utf-8") == "mutation"
     operation = json.loads((root / "restore-state" / "operations.json").read_text())[sid]
     assert operation["emergency_confirmed"] is False
     assert "CORE" in operation["emergency_error"]

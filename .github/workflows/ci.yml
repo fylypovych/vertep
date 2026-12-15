@@ -938,13 +938,23 @@ jobs:
       - name: Collect the evidence of the pinned jobs
         run: |
           mkdir -p moneyprinter-runtime-evidence
-          cp -r "$RUNNER_TEMP/mpt-evidence/." moneyprinter-runtime-evidence/
+          if [ -d "$RUNNER_TEMP/mpt-evidence" ]; then
+            cp -r "$RUNNER_TEMP/mpt-evidence/." moneyprinter-runtime-evidence/
+          fi
       - name: Require every pinned job to pass
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          IMAGE_RESULT: ${{ needs.moneyprinter-pinned-image.result }}
+          MEDIA_RESULT: ${{ needs.moneyprinter-pinned-media.result }}
+          LIFECYCLE_RESULT: ${{ needs.moneyprinter-pinned-lifecycle.result }}
         run: |
-          echo "pinned jobs: $RESULTS"
-          for result in $RESULTS; do [ "$result" = success ]; done
+          echo "Pinned jobs: image=$IMAGE_RESULT media=$MEDIA_RESULT lifecycle=$LIFECYCLE_RESULT"
+          for result in "$IMAGE_RESULT" "$MEDIA_RESULT" "$LIFECYCLE_RESULT"; do
+            [ "$result" = success ]
+          done
+          [[ -d "$RUNNER_TEMP/mpt-evidence" && -n $(find "$RUNNER_TEMP/mpt-evidence" -type f -print -quit) ]] || {
+            echo "::error::Successful pinned jobs did not upload evidence"
+            exit 1
+          }
       - name: Render MPT criterion evidence report
         run: >-
           python scripts/issue-122-acceptance-report.py

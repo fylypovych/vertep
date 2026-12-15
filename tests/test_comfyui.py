@@ -248,46 +248,52 @@ class TestCancelContract:
         mock_post.assert_not_called()
         mock_delete.assert_not_called()
 
-    def test_cancel_prompt_scoped_delete_first(self):
-        """When current_prompt_id is set, DELETE /queue is the only backend call."""
-        import httpx as _httpx
+    def test_cancel_only_deletes_its_pending_prompt_and_verifies_removal(self, monkeypatch):
+        monkeypatch.setenv("COMFYUI_URL", "http://localhost:8188")
+        import httpx
+
         adapter = ComfyUIAdapter()
         adapter.current_prompt_id = "prompt-abc"
-        fake_resp = MagicMock(raise_for_status=lambda: None)
-        with patch.object(_httpx, "delete", return_value=fake_resp) as mock_del, \
-             patch.object(_httpx, "post", return_value=fake_resp) as mock_post:
+        request = httpx.Request("GET", "http://localhost:8188/queue")
+        pending = [[0, "prompt-abc"], [1, "other"]]
+        responses = [
+            httpx.Response(200, request=request, json={
+                "queue_running": [], "queue_pending": queue,
+            })
+            for queue in (pending, pending[1:])
+        ]
+        with patch.object(httpx, "get", side_effect=responses) as get, \
+             patch.object(httpx, "post", return_value=httpx.Response(200, request=request)) as post:
             assert adapter.cancel() is True
-            mock_del.assert_called_once()
-            assert "/queue" in mock_del.call_args[0][0]
-            assert mock_del.call_args[1]["params"]["prompt_id"] == "prompt-abc"
-            mock_post.assert_not_called()
-            assert adapter.current_prompt_id is None
+        assert get.call_count == 2
+        post.assert_called_once_with("http://localhost:8188/queue", json={"delete": ["prompt-abc"]}, timeout=10)
+        assert adapter.current_prompt_id is None
 
-    def test_cancelled_prompt_raises_instead_of_returning_media(self, tmp_path):
-        """generate_output must fail loudly rather than fetch a cancelled output."""
+    def test_cancelled_running_prompt_raises_instead_of_returning_media(self, tmp_path):
+        """Abandon an already running prompt without interrupting other work."""
+        import httpx
+
         wf = _write_workflow(tmp_path)
         fake = FakeHTTPTransport()
         adapter = ComfyUIAdapter()
         real_submit = adapter.submit
-        posted = {}
 
-        def _delete(url, params=None, headers=None, timeout=None):
-            # ComfyUI cannot remove a prompt that already started executing.
-            posted["delete"] = params
-            import httpx as _httpx
-            raise _httpx.HTTPError("already executing")
+        def _get(url, **kwargs):
+            assert url.endswith("/queue"), "a cancelled output must not be fetched"
+            return httpx.Response(200, request=httpx.Request("GET", url), json={
+                "queue_running": [[0, "abc-123"]], "queue_pending": [[1, "other"]],
+            })
 
         def _submit_then_cancel(workflow):
             response = real_submit(workflow)
             adapter.current_prompt_id = response["prompt_id"]
-            adapter.cancel()
+            assert adapter.cancel() is False
             return response
 
         with patch.object(adapter, "submit", _submit_then_cancel), \
-             patch("adapters.comfyui.httpx.post", fake.post), \
-             patch("adapters.comfyui.httpx.get", fake.get), \
-             patch("adapters.comfyui.httpx.delete", _delete):
+             patch("adapters.comfyui.httpx.post", side_effect=fake.post) as post, \
+             patch("adapters.comfyui.httpx.get", _get):
             with pytest.raises(PromptCancelledError):
                 adapter.generate_output(wf, "x")
-        # The prompt-scoped delete was the only backend cancellation call.
-        assert posted["delete"]["prompt_id"] == "abc-123"
+        post.assert_called_once()
+        assert post.call_args.args[0].endswith("/prompt")

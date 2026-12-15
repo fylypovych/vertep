@@ -479,11 +479,13 @@ services:
 
 
 class Fleet(Installation):
+    def core_container(self) -> str:
+        return _run("docker", "ps", "-q", "--filter",
+                    f"label=com.docker.compose.project={self.project}",
+                    "--filter", "label=com.docker.compose.service=core")
+
     def core_url(self) -> str:
-        container = _run("docker", "ps", "-q", "--filter",
-                         f"label=com.docker.compose.project={self.project}",
-                         "--filter", "label=com.docker.compose.service=core")
-        return "http://" + _run("docker", "port", container, "8080").splitlines()[0]
+        return "http://" + _run("docker", "port", self.core_container(), "8080").splitlines()[0]
 
     def worker_record(self) -> dict | None:
         import httpx
@@ -560,6 +562,12 @@ def _fleet(tmp_path: Path, *, enrolled: bool) -> "Fleet":
     (tmp_path / "fleet-node-config").mkdir()
     # Created by the host user: the node (root in its container) only adds request files.
     (tmp_path / "fleet-update" / "requests").mkdir(parents=True)
+    # The worker is the host under update; CORE stands in for a remote node.
+    # Without an applied plan the legacy updater restarts every running service
+    # in the project, replacing that CORE and losing its port and rollout state.
+    (root / "config" / "deployment-plan.json").write_text(
+        json.dumps({"schema": 1, "version": "0.0.0.1", "role": "worker",
+                    "services": ["worker"]}), encoding="utf-8")
     current = Fleet(root, project)
     if not enrolled:
         current.compose("up", "-d", "core", "worker")
@@ -682,6 +690,7 @@ def test_standard_consumer_drains_and_admits_workers_during_update(
     assert first.get("status") == "READY"
 
     # Mark the worker as DRAINING through the CORE API.
+    core_container = fleet.core_container()
     core_url = fleet.core_url()
     drain = httpx.post(f"{core_url}/api/nodes/consumer-worker/actions", json={"action": "drain"},
                        auth=("admin", ADMIN_PASSWORD), timeout=10)
@@ -705,6 +714,7 @@ def test_standard_consumer_drains_and_admits_workers_during_update(
     assert agent.process_request(root, state_dir, _request(state_dir, "f" * 32, "update", "0.0.0.2"),
                                  skip_drain=True) is True, _explain(state_dir, fleet)
 
+    assert fleet.core_container() == core_container, "a worker update replaced CORE"
     # After the update the operator resumes the drained node; it serves the new version.
     updated = fleet.wait_for_worker(version="0.0.0.2", not_instance=first["runtime_instance_id"],
                                     timeout=180)

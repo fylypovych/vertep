@@ -276,9 +276,9 @@ def test_bootstrap_preflight_and_text_model_provisioning_contract():
     assert 'for service in "${role_services[@]}"' in bootstrap
     assert '[[ $service == migrate ]] && continue' in bootstrap
     assert 'ps --services --filter status=running | wc -l' not in bootstrap
-    assert "'.[$role].services[]'" in bootstrap
-    assert "'.roles.profiles[$role].services[]'" not in bootstrap
-    assert 'has($role)' in bootstrap
+    assert "'.[$kind].services[]'" in bootstrap  # legacy bundle fallback
+    assert "'.deployment.modules[$module][]'" in bootstrap
+    assert 'has($service)' in bootstrap  # signed service inventory
     assert "^[0-9a-f]{12}_vertep-" in bootstrap
     assert 'docker rm -f "$stale_id"' in bootstrap
     recovery_unit = (Path(__file__).parents[1] / "installer/vertep-startup-recovery.service").read_text()
@@ -308,7 +308,7 @@ def test_bootstrap_resume_updates_managed_env_and_preserves_unknown_settings():
     assert 'managed_keys = {line.split("=", 1)[0]' in bootstrap
     assert 'line.split("=", 1)[0] in managed_keys' in bootstrap
     assert 'mv -f "$env_tmp" "$INSTALL_ROOT/.env"' in bootstrap
-    assert 'existing_node_role=$(env_value NODE_ROLE)' in bootstrap
+    assert 'applied_plan="$INSTALL_ROOT/config/deployment-plan.json"' in bootstrap
     assert 'existing_web_domain=$(env_value WEB_DOMAIN)' in bootstrap
     assert 'installation_complete=true' in bootstrap
     assert 'ln -sfn "$INSTALL_ROOT/scripts/vertep" /usr/local/bin/vertep' in bootstrap
