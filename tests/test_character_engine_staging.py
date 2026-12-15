@@ -8,7 +8,6 @@ import os
 import shutil
 import subprocess
 import tempfile
-import sys
 import unittest
 from email.message import Message
 from pathlib import Path
@@ -76,25 +75,53 @@ class AdapterTests(unittest.TestCase):
                 self.assertIn(code, (401, 403))
                 self.assertNotEqual(json.loads(body).get("status"), "available")
 
-    def test_startup_fails_before_network_bind_when_inputs_unavailable(self):
+    def test_worker_entrypoint_opens_exact_private_address(self):
+        from modules.character_engine import module_app as app
         digest = hashlib.sha256((MODULE / "extension/index.html").read_bytes()).hexdigest()
         valid_env = {"VERTEP_MODULE_ID": "character_engine",
                      "VERTEP_MODULE_TOKEN": TOKEN.decode("ascii")}
+        with (patch.dict(os.environ, valid_env, clear=True),
+              patch.object(app, "_packaged_digest", return_value=digest),
+              patch.object(app, "_local_container_ipv4", return_value="172.24.0.7"),
+              patch.object(app, "Server") as server):
+            main([])
+        server.assert_called_once_with(("172.24.0.7", 8080), token=TOKEN,
+                                       ui=(MODULE / "extension/index.html").read_bytes())
+        server.return_value.__enter__.return_value.serve_forever.assert_called_once()
+
+    def test_container_host_resolution_rejects_missing_ambiguous_and_non_private(self):
+        from modules.character_engine import module_app as app
+        self.assertEqual(app._container_ipv4(
+            "ce4", "127.0.0.1 localhost\n172.24.0.7 alias CE4 # actual entry\n172.24.0.7 ce4"),
+            "172.24.0.7")
+        for hosts in ("172.24.0.7 other", "127.0.0.1 ce4", "0.0.0.0 ce4",
+                      "192.0.2.9 ce4", "172.24.0.7 ce4\n172.24.0.8 ce4",
+                      "::1 ce4\n172.24.0.7 ce4"):
+            with self.subTest(hosts=hosts), self.assertRaises(ValueError):
+                app._container_ipv4("ce4", hosts)
+
+    def test_startup_fails_before_network_bind_when_inputs_unavailable(self):
+        from modules.character_engine import module_app as app
+        valid_env = {"VERTEP_MODULE_ID": "character_engine",
+                     "VERTEP_MODULE_TOKEN": TOKEN.decode("ascii")}
+        valid_digest = hashlib.sha256((MODULE / "extension/index.html").read_bytes()).hexdigest()
         cases = [
-            ("0.0.0.0", digest, valid_env),
-            ("10.0.0.1", digest, {"VERTEP_MODULE_ID": "character_engine"}),
-            ("10.0.0.1", "0" * 64, valid_env),
+            ({}, valid_digest, "172.24.0.7"),
+            ({"VERTEP_MODULE_ID": "character_engine"}, valid_digest, "172.24.0.7"),
+            (valid_env, "0" * 64, "172.24.0.7"),
+            (valid_env, valid_digest, None),
         ]
-        for address, expected_digest, env in cases:
-            with self.subTest(address=address, expected_digest=expected_digest, env_keys=sorted(env)):
-                argv = ["char-engine", "--bind", address, "--port", "8080",
-                        "--ui-sha256", expected_digest]
-                with (patch.object(sys, "argv", argv), patch.dict(os.environ, env, clear=True),
-                      patch("modules.character_engine.module_app.Server") as server,
-                      contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exc):
-                    main()
-                self.assertEqual(exc.exception.code, 2)
-                server.assert_not_called()
+        for env, digest, address in cases:
+            with (self.subTest(env_keys=sorted(env), digest=digest, address=address),
+                  patch.dict(os.environ, env, clear=True),
+                  patch.object(app, "_packaged_digest", return_value=digest),
+                  patch.object(app, "_local_container_ipv4", return_value=address,
+                               side_effect=None if address else ValueError("hosts unavailable")),
+                  patch.object(app, "Server") as server,
+                  contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exc):
+                main([])
+            self.assertEqual(exc.exception.code, 2)
+            server.assert_not_called()
 
     def test_only_extension_asset_is_served_and_writes_are_unavailable(self):
         code, media_type, data = request("GET", "/ui/index.html", authenticated=True)
@@ -154,8 +181,45 @@ class MigrationTests(unittest.TestCase):
                     JOIN ce4_test.ce_revision r
                     ON (i.scope_id,i.instance_id,i.current_revision) = (r.scope_id,r.instance_id,r.revision);
                 """
-                self.assertEqual(run("psql", "-XqAt", "-h", socket_dir, "-U", "ce4local",
-                                     "-d", "postgres", "-v", "ON_ERROR_STOP=1", sql=sql).strip(), "2")
+                query = ("-XqAt", "-h", socket_dir, "-U", "ce4local", "-d", "postgres",
+                         "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=verbose")
+                self.assertEqual(run("psql", *query, sql=sql).strip(), "2")
+                with self.assertRaises(subprocess.CalledProcessError) as missing_seed:
+                    run("psql", *query, sql="""
+                        BEGIN;
+                        INSERT INTO ce4_test.ce_instance(scope_id,instance_id,character_ref)
+                        VALUES ('00000000-0000-0000-0000-000000000001',
+                                '00000000-0000-0000-0000-000000000004','missing-seed');
+                        COMMIT;
+                    """)
+                self.assertIn("23503", missing_seed.exception.stderr)
+                rollback_sql = """
+                    BEGIN;
+                    SET LOCAL search_path=ce4_test;
+                    INSERT INTO ce_revision (scope_id, instance_id, revision, parent_revision,
+                                            state, origin, source_digest, policy_version)
+                    SELECT scope_id,instance_id,1,0,'{"traits":{}}',
+                           'synthetic_event',repeat('1',64),'test-v1'
+                    FROM ce_instance;
+                    INSERT INTO ce_receipt (scope_id,instance_id,event_id,request_digest,revision,changes)
+                    SELECT scope_id,instance_id,'same-event',repeat('1',64),1,'[]' FROM ce_instance;
+                    INSERT INTO ce_trait_budget (scope_id,instance_id,day_utc,trait_key,spent)
+                    SELECT scope_id,instance_id,DATE '2026-01-01','synthetic_trait',1 FROM ce_instance;
+                    UPDATE ce_instance SET current_revision=1;
+                    SELECT concat_ws(',',
+                        (SELECT count(*) FROM ce_revision WHERE revision=1),
+                        (SELECT count(*) FROM ce_receipt),
+                        (SELECT count(*) FROM ce_trait_budget));
+                    ROLLBACK;
+                    SELECT concat_ws(',',
+                        (SELECT count(*) FROM ce4_test.ce_revision WHERE revision=1),
+                        (SELECT count(*) FROM ce4_test.ce_receipt),
+                        (SELECT count(*) FROM ce4_test.ce_trait_budget),
+                        (SELECT count(*) FROM ce4_test.ce_instance WHERE current_revision=0),
+                        (SELECT count(*) FROM ce4_test.ce_instance WHERE character_ref='missing-seed'));
+                """
+                self.assertEqual(run("psql", *query, sql=rollback_sql).splitlines(),
+                                 ["2,2,2", "0,0,0,2,0"])
             finally:
                 if (cluster / "postmaster.pid").exists():
                     run("pg_ctl", "-D", cluster, "-m", "fast", "-w", "stop")

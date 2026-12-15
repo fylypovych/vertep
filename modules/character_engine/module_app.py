@@ -8,6 +8,7 @@ import hmac
 import ipaddress
 import os
 import re
+import socket
 from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -15,6 +16,10 @@ from pathlib import Path
 
 MODULE_ID = "character_engine"
 UI_PATH = Path(__file__).with_name("extension") / "index.html"
+UI_DIGEST_PATH = UI_PATH.with_name("index.html.sha256")
+HOSTS_PATH = Path("/etc/hosts")
+PORT = 8080
+MAX_HOSTS_BYTES = 64 * 1024
 MAX_UI_BYTES = 256 * 1024
 JSON = "application/json; charset=utf-8"
 HTML = "text/html; charset=utf-8"
@@ -64,24 +69,42 @@ def dispatch(
     return 200, JSON, STATUS
 
 
-def _private_bind(value: str) -> str:
-    try:
-        address = ipaddress.IPv4Address(value)
-    except ValueError as error:
-        raise argparse.ArgumentTypeError("require an exact private IPv4 address") from error
-    if not any(address in network for network in _PRIVATE_NETWORKS):
-        raise argparse.ArgumentTypeError("require an exact RFC1918 IPv4 address")
-    return str(address)
+def _container_ipv4(hostname: str, hosts: str) -> str:
+    """Resolve the kernel hostname from the local hosts file, never DNS."""
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}", hostname) is None:
+        raise ValueError("invalid container hostname")
+    hostname = hostname.lower()
+    addresses: set[ipaddress.IPv4Address] = set()
+    for line in hosts.splitlines():
+        fields = line.partition("#")[0].split()
+        if len(fields) < 2 or hostname not in {name.lower() for name in fields[1:]}:
+            continue
+        try:
+            address = ipaddress.IPv4Address(fields[0])
+        except ValueError as error:
+            raise ValueError("container hostname has a non-IPv4 hosts entry") from error
+        if not any(address in network for network in _PRIVATE_NETWORKS):
+            raise ValueError("container hostname has a non-private IPv4 address")
+        addresses.add(address)
+    if len(addresses) != 1:
+        raise ValueError("container hostname must have exactly one private IPv4 address")
+    return str(next(iter(addresses)))
 
 
-def _port(value: str) -> int:
-    try:
-        result = int(value)
-    except ValueError as error:
-        raise argparse.ArgumentTypeError("invalid port") from error
-    if not 1024 <= result <= 65535:
-        raise argparse.ArgumentTypeError("port must be 1024–65535")
-    return result
+def _local_container_ipv4() -> str:
+    with HOSTS_PATH.open("rb") as source:
+        payload = source.read(MAX_HOSTS_BYTES + 1)
+    if len(payload) > MAX_HOSTS_BYTES:
+        raise ValueError("container hosts file is too large")
+    return _container_ipv4(socket.gethostname(), payload.decode("ascii"))
+
+
+def _packaged_digest() -> str:
+    with UI_DIGEST_PATH.open("rb") as source:
+        payload = source.read(66)
+    if re.fullmatch(rb"[a-f0-9]{64}\n?", payload) is None:
+        raise ValueError("packaged module UI SHA-256 is invalid")
+    return payload.rstrip(b"\n").decode("ascii")
 
 
 def _verified_ui(expected_sha256: str) -> bytes:
@@ -136,24 +159,22 @@ class Server(ThreadingHTTPServer):
         pass
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Synthetic status-only Vertep module")
-    parser.add_argument("--bind", type=_private_bind, required=True)
-    parser.add_argument("--port", type=_port, required=True)
-    parser.add_argument("--ui-sha256", required=True)
-    args = parser.parse_args()
+    parser.parse_args(argv)
     if os.environ.get("VERTEP_MODULE_ID") != MODULE_ID:
         parser.error("incorrect VERTEP_MODULE_ID")
     token = os.environ.get("VERTEP_MODULE_TOKEN", "")
     if re.fullmatch(r"[!-~]{32,256}", token) is None:
         parser.error("missing or invalid VERTEP_MODULE_TOKEN")
     try:
-        ui = _verified_ui(args.ui_sha256)
+        ui = _verified_ui(_packaged_digest())
+        bind = _local_container_ipv4()
     except OSError:
-        parser.error("module UI asset is missing or unreadable")
+        parser.error("container hosts file or packaged UI is missing or unreadable")
     except ValueError as error:
         parser.error(str(error))
-    with Server((args.bind, args.port), token=token.encode("ascii"), ui=ui) as server:
+    with Server((bind, PORT), token=token.encode("ascii"), ui=ui) as server:
         server.serve_forever()
 
 
