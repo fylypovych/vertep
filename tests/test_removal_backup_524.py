@@ -50,13 +50,14 @@ class BackupRuntime(Runtime):
         self.snapshot = None
 
     def run(self, args, **kwargs):
-        if args[:3] == ["docker", "exec", "backup"] and "removal-snapshot" in args:
+        if args[:9] == ["docker", "exec", "-e", "BACKUP_REMOTE_CMD=", "backup",
+                        "python", "-m", "services.backup_service", "removal-snapshot"]:
             self.calls.append(args)
             if self.snapshot is None:
                 return SimpleNamespace(returncode=1, stdout="", stderr="pg_dump failed")
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
-                self.snapshot(args[args.index("removal-snapshot"):])
+                self.snapshot(args[8:])
             return SimpleNamespace(returncode=0, stdout=output.getvalue(), stderr="")
         return super().run(args, **kwargs)
 

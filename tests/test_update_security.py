@@ -406,6 +406,27 @@ def test_recovery_rejects_unverified_snapshot(tmp_path, monkeypatch):
     assert len(commands) == 1 and commands[0][-3] == "verify-update-recovery"
 
 
+def test_recover_if_interrupted_unreadable_status_with_evidence(tmp_path, monkeypatch):
+    """Only a verified apply transaction can recover an unreadable status."""
+    agent = _load_agent()
+    request_id = "a" * 32
+    _write_apply_transaction(tmp_path)
+    (tmp_path / "status.json").write_bytes(b"{truncated")
+    commands = []
+    monkeypatch.setattr(agent, "verify_restored_release", lambda: None)
+    monkeypatch.setattr(agent, "run_fenced",
+                        lambda cmd, *_args, **_kwargs: commands.append(cmd) or "")
+
+    assert agent.recover_if_interrupted(tmp_path / "root", tmp_path)
+    assert len(commands) == 2
+    assert commands[0][-3:] == ["verify-update-recovery", request_id, "0.0.5.62"]
+    assert commands[1][-1] == "rollback"
+    status = json.loads((tmp_path / "status.json").read_text(encoding="utf-8"))
+    assert (status["request_id"], status["target_version"], status["state"], status["phase"]) == (
+        request_id, "0.0.5.62", "ROLLED_BACK", "NORMAL")
+    assert not (tmp_path / "apply-transaction.json").exists()
+
+
 def test_recover_if_interrupted_unreadable_status_no_evidence(tmp_path, monkeypatch):
     """When status.json is unreadable AND there's no evidence, stay silent."""
     agent = _load_agent()
