@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Vertep · Character Engine</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      font: 100%/1.5 system-ui, sans-serif;
+    }
+    body { margin: 0; background: Canvas; color: CanvasText; }
+    main { max-width: 46rem; margin-inline: auto; padding: 1.25rem; }
+    section { border: 1px solid; border-radius: .75rem; padding: 1rem; }
+    h1 { margin-block: 0 .4rem; font-size: 1.35rem; }
+    p { margin-block: .6rem; }
+    button {
+      min-height: 2.75rem;
+      padding: .4rem .8rem;
+      font: inherit;
+      border: 1px solid;
+      border-radius: .4rem;
+      background: ButtonFace;
+      color: ButtonText;
+    }
+    button:focus-visible { outline: 2px solid; outline-offset: 3px; }
+    [aria-disabled="true"] { opacity: .75; }
+  </style>
+</head>
+<body>
+  <main>
+    <section aria-labelledby="heading">
+      <h1 id="heading">Character Engine</h1>
+      <p>Лише синтетичний стенд. Тут немає доступу до даних персонажів або діалогів.</p>
+      <p id="status" role="status" aria-atomic="true">Статус недоступний. Відкрийте розширення в панелі Vertep.</p>
+      <button id="refresh" type="button" aria-disabled="true">Оновити статус</button>
+    </section>
+  </main>
+  <script>
+    (() => {
+      'use strict';
+      const status = document.getElementById('status');
+      const refresh = document.getElementById('refresh');
+      if (window.parent === window || !/^https?:$/.test(location.protocol)) return;
+      // The signed extension document and its panel share a URL origin. The
+      // iframe's own execution origin is opaque; no cookies or tokens are used.
+      const panelOrigin = location.origin;
+      const path = '/api/modules/character_engine/v1/status';
+      let pending = null;
+      let timer;
+
+      function finish(message) {
+        clearTimeout(timer);
+        pending = null;
+        refresh.setAttribute('aria-disabled', 'false');
+        status.textContent = message;
+      }
+
+      function poll() {
+        if (pending !== null) return;
+        try {
+          pending = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
+          refresh.setAttribute('aria-disabled', 'true');
+          status.textContent = 'Перевіряємо доступність…';
+          timer = setTimeout(() => finish('Статус недоступний. Панель не відповіла.'), 7000);
+          window.parent.postMessage({
+            type: 'vertep-module-request', id: pending, method: 'GET', path,
+          }, panelOrigin);
+        } catch {
+          finish('Не вдалося перевірити статус через панель Vertep.');
+        }
+      }
+
+      window.addEventListener('message', (event) => {
+        if (event.source !== window.parent || event.origin !== panelOrigin || pending === null) return;
+        const reply = event.data;
+        if (!reply || reply.type !== 'vertep-module-response' || reply.id !== pending) return;
+        if (reply.status === 200 && reply.body?.mode === 'synthetic_staging' &&
+            reply.body.status === 'available') {
+          finish('Синтетичний стенд доступний. Це не підтвердження готовності робочого середовища.');
+        } else if (reply.status === 401 || reply.status === 403) {
+          finish('Немає доступу до статусу Character Engine.');
+        } else {
+          finish('Статус синтетичного стенда недоступний.');
+        }
+      });
+      refresh.addEventListener('click', poll);
+      poll();
+    })();
+  </script>
+</body>
+</html>
