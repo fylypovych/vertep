@@ -62,6 +62,8 @@ def test_all_method_path_contracts_match_the_before_extraction_snapshot():
         ["GET", "/api/health/control"],  # Management remains reachable without a ready GPU.
         ["POST", "/api/setup/selection"],  # #445 stages the wizard's selected services.
         ["GET", "/api/setup/module-progress"],
+        ["GET", "/api/production/task-board"],  # #616: already registered on this branch base.
+        ["GET", "/api/real-tests/scenarios/{rt_id}/lab-confirmation"],
         ["GET", "/api/setup/models/catalog"],  # #573 Ollama model choice and pull in the wizard.
         ["GET", "/api/setup/models/installed"],
         ["GET", "/api/setup/operations/{operation_id}"],
@@ -92,6 +94,7 @@ def test_all_method_path_contracts_match_the_before_extraction_snapshot():
         ["GET", "/api/modules/ui/{module_id}/{version}/{path:path}"],
         *[[method, "/api/modules/{namespace}/v{major}/{path:path}"] for method in ("GET", "POST", "PUT", "PATCH", "DELETE")],
         ["GET", "/api/modules/self/database"],  # #494 lifecycle, data and archives.
+        ["GET", "/api/modules/self/character-engine/characters/{brand_id}/{character_id}/profile"],  # #539.
         ["GET", "/api/nodes/module-registry/lifecycle"],
         ["POST", "/api/nodes/module-registry/lifecycle/{action}"],
         ["GET", "/api/nodes/module-registry/archives"],

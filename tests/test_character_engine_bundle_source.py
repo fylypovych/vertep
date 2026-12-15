@@ -126,3 +126,82 @@ def test_local_cli_exclusive_create_and_validate(tmp_path: Path):
         bundle.main(create)
     assert exc.value.code == 2
     assert first == out.read_bytes()
+
+
+def runtime_candidate():
+    runtime_sql = (Path(__file__).resolve().parents[1] /
+                   "modules/character_engine/migrations/m002_ce5_turns.sql").read_bytes()
+    files = {**FIXTURE_FILES, bundle.RUNTIME_SQL: runtime_sql}
+    q = replace(qualification(), runtime_migration_sha256=hashlib.sha256(runtime_sql).hexdigest())
+    data = manifest(q)
+    data["api"]["routes"].append(bundle.RUNTIME_ROUTE)
+    data["migrations"].append({"id": bundle.RUNTIME_MIGRATION_ID, "version": data["version"]})
+    return q, data, files
+
+
+def test_runtime_profile_requires_exact_routes_and_both_bound_migrations():
+    q, data, files = runtime_candidate()
+    raw = bundle.build_unsigned(bundle.canonical(data), files, q)
+    bundle.validate_unsigned(raw, q)
+    assert set(json.loads(raw)["files"]) == set(files)
+    with pytest.raises(ValueError, match="digest mismatch"):
+        bundle.build_unsigned(bundle.canonical(data), {**files, bundle.RUNTIME_SQL: b"-- different"}, q)
+    with pytest.raises(ValueError, match="allowlist"):
+        bundle.build_unsigned(bundle.canonical(data), FIXTURE_FILES, q)
+    data["api"]["routes"].append("/ce5/action")
+    with pytest.raises(ValueError, match="API routes"):
+        bundle.build_unsigned(bundle.canonical(data), files, q)
+
+
+def test_runtime_payload_registers_with_core_under_disposable_test_trust(tmp_path):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+    from core.module.packages import ModulePackages
+    from core.module.trust import Publisher, TrustError, TrustStore
+
+    q, data, files = runtime_candidate()
+    raw = bundle.build_unsigned(bundle.canonical(data), files, q)
+    key = Ed25519PrivateKey.generate()  # in-memory synthetic key, not shipped or reused
+    signer = "synthetic-539-test"
+    pub = key.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
+    trust = TrustStore({"fixture": Publisher("fixture", {signer: pub}, [bundle.REPOSITORY])})
+    path = tmp_path / "module-registry"
+    store = ModulePackages(path, trust, {"core_runtime": q.core_version})
+    package = {**json.loads(raw), "signer": signer, "signature": base64.b64encode(key.sign(raw)).decode()}
+    assert store.install(package)["migrations"] == data["migrations"]
+    assert ModulePackages(path, trust, {"core_runtime": q.core_version}).info(bundle.MODULE)["api"] == data["api"]
+
+    tampered = {**package, "files": {**package["files"], bundle.RUNTIME_SQL: "eA=="}}
+    with pytest.raises(TrustError, match="signature"):
+        store.verify(tampered)
+    # This proves CORE package verification and registry persistence, not OCI availability,
+    # Worker activation or production trust.
+
+
+def test_runtime_support_is_explicit_and_never_accepted_without_m002():
+    q, manifest_data, files = runtime_candidate()
+    support_sql = (Path(__file__).resolve().parents[1] /
+                   "modules/character_engine/migrations/m003_ce5_support.sql").read_bytes()
+    support_sha = hashlib.sha256(support_sql).hexdigest()
+    with pytest.raises(ValueError, match="requires the CE5 runtime migration"):
+        replace(qualification(), support_migration_sha256=support_sha)
+    with pytest.raises(ValueError, match="allowlist"):
+        bundle.build_unsigned(bundle.canonical(manifest_data), {**files, bundle.SUPPORT_SQL: support_sql}, q)
+    qualified = replace(q, support_migration_sha256=support_sha)
+    manifest_data["migrations"].append({"id": bundle.SUPPORT_MIGRATION_ID, "version": manifest_data["version"]})
+    raw = bundle.build_unsigned(bundle.canonical(manifest_data), {**files, bundle.SUPPORT_SQL: support_sql}, qualified)
+    bundle.validate_unsigned(raw, qualified)
+
+
+def test_character_profile_requires_explicit_opt_in_and_only_the_scoped_permission():
+    q, manifest_data, files = runtime_candidate()
+    q_scoped = replace(q, character_profile=True)
+    manifest_data["api"]["routes"].append(bundle.CHARACTER_ROUTE)
+    manifest_data["permissions"] = [bundle.CHARACTER_PERMISSION]
+    raw = bundle.build_unsigned(bundle.canonical(manifest_data), files, q_scoped)
+    bundle.validate_unsigned(raw, q_scoped)
+    with pytest.raises(ValueError, match="privileges"):
+        bundle.validate_unsigned(raw, q)
+    manifest_data["permissions"].append("characters.write")
+    with pytest.raises(ValueError, match="privileges"):
+        bundle.build_unsigned(bundle.canonical(manifest_data), files, q_scoped)

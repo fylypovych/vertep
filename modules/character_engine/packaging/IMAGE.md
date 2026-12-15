@@ -1,14 +1,21 @@
 # Character Engine: локальна збірка образу-кандидата
 
-Не змінює шлюз `packaging.check package`: образ-кандидат **не** є підписаним пакетом або дозволом на встановлення. Інструкція для окремого Linux-стенда з локальним Docker, не для production. Перевіряйте лише синтетичний read-only адаптер `module_app`; демосервер, SQLite, seed ZIP, секрети, CORE, каталог і міграції до образу не входять.
+Не змінює шлюз `packaging.check package`: образ-кандидат **не** є підписаним пакетом або дозволом на встановлення. Інструкція для окремого Linux-стенда з локальним Docker, не для production. Образ містить `module_app`, бібліотеки CE5 та перевірені залежності PostgreSQL. Без довіреного підтвердження доступу API CE5 не відкриває дані. Демосервер, seed ZIP, секрети, CORE, каталог і міграції до образу не входять.
 
 1. Візьміть чистий checkout кандидата та довірений, уже завантажений локально образ Python 3.12 slim. Використовуйте повний OCI reference за digest з перевіреного джерела, не тег. Генератор контексту не звертається до Docker або мережі.
-2. З кореня checkout створіть новий контекст; обидва параметри нижче мають містити фактичні значення:
+2. Окремо підготуйте wheelhouse на машині, де дозволена мережа, або візьміть такий самий набір із перевіреного кешу. У Docker збірка нічого не завантажує. Набір містить лише п’ять універсальних wheel з повністю зафіксованими версіями й SHA-256.
+
+   ```bash
+   python -m pip download --only-binary=:all: --require-hashes \
+     -r modules/character_engine/packaging/runtime-requirements.txt --dest "$WHEELHOUSE"
+   ```
+
+   З кореня checkout на ізольованому стенді створіть новий контекст. Генератор звіряє точні імена й хеші wheel; інші файли з каталогу в TAR не потраплять.
 
    ```bash
    python -m modules.character_engine.packaging.image context \
      --base-image "$BASE_IMAGE" --source-revision "$SOURCE_REVISION" \
-     --output ce4-status-context.tar
+     --wheelhouse "$WHEELHOUSE" --output ce4-status-context.tar
    ```
 
    Команда друкує JSON із чотирма аргументами збірки: `BASE_IMAGE`, `SOURCE_REVISION`, `ADAPTER_SHA256`, `UI_SHA256`. Передайте їх без змін. TAR детермінований для тих самих байтів і не перезаписує існуючий файл.

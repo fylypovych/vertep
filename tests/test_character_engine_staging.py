@@ -223,3 +223,87 @@ class MigrationTests(unittest.TestCase):
             finally:
                 if (cluster / "postmaster.pid").exists():
                     run("pg_ctl", "-D", cluster, "-m", "fast", "-w", "stop")
+
+
+def test_ce5_revision_requires_verified_scope_before_opening_database():
+    from unittest.mock import Mock
+    from modules.character_engine.memory import Scope
+    from modules.character_engine.module_app import Runtime, VerifiedGrant
+
+    actor = "synthetic-reviewer"
+    path = "/ce5/synthetic-instance/revision"
+    headers = Message()
+    headers["x-vertep-module-token"] = TOKEN.decode("ascii")
+    headers["x-vertep-user"], headers["x-vertep-role"] = actor, "moderator"
+    headers["x-vertep-brands"] = "synthetic-brand"
+    connection = Mock()
+    cursor = connection.cursor.return_value
+    cursor.fetchone.return_value = (2, 1)
+    connect = Mock(return_value=connection)
+    def call(runtime):
+        return dispatch("GET", path, headers, token=TOKEN, ui=UI, runtime=runtime)
+
+    assert call(Runtime(connect=connect))[0] == 503
+    for scope in (Scope("other", "timeline", actor, actor),
+                  Scope("synthetic-instance", "timeline", actor, "other"),
+                  Scope("synthetic-instance", "timeline", "other", actor)):
+        assert call(Runtime(connect=connect, resolve=lambda *_: VerifiedGrant(
+            "synthetic-brand", "synthetic-character", scope)))[0] == 403
+    scope = Scope("synthetic-instance", "timeline", actor, actor)
+    assert call(Runtime(connect=connect, resolve=lambda *_: VerifiedGrant(
+        "other-brand", "synthetic-character", scope)))[0] == 403
+    connect.assert_not_called()
+
+    runtime = Runtime(connect=connect, resolve=lambda *_: VerifiedGrant("synthetic-brand", "synthetic-character", scope))
+    status, _, body = call(runtime)
+    assert status == 200 and json.loads(body) == {"revision": 2, "policy_revision": 1}
+    first, second = cursor.execute.call_args_list
+    assert first.args == ("SET TRANSACTION READ ONLY",)
+    statement, values = second.args
+    assert "SELECT revision, policy_revision FROM mod_character_engine.ce5_snapshot" in statement
+    assert values[3:] == ("synthetic-instance", "timeline", actor, actor)
+    connection.close.assert_called_once_with()
+
+    headers["x-vertep-caller-module"] = "other_module"
+    assert call(runtime)[0] == 403
+    connect.assert_called_once_with()
+
+
+def test_container_context_carries_all_private_runtime_imports(tmp_path):
+    import sys
+    import tarfile
+    from modules.character_engine.packaging.image import context, inputs
+
+    files, _ = inputs("1" * 40)
+    first, second = tmp_path / "first.tar", tmp_path / "second.tar"
+    context(first, files)
+    context(second, files)
+    assert first.read_bytes() == second.read_bytes()
+    target = tmp_path / "isolated"
+    with tarfile.open(first) as archive:
+        archive.extractall(target, filter="data")  # locally generated bounded context, not user archive
+    subprocess.run([sys.executable, "-B", "-c", (
+        "from modules.character_engine import module_app, ce5_postgres, "
+        "ce5_runtime, postgres_store, simulation_runtime, sessions, ce5_support_postgres, turn_service"
+    )], cwd=target, check=True, env={"PATH": os.environ.get("PATH", "")})
+
+
+def test_wheelhouse_excludes_arbitrary_build_inputs_and_rejects_bad_wheels(tmp_path):
+    import pytest
+    from modules.character_engine.packaging import image
+
+    with patch.object(image, "WHEELS", {"dep.whl": image.sha(b"expected data")}):
+        expected = tmp_path / "dep.whl"
+        with pytest.raises(OSError):
+            image.wheel_inputs(tmp_path)
+        (tmp_path / "other.whl").write_bytes(b"not allowlisted")
+        expected.write_bytes(b"wrong data")
+        with pytest.raises(ValueError, match="SHA-256 mismatch"):
+            image.wheel_inputs(tmp_path)
+        expected.write_bytes(b"expected data")
+        assert image.wheel_inputs(tmp_path) == {"wheelhouse/dep.whl": b"expected data"}
+    alias = tmp_path / "wheel-alias.whl"
+    alias.symlink_to(expected)
+    with patch.object(image, "WHEELS", {"wheel-alias.whl": image.sha(expected.read_bytes())}):
+        with pytest.raises(OSError):
+            image.wheel_inputs(tmp_path)

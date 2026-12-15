@@ -1,4 +1,4 @@
-"""Build/check unsigned exact CORE signing input for the CE4 status candidate.
+"""Build/check unsigned exact CORE input for the CE4 or CE5 candidate.
 
 No credentials, signing, OCI lookup, deployment, or inference. Candidate
 identity and verified digests must come from an independent qualification.
@@ -22,6 +22,13 @@ MODULE = "character_engine"
 UI = "index.html"
 MIGRATION_ID = "m001_initial"
 SQL = f"migrations/{MIGRATION_ID}.sql"
+RUNTIME_MIGRATION_ID = "m002_ce5_turns"
+RUNTIME_SQL = f"migrations/{RUNTIME_MIGRATION_ID}.sql"
+SUPPORT_MIGRATION_ID = "m003_ce5_support"
+SUPPORT_SQL = f"migrations/{SUPPORT_MIGRATION_ID}.sql"
+RUNTIME_ROUTE = "/ce5/{instance}/revision"
+CHARACTER_ROUTE = "/characters/{brand_id}/{character_id}/profile"
+CHARACTER_PERMISSION = "character_engine.characters.read"
 REPOSITORY = "github.com/fylypovych/vertep"
 IMAGE_REF = re.compile(r"[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -45,6 +52,9 @@ class Qualification:
     core_version: str
     ui_sha256: str
     migration_sha256: str
+    runtime_migration_sha256: str | None = None
+    support_migration_sha256: str | None = None
+    character_profile: bool = False
 
     def __post_init__(self):
         checks = (
@@ -54,9 +64,27 @@ class Qualification:
             (self.ui_sha256, SHA256, "UI digest"),
             (self.migration_sha256, SHA256, "migration digest"),
         )
+        if self.runtime_migration_sha256 is not None:
+            checks += ((self.runtime_migration_sha256, SHA256, "CE5 migration digest"),)
+        if self.support_migration_sha256 is not None:
+            if self.runtime_migration_sha256 is None:
+                raise ValueError("CE5 support requires the CE5 runtime migration")
+            checks += ((self.support_migration_sha256, SHA256, "CE5 support migration digest"),)
+        if type(self.character_profile) is not bool or (self.character_profile and self.runtime_migration_sha256 is None):
+            raise ValueError("scoped character profile requires an explicitly qualified CE5 runtime")
         for value, expression, field in checks:
             if type(value) is not str or len(value) > 256 or expression.fullmatch(value) is None:
                 raise ValueError(f"invalid qualification input: {field}")
+
+
+    @property
+    def file_digests(self) -> dict[str, str]:
+        expected = {UI: self.ui_sha256, SQL: self.migration_sha256}
+        if self.runtime_migration_sha256 is not None:
+            expected[RUNTIME_SQL] = self.runtime_migration_sha256
+        if self.support_migration_sha256 is not None:
+            expected[SUPPORT_SQL] = self.support_migration_sha256
+        return expected
 
 
 def canonical(content: dict) -> bytes:
@@ -109,7 +137,8 @@ def _verify_manifest(data: dict, qualified: Qualification) -> None:
         or data["name"] != MODULE
         or data["module_id"] != MODULE
         or data["kind"] != "application"
-        or any(data[key] != [] for key in EMPTY)
+        or any(data[key] != [] for key in EMPTY if key != "permissions")
+        or data["permissions"] != ([CHARACTER_PERMISSION] if qualified.character_profile else [])
     ):
         raise ValueError("unexpected module identity, kind or privileges")
     desc, version = data["description"], data["version"]
@@ -129,13 +158,22 @@ def _verify_manifest(data: dict, qualified: Qualification) -> None:
         raise ValueError("invalid status candidate resource requirements")
     if data["container"] != {"image": qualified.image, "port": 8080}:
         raise ValueError("container digest/port does not match the candidate")
-    if data["api"] != {"namespace": MODULE, "version": "1.0", "routes": ["/status"]}:
-        raise ValueError("API must only declare the status route")
+    runtime = qualified.runtime_migration_sha256 is not None
+    routes = ["/status", RUNTIME_ROUTE] if runtime else ["/status"]
+    if qualified.character_profile:
+        routes.append(CHARACTER_ROUTE)
+    if data["api"] != {"namespace": MODULE, "version": "1.0", "routes": routes}:
+        raise ValueError("API routes do not match the explicitly qualified profile")
     health = _fields(data["health"], {"self_test", "timeout_seconds"}, "missing health contract")
     if health["self_test"] != "health":
         raise ValueError("unexpected readiness probe")
-    if data["migrations"] != [{"id": MIGRATION_ID, "version": version}]:
-        raise ValueError("unexpected migration list")
+    migrations = [{"id": MIGRATION_ID, "version": version}]
+    if runtime:
+        migrations.append({"id": RUNTIME_MIGRATION_ID, "version": version})
+    if qualified.support_migration_sha256 is not None:
+        migrations.append({"id": SUPPORT_MIGRATION_ID, "version": version})
+    if data["migrations"] != migrations:
+        raise ValueError("unexpected migration list for candidate profile")
     if data["provenance"] != {"repository": REPOSITORY, "revision": qualified.source_revision}:
         raise ValueError("repository/source revision do not match the candidate")
     if type(data["publisher"]) is not str or not data["publisher"]:
@@ -157,9 +195,10 @@ def _verify_manifest(data: dict, qualified: Qualification) -> None:
 
 
 def _verify_files(files: dict[str, bytes], qualified: Qualification) -> None:
-    _fields(files, set(FILES), "invalid bundle path allowlist")
-    expected = {UI: qualified.ui_sha256, SQL: qualified.migration_sha256}
-    for path, limit in FILES.items():
+    expected = qualified.file_digests
+    _fields(files, set(expected), "invalid bundle path allowlist")
+    for path in expected:
+        limit = FILES.get(path, SQL_LIMIT)
         data = files[path]
         if type(data) is not bytes or not 0 < len(data) <= limit:
             raise ValueError(f"invalid size of {path}")
@@ -172,7 +211,7 @@ def build_unsigned(manifest_raw: bytes, files: dict[str, bytes], qualified: Qual
     manifest = _load(manifest_raw, MANIFEST_LIMIT)
     _verify_manifest(manifest, qualified)
     _verify_files(files, qualified)
-    content = {"manifest": manifest, "files": {p: base64.b64encode(files[p]).decode("ascii") for p in FILES}}
+    content = {"manifest": manifest, "files": {p: base64.b64encode(files[p]).decode("ascii") for p in qualified.file_digests}}
     raw = canonical(content)
     if len(raw) > BUNDLE_LIMIT:
         raise ValueError("unsigned payload exceeds maximum size")
@@ -182,11 +221,13 @@ def build_unsigned(manifest_raw: bytes, files: dict[str, bytes], qualified: Qual
 def validate_unsigned(raw: bytes, qualified: Qualification) -> None:
     content = _load(raw, BUNDLE_LIMIT)
     _fields(content, {"manifest", "files"}, "expected unsigned CORE payload; signer/signature forbidden")
-    files = _fields(content["files"], set(FILES), "invalid bundle path allowlist")
+    expected = qualified.file_digests
+    files = _fields(content["files"], set(expected), "invalid bundle path allowlist")
     decoded = {}
-    for name in FILES:
+    for name in expected:
         b64 = files[name]
-        if type(b64) is not str or len(b64) > 4 * ((FILES[name] + 2) // 3):
+        limit = FILES.get(name, SQL_LIMIT)
+        if type(b64) is not str or len(b64) > 4 * ((limit + 2) // 3):
             raise ValueError(f"invalid base64 payload for {name}")
         try:
             decoded[name] = base64.b64decode(b64, validate=True)
@@ -222,18 +263,32 @@ def main(argv: list[str] | None = None) -> int:
         cmd.add_argument("--core-version", required=True)
         cmd.add_argument("--ui-sha256", required=True)
         cmd.add_argument("--migration-sha256", required=True)
+        cmd.add_argument("--runtime-migration-sha256")
+        cmd.add_argument("--support-migration-sha256")
+        cmd.add_argument("--character-profile", action="store_true")
     for field in ("manifest", "ui", "migration", "out"):
         build.add_argument(f"--{field}", required=True, type=Path)
+    build.add_argument("--runtime-migration", type=Path)
+    build.add_argument("--support-migration", type=Path)
     check.add_argument("--bundle", required=True, type=Path)
     args = parser.parse_args(argv)
     try:
         qualified = Qualification(args.image, args.source_revision, args.core_version,
-                                  args.ui_sha256, args.migration_sha256)
+                                  args.ui_sha256, args.migration_sha256, args.runtime_migration_sha256,
+                                  args.support_migration_sha256, args.character_profile)
         if args.command == "create":
             if not args.out.name.endswith(".unsigned.json"):
                 raise ValueError("output must end in .unsigned.json")
-            raw = build_unsigned(_read(args.manifest, MANIFEST_LIMIT),
-                                 {UI: _read(args.ui, UI_LIMIT), SQL: _read(args.migration, SQL_LIMIT)}, qualified)
+            if (args.runtime_migration is None) != (qualified.runtime_migration_sha256 is None):
+                raise ValueError("provide both the CE5 migration file and its qualified digest")
+            if (args.support_migration is None) != (qualified.support_migration_sha256 is None):
+                raise ValueError("provide both the CE5 support migration file and its qualified digest")
+            files = {UI: _read(args.ui, UI_LIMIT), SQL: _read(args.migration, SQL_LIMIT)}
+            if args.runtime_migration is not None:
+                files[RUNTIME_SQL] = _read(args.runtime_migration, SQL_LIMIT)
+            if args.support_migration is not None:
+                files[SUPPORT_SQL] = _read(args.support_migration, SQL_LIMIT)
+            raw = build_unsigned(_read(args.manifest, MANIFEST_LIMIT), files, qualified)
             with args.out.open("xb") as stream:
                 stream.write(raw)
         else:

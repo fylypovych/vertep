@@ -702,6 +702,34 @@ def ui_asset(module_id: str, version: str, path: str):
                     headers={"Content-Security-Policy": UI_CSP, "X-Frame-Options": "SAMEORIGIN"})
 
 
+# -- scoped Character Engine profile delegation ------------------------------------
+
+@router.get("/api/modules/self/character-engine/characters/{brand_id}/{character_id}/profile")
+def character_engine_profile_read(brand_id: str, character_id: str, request: Request):
+    from . import character_engine_access as access
+    registry = _registry()
+    caller = _caller_module(request, registry)
+    grant = request.headers.getlist(access.HEADER)
+    if (not access.approved(registry, caller) or len(grant) != 1
+            or request.query_params or not re.fullmatch(access.ID, brand_id)
+            or not re.fullmatch(access.ID, character_id)):
+        audit("module.character_engine.profile", "denied", reason="unapproved_or_invalid")
+        raise HTTPException(403, "Character profile unavailable", headers=access._NO_STORE)
+    try:
+        user = access.verify(grant[0], brand=brand_id, character=character_id, node=caller.node_id)
+        result = access.profile(user=user, brand=brand_id, character=character_id)
+    except PermissionError:
+        audit("module.character_engine.profile", "denied", reason="invalid_grant")
+        raise HTTPException(403, "Character profile unavailable", headers=access._NO_STORE) from None
+    except HTTPException as error:
+        audit("module.character_engine.profile", "denied", status=error.status_code)
+        raise
+    audit("module.character_engine.profile", "allowed", actor=user, module=caller.module_id,
+          brand=brand_id, character=character_id)
+    return Response(json.dumps(result, ensure_ascii=False), media_type="application/json",
+                    headers=access._NO_STORE)
+
+
 # -- API gateway -------------------------------------------------------------------
 
 async def _handle_module_api(namespace: str, major: int, path: str, request: Request):
@@ -735,6 +763,20 @@ async def _handle_module_api(namespace: str, major: int, path: str, request: Req
             audit("module.api", "denied", namespace=namespace, path=route, method=request.method, reason="undeclared_dependency", **who)
             raise HTTPException(403, "Module may call only APIs it declares")
     headers = {key: value for key, value in request.headers.items() if key.lower() in _FORWARD_HEADERS}
+    from . import character_engine_access as engine_access
+    engine_read = engine_access.PROFILE_ROUTE.fullmatch(route) if target.module_id == engine_access.MODULE else None
+    if engine_read:
+        if (caller is not None or not actor or request.method != "GET" or request.query_params
+                or not engine_access.approved(registry, target)):
+            audit("module.character_engine.grant", "denied", reason="unapproved_or_invalid", **who)
+            raise HTTPException(403, "Character profile unavailable", headers=engine_access._NO_STORE)
+        try:
+            headers[engine_access.HEADER] = engine_access.issue(
+                user=actor[0], role=actor[1], brand=engine_read[1], character=engine_read[2],
+                node=target.node_id, session=request.cookies.get("vertep_session", ""))
+        except PermissionError:
+            audit("module.character_engine.grant", "denied", reason="brand_or_account", **who)
+            raise HTTPException(403, "Character profile unavailable", headers=engine_access._NO_STORE) from None
     # The target verifies these came from CORE with its own module token.
     headers["x-vertep-module-token"] = issue_token(target.module_id, target.node_id)
     if caller is not None:
@@ -748,13 +790,14 @@ async def _handle_module_api(namespace: str, major: int, path: str, request: Req
     try:
         async with httpx.AsyncClient(timeout=30) as client:
             upstream = await client.request(request.method, f"{target.endpoint}{route}", params=request.query_params,
-                                            content=await request.body(), headers=headers)
+                                            content=None if engine_read else await request.body(), headers=headers)
     except httpx.HTTPError:
         audit("module.api", "failed", namespace=namespace, path=route, method=request.method, reason="unreachable", **who)
         raise HTTPException(502, "Module API is unavailable")
     audit("module.api", "allowed", namespace=namespace, path=route, method=request.method, status=upstream.status_code, **who)
     return Response(upstream.content, status_code=upstream.status_code,
-                    media_type=upstream.headers.get("content-type", "application/json"))
+                    media_type=upstream.headers.get("content-type", "application/json"),
+                    headers=engine_access._NO_STORE if engine_read else None)
 
 
 @router.get("/api/modules/{namespace}/v{major}/{path:path}", operation_id="module_api_get")
