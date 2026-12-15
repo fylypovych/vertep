@@ -1,215 +1,206 @@
-import { brandEditorForm, brandEditorPayload } from '../../brands/brand-editor';
-import { TPipe } from '../../core/i18n/t.pipe';
-import { Component, OnInit, signal, ChangeDetectionStrategy } from '@angular/core';
-import { CommonModule } from '@angular/common';
+import { ChangeDetectionStrategy, Component } from '@angular/core';
+import { NgClass } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { RouterModule } from '@angular/router';
-import { ResourcesApiService } from '../../core/api/resources.api';
-import { ToastService } from '../../core/services/toast.service';
-import { ConfirmService } from '../../core/services/confirm.service';
-import { PolicyService } from '../../core/services/policy.service';
-import { Brand, Channel } from '../../core/models';
+import { TPipe } from '../../core/i18n/t.pipe';
 import { BrandChannelsComponent } from '../../brands/brand-channels.component';
 import { BrandSharedContentComponent } from '../../brands/brand-shared-content.component';
 import { LoadingStateComponent } from '../../shared/loading-state.component';
 import { ErrorStateComponent } from '../../shared/error-state.component';
-import { RemoteState } from '../../core/state/remote-state';
+import { MembersListCardComponent } from '../../v3/ui/members-list-card.component';
+import { V3BrandsComponent } from '../../v3/pages/v3-brands.component';
 
 @Component({
   selector: 'app-mc-brands',
   standalone: true,
-  imports: [TPipe, CommonModule, FormsModule, RouterModule, BrandChannelsComponent, BrandSharedContentComponent, LoadingStateComponent, ErrorStateComponent],
+  imports: [NgClass, FormsModule, RouterModule, TPipe, BrandChannelsComponent, BrandSharedContentComponent,
+    LoadingStateComponent, ErrorStateComponent, MembersListCardComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
+  host: { class: 'block' },
+  styles: [`
+    :host {
+      --v3-text: hsl(var(--foreground));
+      --v3-text-muted: hsl(var(--muted-foreground));
+      --v3-text-subtle: hsl(var(--muted-foreground));
+      --v3-border: hsl(var(--border));
+      --v3-border-strong: hsl(var(--muted-foreground));
+      --v3-amber: var(--mc-text-warning);
+      --v3-danger: hsl(var(--destructive));
+      --v3-sky-ink: var(--mc-text-info);
+      --v3-sky-soft: hsl(var(--info) / .14);
+      --v3-surface: hsl(var(--card));
+      --v3-surface-subtle: hsl(var(--secondary));
+      --v3-accent: hsl(var(--primary));
+      --v3-accent-soft: hsl(var(--accent));
+      --v3-chip: hsl(var(--secondary));
+    }
+    .mc-brand-primary, .mc-brand-secondary, .mc-brand-danger, .mc-brand-input {
+      border: 1px solid hsl(var(--border));
+      border-radius: .375rem;
+      padding: .375rem .625rem;
+      font-size: .8125rem;
+    }
+    .mc-brand-primary { background: hsl(var(--primary)); color: hsl(var(--primary-foreground)); }
+    .mc-brand-secondary { background: hsl(var(--secondary)); color: hsl(var(--foreground)); }
+    .mc-brand-danger { color: hsl(var(--destructive)); }
+    .mc-brand-input { width: 100%; background: hsl(var(--card)); color: hsl(var(--foreground)); }
+    .mc-brand-primary:enabled:hover, .mc-brand-secondary:not(:disabled):hover,
+    .mc-brand-danger:enabled:hover { text-decoration: underline; }
+    :is(button,input,select,a):focus-visible { outline: 2px solid hsl(var(--ring)); outline-offset: 2px; }
+    :is(button,input,select):disabled { opacity: .5; cursor: not-allowed; }
+  `],
   template: `
-    <div class="panel-page space-y-5" data-testid="brands-page">
-      <div class="panel-page-heading flex items-center justify-between">
-        <h2 class="text-xl font-semibold text-foreground">{{ 'Бренди' | t }}</h2>
-        <button (click)="openEditor()" data-testid="create-brand-button" [disabled]="!canCreateBrand" [title]="(createBrandReason || 'Новий бренд') | t"
-                class="px-4 py-2 bg-emerald-600 text-primary-foreground rounded-lg hover:bg-emerald-700 text-sm font-medium disabled:opacity-50">
-          {{ 'Новий бренд' | t }}
+    <div class="panel-page space-y-3" [attr.data-testid]="tid('brands-page')">
+      <div class="panel-page-heading flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <p class="text-xs font-semibold uppercase tracking-wider text-muted-foreground">{{ 'Студія' | t }}</p>
+          <h2 class="text-base font-semibold text-foreground">{{ 'Бренди' | t }}</h2>
+        </div>
+        <button type="button" (click)="openEditor()" [attr.data-testid]="tid('create-brand-button')"
+                [disabled]="!canCreateBrand" [title]="(createBrandReason || 'Новий бренд') | t"
+                class="mc-brand-primary">
+          + {{ 'Новий бренд' | t }}
         </button>
       </div>
 
       @if (loading()) {
         <app-loading-state />
       } @else if (error()) {
-        <app-error-state [message]="error()!" (retry)="loadBrands()" />
+        <app-error-state [message]="error()!" (retry)="loadAll()" />
       } @else if (brands().length === 0) {
-        <div class="text-center text-muted-foreground py-10" data-testid="brands-empty">{{ 'Брендів не знайдено' | t }}</div>
+        <div class="rounded-xl border border-border bg-card py-8 text-center text-sm text-muted-foreground"
+             [attr.data-testid]="tid('brands-empty')">{{ 'Брендів не знайдено' | t }}</div>
       } @else {
-        <div class="space-y-4">
+        <div class="space-y-3">
           @for (brand of brands(); track brand.id) {
-            <div class="panel-page-card bg-card rounded-xl border border-border p-5">
-              <div class="flex items-center justify-between mb-3">
-                <div>
-                  <h3 class="text-lg font-semibold text-foreground">{{ brand.name }}</h3>
-                  <p class="text-xs text-muted-foreground font-mono">{{ brand.id }}</p>
+            <article class="panel-page-card rounded-xl border border-border bg-card" [attr.data-testid]="tid('brand-card-' + brand.id)">
+              <header class="flex flex-wrap items-start justify-between gap-3 border-b border-border p-3 md:px-4">
+                <div class="min-w-0">
+                  <h3 class="break-words text-base font-semibold text-foreground">{{ brand.name }}</h3>
+                  <p class="break-all font-mono text-xs text-muted-foreground">{{ brand.id }}</p>
                 </div>
-                <div class="flex gap-2">
-                  <button (click)="editBrand(brand)" [disabled]="!canUpdateBrand" [title]="(updateBrandReason || 'Редагувати') | t" class="text-sm text-primary hover:text-blue-700 font-medium disabled:opacity-40">{{ 'Редагувати' | t }}</button>
-                  <button (click)="deleteBrand(brand)" [disabled]="!canDeleteBrand" [title]="(deleteBrandReason || 'Видалити') | t" class="text-sm text-destructive hover:text-red-700 font-medium disabled:opacity-40" data-testid="delete-brand-button">{{ 'Видалити' | t }}</button>
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="px-2.5 py-0.5 rounded-full text-xs font-medium"
+                        [ngClass]="brand.enabled ? 'bg-accent text-accent-foreground' : 'bg-secondary text-muted-foreground'">
+                    {{ (brand.enabled ? 'Активний' : 'Неактивний') | t }}
+                  </span>
+                  <button type="button" (click)="editBrand(brand)" [disabled]="!canUpdateBrand"
+                          class="mc-brand-secondary">{{ 'Редагувати' | t }}</button>
+                  <button type="button" (click)="deleteBrand(brand)" [disabled]="!canDeleteBrand"
+                          [attr.data-testid]="tid('delete-brand-button')"
+                          class="mc-brand-danger">{{ 'Видалити' | t }}</button>
+                </div>
+              </header>
+
+              <div class="grid grid-cols-1 xl:grid-cols-12 gap-3 p-3 md:p-4">
+                <!-- Team Members column: Brand Characters + (for admin) Brand Moderators -->
+                <div class="xl:col-span-5 min-w-0 space-y-3">
+                  <div class="rounded-lg border border-border bg-secondary/30 p-3">
+                    @if (charactersState.loading()) {
+                      <app-loading-state />
+                    } @else if (charactersState.failed()) {
+                      <app-error-state data-testid="brand-characters-error" [message]="'Не вдалося завантажити персонажів' | t" (retry)="loadCharacters()" />
+                    } @else {
+                      <app-v3-members-list
+                      title="Персонажі бренду"
+                      emptyText="До цього бренду ще не прив'язано персонажів"
+                      [items]="charactersForBrand(brand.id)"
+                      [embedded]="true"
+                      [testId]="tid('brand-characters-' + brand.id)" />
+                    }
+                    <a [routerLink]="[panel + '/characters', 'new']" [queryParams]="{ brand: brand.id }"
+                       class="mc-brand-secondary inline-block mt-3" [attr.data-testid]="tid('brand-new-character-' + brand.id)">+ {{ 'Новий персонаж' | t }}</a>
+                  </div>
+
+                  @if (isAdmin()) {
+                    <div class="rounded-lg border border-border bg-secondary/30 p-3">
+                      @if (usersState.loading()) {
+                      <app-loading-state />
+                    } @else if (usersState.failed()) {
+                      <app-error-state data-testid="brand-moderators-error" [message]="'Не вдалося завантажити модераторів' | t" (retry)="loadUsers()" />
+                    } @else {
+                      <app-v3-members-list
+                        title="Модератори бренду"
+                        emptyText="Закріплених модераторів немає"
+                        [items]="moderatorsForBrand(brand.id)"
+                        [embedded]="true"
+                        [testId]="tid('brand-moderators-' + brand.id)" />
+                    }
+                      @if (usersState.ready() && moderatorCandidates(brand.id).length) {
+                        <div class="flex gap-2 mt-3">
+                          <select #moderatorPick class="mc-brand-input flex-1 min-w-0 !py-1.5 text-sm" [attr.data-testid]="tid('brand-moderator-pick-' + brand.id)">
+                            @for (u of moderatorCandidates(brand.id); track u.user) {
+                              <option [value]="u.user">{{ u.display_name || u.user }}</option>
+                            }
+                          </select>
+                          <button type="button" class="mc-brand-secondary" (click)="addModerator(brand.id, moderatorPick.value)">{{ 'Додати' | t }}</button>
+                        </div>
+                      }
+                    </div>
+                  }
+                </div>
+
+                <!-- Channels & Shared Content column -->
+                <div class="xl:col-span-7 min-w-0 space-y-3">
+                  <app-brand-channels
+                    [brandId]="brand.id"
+                    [channels]="channelStates[brand.id]?.data() || []"
+                    [loading]="channelStates[brand.id]?.loading() || false"
+                    [error]="channelStates[brand.id]?.error() || null"
+                    (retry)="loadChannels(brand.id)"
+                    (channelAdded)="loadChannels(brand.id)"
+                    (channelChanged)="loadChannels(brand.id)" />
+                  <app-brand-shared-content [brandId]="brand.id" />
                 </div>
               </div>
-              <div class="text-sm text-muted-foreground mb-3">{{ (brand.enabled ? 'Активний' : 'Неактивний') | t }}</div>
-              <app-brand-channels [brandId]="brand.id" [channels]="channelStates[brand.id]?.data() || []"
-                [loading]="channelStates[brand.id]?.loading() || false" [error]="channelStates[brand.id]?.error() || null"
-                (retry)="loadChannels(brand.id)" (channelAdded)="onChannelAdded($event)" (channelChanged)="loadChannels(brand.id)" />
-              <app-brand-shared-content [brandId]="brand.id" />
-            </div>
+            </article>
           }
         </div>
       }
 
       <!-- Brand Editor Modal -->
-      <div *ngIf="showEditor()" data-testid="brand-editor-modal" class="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-        <div class="bg-card rounded-xl p-6 w-full max-w-xl mx-4 max-h-[90vh] overflow-y-auto">
-          <h3 class="text-lg font-semibold text-foreground mb-4">{{ (editingBrand() ? 'Редагувати бренд' : 'Новий бренд') | t }}</h3>
-          <div class="space-y-4">
-            <div>
-              <label class="block text-sm font-medium text-slate-700 mb-1">ID</label>
-              <input [(ngModel)]="editorForm.id" [disabled]="!!editingBrand()" placeholder="{{ 'наприклад, my_brand' | t }}" class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm disabled:bg-muted">
+      @if (showEditor()) {
+        <div [attr.data-testid]="tid('brand-editor-modal')" class="fixed inset-0 bg-black/45 flex items-center justify-center z-50 p-4">
+          <div role="dialog" aria-modal="true" aria-labelledby="mc-brand-editor-title" class="w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-xl border border-border bg-card p-4 md:p-5">
+            <h3 id="mc-brand-editor-title" class="text-base font-semibold text-foreground mb-4">
+              {{ (editingBrand() ? 'Редагувати бренд' : 'Новий бренд') | t }}
+            </h3>
+            <div class="space-y-4">
+              <div>
+                <label for="mc-brand-id" class="block text-xs font-semibold uppercase tracking-wide mb-1.5 text-muted-foreground">ID</label>
+                <input id="mc-brand-id" [(ngModel)]="editorForm.id" [disabled]="!!editingBrand()" class="mc-brand-input font-mono" placeholder="{{ 'наприклад, my_brand' | t }}">
+              </div>
+              <div>
+                <label for="mc-brand-name" class="block text-xs font-semibold uppercase tracking-wide mb-1.5 text-muted-foreground">{{ 'Назва' | t }}</label>
+                <input id="mc-brand-name" [(ngModel)]="editorForm.name" class="mc-brand-input" placeholder="{{ 'Назва бренду' | t }}">
+              </div>
+              <label class="inline-flex items-center gap-2 text-sm cursor-pointer text-foreground">
+                <input type="checkbox" [(ngModel)]="editorForm.enabled" class="rounded">
+                <span>{{ 'Бренд активний' | t }}</span>
+              </label>
+              <div>
+                <label for="brand-publication-policy" class="block text-xs font-semibold uppercase tracking-wide mb-1.5 text-muted-foreground">{{ 'Режим публікації' | t }}</label>
+                <select id="brand-publication-policy" [(ngModel)]="editorForm.publicationPolicy" class="mc-brand-input">
+                  <option value="approval_required">{{ 'Після погодження' | t }}</option>
+                  <option value="automatic">{{ 'Автоматично' | t }}</option>
+                </select>
+              </div>
+              <div>
+                <label for="brand-watermark" class="block text-xs font-semibold uppercase tracking-wide mb-1.5 text-muted-foreground">{{ 'Шлях до водяного знака на сервері' | t }}</label>
+                <input id="brand-watermark" [(ngModel)]="editorForm.watermarkPath" class="mc-brand-input">
+              </div>
             </div>
-            <div>
-              <label class="block text-sm font-medium text-slate-700 mb-1">{{ 'Назва' | t }}</label>
-              <input [(ngModel)]="editorForm.name" placeholder="{{ 'Назва бренду' | t }}" class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm">
+            <div class="flex justify-end gap-2 mt-6">
+              <button type="button" (click)="closeEditor()" class="mc-brand-secondary">{{ 'Скасувати' | t }}</button>
+              <button type="button" (click)="saveBrand()" [disabled]="saving() || !canSaveBrand" class="mc-brand-primary">
+                {{ (saving() ? 'Збереження...' : 'Зберегти') | t }}
+              </button>
             </div>
-            <div class="flex items-center gap-2">
-              <input type="checkbox" [(ngModel)]="editorForm.enabled" id="brand-enabled">
-              <label for="brand-enabled" class="text-sm text-slate-700">{{ 'Бренд активний' | t }}</label>
-            </div>
-            <div>
-              <label for="brand-publication-policy" class="block text-sm font-medium text-slate-700 mb-1">{{ 'Режим публікації' | t }}</label>
-              <select id="brand-publication-policy" [(ngModel)]="editorForm.publicationPolicy" class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm">
-                <option value="approval_required">{{ 'Після погодження' | t }}</option>
-                <option value="automatic">{{ 'Автоматично' | t }}</option>
-              </select>
-            </div>
-            <div>
-              <label for="brand-watermark" class="block text-sm font-medium text-slate-700 mb-1">{{ 'Шлях до водяного знака на сервері' | t }}</label>
-              <input id="brand-watermark" [(ngModel)]="editorForm.watermarkPath" class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm">
-            </div>
-          </div>
-          <div class="flex justify-end gap-2 mt-6">
-            <button (click)="closeEditor()" class="px-4 py-2 text-muted-foreground hover:text-slate-800 text-sm font-medium">{{ 'Скасувати' | t }}</button>
-            <button (click)="saveBrand()" [disabled]="saving() || !canSaveBrand" [title]="(saveBrandReason || 'Зберегти') | t" class="px-4 py-2 bg-emerald-600 text-primary-foreground rounded-lg hover:bg-emerald-700 text-sm font-medium disabled:opacity-50">{{ (saving() ? 'Збереження...' : 'Зберегти') | t }}</button>
           </div>
         </div>
-      </div>
+      }
     </div>
   `,
 })
-export class McBrandsComponent implements OnInit {
-  brands = signal<Brand[]>([]);
-  loading = signal(false);
-  error = signal<string | null>(null);
-  saving = signal(false);
-  showEditor = signal(false);
-  editorForm = brandEditorForm();
-  channelStates: Record<string, RemoteState<Channel[]>> = {};
-  editingBrand = signal<Brand | null>(null);
-
-  constructor(
-    private resources: ResourcesApiService,
-    private toast: ToastService,
-    private confirm: ConfirmService,
-    public policy: PolicyService,
-  ) {}
-
-  get canCreateBrand(): boolean { return this.policy.can('create_brand').allowed; }
-  get createBrandReason(): string | null { return this.policy.disabledReason('create_brand'); }
-  get canUpdateBrand(): boolean { return this.policy.can('update_brand').allowed; }
-  get updateBrandReason(): string | null { return this.policy.disabledReason('update_brand'); }
-  get canDeleteBrand(): boolean { return this.policy.can('delete_brand').allowed; }
-  get deleteBrandReason(): string | null { return this.policy.disabledReason('delete_brand'); }
-  get canSaveBrand(): boolean { return this.policy.can(this.editingBrand() ? 'update_brand' : 'create_brand').allowed; }
-  get saveBrandReason(): string | null { return this.policy.disabledReason(this.editingBrand() ? 'update_brand' : 'create_brand'); }
-
-  ngOnInit(): void {
-    this.loadBrands();
-  }
-
-  loadBrands(): void {
-    this.loading.set(true);
-    this.error.set(null);
-    this.resources.brands().subscribe({
-      next: (brands) => {
-        this.brands.set(brands);
-        brands.forEach(b => this.loadChannels(b.id));
-        this.loading.set(false);
-      },
-      error: (err) => { this.error.set(err.message); this.loading.set(false); },
-    });
-  }
-
-  loadChannels(brandId: string): void {
-    const state = this.channelStates[brandId] ||= new RemoteState<Channel[]>([]);
-    state.run(() => this.resources.channels(brandId), 'Не вдалося завантажити канали');
-  }
-
-  openEditor(): void {
-    this.editingBrand.set(null);
-    this.editorForm = brandEditorForm();
-    this.showEditor.set(true);
-  }
-
-  editBrand(brand: Brand): void {
-    this.editingBrand.set(brand);
-    this.editorForm = brandEditorForm(brand);
-    this.showEditor.set(true);
-  }
-
-  closeEditor(): void {
-    this.showEditor.set(false);
-    this.editingBrand.set(null);
-    this.editorForm = brandEditorForm();
-    this.saving.set(false);
-  }
-
-  saveBrand(): void {
-    if (!this.canSaveBrand) return;
-    if (!this.editorForm.id || !this.editorForm.name) {
-      this.toast.show('ID та назва є обов\'язковими', 'error');
-      return;
-    }
-    this.saving.set(true);
-    const payload = brandEditorPayload(this.editorForm, this.editingBrand());
-
-    if (this.editingBrand()) {
-      this.resources.updateBrand(this.editorForm.id, payload).subscribe({
-        next: () => {
-          this.closeEditor();
-          this.loadBrands();
-          this.saving.set(false);
-          this.toast.show('Бренд збережено', 'success');
-        },
-        error: (err) => { this.saving.set(false); this.toast.show(err.message || 'Помилка збереження', 'error'); },
-      });
-    } else {
-      this.resources.createBrand(payload).subscribe({
-        next: () => {
-          this.closeEditor();
-          this.loadBrands();
-          this.saving.set(false);
-          this.toast.show('Бренд створено', 'success');
-        },
-        error: (err) => { this.saving.set(false); this.toast.show(err.message || 'Помилка створення', 'error'); },
-      });
-    }
-  }
-
-  deleteBrand(brand: Brand): void {
-    if (!this.canDeleteBrand) return;
-    this.confirm.confirm({ title: 'Видалити бренд', message: `Ви впевнені, що хочете видалити бренд ${brand.name} (${brand.id})?` }).subscribe((ok) => {
-      if (!ok) return;
-      this.resources.deleteBrand(brand.id).subscribe({
-        next: () => { this.loadBrands(); this.toast.show('Бренд видалено', 'success'); },
-        error: (err) => this.toast.show(err.message || 'Помилка видалення', 'error'),
-      });
-    });
-  }
-
-  onChannelAdded(channel: Channel): void {
-    const brandId = channel.brand_id;
-    this.loadChannels(brandId);
-  }
-}
+// The V3 implementation remains the single owner of Brands data and permissions.
+export class McBrandsComponent extends V3BrandsComponent {}

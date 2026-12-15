@@ -1,6 +1,7 @@
 import { McPublicThemeDirective } from '../mc/mc-public-theme.directive';
+import { UiVersionService } from '../core/services/ui-version.service';
 import { TPipe } from '../core/i18n/t.pipe';
-import { Component, computed, OnDestroy, OnInit, signal } from '@angular/core';
+import { Component, computed, inject, OnDestroy, OnInit, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { SetupCompleteResult, SetupOfficialModule, SetupStatus } from '../core/models';
@@ -57,6 +58,8 @@ type HealthRow = { name: string; status: string; required: boolean; code: string
   templateUrl: './setup.component.html',
 })
 export class SetupComponent implements OnInit, OnDestroy {
+  private readonly uiVersion = inject(UiVersionService);
+  readonly isMc = computed(() => this.uiVersion.version() === 'mc');
   readonly steps = Array.from({ length: LAST_STEP + 1 }, (_, index) => index);
   readonly healthStep = HEALTH_STEP;
   readonly manifestStep = MANIFEST_STEP;

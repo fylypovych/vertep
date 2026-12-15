@@ -1,15 +1,35 @@
-<div class="min-h-screen bg-slate-50 flex items-center justify-center p-4">
-  <main class="bg-white rounded-2xl shadow-lg w-full max-w-2xl p-6">
-    <h1 class="text-xl font-semibold text-slate-900">{{ 'Vertep — Перший запуск' | t }}</h1>
-    <p class="text-sm text-slate-500 mt-1">{{ 'Налаштуємо готову систему за кілька кроків.' | t }}</p>
-    <div class="flex gap-1.5 my-4">
-      @for (index of steps; track index) {
-        <i class="h-1 flex-1 rounded" [class.bg-emerald-500]="index <= step()" [class.bg-slate-200]="index > step()"></i>
-      }
-    </div>
+<div [ngClass]="isMc() ? 'min-h-dvh bg-background text-foreground' : 'min-h-screen bg-slate-50 flex items-center justify-center p-4'">
+  @if (isMc()) {
+    <header class="flex items-center gap-2.5 border-b border-border bg-card px-4 py-3 sm:px-6">
+      <span class="grid size-8 place-items-center rounded-lg border border-border bg-secondary font-semibold text-primary" aria-hidden="true">V</span>
+      <span class="text-sm font-semibold">Vertep</span>
+    </header>
+  }
+  <main [ngClass]="isMc() ? 'mx-auto my-6 w-[calc(100%_-_2rem)] max-w-3xl rounded-xl border border-border bg-card p-4 text-card-foreground sm:my-10 sm:p-6' : 'bg-white rounded-2xl shadow-lg w-full max-w-2xl p-6'">
+    <h1 [ngClass]="isMc() ? 'text-lg font-semibold' : 'text-xl font-semibold text-slate-900'">{{ 'Vertep — Перший запуск' | t }}</h1>
+    <p [ngClass]="isMc() ? 'mt-1 text-xs text-muted-foreground' : 'text-sm text-slate-500 mt-1'">{{ 'Налаштуємо готову систему за кілька кроків.' | t }}</p>
+    @if (isMc() && !askCode()) {
+      <div class="mb-4 mt-4 flex items-center gap-3 border-b border-border pb-4" role="progressbar"
+           [attr.aria-label]="'Vertep — Перший запуск' | t" aria-valuemin="1"
+           [attr.aria-valuenow]="step() + 1" [attr.aria-valuemax]="steps.length">
+        <div class="flex min-w-0 flex-1 gap-1" aria-hidden="true">
+          @for (index of steps; track index) {
+            <span class="h-1.5 flex-1 rounded-full"
+                  [ngClass]="index === step() ? 'bg-primary' : index < step() ? 'bg-primary/50' : 'bg-muted'"></span>
+          }
+        </div>
+        <span class="text-xs tabular-nums text-muted-foreground" aria-hidden="true">{{ step() + 1 }} / {{ steps.length }}</span>
+      </div>
+    } @else if (!isMc()) {
+      <div class="flex gap-1.5 my-4">
+        @for (index of steps; track index) {
+          <i class="h-1 flex-1 rounded" [class.bg-emerald-500]="index <= step()" [class.bg-slate-200]="index > step()"></i>
+        }
+      </div>
+    }
 
     @if (error()) {
-      <div class="bg-red-50 border border-red-200 rounded-lg p-3 mb-4 text-sm text-red-700" data-testid="setup-error">{{ error() }}</div>
+      <div class="bg-red-50 border border-red-200 rounded-lg p-3 mb-4 text-sm text-red-700" [attr.role]="isMc() ? 'alert' : null" data-testid="setup-error">{{ error() }}</div>
     }
 
     @if (askCode()) {
@@ -271,8 +291,8 @@
         }
       </section>
 
-      <div class="flex justify-between mt-6">
-        <button id="back" type="button" class="px-4 py-2 text-sm text-slate-600 hover:text-slate-800" [style.visibility]="step() ? 'visible' : 'hidden'" (click)="back()">{{ 'Назад' | t }}</button>
+      <div [ngClass]="isMc() ? 'mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4' : 'flex justify-between mt-6'">
+        <button id="back" type="button" [ngClass]="isMc() ? 'rounded-md border border-border px-4 py-2 text-sm text-muted-foreground hover:bg-secondary hover:text-foreground' : 'px-4 py-2 text-sm text-slate-600 hover:text-slate-800'" [style.visibility]="step() ? 'visible' : 'hidden'" (click)="back()">{{ 'Назад' | t }}</button>
         <button id="next" type="button" class="wizard-primary" [disabled]="nextDisabled()" (click)="next()">{{ (nextLabel()) | t }}</button>
       </div>
     }

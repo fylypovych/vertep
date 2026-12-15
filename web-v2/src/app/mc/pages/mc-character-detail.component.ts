@@ -1,0 +1,342 @@
+import { ChangeDetectionStrategy, Component, signal } from '@angular/core';
+import { CommonModule } from '@angular/common';
+import { FormsModule } from '@angular/forms';
+import { RouterModule } from '@angular/router';
+import { TPipe } from '../../core/i18n/t.pipe';
+import { LoadingStateComponent } from '../../shared/loading-state.component';
+import { ErrorStateComponent } from '../../shared/error-state.component';
+import { CharacterDetailController } from '../../v3/pages/character-detail.controller';
+
+@Component({
+  selector: 'app-mc-character-detail',
+  standalone: true,
+  imports: [
+    CommonModule,
+    FormsModule,
+    RouterModule,
+    TPipe,
+    LoadingStateComponent,
+    ErrorStateComponent,
+  ],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  template: `
+    <div class="space-y-3" [attr.data-testid]="tid('character-detail-page')">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <a [routerLink]="panel + '/characters'" class="inline-flex items-center gap-1.5 text-sm font-medium hover:underline" style="color: hsl(var(--primary))">
+          ← {{ 'Назад до персонажів' | t }}
+        </a>
+        <div class="flex items-center gap-3">
+          @if (isEdit()) {
+            <button type="button" (click)="deleteCharacter()"
+                    [disabled]="!canDelete" [title]="(deleteReason || 'Видалити') | t"
+                    class="rounded-md border border-destructive/25 bg-destructive/10 px-3 py-1.5 text-sm text-destructive disabled:opacity-50" [attr.data-testid]="tid('character-delete-btn')">
+              {{ 'Видалити' | t }}
+            </button>
+          }
+          <a [routerLink]="panel + '/characters'" class="rounded-md border border-border bg-secondary px-3 py-1.5 text-sm text-foreground">{{ 'Скасувати' | t }}</a>
+          <button type="button" (click)="save()"
+                  [disabled]="loading() || saving() || !formId || !name || !canSave"
+                  [title]="(saveReason || 'Зберегти') | t"
+                  [attr.data-testid]="tid('character-save-btn')"
+                  class="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground disabled:opacity-50">
+            {{ (saving() ? 'Збереження...' : (isEdit() ? 'Зберегти' : 'Створити')) | t }}
+          </button>
+        </div>
+      </div>
+
+      @if (loading()) {
+        <app-loading-state />
+      } @else if (error()) {
+        <app-error-state [message]="error()!" (retry)="reload()" />
+      } @else {
+        <div class="grid min-w-0 items-start gap-3 lg:grid-cols-12" [attr.data-testid]="tid('character-profile')">
+          <aside class="min-w-0 space-y-3 lg:col-span-4">
+            <section class="rounded-xl border border-border bg-card p-3 md:p-4" data-testid="v3-profile-identity-card">
+              <div class="flex flex-wrap items-center gap-3">
+                <div class="flex size-14 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-border bg-secondary text-lg font-semibold">
+                  @if (primaryAvatarUrl(); as url) {
+                    @if (failedAvatarUrl() !== url) {
+                      <img [src]="url" [alt]="name" (error)="failedAvatarUrl.set(url)" class="size-full object-cover" data-testid="v3-profile-avatar-img">
+                    } @else {
+                      <span data-testid="v3-profile-avatar-initials">{{ initialsForProfile() }}</span>
+                    }
+                  } @else {
+                    <span data-testid="v3-profile-avatar-initials">{{ initialsForProfile() }}</span>
+                  }
+                </div>
+                <div class="min-w-0 flex-1">
+                  <h2 class="break-words text-sm font-semibold text-foreground" data-testid="v3-profile-title">{{ (name || 'Новий персонаж') | t }}</h2>
+                  <p class="break-all font-mono text-xs text-muted-foreground" data-testid="v3-profile-subtitle">{{ (formId ? '@' + formId : 'Новий запис') | t }}</p>
+                </div>
+                <span class="rounded-md border border-border bg-secondary px-2 py-1 text-xs"
+                      [class.text-success]="isActive" [class.text-muted-foreground]="!isActive" data-testid="v3-profile-status">
+                  {{ (isActive ? 'Активний' : 'Неактивний') | t }}
+                </span>
+              </div>
+              @if (badges().length) {
+                <div class="mt-3 flex flex-wrap gap-1.5">
+                  @for (badge of badges(); track badge.label) {
+                    <span class="rounded-md border border-border bg-secondary px-2 py-0.5 text-xs text-muted-foreground"
+                          [class.text-success]="badge.tone === 'emerald'" [class.text-info]="badge.tone === 'sky'"
+                          [class.text-warning]="badge.tone === 'amber' || badge.tone === 'coral'">{{ badge.label | t }}</span>
+                  }
+                </div>
+              }
+              @if (stats().length) {
+                <dl class="mt-3 grid grid-cols-2 gap-2 border-t border-border pt-3" data-testid="v3-profile-stats">
+                  @for (stat of stats(); track stat.label) {
+                    <div class="min-w-0">
+                      <dt class="text-xs text-muted-foreground">{{ stat.label | t }}</dt>
+                      <dd class="break-words font-mono text-xs font-medium text-foreground">{{ stat.value | t }}</dd>
+                    </div>
+                  }
+                </dl>
+              }
+            </section>
+
+          <!-- Left extra card: Quick visual references preview -->
+          <section class="min-w-0 rounded-xl border border-border bg-card p-3 md:p-4" [attr.data-testid]="tid('character-refs-summary')">
+            <header class="border-b border-border pb-2">
+              <p class="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{{ 'Зовнішність' | t }}</p>
+              <h3 class="text-sm font-semibold text-foreground">{{ 'Референси персонажа' | t }}</h3>
+            </header>
+            @if (isEdit()) {
+              @if (references().length > 0) {
+                <div class="grid grid-cols-3 gap-2 pt-1 mb-3">
+                  @for (ref of references(); track ref.filename) {
+                    <div class="min-w-0">
+                      <div class="relative aspect-square rounded-lg overflow-hidden border" style="border-color: hsl(var(--border))" [attr.data-testid]="tid('character-ref-thumb')">
+                        <img [src]="referenceUrl(ref.filename)" [alt]="ref.filename" class="w-full h-full object-cover">
+                        <button type="button" (click)="deleteReference(ref.filename)"
+                                [disabled]="!canSave || saving()"
+                                aria-label="{{ 'Видалити референс' | t }}"
+                                class="absolute top-1 right-1 w-5 h-5 rounded-full bg-card border text-xs leading-none flex items-center justify-center"
+                                style="border-color: hsl(var(--border)); color: hsl(var(--foreground))">×</button>
+                      </div>
+                      @if (primaryReference() === ref.filename) {
+                        <p class="mt-1 text-xs font-medium" style="color: hsl(var(--primary))">{{ 'Головне зображення' | t }}</p>
+                      } @else if (canSave) {
+                        <button type="button" class="mt-1 text-xs font-medium hover:underline"
+                                style="color: hsl(var(--primary))" [disabled]="saving()"
+                                [attr.data-testid]="tid('character-primary-') + ref.filename"
+                                (click)="primaryReference.set(ref.filename)">{{ 'Зробити головним' | t }}</button>
+                      }
+                    </div>
+                  }
+                </div>
+              } @else {
+                <p class="text-xs py-2" style="color: hsl(var(--muted-foreground))">{{ 'Референси ще не завантажені' | t }}</p>
+              }
+              <input type="file" accept="image/png,image/jpeg,image/webp" multiple
+                     [disabled]="!canSave || saving()"
+                     (change)="uploadReferences($event)"
+                     [attr.data-testid]="tid('character-reference-input')"
+                     class="text-xs w-full">
+            } @else {
+              @if (pendingReferences().length > 0) {
+                <ul class="text-xs pt-1 mb-3 space-y-1" style="color: hsl(var(--muted-foreground))" [attr.data-testid]="tid('character-pending-refs')">
+                  @for (file of pendingReferences(); track file.name) {
+                    <li class="flex justify-between gap-2"><span class="truncate">{{ file.name }}</span>
+                      <button type="button" (click)="removePendingReference(file)" aria-label="{{ 'Видалити референс' | t }}">×</button></li>
+                  }
+                </ul>
+              } @else {
+                <p class="text-xs py-2" style="color: hsl(var(--muted-foreground))">{{ 'Фото зовнішності персонажа: завантажаться під час збереження.' | t }}</p>
+              }
+              <input type="file" accept="image/png,image/jpeg,image/webp" multiple
+                     [disabled]="!canSave || saving()"
+                     (change)="addPendingReferences($event)"
+                     [attr.data-testid]="tid('character-reference-input')"
+                     class="text-xs w-full">
+            }
+          </section>
+
+          </aside>
+          <div class="min-w-0 space-y-3 lg:col-span-8">
+          <!-- Right column: Structured configuration sections -->
+          <section class="min-w-0 rounded-xl border border-border bg-card p-3 md:p-4">
+            <header class="border-b border-border pb-2">
+              <p class="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{{ 'Профіль персонажа' | t }}</p>
+              <h3 class="text-sm font-semibold text-foreground">{{ 'Основна інформація' | t }}</h3>
+            </header>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4 pt-3">
+              <div>
+                <label class="block text-xs font-semibold uppercase tracking-wide mb-1.5" style="color: hsl(var(--muted-foreground))">
+                  ID <span style="color: var(--mc-text-destructive)">*</span>
+                </label>
+                <input [(ngModel)]="formId" [disabled]="isEdit()" [attr.data-testid]="tid('character-id')"
+                       class="w-full rounded-md border border-border bg-card px-2.5 py-1.5 text-sm text-foreground disabled:opacity-60 font-mono" placeholder="unicorns-narrator">
+              </div>
+              <div>
+                <label class="block text-xs font-semibold uppercase tracking-wide mb-1.5" style="color: hsl(var(--muted-foreground))">
+                  {{ 'Назва' | t }} <span style="color: var(--mc-text-destructive)">*</span>
+                </label>
+                <input [(ngModel)]="name" [attr.data-testid]="tid('character-name')" class="w-full rounded-md border border-border bg-card px-2.5 py-1.5 text-sm text-foreground disabled:opacity-60">
+              </div>
+              <div>
+                <label class="block text-xs font-semibold uppercase tracking-wide mb-1.5" style="color: hsl(var(--muted-foreground))">
+                  {{ 'Мова' | t }}
+                </label>
+                <select [(ngModel)]="language" [attr.data-testid]="tid('character-language')" class="w-full rounded-md border border-border bg-card px-2.5 py-1.5 text-sm text-foreground disabled:opacity-60">
+                  <option value="uk">{{ 'Українська' | t }}</option>
+                  <option value="en">English</option>
+                  <option value="pl">Polski</option>
+                  <option value="de">Deutsch</option>
+                </select>
+              </div>
+              <div>
+                <label class="block text-xs font-semibold uppercase tracking-wide mb-1.5" style="color: hsl(var(--muted-foreground))">
+                  {{ 'Власник (бренд)' | t }}
+                </label>
+                @if (brands().length) {
+                  <!-- The Characters module never moves a character to another brand: the owner is set once. -->
+                  <select [(ngModel)]="ownerBrandId" [disabled]="isEdit()" [attr.data-testid]="tid('character-brand')" class="w-full rounded-md border border-border bg-card px-2.5 py-1.5 text-sm text-foreground disabled:opacity-60">
+                    @if (ownerBrandId && !hasBrand(ownerBrandId)) {
+                      <option [value]="ownerBrandId">{{ ownerBrandId }}</option>
+                    }
+                    @for (brand of brands(); track brand.id) {
+                      <option [value]="brand.id">{{ brand.name }} ({{ brand.id }})</option>
+                    }
+                  </select>
+                } @else {
+                  <input [(ngModel)]="ownerBrandId" [disabled]="isEdit()" [attr.data-testid]="tid('character-brand')" class="w-full rounded-md border border-border bg-card px-2.5 py-1.5 text-sm text-foreground disabled:opacity-60 font-mono" placeholder="vertep">
+                }
+              </div>
+              <div class="flex items-end pb-2">
+                <label class="inline-flex items-center gap-2 text-sm cursor-pointer" style="color: hsl(var(--foreground))">
+                  <input type="checkbox" [(ngModel)]="enabled" [attr.data-testid]="tid('character-enabled')" class="rounded">
+                  <span>{{ 'Персонаж увімкнений (legacy)' | t }}</span>
+                </label>
+              </div>
+            </div>
+          </section>
+
+          <section class="min-w-0 rounded-xl border border-border bg-card p-3 md:p-4">
+            <header class="border-b border-border pb-2">
+              <p class="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{{ 'Сценарій і характер' | t }}</p>
+              <h3 class="text-sm font-semibold text-foreground">{{ 'Системний промпт' | t }}</h3>
+            </header>
+            <div class="pt-3">
+              <textarea [(ngModel)]="systemPrompt" rows="6" [attr.data-testid]="tid('character-system-prompt')"
+                        class="w-full rounded-md border border-border bg-card px-2.5 py-1.5 text-sm text-foreground disabled:opacity-60 font-mono resize-y"
+                        placeholder="{{ 'Опишіть стиль мовлення, характер, знання та обмеження персонажа.' | t }}"></textarea>
+            </div>
+          </section>
+
+          <section class="min-w-0 rounded-xl border border-border bg-card p-3 md:p-4">
+            <header class="border-b border-border pb-2">
+              <p class="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{{ 'TTS' | t }}</p>
+              <h3 class="text-sm font-semibold text-foreground">{{ 'Налаштування голосу' | t }}</h3>
+            </header>
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-4 pt-3">
+              <div>
+                <label class="block text-xs font-semibold uppercase tracking-wide mb-1.5" style="color: hsl(var(--muted-foreground))">{{ 'Провайдер' | t }}</label>
+                <select [(ngModel)]="voice.provider" class="w-full rounded-md border border-border bg-card px-2.5 py-1.5 text-sm text-foreground disabled:opacity-60">
+                  <option value="none">{{ 'Немає (тимчасово)' | t }}</option>
+                  <option value="mock">{{ 'Mock (тест)' | t }}</option>
+                  <option value="piper">Piper (MIT)</option>
+                  <option value="kokoro">Kokoro (Apache-2.0)</option>
+                </select>
+              </div>
+              <div>
+                <label class="block text-xs font-semibold uppercase tracking-wide mb-1.5" style="color: hsl(var(--muted-foreground))">{{ 'Мова' | t }}</label>
+                <select [(ngModel)]="voice.language" class="w-full rounded-md border border-border bg-card px-2.5 py-1.5 text-sm text-foreground disabled:opacity-60">
+                  <option value="uk">{{ 'Українська' | t }}</option>
+                  <option value="en">English</option>
+                  <option value="pl">Polski</option>
+                  <option value="de">Deutsch</option>
+                </select>
+              </div>
+              <div>
+                <label class="block text-xs font-semibold uppercase tracking-wide mb-1.5" style="color: hsl(var(--muted-foreground))">{{ 'Голос (voice ID)' | t }}</label>
+                <input [(ngModel)]="voice.voice" class="w-full rounded-md border border-border bg-card px-2.5 py-1.5 text-sm text-foreground disabled:opacity-60" placeholder="uk_Kyiv">
+              </div>
+            </div>
+          </section>
+
+          <section class="min-w-0 rounded-xl border border-border bg-card p-3 md:p-4">
+            <header class="border-b border-border pb-2">
+              <p class="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{{ 'Медіаконвеєр' | t }}</p>
+              <h3 class="text-sm font-semibold text-foreground">{{ 'Візуальний стиль і генерація' | t }}</h3>
+            </header>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4 pt-3">
+              <div>
+                <label class="block text-xs font-semibold uppercase tracking-wide mb-1.5" style="color: hsl(var(--muted-foreground))">{{ 'Стиль' | t }}</label>
+                <input [(ngModel)]="visual.style" class="w-full rounded-md border border-border bg-card px-2.5 py-1.5 text-sm text-foreground disabled:opacity-60" placeholder="warm documentary illustration">
+              </div>
+              <div>
+                <label class="block text-xs font-semibold uppercase tracking-wide mb-1.5" style="color: hsl(var(--muted-foreground))">{{ 'Співвідношення сторін' | t }}</label>
+                <select [(ngModel)]="visual.aspect_ratio" class="w-full rounded-md border border-border bg-card px-2.5 py-1.5 text-sm text-foreground disabled:opacity-60">
+                  <option value="16:9">{{ '16:9 (YouTube, горизонтальне)' | t }}</option>
+                  <option value="9:16">{{ '9:16 (Shorts/Reels/TikTok, вертикальне)' | t }}</option>
+                  <option value="1:1">{{ '1:1 (квадратне)' | t }}</option>
+                  <option value="4:3">4:3</option>
+                </select>
+              </div>
+              <div>
+                <label class="block text-xs font-semibold uppercase tracking-wide mb-1.5" style="color: hsl(var(--muted-foreground))">{{ 'Пресет виводу' | t }}</label>
+                <select [(ngModel)]="visual.output_preset" class="w-full rounded-md border border-border bg-card px-2.5 py-1.5 text-sm text-foreground disabled:opacity-60">
+                  <option value="youtube">YouTube (1080p/720p)</option>
+                  <option value="shorts">YouTube Shorts</option>
+                  <option value="tiktok">TikTok</option>
+                  <option value="reels">Instagram Reels</option>
+                </select>
+              </div>
+              <div>
+                <label class="block text-xs font-semibold uppercase tracking-wide mb-1.5" style="color: hsl(var(--muted-foreground))">{{ 'Шаблон генерації зображень' | t }}</label>
+                @if (workflows().length) {
+                  <select [(ngModel)]="generation.workflow" [attr.data-testid]="tid('character-workflow')" class="w-full rounded-md border border-border bg-card px-2.5 py-1.5 text-sm text-foreground disabled:opacity-60">
+                    @if (generation.workflow && !hasWorkflow(generation.workflow)) {
+                      <option [value]="generation.workflow">{{ generation.workflow }}</option>
+                    }
+                    @for (wf of workflows(); track wf.path) {
+                      <option [value]="wf.path">{{ wf.type }} / {{ wf.name }}</option>
+                    }
+                  </select>
+                } @else {
+                  <input [(ngModel)]="generation.workflow" [attr.data-testid]="tid('character-workflow')" class="w-full rounded-md border border-border bg-card px-2.5 py-1.5 text-sm text-foreground disabled:opacity-60 font-mono" placeholder="workflows/image/demo.json">
+                }
+                <p class="text-xs mt-1" style="color: hsl(var(--muted-foreground))">{{ 'ComfyUI-шаблон із розділу «Шаблони обробки», яким генеруються кадри персонажа.' | t }}</p>
+              </div>
+              <div>
+                <label class="block text-xs font-semibold uppercase tracking-wide mb-1.5" style="color: hsl(var(--muted-foreground))">{{ 'Мін. VRAM (МБ)' | t }}</label>
+                <input type="number" [(ngModel)]="generation.min_vram_mb" min="0" step="512" class="w-full rounded-md border border-border bg-card px-2.5 py-1.5 text-sm text-foreground disabled:opacity-60">
+              </div>
+              <div>
+                <label class="block text-xs font-semibold uppercase tracking-wide mb-1.5" style="color: hsl(var(--muted-foreground))">{{ 'Макс. спроб' | t }}</label>
+                <input type="number" [(ngModel)]="generation.max_retries" min="0" max="10" class="w-full rounded-md border border-border bg-card px-2.5 py-1.5 text-sm text-foreground disabled:opacity-60">
+              </div>
+            </div>
+          </section>
+
+          <section class="min-w-0 rounded-xl border border-border bg-card p-3 md:p-4">
+            <header class="border-b border-border pb-2">
+              <p class="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{{ 'Канали' | t }}</p>
+              <h3 class="text-sm font-semibold text-foreground">{{ 'Публікація' | t }}</h3>
+            </header>
+            <div class="space-y-3 pt-3">
+              <label class="inline-flex items-center gap-2 text-sm cursor-pointer" style="color: hsl(var(--foreground))">
+                <input type="checkbox" [(ngModel)]="publishing.enabled" class="rounded">
+                <span>{{ 'Увімкнути автопублікацію' | t }}</span>
+              </label>
+              <div>
+                <label class="block text-xs font-semibold uppercase tracking-wide mb-1.5" style="color: hsl(var(--muted-foreground))">{{ 'Канали (через кому)' | t }}</label>
+                <input [(ngModel)]="publishing.channels" class="w-full rounded-md border border-border bg-card px-2.5 py-1.5 text-sm text-foreground disabled:opacity-60" placeholder="youtube,tiktok,facebook,instagram,threads">
+              </div>
+            </div>
+          </section>
+
+          </div>
+        </div>
+      }
+    </div>
+  `,
+})
+export class McCharacterDetailComponent extends CharacterDetailController {
+  readonly failedAvatarUrl = signal<string | null>(null);
+
+  initialsForProfile(): string {
+    const words = this.name.trim().split(/\s+/).filter(Boolean);
+    return (words.length > 1 ? words[0][0] + words[1][0] : words[0]?.slice(0, 2) || 'V').toUpperCase();
+  }
+}
