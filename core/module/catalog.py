@@ -29,6 +29,8 @@ def _deployed_roles(node: dict) -> set[str]:
         plan = json.loads((config_root() / "deployment-plan.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         plan = {}
+    if plan.get("schema") == 2:
+        return {"core", *plan.get("selected_modules", [])}
     from ..deployment_plan import plan_scope
     return {"core", *plan_scope(plan)[1]}
 
@@ -64,7 +66,8 @@ def compatibility(manifest: ModuleManifest, node: dict, profile: dict, bundled_r
         reasons.append(f"Недостатньо CPU: потрібно {requirements['min_cpu_cores']}, є {node['cpu_cores']}")
     if manifest.placement["target"] == "isolated_lab" and profile != {"environment": "nonproduction", "isolation": "vm"}:
         reasons.append("LAB розміщується лише на окремому nonproduction вузлі у власній VM")
-    if bundled_role and "worker" not in _deployed_roles(node) and bundled_role not in _deployed_roles(node):
+    deployed = _deployed_roles(node) if bundled_role else set()
+    if bundled_role and not ({"worker", bundled_role, manifest.module_id} & deployed):
         reasons.append("На вузлі не розгорнуто середовище виконання цієї функції")
     return reasons
 

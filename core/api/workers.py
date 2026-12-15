@@ -65,7 +65,10 @@ def heartbeat(payload: WorkerHeartbeat, request: Request):
         from ..first_run import _read
         from ..local_node import local_node_id
 
-        system_only = payload.node_name == local_node_id() and is_core_system_worker(_read("deployment-plan.json"))
+        plan = _read("deployment-plan.json")
+        if plan.get("schema") == 2 and (_read("hardware.json").get("gpu") or {}).get("vendor") == "none":
+            plan = {**plan, "selected_modules": [module for module in plan.get("selected_modules", []) if module != "image"]}
+        system_only = payload.node_name == local_node_id() and is_core_system_worker(plan)
     if record and registered_role != UNASSIGNED_NODE_ROLE and record.get("capabilities_managed"):
         allowed_for_node = set(record.get("capabilities") or [])
     if system_only and data["role"] != registered_role:

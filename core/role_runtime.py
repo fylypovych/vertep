@@ -79,6 +79,8 @@ def locally_deployed_roles() -> set[str]:
         return set()
     if not isinstance(plan, dict):
         return set()
+    if plan.get("schema") == 2:
+        return set(plan.get("system_components") or []) | set(plan.get("selected_modules") or [])
     from .deployment_plan import plan_scope
     role, extras = plan_scope(plan)
     return {role, *extras} if role else set()
@@ -115,7 +117,7 @@ def _additional_roles() -> set[str]:
     deployed = locally_deployed_roles()
     if deployed:
         return deployed - {_local_role()}
-    return {item.strip() for item in os.getenv("NODE_ADDITIONAL_ROLES", "").split(",") if item.strip()}
+    return set()
 
 
 def _additional_role_evidence(role: str) -> dict | None:
@@ -123,10 +125,12 @@ def _additional_role_evidence(role: str) -> dict | None:
     inventory = _deployment_inventory()
     if inventory is None:
         return None
-    required = set((node_roles().get(role) or {}).get("services") or [])
+    from .deployment_plan import deployment_services
+    module_services = (deployment_services() or {}).get("modules", {})
+    required = set(module_services.get(role, (node_roles().get(role) or {}).get("services") or []))
     containers = {item.get("service"): item for item in inventory.get("containers") or []}
     from .health_checks import run_checks, health_status
-    checks = run_checks(role)
+    checks = run_checks(_local_role(), selected_modules=[role]) if role in module_services else run_checks(role)
     return {"services_total": len(required),
             "services_missing": sorted(required - set(containers)),
             "services_unhealthy": sorted(name for name in required & set(containers)

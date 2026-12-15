@@ -133,6 +133,8 @@ def _gpu_stand() -> bool:
         plan = json.loads((config_root() / "deployment-plan.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
+    if plan.get("schema") == 2:
+        return "image" in plan.get("selected_modules", [])
     from ..deployment_plan import plan_scope
     role, extras = plan_scope(plan)
     return (role == "gpu" or "gpu" in extras

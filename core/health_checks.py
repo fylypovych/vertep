@@ -22,8 +22,15 @@ REQUIRED_HEALTH_CHECKS = {
 }
 
 
+MODULE_HEALTH_CHECKS = {
+    "image": {"gpu", "cuda", "comfyui"}, "text": {"ollama"}, "audio": {"tts"},
+    "publisher": {"publisher"}, "backup": {"backup"}, "monitoring": {"monitoring"},
+}
+
+
 def health_selection(role: str, backend: str | None = None,
-                     additional_roles: list[str] | None = None) -> tuple[set[str], set[str]]:
+                     additional_roles: list[str] | None = None, *,
+                     selected_modules: list[str] | None = None) -> tuple[set[str], set[str]]:
     """Use the same applied plan and installation backend as deployment.
 
     An explicit wizard backend replaces the saved backend. Explicit additional
@@ -40,25 +47,27 @@ def health_selection(role: str, backend: str | None = None,
     plan = document("deployment-plan.json")
     installation = document("installation.json")
     selection = {} if installation.get("completed_at") else document("setup-selection.json")
-    if additional_roles is None:
-        applied_role, applied_extras = plan_scope(plan)
-        extras = (set(applied_extras) if applied_role == role else
-                  {item.strip() for item in os.getenv("NODE_ADDITIONAL_ROLES", "").split(",") if item.strip()})
-        if selection.get("role") == role:
-            extras = set(selection.get("additional_roles", []))
+    if selected_modules is not None or (plan.get("schema") == 2 and role in {"core", "worker"} and additional_roles is None):
+        modules = set(selected_modules if selected_modules is not None else selection.get("selected_modules", plan.get("selected_modules") or []))
+        if selected_modules is None and (document("hardware.json").get("gpu") or {}).get("vendor") == "none":
+            modules.discard("image")
+        if not modules <= MODULE_HEALTH_CHECKS.keys():
+            raise ValueError("Unsupported health module")
+        roles = {role, *modules}
+        required = set(REQUIRED_HEALTH_CHECKS[role]).union(*(MODULE_HEALTH_CHECKS[item] for item in modules))
     else:
-        extras = set(additional_roles)
-    if role != "core":
-        extras = set()
-    roles = {role, *extras}
-    if not roles <= REQUIRED_HEALTH_CHECKS.keys():
-        raise ValueError("Unsupported health role")
+        applied_role, applied_extras = plan_scope(plan)
+        extras = set(additional_roles if additional_roles is not None else (
+            selection.get("additional_roles", applied_extras) if applied_role == role or selection.get("role") == role else []))
+        roles = {role, *(extras if role == "core" else set())}
+        if not roles <= REQUIRED_HEALTH_CHECKS.keys():
+            raise ValueError("Unsupported health role")
+        required = set().union(*(REQUIRED_HEALTH_CHECKS[item] for item in roles))
     saved = installation.get("ai_backend") or {}
     explicit_backend = backend is not None
     backend = backend if explicit_backend else saved.get("type", selection.get("ai_backend", "skip"))
     if backend not in {"skip", "ollama", "external", "openai"}:
         raise ValueError("Unsupported AI backend")
-    required = set().union(*(REQUIRED_HEALTH_CHECKS[item] for item in roles))
     if role == "core" and backend == "ollama":
         # A completed installation with local managed Ollama (no external URL)
         # only runs the Ollama container when the applied deployment plan
@@ -292,11 +301,12 @@ def effective_health_role() -> str:
 
 
 def run_checks(role: str | None = None, *, backend: str | None = None,
-               additional_roles: list[str] | None = None, backend_url: str | None = None) -> dict:
+               additional_roles: list[str] | None = None, backend_url: str | None = None,
+               selected_modules: list[str] | None = None) -> dict:
     role = role or effective_health_role()
     if role == "unassigned":
         role = "core"
-    roles, required = health_selection(role, backend, additional_roles)
+    roles, required = health_selection(role, backend, additional_roles, selected_modules=selected_modules)
     checks = {"role": role, "selected_roles": sorted(roles), "checked_at": datetime.now(timezone.utc).isoformat(),
               "required": sorted(required)}
     checks["docker"] = check_docker()
@@ -306,7 +316,7 @@ def run_checks(role: str | None = None, *, backend: str | None = None,
         checks["core_api"] = (True, "local")
         checks["ollama"] = (None, "not-applicable")
         checks["monitoring"] = (None, "not-applicable")
-    if "gpu" in roles:
+    if "gpu" in required:
         checks["gpu"] = check_gpu()
         checks["cuda"] = check_cuda()
         checks["comfyui"] = check_comfyui()
@@ -330,11 +340,14 @@ def run_checks(role: str | None = None, *, backend: str | None = None,
     if role == "core" and "gpu_worker" not in checks:
         from .deployment_plan import is_core_system_worker
         from .first_run import _read, is_configured
-        if is_configured() and (roles - {"core", "gpu"} or is_core_system_worker(_read("deployment-plan.json"))):
+        plan = _read("deployment-plan.json")
+        runs_worker = ("worker" in plan.get("system_components", []) if plan.get("schema") == 2
+                       else is_core_system_worker(plan))
+        if is_configured() and (roles - {"core", "gpu"} or runs_worker):
             required.add("local_worker")
             checks["required"] = sorted(required)
             checks["local_worker"] = check_local_worker()
-    if "voice" in roles:
+    if "tts" in required:
         checks["tts"] = check_tts()
     if "publisher" in roles:
         checks["publisher"] = check_publisher()

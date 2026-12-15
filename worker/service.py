@@ -96,7 +96,40 @@ def role_self_test(role: str, metrics: dict, adapter: ComputeProvider | None = N
     started = time.monotonic()
     evidence = {}
     try:
-        if role == "worker" or (role == "core" and system_worker_only()):
+        from worker.node_role import engine_runtimes, modular_plan
+        modern = modular_plan()
+        if modern is not None and role in {"core", "worker"}:
+            modules = set(execution_scope()[1])
+            evidence["runtime"] = role
+            if "moneyprinter" in engine_runtimes():
+                response = httpx.get(os.getenv("MONEY_PRINTER_HEALTH_URL", "http://moneyprinter:8098/health"), timeout=15)
+                response.raise_for_status()
+                evidence["moneyprinter"] = {"http_status": response.status_code,
+                                            "sha256": hashlib.sha256(response.content).hexdigest()}
+            probes = {"text": ("OLLAMA_HEALTH_URL", "http://ollama:11434/api/tags"),
+                      "audio": ("TTS_HEALTH_URL", "http://tts:8090/health"),
+                      "publisher": ("PUBLISHER_HEALTH_URL", "http://publisher-worker:8091/health"),
+                      "monitoring": ("PROMETHEUS_URL", "http://monitoring:9090/-/healthy")}
+            for module in sorted(modules & probes.keys()):
+                if module == "audio" and os.getenv("TTS_PROVIDER", "").strip().lower() in {"none", "disabled", "off"}:
+                    evidence["voice_disabled"] = "TTS provider disabled"
+                    continue
+                variable, default = probes[module]
+                httpx.get(os.getenv(variable, default), timeout=15).raise_for_status()
+            if "image" in modules:
+                result = role_self_test("gpu", metrics, adapter)  # existing image probe, not the node identity
+                if result.get("not_ready") == "image_model_missing" and role == "core":
+                    evidence["gpu"] = {"status": "NOT_READY", "reason": "image_model_missing", "error": result.get("error")}
+                elif result["status"] != "PASSED":
+                    raise RuntimeError(result.get("error", "Image self-test failed"))
+                else:
+                    evidence["gpu"] = result["evidence"]
+            if "backup" in modules:
+                result = role_self_test("backup", metrics, adapter)
+                if result["status"] != "PASSED":
+                    raise RuntimeError(result.get("error", "Backup self-test failed"))
+                evidence["backup"] = result["evidence"]
+        elif role == "worker" or (role == "core" and system_worker_only()):
             evidence["runtime"] = "worker"
         elif role == "core":
             additional = set(execution_scope()[1])
@@ -853,8 +886,7 @@ def _sync_node_config(control: dict, synced_path: Path, payload: dict, detected:
     save_synced_node_config(configuration, synced_path)
     allowed = {str(item).strip() for item in configuration["allowed_capabilities"] if isinstance(item, str) and item.strip()}
     payload["capabilities"] = sorted(set(detected) & allowed)
-    if not payload["capabilities"]:
-        payload["supported_tasks"] = []
+    payload["supported_tasks"] = role_supported_tasks() if payload["capabilities"] else []
     return bool(payload["capabilities"]) and not system_worker_only()
 
 
@@ -870,7 +902,7 @@ def main() -> None:
         apply_provider_config(snapshot["config"], snapshot["revision"])
     supported_tasks = role_supported_tasks()
     role = configured_role()
-    workload_enabled = role != "worker" and not system_worker_only()
+    workload_enabled = bool(supported_tasks) and not system_worker_only()
     supported_workflows = [item.strip() for item in os.getenv("SUPPORTED_WORKFLOWS", "*").split(",") if item.strip()]
     metrics = gpu_info()
     require_gpu = requires_gpu()

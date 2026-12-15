@@ -164,13 +164,13 @@ for line in sys.stdin:
 ' "$VERTEP_UPDATE_STATUS_FILE"
 }
 selected_runtime_services(){
-  python3 - "$ROOT/config/deployment-plan.json" <<'PY'
+  python3 - "$ROOT/config/deployment-plan.json" "${GPU_VENDOR:-none}" <<'PY'
 import json, sys
 from pathlib import Path
 try:
     value = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
     for service in value.get("services", []):
-        if service != "migrate":
+        if service != "migrate" and not (service == "comfyui" and sys.argv[2] == "none"):
             print(service)
 except (OSError, ValueError):
     pass
@@ -663,7 +663,6 @@ print("\x1f".join(str(s.get(k, "")) for k in ("request_id", "state", "progress",
     fi
     mapfile -t selected_services < <(selected_runtime_services)
     [[ ${#selected_services[@]} -gt 0 ]] || mapfile -t selected_services < <("${compose[@]}" ps --services --filter status=running)
-    if [[ "$role" == "worker" ]]; then selected_services=(worker); fi
     [[ ${#selected_services[@]} -gt 0 ]] || { echo "No active Vertep services found" >&2; exit 1; }
     restart_services=()
     for service in "${selected_services[@]}"; do

@@ -95,7 +95,10 @@ def first_run_status(request: Request = None):
                                                   "modules": [], "services": inventory["worker"]}}
         result["deployment_modules"] = sorted(set(inventory["modules"]) | FIRST_RUN_APPLICATION_MODULES)
         selection = _read("setup-selection.json")
-        selected = {ROLE_MODULES.get(item, item) for item in roles - {role}}
+        applied = _read("deployment-plan.json")
+        selected = (set(selection.get("selected_modules", applied.get("selected_modules") or []))
+                    if applied.get("schema") == 2 or "selected_modules" in selection
+                    else {ROLE_MODULES.get(item, item) for item in roles - {role}})
         if selection.get("role") == "core" and "module_permissions" in selection:
             # A saved choice wins, including an explicit choice of no modules ({}).
             selected.update(FIRST_RUN_APPLICATION_MODULES & set(selection["module_permissions"]))
@@ -117,8 +120,8 @@ def first_run_status(request: Request = None):
     return result
 
 
-def _selected_module_roles(modules: object) -> list[str]:
-    from ..deployment_plan import MODULE_ROLES, deployment_services
+def _selected_deployment_modules(modules: object) -> list[str]:
+    from ..deployment_plan import deployment_services
 
     inventory = deployment_services()
     if inventory is None or not isinstance(modules, list):
@@ -126,7 +129,7 @@ def _selected_module_roles(modules: object) -> list[str]:
     selectable = set(inventory["modules"]) | FIRST_RUN_APPLICATION_MODULES
     if any(not isinstance(item, str) or item not in selectable for item in modules):
         raise HTTPException(422, "Непідтримуваний набір модулів")
-    return [MODULE_ROLES.get(item, item) for item in modules if item in inventory["modules"]]
+    return [item for item in modules if item in inventory["modules"]]
 
 
 @router.get("/api/setup/models/catalog")
@@ -230,11 +233,14 @@ def first_run_health(role: str | None = None, backend: str | None = None,
     if selected_modules is not None:
         if additional_roles is not None or (role != "core" and selected_modules):
             raise HTTPException(422, "Непідтримувана конфігурація перевірки")
-        additional_roles = ",".join(_selected_module_roles(selected_modules.split(",") if selected_modules else []))
+        modules = _selected_deployment_modules(selected_modules.split(",") if selected_modules else [])
+    else:
+        modules = None
     try:
-        raw = run_checks(role) if backend is None and additional_roles is None else run_checks(
+        raw = run_checks(role, backend=backend, selected_modules=modules) if modules is not None else (
+            run_checks(role) if backend is None and additional_roles is None else run_checks(
             role, backend=backend,
-            additional_roles=additional_roles.split(',') if additional_roles else ([] if additional_roles == '' else None))
+            additional_roles=additional_roles.split(',') if additional_roles else ([] if additional_roles == '' else None)))
     except ValueError as error:
         raise HTTPException(422, "Непідтримувана конфігурація перевірки") from error
     required = raw.get("required", REQUIRED_HEALTH_CHECKS.get(role, frozenset()))
@@ -432,7 +438,7 @@ async def first_run_selection(request: Request):
     The wizard can keep its entered values while deployment starts services.
     """
     from ..first_run import _read, _write
-    from ..deployment_plan import create_plan, deployed_node_kind, deployment_request_fields, deployment_services, plan_scope
+    from ..deployment_plan import create_modular_plan, create_plan, deployed_node_kind, deployment_request_fields, deployment_services, plan_scope
     if is_configured():
         raise HTTPException(409, "First-run setup has already been completed")
     payload = await request.json()
@@ -459,25 +465,32 @@ async def first_run_selection(request: Request):
         raise HTTPException(422, "Непідтримувана роль вузла")
     previous = _read("deployment-plan.json")
     previous_selection = _read("setup-selection.json")
-    previous_role, previous_extras = plan_scope(previous)
-    extras = (set(previous_extras) if previous_role == role else
-              {item.strip() for item in os.getenv("NODE_ADDITIONAL_ROLES", "").split(",") if item.strip()}) if role == "core" else set()
-    # Explicit manual selection replaces bootstrap roles, including an empty list.
+    if inventory is not None:
+        extras = set(previous.get("selected_modules") or []) if role == "core" else set()
+    else:
+        previous_role, previous_extras = plan_scope(previous)
+        extras = set(previous_extras) if previous_role == role == "core" else set()
     if "selected_modules" in payload and "additional_roles" in payload:
         raise HTTPException(422, "Вкажіть один набір модулів")
     if "selected_modules" in payload or "additional_roles" in payload:
-        chosen = (_selected_module_roles(payload["selected_modules"]) if "selected_modules" in payload
+        chosen = (_selected_deployment_modules(payload["selected_modules"]) if "selected_modules" in payload
                   else payload["additional_roles"])
         if (not isinstance(chosen, list)
-                or any(not isinstance(item, str) or item == "core" or item not in node_roles() for item in chosen)
+                or any(not isinstance(item, str) or item == "core" for item in chosen)
                 or (role != "core" and (chosen or payload.get("selected_modules")))):
             raise HTTPException(422, "Непідтримувана конфігурація перевірки")
+        if "additional_roles" in payload:
+            if any(item not in node_roles() for item in chosen):
+                raise HTTPException(422, "Непідтримувана конфігурація перевірки")
+            if inventory is not None:
+                from ..deployment_plan import ROLE_MODULES
+                chosen = [ROLE_MODULES.get(item, item) for item in chosen]  # legacy request boundary
         extras = set(chosen)
     elif previous_selection.get("managed_text"):
         # An implicit managed Text role belongs only to the selected local backend.
         extras.discard("text")
     # Only a bootstrap detection that found no GPU refuses; a host without hardware.json is unknown.
-    if "gpu" in extras | {role} and (_read("hardware.json").get("gpu") or {}).get("vendor") == "none":
+    if {"image", "gpu"} & (extras | {role}) and (_read("hardware.json").get("gpu") or {}).get("vendor") == "none":
         # Bootstrap drops the GPU role on such a host too: ComfyUI cannot start, and its failed
         # start rolls back every other selected service (Ollama, Voice, Publisher, Monitoring).
         raise HTTPException(422, "Модуль «Зображення та відео» потребує GPU, а на цьому сервері його не виявлено")
@@ -491,10 +504,11 @@ async def first_run_selection(request: Request):
     if role == UNASSIGNED_NODE_ROLE:
         # Keep the onboarding UI alive until completion has persisted credentials.
         return {"accepted": True}
-    plan = create_plan(node_roles(), role, os.getenv("VERTEP_VERSION", application_version()),
-                       sorted(extras), inventory=inventory)
+    version = os.getenv("VERTEP_VERSION", application_version())
+    plan = (create_modular_plan(inventory, role, version, sorted(extras)) if inventory is not None
+            else create_plan(node_roles(), role, version, sorted(extras)))
     # Provenance is separate from the signed plan hash.
-    selection = {"role": role, "additional_roles": sorted(extras), "ai_backend": backend,
+    selection = {"role": role, ("selected_modules" if inventory is not None else "additional_roles"): sorted(extras), "ai_backend": backend,
                  "backend_url": payload.get("backend_url"), "managed_text": managed_text_added}
     if "selected_modules" in payload:
         from ..module.lifecycle import BUNDLED, bundled_manifest

@@ -1080,7 +1080,10 @@ def execute_role_task(role: str, task: dict, *, _routing: bool = False, _migrati
         return execute_module(task["module_name"], task)
     task_type = task.get("task", role)
     allowed = set(ROLE_TASKS.get(role, set()))
-    if role == "core":
+    from worker.node_role import modular_plan, supported_tasks
+    if modular_plan() is not None:
+        allowed = set(supported_tasks())
+    elif role == "core":
         local_roles = execution_scope()[1]
         allowed = {task for local_role in local_roles for task in ROLE_TASKS.get(local_role, set())}
         runtimes = {item.strip().lower() for item in os.getenv("NODE_ENGINE_RUNTIMES", "").split(",") if item.strip()}

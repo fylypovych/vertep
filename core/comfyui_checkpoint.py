@@ -20,8 +20,13 @@ _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.safetensors")
 def checkpoint_dir() -> Path | None:
     """The shared ComfyUI checkpoints folder (/vertep_share/models/comfyui/checkpoints)."""
     root = os.getenv("VERTEP_COMFYUI_CHECKPOINT_ROOT")
-    role, modules = plan_scope(_read("deployment-plan.json"))
-    if not root or role != "core" or "gpu" not in modules:
+    plan = _read("deployment-plan.json")
+    if plan.get("schema") == 2:
+        enabled = "core" in plan.get("system_components", []) and "image" in plan.get("selected_modules", [])
+    else:
+        role, modules = plan_scope(plan)
+        enabled = role == "core" and "gpu" in modules
+    if not root or not enabled:
         return None
     directory = Path(root)
     return directory if directory.is_dir() else None

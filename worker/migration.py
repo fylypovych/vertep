@@ -89,13 +89,13 @@ def overview():
 
 
 def inventory():
-    from worker.node_role import execution_scope
+    from worker.node_role import execution_scope, modular_plan
 
     result = []
     primary, selected = execution_scope()
     roles = {primary, *selected}
     for role, (name, _, _) in ROUTES.items():
-        if primary and primary != "worker" and role not in roles:
+        if (modular_plan() is not None and name not in selected) or (modular_plan() is None and primary and primary != "worker" and role not in roles):
             continue
         flagged = enabled(name) or enabled(name, "SHADOW")
         from pathlib import Path

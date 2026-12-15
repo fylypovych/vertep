@@ -93,21 +93,54 @@ def execution_profiles(inventory: dict | None) -> dict | None:
     return profiles
 
 
+def create_modular_plan(inventory: dict, node_kind: str, version: str,
+                        selected_modules: list[str], engine_runtimes: list[str] | None = None) -> dict:
+    """Derive schema-2 services and capabilities directly from signed module definitions."""
+    selected = sorted(set(selected_modules))
+    if node_kind not in {"core", "worker"} or any(m not in inventory["modules"] for m in selected):
+        raise ValueError("Unsupported node kind or module")
+    profiles = inventory.get("execution") or {}
+    definitions = ([profiles["core"]] if node_kind == "core" else []) + [
+        profiles[module] for module in selected
+    ]
+    worker = inventory["worker"]
+    if node_kind == "core":
+        services = list(dict.fromkeys(inventory["core"] + worker))
+        if selected:
+            services = sorted({*services, *(service for m in selected for service in inventory["modules"][m])})
+    else:
+        services = list(dict.fromkeys(worker[:1] + [
+            service for m in selected for service in inventory["modules"][m]
+        ] + worker[1:]))
+    plan = {"schema": 2, "version": version,
+            "system_components": ["core", "worker"] if node_kind == "core" else ["worker"],
+            "selected_modules": selected, "services": services}
+    for key in ("modules", "capabilities"):
+        plan[key] = (definitions[0][key][:] if len(definitions) == 1 else
+                     sorted({value for d in definitions for value in d[key]}))
+    runtimes = sorted(set(engine_runtimes or []))
+    if runtimes:
+        if node_kind != "core" or any(runtime not in ENGINE_RUNTIMES for runtime in runtimes):
+            raise ValueError("Unsupported engine runtime")
+        plan["engine_runtimes"] = runtimes
+        for key in ("services", "capabilities"):
+            plan[key] = sorted({*plan[key], *(v for rt in runtimes for v in ENGINE_RUNTIMES[rt][key])})
+    plan["sha256"] = _plan_digest(plan)
+    return plan
+
+
 def create_plan(roles: dict, role: str, version: str,
                 additional_roles: list[str] | None = None,
                 engine_runtimes: list[str] | None = None, *,
                 inventory: dict | None = None) -> dict:
-    role = MODULE_ROLES.get(role, role)
-    if role == "worker" and inventory is not None:
-        if additional_roles or engine_runtimes:
+    if inventory is not None and ("execution" in inventory or role == "worker"):
+        if role == "worker" and (additional_roles or engine_runtimes):
             raise ValueError("An unassigned node cannot request runtime functions during enrollment")
-        plan = {"schema": 2, "version": version, "system_components": ["worker"],
-                "selected_modules": [], "services": inventory["worker"], "modules": [], "capabilities": []}
-        plan["sha256"] = _plan_digest(plan)
-        return plan
-    profiles = execution_profiles(inventory)
-    if profiles is not None:
-        roles = profiles
+        if role not in {"core", "worker"} and additional_roles:
+            raise ValueError("Additional roles can only be activated on Core")
+        selection = additional_roles or [] if role == "core" else ([] if role == "worker" else [role])
+        return create_modular_plan(inventory, "core" if role == "core" else "worker", version,
+                                   [ROLE_MODULES.get(m, m) for m in selection], engine_runtimes)
     if role not in roles:
         raise ValueError(f"Unsupported node role: {role}")
     definition = roles[role]

@@ -793,48 +793,21 @@ env_value(){
   awk -v key="$key" 'index($0, key "=") == 1 {value=substr($0, length(key)+2)} END {print value}' \
     "$INSTALL_ROOT/.env"
 }
-existing_node_role=$(env_value NODE_ROLE)
-existing_additional_roles=$(env_value NODE_ADDITIONAL_ROLES)
-# Owner decision 16.11.2026: on an existing installation the applied deployment plan
-# (written by the First Run Wizard and Settings -> Roles) is the source of the roles;
-# .env follows the applied deployment plan.
 applied_plan="$INSTALL_ROOT/config/deployment-plan.json"
-plan_role=""; plan_additional_roles=""
+NODE_ROLE=unassigned
+selected_modules=()
 if [[ -f $applied_plan ]]; then
-  plan_role=$(jq -r '
-    if .schema != 2 then .role // empty
-    elif .setup_pending then empty
-    elif (.system_components | index("core")) then "core"
-    else (.selected_modules[0] // "worker") | if . == "image" then "gpu" elif . == "audio" then "voice" else . end
-    end
-  ' "$applied_plan" 2>/dev/null || true)
-  plan_additional_roles=$(jq -r '
-    if .schema != 2 then .additional_roles // []
-    elif (.setup_pending | not) and (.system_components | index("core")) then
-      [.selected_modules[] | if . == "image" then "gpu" elif . == "audio" then "voice" else . end] | sort
-    else [] end | join(",")
-  ' "$applied_plan" 2>/dev/null || true)
-  [[ $plan_role == unassigned ]] && plan_role=""
+  NODE_ROLE=$(jq -er '
+    if .schema == 2 and .setup_pending then "unassigned"
+    elif .schema == 2 and (.system_components | index("core")) then "core"
+    elif .schema == 2 and (.system_components | index("worker")) then "worker"
+    elif .schema == 1 and (.role == "core" or .role == "worker" or .role == "unassigned") then .role
+    else error("invalid applied deployment plan") end
+  ' "$applied_plan") || fail "cannot read applied deployment plan"
+  modules=$(jq -r 'if .schema == 2 and (.setup_pending | not) then .selected_modules[] else empty end' "$applied_plan") \
+    || fail "cannot read applied module selection"
+  if [[ -n $modules ]]; then mapfile -t selected_modules <<< "$modules"; fi
 fi
-NODE_ROLE=${plan_role:-${existing_node_role:-unassigned}}
-if [[ -n $plan_role ]]; then
-  ADDITIONAL_ROLES=$plan_additional_roles
-else
-  ADDITIONAL_ROLES=${existing_additional_roles:-}
-fi
-if [[ -n $plan_role && ( $plan_role != "${existing_node_role:-}" || $plan_additional_roles != "${existing_additional_roles:-}" ) ]]; then
-  printf 'VERTEP: roles follow the applied deployment plan (%s%s); .env had %s%s\n' \
-    "$plan_role" "${plan_additional_roles:+ +$plan_additional_roles}" \
-    "${existing_node_role:-none}" "${existing_additional_roles:+ +$existing_additional_roles}" >&2
-fi
-# The role and additional roles are chosen in the First Run Wizard; bootstrap starts
-# only the base services on a fresh installation.
-if [[ "$NODE_ROLE" != "core" ]]; then
-  ADDITIONAL_ROLES=""
-fi
-# Owner decision 16.11.2026: an install or update goes through on a host without a GPU;
-# an active additional gpu role (it runs ComfyUI) is switched off there and stays off
-# until it is enabled again on a host with a GPU. A dedicated gpu node still fails below.
 signed_deployment=false
 if jq -e 'has("deployment")' "$manifest_tmp" >/dev/null; then
   jq -e '
@@ -850,13 +823,6 @@ if jq -e 'has("deployment")' "$manifest_tmp" >/dev/null; then
   signed_deployment=true
 fi
 
-deployment_module(){
-  case "$1" in
-    gpu) printf '%s' image ;;
-    voice) printf '%s' audio ;;
-    *) printf '%s' "$1" ;;
-  esac
-}
 signed_execution=false
 if jq -e '.deployment.execution | type == "object"' "$manifest_tmp" >/dev/null; then
   jq -e --slurpfile inventory "$INSTALL_ROOT/config/deployment-services.json" '
@@ -867,82 +833,42 @@ if jq -e '.deployment.execution | type == "object"' "$manifest_tmp" >/dev/null; 
   signed_execution=true
 fi
 
-gpu_role_disabled=false
-if [[ $gpu_vendor == none && ",${ADDITIONAL_ROLES// /}," == *",gpu,"* ]]; then
-  ADDITIONAL_ROLES=$(printf '%s\n' ${ADDITIONAL_ROLES//,/ } | grep -vx gpu | paste -sd, - || true)
-  gpu_role_disabled=true
-  printf 'VERTEP: no NVIDIA or AMD GPU detected; the additional role gpu (ComfyUI) is switched off\n' >&2
-fi
-if [[ $NODE_ROLE == worker && $signed_deployment == true ]]; then
-  mapfile -t role_services < <(jq -r '.deployment.worker[]' "$manifest_tmp")
-elif [[ $NODE_ROLE == core && $signed_deployment == true ]]; then
-  mapfile -t role_services < <(jq -r '.deployment.core[], .deployment.worker[]' "$manifest_tmp")
-elif [[ $NODE_ROLE != unassigned && $signed_execution == true ]]; then
-  module=$(deployment_module "$NODE_ROLE")
-  module_services=$(jq -er --arg module "$module" '.deployment.worker[], .deployment.modules[$module][]' "$manifest_tmp") \
-    || fail "module $module is absent from the signed deployment inventory"
-  mapfile -t role_services <<< "$module_services"
-elif [[ "$NODE_ROLE" != "unassigned" ]]; then
-  jq -e --arg role "$NODE_ROLE" 'has($role)' "$INSTALL_ROOT/config/node_roles.json" >/dev/null \
-    || fail "node role $NODE_ROLE is absent from the signed role catalog"
-  mapfile -t role_services < <(jq -r --arg role "$NODE_ROLE" '.[$role].services[]' \
-    "$INSTALL_ROOT/config/node_roles.json")
-fi
-additional_services=()
-if [[ -n "$ADDITIONAL_ROLES" ]]; then
-  IFS=',' read -ra extra_role_list <<< "$ADDITIONAL_ROLES"
-  for extra_role in "${extra_role_list[@]}"; do
-    extra_role=$(echo "$extra_role" | tr -d ' ')
-    [[ -z "$extra_role" ]] && continue
-    if $signed_deployment; then
-      module=$(deployment_module "$extra_role")
-      module_services=$(jq -er --arg module "$module" '
-        .deployment.worker[], .deployment.modules[$module][]
-      ' "$manifest_tmp") || fail "module $module is absent from the signed deployment inventory"
-    else
-      module_services=$(jq -er --arg role "$extra_role" '.[$role].services[]' "$INSTALL_ROOT/config/node_roles.json")
-    fi
-    while IFS= read -r svc; do
-      additional_services+=("$svc")
-    done <<< "$module_services"
-  done
-fi
-if [[ $NODE_ROLE != worker ]]; then
-  role_services=("${BOOTSTRAP_SERVICES[@]}" "${role_services[@]}" "${additional_services[@]}")
-fi
-mapfile -t role_services < <(printf '%s\n' "${role_services[@]}" | awk '!seen[$0]++')
+role_services=()
 node_capabilities=""
-if $signed_execution; then
-  selected=()
-  [[ $NODE_ROLE == core || $NODE_ROLE == worker || $NODE_ROLE == unassigned ]] \
-    || selected+=("$(deployment_module "$NODE_ROLE")")
-  IFS=',' read -ra extra_role_list <<< "$ADDITIONAL_ROLES"
-  for extra_role in "${extra_role_list[@]}"; do
-    [[ -z $extra_role ]] || selected+=("$(deployment_module "$extra_role")")
+if [[ $NODE_ROLE == unassigned ]]; then
+  role_services=("${BOOTSTRAP_SERVICES[@]}")
+elif $signed_deployment; then
+  if [[ $NODE_ROLE == core ]]; then
+    mapfile -t role_services < <(jq -r '.deployment.core[], .deployment.worker[]' "$manifest_tmp")
+  else
+    mapfile -t role_services < <(jq -r '.deployment.worker[]' "$manifest_tmp")
+  fi
+  for module in "${selected_modules[@]}"; do
+    module_services=$(jq -er --arg module "$module" '.deployment.modules[$module][]' "$manifest_tmp") \
+      || fail "module $module is absent from the signed deployment inventory"
+    if [[ $module == image && $gpu_vendor == none ]]; then
+      printf 'VERTEP: no NVIDIA or AMD GPU detected; ComfyUI is not started\n' >&2
+      continue
+    fi
+    mapfile -t services <<< "$module_services"
+    role_services+=("${services[@]}")
+    if $signed_execution; then
+      caps=$(jq -er --arg module "$module" '.deployment.execution[$module].capabilities | join(",")' "$manifest_tmp") \
+        || fail "missing signed capabilities for $module"
+      [[ -z $caps ]] || node_capabilities="${node_capabilities:+$node_capabilities,}$caps"
+    fi
   done
-  if (( ${#selected[@]} )); then
-    node_capabilities=$(printf '%s\n' "${selected[@]}" | jq -Rsr --slurpfile manifest "$manifest_tmp" '
-      split("\n") | map(select(length > 0)) |
-      map(. as $module | $manifest[0].deployment.execution[$module].capabilities[]) |
-      unique | join(",")
-    ')
+  # The optional engine is part of the active deployment, not a module role.
+  if jq -e '(.engine_runtimes // []) | index("moneyprinter") != null' "$applied_plan" >/dev/null; then
+    role_services+=(moneyprinter)
+    node_capabilities="${node_capabilities:+$node_capabilities,}video_assembly"
   fi
 else
-  node_capabilities=$(jq -r --arg role "$NODE_ROLE" '.[$role].capabilities[]?' \
-    "$INSTALL_ROOT/config/node_roles.json" 2>/dev/null | paste -sd, - || true)
-  if [[ -n "$ADDITIONAL_ROLES" ]]; then
-    IFS=',' read -ra extra_role_list <<< "$ADDITIONAL_ROLES"
-    for extra_role in "${extra_role_list[@]}"; do
-      extra_role=$(echo "$extra_role" | tr -d ' ')
-      [[ -z "$extra_role" ]] && continue
-      extra_caps=$(jq -r --arg role "$extra_role" '.[$role].capabilities[]?' \
-        "$INSTALL_ROOT/config/node_roles.json" 2>/dev/null | paste -sd, - || true)
-      if [[ -n "$extra_caps" ]]; then
-        node_capabilities="${node_capabilities:+$node_capabilities,}$extra_caps"
-      fi
-    done
-  fi
+  [[ ${#selected_modules[@]} == 0 ]] || fail "the selected modules require a signed deployment inventory"
+  mapfile -t role_services < <(jq -r --arg kind "$NODE_ROLE" '.[$kind].services[]' "$INSTALL_ROOT/config/node_roles.json")
 fi
+mapfile -t role_services < <(printf '%s\n' "${role_services[@]}" | awk '!seen[$0]++')
+node_capabilities=$(tr ',' '\n' <<< "$node_capabilities" | sort -u | paste -sd, -)
 platform="linux/$arch"
 if ! $signed_execution; then
 jq -e --slurpfile catalog "$INSTALL_ROOT/config/node_roles.json" '
@@ -970,11 +896,6 @@ for service in "${role_services[@]}"; do
 done
 comfyui_image_service=comfyui
 [[ $gpu_vendor == amd ]] && comfyui_image_service=comfyui-amd
-if printf '%s\n' "${role_services[@]}" | grep -qx comfyui && [[ $gpu_vendor == none ]]; then
-  # ComfyUI needs a GPU runtime; without one it only crash-loops until the health
-  # timeout. Fail now with the cause; there is no automatic CPU fallback.
-  fail "role $NODE_ROLE${ADDITIONAL_ROLES:+ (+$ADDITIONAL_ROLES)} runs ComfyUI and needs an NVIDIA or AMD GPU, but none was detected"
-fi
 if printf '%s\n' "${role_services[@]}" | grep -qx comfyui; then
   jq -e --arg service "$comfyui_image_service" --arg platform "$platform" \
     '.images[$service].platforms | index($platform) != null' "$manifest_tmp" >/dev/null \
@@ -1094,7 +1015,7 @@ SECRET_STORE_PASSPHRASE_FILE=/run/secrets/secret_store_passphrase
 REQUIRE_SECRET_KEY_SEALING=true
 NODE_API_TOKEN=$node_api_token
 $(if [[ $signed_deployment == false ]]; then
-  printf 'NODE_ROLE=%s\nNODE_ADDITIONAL_ROLES=%s' "$NODE_ROLE" "$ADDITIONAL_ROLES"
+  printf 'NODE_ROLE=%s' "$NODE_ROLE"
 fi)
 NODE_CAPABILITIES=$node_capabilities
 NODE_NAME=$(if [[ $NODE_ROLE == worker ]]; then env_value NODE_NAME; else hostname -s | tr '[:upper:]_' '[:lower:]-'; fi)
@@ -1133,8 +1054,9 @@ from pathlib import Path
 existing_path, managed_path = map(Path, sys.argv[1:3])
 managed = managed_path.read_text(encoding="utf-8").splitlines()
 managed_keys = {line.split("=", 1)[0] for line in managed if "=" in line}
+managed_keys.add("NODE_ADDITIONAL_ROLES")
 if sys.argv[3] == "true":
-    managed_keys.update({"NODE_ROLE", "NODE_ADDITIONAL_ROLES"})
+    managed_keys.add("NODE_ROLE")
 existing = existing_path.read_text(encoding="utf-8").splitlines() if existing_path.exists() else []
 preserved = [line for line in existing
              if not ("=" in line and line.split("=", 1)[0] in managed_keys)]
@@ -1160,44 +1082,16 @@ chmod 0600 "$INSTALL_ROOT/config/secret-store.passphrase" "$INSTALL_ROOT/config/
   || curl -fsS "$DOWNLOAD_ORIGIN/v1/runtime/$version/deployment-plan.py" -o "$INSTALL_ROOT/runtime/deployment-plan.py"
 printf '%s  %s\n' "$planner_sha" "$INSTALL_ROOT/runtime/deployment-plan.py" | sha256sum -c - >/dev/null
 if [[ ! -f "$INSTALL_ROOT/config/deployment-plan.json" ]]; then
-python3 - "$version" "$INSTALL_ROOT/config/deployment-plan.json" "$signed_deployment" "$NODE_ROLE" "$ADDITIONAL_ROLES" "${role_services[@]}" <<'PY'
+python3 - "$version" "$INSTALL_ROOT/config/deployment-plan.json" "$signed_deployment" "$NODE_ROLE" "${role_services[@]}" <<'PY'
 import hashlib, json, sys
-version, output, signed, role, additional, *services = sys.argv[1:]
+version, output, signed, role, *services = sys.argv[1:]
 plan = {"schema": 1, "role": role, "version": version, "services": services,
         "modules": ["setup_runtime"], "capabilities": []}
-if additional:
-    plan["additional_roles"] = [r for r in additional.split(",") if r]
 if signed == "true" and role == "unassigned":
     del plan["role"]
     plan.update(schema=2, setup_pending=True, system_components=["core"], selected_modules=[])
 plan["sha256"] = hashlib.sha256(json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 open(output, "w", encoding="utf-8").write(json.dumps(plan, ensure_ascii=False, indent=2) + "\n")
-PY
-fi
-# Keep the applied plan aligned when hardware disables a selected module.
-if [[ $NODE_ROLE != unassigned ]]; then
-python3 - "$applied_plan" "$INSTALL_ROOT/config/node_roles.json" "$INSTALL_ROOT/runtime/deployment-plan.py" \
-  "$NODE_ROLE" "$ADDITIONAL_ROLES" <<'PY' || fail "the deployment plan could not be synchronised with the node roles"
-import importlib.util, json, sys
-path, catalog_path, planner_path, role, additional = sys.argv[1:]
-plan = json.load(open(path, encoding="utf-8"))
-extras = sorted({item.strip() for item in additional.split(",") if item.strip()})
-spec = importlib.util.spec_from_file_location("vertep_deployment_plan", planner_path)
-planner = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(planner)
-options = {}
-if hasattr(planner, "deployment_services"):
-    from pathlib import Path
-    options["inventory"] = planner.deployment_services(Path(catalog_path))
-scope = (planner.plan_scope(plan) if hasattr(planner, "plan_scope") else
-         (plan.get("role"), plan.get("additional_roles", [])))
-if scope[0] != role or sorted(scope[1]) != extras or (options.get("inventory") and plan.get("schema") != 2):
-    catalog = (planner.execution_profiles(options.get("inventory")) if hasattr(planner, "execution_profiles") else None)
-    if catalog is None:
-        catalog = json.load(open(catalog_path, encoding="utf-8"))
-    synced = planner.create_plan(catalog, role, plan.get("version") or "", extras,
-                                 plan.get("engine_runtimes") or [], **options)
-    open(path, "w", encoding="utf-8").write(json.dumps(synced, ensure_ascii=False, indent=2) + "\n")
 PY
 fi
 chmod 0600 "$INSTALL_ROOT/config/deployment-plan.json"

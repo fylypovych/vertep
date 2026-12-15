@@ -209,7 +209,9 @@ def switch_provider_backend(slot: str, payload: dict):
             from .system import _read_optional_json, request_core_deployment
             current = _read_optional_json(config_root() / "deployment-plan.json")
             runtimes = sorted(set(current.get("engine_runtimes", [])) | {LOCAL_ENGINE_RUNTIMES[backend]})
-            deployment = request_core_deployment(plan_scope(current)[1], runtimes)
+            deployment = request_core_deployment(
+                current.get("selected_modules", []) if current.get("schema") == 2 else plan_scope(current)[1],
+                runtimes, modules=current.get("schema") == 2)
             return JSONResponse({"state": "RUNTIME_DEPLOYING", "deployment": deployment,
                                  "local_runtime": local_runtime_state(backend)}, status_code=202)
         endpoint = state["endpoint"]
@@ -244,7 +246,7 @@ def _comfyui_applicable() -> bool:
     if not isinstance(plan, dict) or not plan:
         return True
     from ..deployment_plan import plan_scope
-    local_role, extras = plan_scope(plan)
+    local_role, extras = plan_scope(plan) if plan.get("schema") != 2 else (None, [])
     roles = {local_role, *extras}
     services = set(plan.get("services") or [])
     if "gpu" in roles or "comfyui" in services or "comfyui-amd" in services:

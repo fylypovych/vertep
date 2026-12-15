@@ -23,7 +23,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from ..certificates import list_certificates
 from ._internal import _internal_api
-from ..deployment_plan import create_plan, deployment_request_fields, deployment_services, plan_scope
+from ..deployment_plan import create_modular_plan, create_plan, deployment_request_fields, deployment_services, plan_scope
 from ..first_run import config_root, installation
 from ..models import (JobStatus, RollingUpdateRequest, CoordinatorUpdateRequest,
                       StageStatus, utc_now)
@@ -153,7 +153,7 @@ def local_roles_status():
     }
 
 
-def request_core_deployment(additional_roles: list[str], engine_runtimes: list[str] | None = None) -> dict:
+def request_core_deployment(additional_roles: list[str], engine_runtimes: list[str] | None = None, *, modules: bool = False) -> dict:
     """Queue one Core plan for the existing deployment executor (roles and engine runtimes).
 
     Returns QUEUED/UNCHANGED; a conflicting pending request or a running update is 409.
@@ -161,8 +161,11 @@ def request_core_deployment(additional_roles: list[str], engine_runtimes: list[s
     current = _read_optional_json(config_root() / "deployment-plan.json")
     runtimes = current.get("engine_runtimes", []) if engine_runtimes is None else engine_runtimes
     try:
-        plan = create_plan(node_roles(), "core", application_version(), additional_roles, runtimes,
-                           inventory=deployment_services())
+        if modules:
+            plan = create_modular_plan(deployment_services(), "core", application_version(), additional_roles, runtimes)
+        else:
+            plan = create_plan(node_roles(), "core", application_version(), additional_roles, runtimes,
+                               inventory=deployment_services())
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     path = config_root() / "deployment-request.json"

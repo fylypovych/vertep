@@ -77,6 +77,8 @@ def update(root_env: Path, manifest_path: Path, version: str) -> None:
     output, seen = [], set()
     for line in lines:
         key = line.split("=", 1)[0] if "=" in line else None
+        if key == "NODE_ADDITIONAL_ROLES":
+            continue
         if key in updates:
             if key not in seen:
                 output.append(f"{key}={updates[key]}")

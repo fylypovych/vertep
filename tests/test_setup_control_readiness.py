@@ -17,7 +17,9 @@ def setup_client(monkeypatch, tmp_path):
     monkeypatch.setenv('CONFIG_ROOT', str(tmp_path))
     monkeypatch.setenv('UPDATE_STATE_DIR', str(tmp_path / 'update'))
     monkeypatch.setenv('NODE_ROLE', 'core')
-    monkeypatch.setenv('NODE_ADDITIONAL_ROLES', 'gpu')
+    (tmp_path / "deployment-plan.json").write_text(json.dumps({
+        "schema": 2, "system_components": ["core", "worker"], "selected_modules": ["image"],
+    }))
     monkeypatch.setenv('SETUP_TOKEN_HASH', hashlib.sha256(b'setup-control-test').hexdigest())
     monkeypatch.delenv('SETUP_TOKEN_EXPIRES_AT', raising=False)
     monkeypatch.delenv('CORE_ADDRESS', raising=False)
@@ -47,7 +49,7 @@ def test_missing_gpu_preserves_setup_access_but_not_role_readiness(setup_client)
     headers = {'X-Vertep-Setup-Token': 'setup-control-test'}
     status = api.get('/api/setup', headers=headers)
     assert status.status_code == 200
-    assert status.json()['selected_additional_roles'] == ['gpu']
+    assert 'image' in status.json()['selected_modules']
     assert not api.get('/api/setup/health', headers=headers).json()['ready']
     assert api.post('/api/jobs', json={}).status_code == 503
 
@@ -71,10 +73,10 @@ def test_operator_can_remove_gpu_before_completing_setup(setup_client, monkeypat
     monkeypatch.setenv('VERTEP_VERSION', '0.0.3.60')
     headers = {'X-Vertep-Setup-Token': 'setup-control-test'}
     response = api.post('/api/setup/selection', headers=headers,
-                        json={'node_role': 'core', 'ai_backend': 'skip', 'additional_roles': []})
+                        json={'node_role': 'core', 'ai_backend': 'skip', 'selected_modules': []})
     assert response.status_code == 200
     request = json.loads((root / 'deployment-request.json').read_text())
-    assert request.get('additional_roles', []) == []
+    assert request['selected_modules'] == []
     assert api.get('/api/setup', headers=headers).json()['selected_additional_roles'] == []
     pending = api.get('/api/setup/health', headers=headers).json()
     assert pending['deployment']['state'] == 'PENDING' and not pending['ready']

@@ -204,16 +204,27 @@ def test_core_deployment_provisions_managed_ollama_model(tmp_path):
                for command in commands)
 
 
-def test_core_deployment_activates_multiple_local_roles(tmp_path):
+@pytest.mark.parametrize("vendor", ["nvidia", "none"])
+def test_core_deployment_activates_selected_modules_and_discards_old_roles(tmp_path, vendor):
     root = fixture(tmp_path, "core")
     roles = json.loads((root / "config/node_roles.json").read_text())
-    plan = module().create_plan(roles, "core", "0.0.0.20", ["gpu", "text"])
+    inventory = {"core": roles["core"]["services"], "worker": ["worker", "update-agent"],
+                 "modules": {"image": ["comfyui"], "text": ["ollama"]},
+                 "execution": {"core": roles["core"], "image": roles["gpu"], "text": roles["text"]}}
+    (root / "config/deployment-services.json").write_text(json.dumps(inventory))
+    env_path = root / ".env"
+    env_path.write_text(env_path.read_text() + f"\nNODE_ADDITIONAL_ROLES=publisher\nGPU_VENDOR={vendor}\n")
+    plan = module().create_modular_plan(inventory, "core", "0.0.0.20", ["image", "text"])
     request_path = root / "config/deployment-request.json"
-    request = json.loads(request_path.read_text())
-    request.update({"additional_roles": ["text", "gpu"], "plan_sha256": plan["sha256"]})
+    request = {**json.loads(request_path.read_text()), **module().deployment_request_fields(plan)}
+    request.pop("role", None)
+    request.pop("additional_roles", None)
     request_path.write_text(json.dumps(request), encoding="utf-8")
     commands = []
     selected = {"core", "worker", "comfyui", "postgres", "proxy", "ollama", "update-agent"}
+
+    if vendor == "none":
+        selected.discard("comfyui")
 
     def runner(command, **kwargs):
         commands.append(command)
@@ -226,12 +237,13 @@ def test_core_deployment_activates_multiple_local_roles(tmp_path):
         return None
     result = module().apply(root, runner=runner)
     assert result["additional_roles"] == ["gpu", "text"]
-    assert {"core", "worker", "comfyui", "ollama"} <= set(result["services"])
+    assert {"core", "worker", "ollama"} <= set(result["services"])
+    assert ("comfyui" in result["services"]) == (vendor == "nvidia")
     environment = (root / ".env").read_text(encoding="utf-8")
-    assert "NODE_ROLE=core" in environment
-    assert "NODE_ADDITIONAL_ROLES=gpu,text" in environment
-    assert "NODE_CAPABILITIES=image_generation,text_generation,video_assembly" in environment
-    assert "SUPPORTED_TASKS=assembly,image,text,video" in environment
+    assert "NODE_ROLE=" not in environment
+    assert "NODE_ADDITIONAL_ROLES=" not in environment
+    assert ("image_generation" in environment) == (vendor == "nvidia")
+    assert "text_generation" in environment
 
 
 @pytest.mark.parametrize("wizard_completed", [False, True])

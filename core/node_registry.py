@@ -82,6 +82,7 @@ OPTIONAL_ROLE_CAPABILITIES = {
     "voice": {"speech_recognition"},
     "gpu": {"lora_training", "avatar_lipsync"},
 }
+OPTIONAL_MODULE_CAPABILITIES = {"image": {"lora_training", "avatar_lipsync"}, "audio": {"speech_recognition"}}
 OPTIONAL_MEDIA_CAPABILITIES = set().union(*OPTIONAL_ROLE_CAPABILITIES.values())
 UNASSIGNED_NODE_ROLE = "worker"
 
@@ -102,6 +103,10 @@ def registration_capabilities(role: str) -> set[str]:
             plan = json.loads((config_root() / "deployment-plan.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             plan = {}
+        if plan.get("schema") == 2:
+            modules = plan.get("selected_modules") or []
+            return set(plan.get("capabilities") or []).union(
+                *(OPTIONAL_MODULE_CAPABILITIES.get(module, ()) for module in modules))
         from .deployment_plan import plan_scope
         for additional in plan_scope(plan)[1]:
             allowed.update(node_roles().get(additional, {}).get("capabilities", []))
@@ -574,6 +579,14 @@ def gpu_only_capabilities() -> set[str]:
         plan = json.loads((config_root() / "deployment-plan.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         plan = {}
+    if plan.get("schema") == 2:
+        from .deployment_plan import deployment_services
+        definitions = (deployment_services() or {}).get("execution", {})
+        others = {cap for item in plan.get("selected_modules", []) if item != "image"
+                  for cap in definitions.get(item, {}).get("capabilities", [])}
+        if plan.get("engine_runtimes"):
+            others.add("video_assembly")
+        return set(definitions.get("image", {}).get("capabilities", [])) - others
     roles = node_roles()
     from .deployment_plan import plan_scope
     others = {capability for role in plan_scope(plan)[1] if role != "gpu"
