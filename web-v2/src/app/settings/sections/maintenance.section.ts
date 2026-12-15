@@ -1,4 +1,4 @@
-import { Component, OnInit, computed, inject, signal } from '@angular/core';
+import { Component, Input, OnInit, computed, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import {
@@ -22,6 +22,7 @@ import { ErrorStateComponent } from '../../shared/error-state.component';
   template: `
     <div class="space-y-6" data-testid="settings-maintenance">
       <!-- 1. Очищення системи -->
+      @if (part === 'all' || part === 'cleanup') {
       <section class="bg-white rounded-xl border border-slate-200 p-5" data-testid="maintenance-cleanup">
         <h3 class="text-lg font-semibold mb-1">{{ 'Очищення системи' | t }}</h3>
         <p class="text-sm text-slate-500 mb-4">{{ 'Видалення застарілих завершених завдань і залишків тимчасових файлів (.tmp / .part).' | t }}</p>
@@ -58,8 +59,10 @@ import { ErrorStateComponent } from '../../shared/error-state.component';
           </div>
         }
       </section>
+      }
 
       <!-- 2. Системна самоперевірка -->
+      @if (part === 'all' || part === 'self-test') {
       <section class="bg-white rounded-xl border border-slate-200 p-5" data-testid="maintenance-self-test">
         <h3 class="text-lg font-semibold mb-1">{{ 'Системна самоперевірка' | t }}</h3>
         <p class="text-sm text-slate-500 mb-4">{{ 'Швидка перевірка CORE, PostgreSQL, Redis і сховища, або повна перевірка з вузлами, сертифікатами й провайдерами.' | t }}</p>
@@ -138,8 +141,10 @@ import { ErrorStateComponent } from '../../shared/error-state.component';
           </div>
         }
       </section>
+      }
 
       <!-- 3. Перезапуск CORE -->
+      @if (part === 'all' || part === 'restart') {
       <section class="bg-white rounded-xl border border-slate-200 p-5" data-testid="maintenance-restart">
         <h3 class="text-lg font-semibold mb-1">{{ 'Перезапуск CORE' | t }}</h3>
         <p class="text-sm text-slate-500 mb-4">{{ 'Запит на перезапуск служби CORE через агента керування без втрати даних.' | t }}</p>
@@ -153,8 +158,10 @@ import { ErrorStateComponent } from '../../shared/error-state.component';
           {{ (restarting() ? 'Перезапуск...' : 'Перезапустити CORE') | t }}
         </button>
       </section>
+      }
 
       <!-- 4. Архіви та аудит модулів -->
+      @if (part === 'all' || part === 'archives') {
       <section class="bg-white rounded-xl border border-slate-200 p-5 space-y-4" data-testid="maintenance-module-archives">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -235,10 +242,12 @@ import { ErrorStateComponent } from '../../shared/error-state.component';
           }
         </div>
       </section>
+      }
     </div>
   `,
 })
 export class MaintenanceSectionComponent implements OnInit {
+  @Input() part: 'all' | 'cleanup' | 'self-test' | 'restart' | 'archives' = 'all';
   private readonly systemApi = inject(SystemApiService);
   private readonly confirm = inject(ConfirmService);
   private readonly policy = inject(PolicyService);
@@ -278,7 +287,7 @@ export class MaintenanceSectionComponent implements OnInit {
   });
 
   ngOnInit(): void {
-    this.loadArchives();
+    if (this.part === 'all' || this.part === 'archives') this.loadArchives();
   }
 
   runCleanup(dryRun: boolean): void {

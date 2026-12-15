@@ -37,7 +37,7 @@ export const routes: Routes = [
       { path: 'workers/:id', loadComponent: () => import('./worker-detail/worker-detail.component').then(m => m.WorkerDetailComponent), title: 'Вузол' },
       { path: 'characters', canActivate: [modulePageGuard], loadComponent: () => import('./characters/characters.component').then(m => m.CharactersComponent), title: 'Персонажі' },
       { path: 'characters/:id', canActivate: [modulePageGuard], loadComponent: () => import('./v3/pages/v3-character-detail.component').then(m => m.V3CharacterDetailComponent), title: 'Персонаж', canDeactivate: [UnsavedGuardService] },
-      { path: 'brands', canActivate: [modulePageGuard], loadComponent: () => import('./brands/brands.component').then(m => m.BrandsComponent), title: 'Бренди' },
+      { path: 'brands', canActivate: [modulePageGuard], loadComponent: () => import('./v3/pages/v3-brands.component').then(m => m.V3BrandsComponent), title: 'Бренди' },
       { path: 'storyboard', redirectTo: 'modules/storyboard', pathMatch: 'full' },
       { path: 'workflows', loadComponent: () => import('./workflows/workflows.component').then(m => m.WorkflowsComponent), title: 'Шаблони обробки' },
       { path: 'modules', loadComponent: () => import('./modules/module-management.component').then(m => m.ModuleManagementComponent), title: 'Модулі' },

@@ -13,7 +13,7 @@ import { TPipe } from '../../core/i18n/t.pipe';
   template: `
     <section class="v3-paper-card flex flex-col" [attr.data-testid]="testId || null">
       @if (title || subtitle || eyebrow || hasHeader) {
-        <header class="flex items-start justify-between gap-4 px-5 pt-5" [class.pb-3]="!headerDivider" [class.pb-4]="headerDivider" [class.border-b]="headerDivider" [style.border-color]="'var(--v3-border)'">
+        <header class="flex flex-wrap items-start justify-between gap-3 px-5 pt-5" [class.pb-3]="!headerDivider" [class.pb-4]="headerDivider" [class.border-b]="headerDivider" [style.border-color]="'var(--v3-border)'">
           <div class="min-w-0">
             @if (eyebrow) {
               <p class="text-[11px] font-semibold uppercase tracking-wider mb-0.5" style="color: var(--v3-text-subtle)">{{ eyebrow | t }}</p>

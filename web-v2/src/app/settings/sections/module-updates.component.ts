@@ -27,7 +27,7 @@ interface LogEntry { timestamp?: string; message?: string; operation_id?: string
   standalone: true,
   imports: [CommonModule, TPipe],
   template: `
-    <div class="mt-6 border-t border-slate-200 pt-4" data-testid="module-updates">
+    <div data-testid="module-updates">
       <h4 class="text-base font-semibold text-slate-900 mb-3">{{ 'Оновлення модулів' | t }}</h4>
       @if (error()) { <div class="text-sm text-red-600 mb-2" data-testid="module-updates-error">{{ error() }}</div> }
       <table class="w-full text-sm mb-4">

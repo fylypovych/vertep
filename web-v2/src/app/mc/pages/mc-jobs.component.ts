@@ -33,7 +33,7 @@ import { RemoteState } from '../../core/state/remote-state';
         }
       </div>
 
-      @if (!hideViewTabs) {
+      @if (!hideViewTabs && routePrefix !== '/mc') {
         <div class="panel-page-tabs mb-4 flex gap-2 border-b border-border">
           <button (click)="setView('list')" [class.border-b-2]="view() === 'list'" [class.border-emerald-600]="view() === 'list'" [class.text-emerald-700]="view() === 'list'" class="px-4 py-2 text-sm font-medium text-muted-foreground hover:text-foreground">{{ 'Список' | t }}</button>
           <button (click)="setView('queue')" [class.border-b-2]="view() === 'queue'" [class.border-emerald-600]="view() === 'queue'" [class.text-emerald-700]="view() === 'queue'" class="px-4 py-2 text-sm font-medium text-muted-foreground hover:text-foreground">{{ 'Черга виконання' | t }}</button>

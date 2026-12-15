@@ -526,7 +526,7 @@ test.describe('MC (Void) — панель за замовчуванням', () =
     await expect(page).toHaveURL(/\/mc\/logs$/);
     await expect(page.locator('.mc-shell.void')).toBeVisible({ timeout: 20000 });
     await page.goto('/settings?tab=system');
-    await expect(page).toHaveURL(/\/mc\/settings\?tab=system$/);
+    await expect(page).toHaveURL(/\/mc\/settings\?tab=publishing$/);
 
     // MC -> v3 -> v2: the v3 navbar keeps its own v2 switch.
     await page.goto('/v3/monitor?tab=logs');

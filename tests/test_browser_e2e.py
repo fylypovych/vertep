@@ -106,6 +106,16 @@ def _mock_session(page, role="admin"):
         route.fulfill(json={"enabled": False, "share": "vertep_share", "users": []})
         if route.request.method == "GET" else route.fallback()
     ))
+    # MC /mc/brands (V3BrandsComponent) and default /mc/settings (publishing) query these on load.
+    page.route("**/api/modules/characters/v1/characters", lambda route: (
+        route.fulfill(json=[]) if route.request.method == "GET" else route.fallback()
+    ))
+    page.route("**/api/settings/users", lambda route: (
+        route.fulfill(json={"users": []}) if route.request.method == "GET" else route.fallback()
+    ))
+    page.route("**/api/settings/publishing", lambda route: (
+        route.fulfill(json={"public_url": ""}) if route.request.method == "GET" else route.fallback()
+    ))
     page.route("**/api/session", lambda route: route.fulfill(json={
         "authenticated": True, "user": "ci", "role": role,
     }))

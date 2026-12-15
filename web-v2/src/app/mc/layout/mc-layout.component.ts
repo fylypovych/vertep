@@ -8,6 +8,7 @@ import { LoadingStateComponent } from '../../shared/loading-state.component';
 import { PostSetupDialogComponent } from '../../shared/post-setup-dialog.component';
 import { ToastContainerComponent } from '../../shared/toast-container.component';
 import { McThemeService } from '../mc-theme.service';
+import { MC_SECTIONS, mcSettingsPage } from '../mc-settings-tabs';
 import { McNavRailComponent } from '../mc-nav-rail.component';
 import { McThemeSelectorComponent } from '../mc-theme-selector.component';
 
@@ -24,7 +25,7 @@ import { McThemeSelectorComponent } from '../mc-theme-selector.component';
       <app-mc-nav-rail [mobileOpen]="mobileMenuOpen()" (openMobile)="mobileMenuOpen.set(true)" (closeMobile)="mobileMenuOpen.set(false)" />
       <div class="flex-1 flex flex-col min-w-0">
         <header class="h-14 shrink-0 bg-card/80 backdrop-blur-xs border-b border-border flex items-center justify-between px-3 md:px-4 gap-2">
-          <span class="min-w-0 flex-1 truncate text-sm font-medium">{{ pageTitle() | t }}</span>
+          <span class="min-w-0 flex-1 truncate text-sm font-medium">@for (part of pageTitle(); track $index) { {{ $index ? ' / ' : '' }}{{ part | t }}}</span>
           <app-language-switch />
           <app-mc-theme-selector />
         </header>
@@ -46,11 +47,17 @@ import { McThemeSelectorComponent } from '../mc-theme-selector.component';
 export class McLayoutComponent {
   private readonly router = inject(Router);
   protected readonly loading = inject(LoadingService);
-  protected readonly pageTitle = computed(() => {
+  protected readonly pageTitle = computed((): string[] => {
     this.router.lastSuccessfulNavigation();
     let route = this.router.routerState.snapshot.root;
     while (route.firstChild) route = route.firstChild;
-    return route.title ?? '';
+    if (route.routeConfig?.path === 'settings') {
+      const tab = mcSettingsPage(route.queryParams['tab'], route.fragment);
+      const section = MC_SECTIONS.find(item => item.pages.some(page => page.id === tab))!;
+      if (section.pages.length > 1) return [section.label, section.pages.find(page => page.id === tab)!.label];
+      return [section.label];
+    }
+    return [route.title ?? ''];
   });
   mobileMenuOpen = signal(false);
   protected readonly theme = inject(McThemeService);

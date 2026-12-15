@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { expect, test } from '@playwright/test';
+import { expect, Page, test } from '@playwright/test';
 
 test.beforeEach(async ({ page }) => {
   await page.route('**/api/**', async route => {
@@ -117,31 +117,89 @@ for (const width of [1280, 390]) {
   }
 }
 
-test('MC sidebar «Налаштування» group lists the settings sections', async ({ page }) => {
+async function asAdmin(page: Page) {
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.route('**/api/**/session', route => route.fulfill({
     json: { authenticated: true, user: 'admin', role: 'admin', brands: null },
   }));
-  await page.route('**/api/system/backups/available', route => route.fulfill({
-    json: { available: false },
-  }));
-  await page.goto('/mc/settings?tab=general');
+}
+
+test('MC sidebar keeps one section open and marks the current page', async ({ page }) => {
+  await asAdmin(page);
+  await page.goto('/mc/settings?tab=providers');
   const menu = page.getByRole('navigation', { name: 'Навігація' });
-  await expect(menu.locator('a[href^="/mc/settings?tab="]')).toHaveCount(7);
-  await expect(menu.getByRole('link', { name: 'Загальне' })).toHaveAttribute('aria-current', 'page');
-  const pipeline = menu.getByRole('link', { name: 'Конвеєр і провайдери' });
-  await pipeline.click();
-  await expect(page).toHaveURL(/\/mc\/settings\?tab=pipeline$/);
-  await expect(pipeline).toHaveAttribute('aria-current', 'page');
-  await expect(menu.getByRole('link', { name: 'Загальне' })).not.toHaveAttribute('aria-current', 'page');
-  await expect(page.locator('.mc-settings-nav')).toHaveCount(0);
+  const pipeline = menu.getByRole('button', { name: 'Конвеєр' });
+  const models = menu.getByRole('button', { name: 'Моделі' });
+  await expect(pipeline).toHaveAttribute('aria-expanded', 'true');
+  await expect(menu.getByRole('link', { name: 'Провайдери' })).toHaveAttribute('aria-current', 'page');
+  await expect(page.locator('header')).toContainText('Конвеєр / Провайдери');
+
+  await models.click();
+  await expect(models).toHaveAttribute('aria-expanded', 'true');
+  await expect(pipeline).toHaveAttribute('aria-expanded', 'false');
+  await expect(page).toHaveURL(/tab=providers$/);
+  await menu.getByRole('link', { name: 'Перевірка голосу' }).click();
+  await expect(page).toHaveURL(/tab=voice$/);
+  await expect(page.getByTestId('voice-preview')).toBeVisible();
+  await expect(page.getByTestId('model-pull')).toHaveCount(0);
+
+  await menu.getByRole('button', { name: 'Завдання' }).click();
+  await menu.getByRole('link', { name: 'Усі завдання' }).click();
+  await expect(page).toHaveURL(/\/mc\/jobs$/);
+  await expect(page.getByTestId('jobs-page')).toBeVisible();
+  await expect(page.locator('.panel-page-tabs')).toHaveCount(0);
+  await menu.getByRole('link', { name: 'Черга виконання' }).click();
+  await expect(page).toHaveURL(/\/mc\/queue$/);
+  await expect(page.getByTestId('queue-page')).toBeVisible();
+  await expect(page.locator('.panel-page-tabs')).toHaveCount(0);
+});
+
+test('MC settings show one topic per page', async ({ page }) => {
+  await asAdmin(page);
+  await page.route('**/api/update/status', route => route.fulfill({ json: { state: 'SUCCEEDED', current_version: '1.0.0' } }));
+  const pages: [string, string, string][] = [
+    // tab, visible block, block that now lives on a neighbouring page
+    ['publishing', 'settings-publishing', 'settings-branding'],
+    ['dispatch', 'turn-timeout', 'dispatch-capability-nodes'],
+    ['bindings', 'dispatch-capability-nodes', 'turn-timeout'],
+    ['security', 'settings-security', 'certificate-renew'],
+    ['certificates', 'certificate-renew', 'security-check-state'],
+    ['update', 'update-check', 'module-updates'],
+    ['module-updates', 'module-updates', 'update-check'],
+    ['rolling-update', 'rolling-target-version', 'update-check'],
+    ['self-test', 'maintenance-self-test', 'maintenance-cleanup'],
+    ['cleanup', 'maintenance-cleanup', 'maintenance-restart'],
+    ['restart', 'maintenance-restart', 'maintenance-module-archives'],
+    ['module-archives', 'maintenance-module-archives', 'maintenance-self-test'],
+    ['comfyui', 'comfyui-checkpoint', 'model-pull'],
+  ];
+  for (const [tab, shown, hidden] of pages) {
+    await page.goto(`/mc/settings?tab=${tab}`);
+    await expect(page.getByTestId(shown), tab).toBeVisible();
+    await expect(page.getByTestId(hidden), tab).toHaveCount(0);
+  }
+});
+
+test('old MC settings links open the new pages', async ({ page }) => {
+  await asAdmin(page);
+  for (const [from, to] of [
+    ['', 'publishing'], ['?tab=general', 'publishing'], ['?tab=pipeline', 'providers'], ['?tab=integrations', 'telegram'],
+    ['?tab=access', 'users'], ['?tab=maintenance', 'update'], ['?tab=unknown', 'publishing'],
+    ['?tab=models#comfyui-checkpoint', 'comfyui'],
+  ]) {
+    await page.goto('/mc/settings' + from);
+    await expect(page).toHaveURL(url => url.searchParams.get('tab') === to);
+    await expect(page.locator('.mc-nav-rail [aria-current="page"]')).toHaveCount(1);
+  }
+  await page.goto('/mc/settings?tab=connection-status');
+  await expect(page).toHaveURL(/\/mc\/health$/);
 });
 
 test('MC desktop sidebar collapses to the same accessible sections', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto('/mc/jobs');
   const menu = page.getByRole('navigation', { name: 'Навігація' });
-  await expect(menu.getByRole('link', { name: 'Завдання' })).toHaveAttribute('aria-current', 'page');
+  await expect(menu.getByRole('link', { name: 'Усі завдання' })).toHaveAttribute('aria-current', 'page');
   const rail = page.locator('.mc-nav-rail');
   await expect(rail).toHaveCSS('width', '220px');
   await page.getByRole('button', { name: 'Згорнути меню' }).click();
@@ -202,4 +260,68 @@ test('MC keeps job actions in the mobile card viewport', async ({ page }) => {
   const row = page.getByTestId('jobs-table').getByRole('row', { name: /Mobile test job/ });
   await expect(row).toHaveCSS('display', 'grid');
   await expect(row.getByRole('button', { name: 'Відкрити' })).toBeInViewport();
+});
+
+test('MC logs include alerts and allow acknowledging a firing alert', async ({ page }) => {
+  await asAdmin(page);
+  let ackCalled = false;
+  await page.route('**/api/alerts/7/acknowledge', route => {
+    ackCalled = true;
+    return route.fulfill({ json: { state: 'acknowledged' } });
+  });
+  await page.route('**/api/logs*', route => {
+    const url = new URL(route.request().url());
+    expect(url.searchParams.get('include_alerts')).toBe('true');
+    return route.fulfill({ json: [
+      { alert_id: '7', level: 'ERROR', alert_type: 'WORKER_OFFLINE', node_name: 'gpu-1', alert_state: 'firing', message: 'node down' },
+    ] });
+  });
+  await page.goto('/mc/alerts');
+  await expect(page).toHaveURL(/\/mc\/logs$/);
+  await expect(page.locator('[title="WORKER_OFFLINE"]')).toBeVisible();
+  await page.getByTestId('alert-ack-7').click();
+  await expect(page.getByTestId('alert-ack-7')).toHaveCount(0);
+  await expect(page.getByText(/підтверджене/)).toBeVisible();
+  expect(ackCalled).toBe(true);
+});
+
+test('MC brands shows v3 character and moderator cards with /mc/ links', async ({ page }) => {
+  await asAdmin(page);
+  await page.route('**/api/modules/navigation', route => route.fulfill({ json: { items: [
+    { path: '/brands', label: 'Бренди' },
+    { path: '/characters', label: 'Персонажі' },
+  ] } }));
+  await page.route('**/api/brands', route => route.fulfill({ json: [
+    { id: 'vertep', name: 'Vertep Studio', enabled: true },
+  ] }));
+  await page.route('**/api/brands/vertep/channels', route => route.fulfill({ json: [] }));
+  await page.route('**/api/modules/characters/v1/characters', route => route.fulfill({ json: [
+    { id: 'narrator-1', name: 'Дід Оповідач', owner_brand_id: 'vertep', language: 'uk', active: true, voice: { provider: 'none' } },
+  ] }));
+  await page.route('**/api/settings/users', route => route.fulfill({ json: { users: [
+    { user: 'olena', role: 'moderator', brands: ['vertep'], display_name: 'Олена Модератор', email: 'olena@example.com', editable: true },
+  ] } }));
+
+  await page.goto('/mc/brands');
+  await expect(page.getByTestId('brands-page')).toBeVisible();
+  const brandChars = page.getByTestId('brand-characters-vertep');
+  await expect(brandChars).toContainText('Дід Оповідач');
+  await expect(page.getByTestId('brand-moderators-vertep')).toContainText('Олена Модератор');
+  await expect(page.getByTestId('brand-new-character-vertep')).toHaveAttribute('href', '/mc/characters/new?brand=vertep');
+  await brandChars.getByText('Дід Оповідач').click();
+  await expect(page).toHaveURL(/\/mc\/characters\/narrator-1$/);
+});
+
+test('MC sidebar shows CORE version, panel build, and API incompatibility warning', async ({ page }) => {
+  await page.route('**/ui-version.json', route =>
+    route.fulfill({ json: { version: '0.0.4.60', commit_sha: 'abcdef1234567890', api_major: 1 } }));
+  await page.route('**/api/status', route =>
+    route.fulfill({ json: { version: '0.0.5.99', api_major: 2, system: { state: 'NORMAL' } } }));
+
+  await page.goto('/mc/jobs');
+  const nav = page.locator('.mc-nav-rail');
+  await expect(nav).toContainText('Vertep v0.0.5.99');
+  await expect(nav.getByTestId('panel-version')).toContainText('0.0.4.60');
+  await expect(nav.getByTestId('panel-version')).toContainText('abcdef123456');
+  await expect(nav.getByTestId('panel-incompatible')).toBeVisible();
 });

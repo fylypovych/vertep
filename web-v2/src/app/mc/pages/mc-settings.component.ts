@@ -1,10 +1,6 @@
 import { TPipe } from '../../core/i18n/t.pipe';
-import { NavigationStateService } from '../../core/services/navigation-state.service';
-import { Component, inject, input, OnDestroy, OnInit, signal } from '@angular/core';
-import { CommonModule } from '@angular/common';
-import { NavigationEnd, Router, RouterLink } from '@angular/router';
-import { filter, Subscription } from 'rxjs';
-import { RemoteState } from '../../core/state/remote-state';
+import { Component, effect, inject, signal } from '@angular/core';
+import { Router } from '@angular/router';
 import { PublishingSectionComponent } from '../../settings/sections/publishing.section';
 import { RequestLimitSectionComponent } from '../../settings/sections/request-limit.section';
 import { ShareSectionComponent } from '../../settings/sections/share.section';
@@ -23,32 +19,15 @@ import { SecuritySectionComponent } from '../../settings/sections/security.secti
 import { UpdateSectionComponent } from '../../settings/sections/update.section';
 import { BackupSectionComponent } from '../../settings/sections/backup.section';
 import { MaintenanceSectionComponent } from '../../settings/sections/maintenance.section';
-import { MC_SETTINGS_TABS } from '../mc-settings-tabs';
+import { ModuleUpdatesComponent } from '../../settings/sections/module-updates.component';
+import { mcSettingsPage } from '../mc-settings-tabs';
 
-const LEGACY_TAB_MAP: Record<string, string> = {
-  system: 'general',
-  publishing: 'general',
-  branding: 'general',
-  share: 'general',
-  providers: 'pipeline',
-  'video-engine': 'pipeline',
-  'workflow-mode': 'pipeline',
-  models: 'models',
-  dispatch: 'dispatch',
-  lab: 'dispatch',
-  telegram: 'integrations',
-  secrets: 'integrations',
-  users: 'access',
-  security: 'access',
-  update: 'maintenance',
-  backup: 'maintenance',
-};
-
+/** One sidebar page per screen: `/mc/settings?tab=<id>`, ids are in MC_SECTIONS. */
 @Component({
   selector: 'app-mc-settings',
   standalone: true,
   imports: [
-    CommonModule, RouterLink, TPipe,
+    TPipe,
     PublishingSectionComponent,
     RequestLimitSectionComponent,
     ShareSectionComponent,
@@ -65,110 +44,73 @@ const LEGACY_TAB_MAP: Record<string, string> = {
     UsersSectionComponent,
     SecuritySectionComponent,
     UpdateSectionComponent,
+    ModuleUpdatesComponent,
     BackupSectionComponent,
     MaintenanceSectionComponent,
   ],
   template: `
-    <div class="space-y-6" data-testid="settings-page">
-      @if (showSectionNavigation()) {
-        <nav [attr.aria-label]="'Налаштування' | t"
-             class="mc-settings-nav flex flex-wrap gap-1 border-b border-border pb-2">
-          @for (tab of tabs; track tab.id) {
-            <a routerLink="." [queryParams]="{ tab: tab.id }"
-               [attr.aria-current]="activeTab() === tab.id ? 'page' : null"
-               [class.bg-accent]="activeTab() === tab.id"
-               class="rounded-md px-3 py-2 text-sm text-muted-foreground hover:bg-accent hover:text-foreground">
-              {{ tab.label | t }}
-            </a>
-          }
-        </nav>
-      }
-      <div class="min-w-0">
-        @switch (activeTab()) {
-          @case ('general') {
-            <div class="space-y-6">
-              <app-settings-publishing />
-              <app-settings-request-limit />
-              <app-settings-share />
-              <app-settings-branding />
-            </div>
-          }
-          @case ('pipeline') {
-            <div class="space-y-6">
-              <app-settings-providers />
-              <app-settings-video-engine />
-              <app-settings-workflow-mode />
-            </div>
-          }
-          @case ('models') {
-            <div class="space-y-6">
-              <app-settings-models />
-              <div class="bg-white rounded-xl border border-slate-200 p-5">
-                <h3 class="text-lg font-semibold mb-2">{{ 'Моделі зображень (ComfyUI)' | t }}</h3>
-                <app-comfyui-checkpoint />
-              </div>
-            </div>
-          }
-          @case ('dispatch') {
-            <div class="space-y-6">
-              <app-settings-dispatch />
-              <div class="bg-white rounded-xl border border-slate-200 p-5">
-                <h3 class="text-lg font-semibold mb-2">{{ 'Лабораторія (LAB)' | t }}</h3>
-                <app-lab-connection />
-              </div>
-            </div>
-          }
-          @case ('integrations') {
-            <div class="space-y-6">
-              <app-settings-telegram />
-              <app-settings-secrets [showTelegramHint]="false" />
-            </div>
-          }
-          @case ('access') {
-            <div class="space-y-6">
-              <app-settings-users />
-              <app-settings-security />
-            </div>
-          }
-          @case ('maintenance') {
-            <div class="space-y-6">
-              <app-settings-update />
-              <app-settings-backup />
-              <app-settings-maintenance />
-            </div>
-          }
+    <div class="min-w-0" data-testid="settings-page">
+      @switch (activeTab()) {
+        @case ('update') { <app-settings-update part="system" /> }
+        @case ('module-updates') {
+          <div class="bg-white rounded-xl border border-slate-200 p-5"><app-module-updates /></div>
         }
-      </div>
+        @case ('rolling-update') { <app-settings-update part="rolling" /> }
+        @case ('backup') { <app-settings-backup /> }
+        @case ('self-test') { <app-settings-maintenance part="self-test" /> }
+        @case ('cleanup') { <app-settings-maintenance part="cleanup" /> }
+        @case ('restart') { <app-settings-maintenance part="restart" /> }
+        @case ('module-archives') { <app-settings-maintenance part="archives" /> }
+        @case ('publishing') { <app-settings-publishing /> }
+        @case ('request-limit') { <app-settings-request-limit /> }
+        @case ('share') { <app-settings-share /> }
+        @case ('branding') { <app-settings-branding /> }
+        @case ('providers') { <app-settings-providers /> }
+        @case ('video-engine') { <app-settings-video-engine /> }
+        @case ('workflow-mode') { <app-settings-workflow-mode /> }
+        @case ('models') { <app-settings-models part="ollama" /> }
+        @case ('comfyui') {
+          <div class="bg-white rounded-xl border border-slate-200 p-5">
+            <h3 class="text-lg font-semibold mb-2">{{ 'Моделі зображень (ComfyUI)' | t }}</h3>
+            <app-comfyui-checkpoint />
+          </div>
+        }
+        @case ('voice') { <app-settings-models part="voice" /> }
+        @case ('dispatch') { <app-settings-dispatch part="policy" /> }
+        @case ('bindings') { <app-settings-dispatch part="bindings" /> }
+        @case ('lab') {
+          <div class="bg-white rounded-xl border border-slate-200 p-5">
+            <h3 class="text-lg font-semibold mb-2">{{ 'Лабораторія (LAB)' | t }}</h3>
+            <app-lab-connection />
+          </div>
+        }
+        @case ('telegram') { <app-settings-telegram /> }
+        @case ('secrets') { <app-settings-secrets /> }
+        @case ('users') { <app-settings-users /> }
+        @case ('security') { <app-settings-security part="check" /> }
+        @case ('certificates') { <app-settings-security part="certificates" /> }
+      }
     </div>
   `,
 })
-export class McSettingsComponent implements OnInit, OnDestroy {
-  readonly showSectionNavigation = input(false);
-  protected readonly navigation = inject(NavigationStateService);
-  readonly activeTab = signal('general');
-  settingsState = new RemoteState<any>({});
-  private routeSubscription?: Subscription;
+export class McSettingsComponent {
+  private readonly router = inject(Router);
+  readonly activeTab = signal('');
 
-  constructor(private router: Router) {}
-
-  ngOnInit(): void {
-    if (this.showSectionNavigation()) this.navigation.refreshBackup();
-    this.selectTab(this.router.parseUrl(this.router.url).queryParams['tab']);
-    this.routeSubscription = this.router.events
-      .pipe(filter(event => event instanceof NavigationEnd))
-      .subscribe(() => this.selectTab(this.router.parseUrl(this.router.url).queryParams['tab']));
+  constructor() {
+    effect(() => {
+      this.router.lastSuccessfulNavigation();
+      if (!this.router.url.startsWith('/mc/settings')) return;
+      const { queryParams, fragment } = this.router.parseUrl(this.router.url);
+      const tab = queryParams['tab'];
+      if (tab === 'connection-status') {
+        void this.router.navigate(['/mc/health'], { replaceUrl: true });
+        return;
+      }
+      const page = mcSettingsPage(tab, fragment);
+      this.activeTab.set(page);
+      // Old links land on the new address, so the sidebar marks the right page.
+      if (page !== tab) void this.router.navigate(['/mc/settings'], { queryParams: { tab: page }, replaceUrl: true });
+    });
   }
-
-  ngOnDestroy(): void { this.routeSubscription?.unsubscribe(); }
-
-  private selectTab(tab: string | null): void {
-    if (tab === 'connection-status') {
-      this.router.navigate(['/mc/health'], { replaceUrl: true });
-      return;
-    }
-    const mapped = tab ? (LEGACY_TAB_MAP[tab] ?? tab) : 'general';
-    this.activeTab.set(this.tabs.some(item => item.id === mapped) ? mapped : 'general');
-  }
-
-  readonly tabs = MC_SETTINGS_TABS;
 }

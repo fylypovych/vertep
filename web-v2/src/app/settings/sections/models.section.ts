@@ -1,5 +1,5 @@
 import { TPipe } from '../../core/i18n/t.pipe';
-import { Component, OnInit, signal, OnDestroy } from '@angular/core';
+import { Component, Input, OnInit, signal, OnDestroy } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { SettingsApiService, OperationState, ModelNodeInfo, ModelCatalogEntry, VoiceOption } from '../../core/api/settings.api';
@@ -36,8 +36,9 @@ export function pullFailure(detail: string, status?: number): PullFailure {
   standalone: true,
   imports: [TPipe, CommonModule, FormsModule, LoadingStateComponent, ErrorStateComponent],
   template: `<div class="bg-white rounded-xl border border-slate-200 p-5" data-testid="settings-models">
-  <h3 class="text-lg font-semibold mb-4">{{ 'Моделі (Ollama)' | t }}</h3>
+  <h3 class="text-lg font-semibold mb-4">{{ (part === 'voice' ? 'Перевірка голосу (TTS)' : 'Моделі (Ollama)') | t }}</h3>
   <div>
+    @if (part !== 'voice') {
     <section class="mb-4" data-testid="model-pull">
       <h4 class="text-sm font-semibold mb-2">{{ 'Завантажити модель' | t }}</h4>
       <div class="flex flex-wrap gap-2 mb-2">
@@ -132,8 +133,11 @@ export function pullFailure(detail: string, status?: number): PullFailure {
       </div>
     </section>
 
-    <div class="mt-6 pt-4 border-t" data-testid="voice-preview">
-      <h4 class="text-sm font-semibold mb-2">{{ 'Перевірка голосу (TTS)' | t }}</h4>
+    }
+
+    @if (part !== 'ollama') {
+    <div [class]="part === 'all' ? 'mt-6 pt-4 border-t' : ''" data-testid="voice-preview">
+      <h4 *ngIf="part === 'all'" class="text-sm font-semibold mb-2">{{ 'Перевірка голосу (TTS)' | t }}</h4>
       <p *ngIf="voicesError()" class="text-sm text-amber-700 mb-2" data-testid="voice-catalog-error">{{ voicesError()! | t }}
         <button type="button" class="underline ml-1" (click)="loadVoices()" data-testid="voice-catalog-retry">{{ 'Повторити' | t }}</button></p>
       <div class="flex flex-wrap items-end gap-2 mb-2">
@@ -157,10 +161,12 @@ export function pullFailure(detail: string, status?: number): PullFailure {
       <div *ngIf="previewError()" class="text-red-600 text-sm" data-testid="voice-preview-error" role="alert">{{ (previewError()) | t }}</div>
       <audio *ngIf="previewUrl()" [src]="previewUrl()" controls autoplay data-testid="voice-preview-audio"></audio>
     </div>
+    }
   </div>
 </div>`,
 })
 export class ModelsSectionComponent implements OnInit, OnDestroy {
+  @Input() part: 'all' | 'ollama' | 'voice' = 'all';
   models = signal<ModelInfo[]>([]);
   readonly activeModel = signal<string | null>(null);
   catalog = signal<ModelCatalogEntry[]>([]);
@@ -203,10 +209,12 @@ export class ModelsSectionComponent implements OnInit, OnDestroy {
   get deleteModelReason(): string | null { return this.policy.disabledReason('delete_model'); }
 
   ngOnInit(): void {
-    this.loadModels();
-    this.loadNodes();
-    this.loadCatalog();
-    this.loadVoices();
+    if (this.part !== 'voice') {
+      this.loadModels();
+      this.loadNodes();
+      this.loadCatalog();
+    }
+    if (this.part !== 'ollama') this.loadVoices();
   }
 
   loadCatalog(): void {

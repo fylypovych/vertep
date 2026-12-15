@@ -466,10 +466,16 @@ def test_real_backend_browser_and_cli_parity(lab):
         # instance; the durable shared state is what both clients must agree on.
         for live_section in ("status", "queue", "gpu", "policy"):
             page.get_by_test_id(f"report-section-{live_section}").uncheck()
-        page.get_by_test_id("report-fetch").click()
-        expect(page.get_by_test_id("report-output")).to_contain_text('"sections"')
-        report = json.loads(
-            page.get_by_test_id("report-output").text_content() or "{}")
+        with page.expect_response(lambda response: urlsplit(response.url).path == "/api/lab/reports") as response:
+            page.get_by_test_id("report-fetch").click()
+        report = response.value.json()
+        output = page.get_by_test_id("report-output")
+        expect(output).to_contain_text("Сформовано")
+        expect(output.locator("h2")).to_have_count(len(report["sections"]))
+        expect(output).to_contain_text("Запуски за останню добу")
+        expect(output).to_contain_text("Цілісність журналу")
+        expect(output).not_to_contain_text("Стан лабораторії")
+        expect(output.locator("pre")).to_have_count(0)
         cli_report = lab.cli("report", "--sections", ",".join(report["sections"]))
         cli_report.pop("__rc")
         cli_report.pop("generated_at")

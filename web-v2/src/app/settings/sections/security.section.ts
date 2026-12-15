@@ -1,5 +1,5 @@
 import { TPipe } from '../../core/i18n/t.pipe';
-import { Component, inject, OnInit, signal } from '@angular/core';
+import { Component, inject, Input, OnInit, signal } from '@angular/core';
 import { I18nService } from '../../core/i18n/i18n.service';
 import { CommonModule } from '@angular/common';
 import { KeyValuePipe } from '@angular/common';
@@ -14,6 +14,7 @@ import { ErrorStateComponent } from '../../shared/error-state.component';
   standalone: true,
   imports: [TPipe, CommonModule, KeyValuePipe, LoadingStateComponent, ErrorStateComponent],
   template: `<div class="space-y-6" data-testid="settings-security">
+    @if (part !== 'certificates') {
     <div class="bg-white rounded-xl border p-5">
       <h3 class="text-lg font-semibold mb-4">{{ 'Безпека' | t }}</h3>
       <app-loading-state *ngIf="loading()" />
@@ -65,6 +66,8 @@ import { ErrorStateComponent } from '../../shared/error-state.component';
         </div>
       </div>
     </div>
+    }
+    @if (part !== 'check') {
     <div class="bg-white rounded-xl border p-5">
       <h3 class="text-lg font-semibold mb-4">{{ 'Сертифікати' | t }}</h3>
       <app-loading-state *ngIf="certLoading()" />
@@ -81,9 +84,11 @@ import { ErrorStateComponent } from '../../shared/error-state.component';
         <button (click)="downloadCert()" [disabled]="!certificatePem()" data-testid="certificate-download" class="px-3 py-2 border rounded disabled:opacity-50">{{ 'Завантажити сертифікат' | t }}</button>
       </div>
     </div>
+    }
   </div>`,
 })
 export class SecuritySectionComponent implements OnInit {
+  @Input() part: 'all' | 'check' | 'certificates' = 'all';
   secCheck = signal<SecurityCheck | null>(null);
   loading = signal(false);
   certificates = signal<CertificatesResponse | null>(null);

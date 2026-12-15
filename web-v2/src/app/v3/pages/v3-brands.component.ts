@@ -1,12 +1,13 @@
 import { brandEditorForm, brandEditorPayload } from '../../brands/brand-editor';
-import { ChangeDetectionStrategy, Component, OnInit, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, OnInit, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { RouterModule } from '@angular/router';
+import { Router, RouterModule } from '@angular/router';
 import { HttpClient, HttpContext } from '@angular/common/http';
 import { catchError, of } from 'rxjs';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { characterAvatarReference } from '../../core/presentation';
+import { panelRoutePrefix, panelTestId } from '../../core/services/ui-version.service';
 import { ModuleCharacter, ResourcesApiService } from '../../core/api/resources.api';
 import { BaseApiService } from '../../core/api/base-api.service';
 import { ToastService } from '../../core/services/toast.service';
@@ -47,14 +48,15 @@ interface AccessUserSummary {
     MembersListCardComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
+  host: { class: 'v3-paper-tokens block' },
   template: `
-    <div class="space-y-5" data-testid="v3-brands-page">
+    <div class="space-y-5" [attr.data-testid]="tid('brands-page')">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div>
           <p class="text-xs font-semibold uppercase tracking-wider" style="color: var(--v3-text-subtle)">{{ 'Студія' | t }}</p>
           <h2 class="text-xl font-semibold" style="color: var(--v3-text)">{{ 'Бренди' | t }}</h2>
         </div>
-        <button type="button" (click)="openEditor()" data-testid="v3-create-brand-button"
+        <button type="button" (click)="openEditor()" [attr.data-testid]="tid('create-brand-button')"
                 [disabled]="!canCreateBrand" [title]="(createBrandReason || 'Новий бренд') | t"
                 class="v3-btn-primary">
           + {{ 'Новий бренд' | t }}
@@ -66,22 +68,23 @@ interface AccessUserSummary {
       } @else if (error()) {
         <app-error-state [message]="error()!" (retry)="loadAll()" />
       } @else if (brands().length === 0) {
-        <app-v3-paper-card testId="v3-brands-empty">
+        <app-v3-paper-card [testId]="tid('brands-empty')">
           <div class="text-center py-8 text-sm" style="color: var(--v3-text-muted)">{{ 'Брендів не знайдено' | t }}</div>
         </app-v3-paper-card>
       } @else {
         <div class="space-y-6">
           @for (brand of brands(); track brand.id) {
-            <app-v3-paper-card [title]="brand.name" [subtitle]="brand.id" [headerDivider]="true" [testId]="'v3-brand-card-' + brand.id">
-              <div card-actions class="flex items-center gap-2">
+            <app-v3-paper-card [title]="brand.name" [subtitle]="brand.id" [headerDivider]="true" [testId]="tid('brand-card-' + brand.id)">
+              <div card-actions class="flex flex-wrap items-center gap-2">
                 <span class="px-2.5 py-0.5 rounded-full text-xs font-medium"
-                      [style.background-color]="brand.enabled ? 'var(--v3-accent-soft)' : '#efede7'"
+                      [style.background-color]="brand.enabled ? 'var(--v3-accent-soft)' : 'var(--v3-chip)'"
                       [style.color]="brand.enabled ? 'var(--v3-accent)' : 'var(--v3-text-muted)'">
                   {{ (brand.enabled ? 'Активний' : 'Неактивний') | t }}
                 </span>
                 <button type="button" (click)="editBrand(brand)" [disabled]="!canUpdateBrand"
                         class="v3-btn-secondary !py-1 !px-3 text-xs">{{ 'Редагувати' | t }}</button>
                 <button type="button" (click)="deleteBrand(brand)" [disabled]="!canDeleteBrand"
+                        [attr.data-testid]="tid('delete-brand-button')"
                         class="v3-btn-danger !py-1 !px-3 text-xs">{{ 'Видалити' | t }}</button>
               </div>
 
@@ -94,9 +97,9 @@ interface AccessUserSummary {
                       emptyText="До цього бренду ще не прив'язано персонажів"
                       [items]="charactersForBrand(brand.id)"
                       [embedded]="true"
-                      [testId]="'v3-brand-characters-' + brand.id" />
-                    <a [routerLink]="['/v3/characters', 'new']" [queryParams]="{ brand: brand.id }"
-                       class="v3-btn-secondary !py-1 !px-3 text-xs inline-block mt-3" [attr.data-testid]="'v3-brand-new-character-' + brand.id">+ {{ 'Новий персонаж' | t }}</a>
+                      [testId]="tid('brand-characters-' + brand.id)" />
+                    <a [routerLink]="[panel + '/characters', 'new']" [queryParams]="{ brand: brand.id }"
+                       class="v3-btn-secondary !py-1 !px-3 text-xs inline-block mt-3" [attr.data-testid]="tid('brand-new-character-' + brand.id)">+ {{ 'Новий персонаж' | t }}</a>
                   </div>
 
                   @if (isAdmin()) {
@@ -106,10 +109,10 @@ interface AccessUserSummary {
                         emptyText="Закріплених модераторів немає"
                         [items]="moderatorsForBrand(brand.id)"
                         [embedded]="true"
-                        [testId]="'v3-brand-moderators-' + brand.id" />
+                        [testId]="tid('brand-moderators-' + brand.id)" />
                       @if (moderatorCandidates(brand.id).length) {
                         <div class="flex gap-2 mt-3">
-                          <select #moderatorPick class="v3-input flex-1 !py-1.5 text-sm" [attr.data-testid]="'v3-brand-moderator-pick-' + brand.id">
+                          <select #moderatorPick class="v3-input flex-1 min-w-0 !py-1.5 text-sm" [attr.data-testid]="tid('brand-moderator-pick-' + brand.id)">
                             @for (u of moderatorCandidates(brand.id); track u.user) {
                               <option [value]="u.user">{{ u.display_name || u.user }}</option>
                             }
@@ -141,7 +144,7 @@ interface AccessUserSummary {
 
       <!-- Brand Editor Modal -->
       @if (showEditor()) {
-        <div data-testid="v3-brand-editor-modal" class="fixed inset-0 bg-black/45 flex items-center justify-center z-50 p-4">
+        <div [attr.data-testid]="tid('brand-editor-modal')" class="fixed inset-0 bg-black/45 flex items-center justify-center z-50 p-4">
           <div class="v3-paper-card w-full max-w-xl p-6 max-h-[90vh] overflow-y-auto">
             <h3 class="text-lg font-semibold mb-4" style="color: var(--v3-text)">
               {{ (editingBrand() ? 'Редагувати бренд' : 'Новий бренд') | t }}
@@ -149,7 +152,7 @@ interface AccessUserSummary {
             <div class="space-y-4">
               <div>
                 <label class="block text-xs font-semibold uppercase tracking-wide mb-1.5" style="color: var(--v3-text-muted)">ID</label>
-                <input [(ngModel)]="editorForm.id" [disabled]="!!editingBrand()" class="v3-input font-mono" placeholder="my_brand">
+                <input [(ngModel)]="editorForm.id" [disabled]="!!editingBrand()" class="v3-input font-mono" placeholder="{{ 'наприклад, my_brand' | t }}">
               </div>
               <div>
                 <label class="block text-xs font-semibold uppercase tracking-wide mb-1.5" style="color: var(--v3-text-muted)">{{ 'Назва' | t }}</label>
@@ -194,8 +197,12 @@ export class V3BrandsComponent implements OnInit {
   editingBrand = signal<Brand | null>(null);
   useModuleCharacters = signal(false);
 
+  private readonly router = inject(Router);
   editorForm = brandEditorForm();
   channelStates: Record<string, RemoteState<Channel[]>> = {};
+
+  get panel(): string { return panelRoutePrefix(this.router.url); }
+  tid(id: string): string { return panelTestId(this.router.url, id); }
 
   constructor(
     private resources: ResourcesApiService,
@@ -280,7 +287,7 @@ export class V3BrandsComponent implements OnInit {
           avatarUrl,
           statusLabel: active ? 'Активний' : 'Неактивний',
           statusTone: active ? 'ok' : 'muted',
-          route: ['/v3/characters', id],
+          route: [this.panel + '/characters', id],
           actionLabel: 'Профіль',
         };
       });
@@ -295,7 +302,7 @@ export class V3BrandsComponent implements OnInit {
         subtitle: u.email || `@${u.user}`,
         statusLabel: 'Модератор',
         statusTone: 'ok',
-        route: ['/v3/settings'],
+        route: [this.panel + '/settings'],
         queryParams: { tab: 'users' },
         actionLabel: 'Доступ',
       }));

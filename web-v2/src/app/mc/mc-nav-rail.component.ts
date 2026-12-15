@@ -1,12 +1,17 @@
-import { Component, computed, inject, input, output, signal } from '@angular/core';
+import { NgTemplateOutlet } from '@angular/common';
+import { Component, DestroyRef, computed, effect, inject, input, output, signal } from '@angular/core';
 import { Router, RouterLink, RouterLinkActive } from '@angular/router';
 import { AuthApiService } from '../core/api/auth.api';
+import { SystemApiService } from '../core/api/system.api';
 import { NavigationStateService } from '../core/services/navigation-state.service';
 import { TPipe } from '../core/i18n/t.pipe';
 import { PolicyService } from '../core/services/policy.service';
-import { MC_SETTINGS_TABS } from './mc-settings-tabs';
+import { MC_SECTIONS } from './mc-settings-tabs';
 
-interface NavItem { label: string; path: string; adminOnly?: boolean; tab?: string; iconPath?: string; }
+/** CORE API major this panel build is written for (#504 AC3). */
+const PANEL_API_MAJOR = 1;
+
+interface NavItem { label: string; path: string; adminOnly?: boolean; tab?: string; iconPath?: string; children?: NavItem[]; }
 
 // Reuse Vertep's existing sidebar icon paths for the compact rail.
 const MODULE_ICON = 'M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4';
@@ -26,7 +31,7 @@ const NAV_ICONS: Record<string, string> = {
 @Component({
   selector: 'app-mc-nav-rail',
   standalone: true,
-  imports: [RouterLink, RouterLinkActive, TPipe],
+  imports: [NgTemplateOutlet, RouterLink, RouterLinkActive, TPipe],
   template: `
     @if (mobileOpen()) {
       <div class="fixed inset-0 z-40 bg-black/50 md:hidden" (click)="closeMobile.emit()"></div>
@@ -34,7 +39,7 @@ const NAV_ICONS: Record<string, string> = {
       <nav class="mc-mobile-bar fixed inset-x-0 bottom-0 z-30 md:hidden bg-card/95 backdrop-blur-lg border-t border-border"
            [attr.aria-label]="'Навігація' | t">
         <div class="flex h-14 items-stretch justify-around">
-          @for (item of groups()[0].items; track item.path) {
+          @for (item of mobileItems(); track item.path) {
             <a [routerLink]="item.path" routerLinkActive="mc-mobile-active"
                [routerLinkActiveOptions]="{ paths: item.path === '/mc' ? 'exact' : 'subset', queryParams: 'ignored', fragment: 'ignored', matrixParams: 'ignored' }"
                ariaCurrentWhenActive="page"
@@ -86,22 +91,33 @@ const NAV_ICONS: Record<string, string> = {
               </button>
             </h2>
             @if (compact() || !isCollapsed(group.label)) {
-            @for (item of group.items; track item.path + (item.tab ?? '')) {
-              <a [routerLink]="item.path" [queryParams]="item.tab ? { tab: item.tab } : null" routerLinkActive="bg-accent text-accent-foreground"
-                 [routerLinkActiveOptions]="{ paths: item.path === '/mc' || item.path === '/mc/modules' ? 'exact' : 'subset', queryParams: item.tab ? 'exact' : 'ignored', fragment: 'ignored', matrixParams: 'ignored' }"
-                 ariaCurrentWhenActive="page" [attr.aria-label]="item.label | t" [title]="item.label | t"
-                 (click)="closeMobile.emit()"
-                 class="mc-nav-link flex items-center gap-2 px-2 py-1.5 rounded-md text-sm text-muted-foreground hover:text-foreground hover:bg-accent/50">
-                <svg class="size-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" [attr.d]="item.iconPath ?? icon(item.path)" />
-                </svg>
-                <span class="mc-nav-label truncate">{{ item.label | t }}</span>
-              </a>
+            @for (item of group.items; track item.label) {
+              @if (item.children && !compact()) {
+                <button type="button" (click)="openSection.set(openSection() === item.label ? null : item.label)"
+                        [attr.aria-expanded]="openSection() === item.label"
+                        class="mc-nav-link flex w-full items-center gap-2 px-2 py-1.5 rounded-md text-sm text-left text-muted-foreground hover:text-foreground hover:bg-accent/50">
+                  <svg class="size-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" [attr.d]="item.iconPath ?? icon(item.path)" />
+                  </svg>
+                  <span class="flex-1 truncate">{{ item.label | t }}</span>
+                  <span aria-hidden="true" class="transition-transform" [class.-rotate-90]="openSection() !== item.label">⌄</span>
+                </button>
+                @if (openSection() === item.label) {
+                  @for (page of item.children; track page.label) {
+                    <ng-container [ngTemplateOutlet]="navLink" [ngTemplateOutletContext]="{ $implicit: page, child: true }" />
+                  }
+                }
+              } @else {
+                <ng-container [ngTemplateOutlet]="navLink" [ngTemplateOutletContext]="{ $implicit: item, child: false }" />
+              }
             }
             }
           </section>
         }
       </nav>
+      <div class="mx-2 border-t border-border pt-2">
+        <ng-container [ngTemplateOutlet]="navLink" [ngTemplateOutletContext]="{ $implicit: profile, child: false }" />
+      </div>
       <button type="button" class="mc-nav-link flex items-center gap-2 mx-2 mb-2 px-2 py-1.5 rounded-md text-sm text-muted-foreground hover:bg-accent"
               [attr.aria-label]="'Вийти' | t" [title]="'Вийти' | t" (click)="logout()">
         <svg class="size-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
@@ -110,18 +126,56 @@ const NAV_ICONS: Record<string, string> = {
         </svg>
         <span class="mc-nav-label">{{ 'Вийти' | t }}</span>
       </button>
+      <div class="mc-nav-label mx-2 mb-2 border-t border-border px-2 pt-2 text-xs text-muted-foreground overflow-hidden">
+        <div class="truncate">Vertep v{{ runtimeVersion() || '...' }}</div>
+        @if (panelVersion() && panelVersion() !== runtimeVersion()) {
+          <div class="truncate" data-testid="panel-version" [attr.title]="panelCommit() || null">
+            {{ 'Панель' | t }} v{{ panelVersion() }}@if (panelCommit()) { · {{ panelCommit()!.slice(0, 12) }} }
+          </div>
+        }
+        @if (apiIncompatible()) {
+          <div class="mt-1 whitespace-normal text-warning" data-testid="panel-incompatible">
+            {{ 'Панель несумісна з цією версією CORE. Оновіть сторінку або панель.' | t }}
+          </div>
+        }
+      </div>
     </aside>
+    <ng-template #navLink let-item let-child="child">
+      <a [routerLink]="item.path" [queryParams]="item.tab ? { tab: item.tab } : null" routerLinkActive="bg-accent text-accent-foreground"
+         [routerLinkActiveOptions]="{ paths: item.path === '/mc' || item.path === '/mc/modules' ? 'exact' : 'subset', queryParams: item.tab ? 'exact' : 'ignored', fragment: 'ignored', matrixParams: 'ignored' }"
+         ariaCurrentWhenActive="page" [attr.aria-label]="item.label | t" [title]="item.label | t"
+         (click)="closeMobile.emit()" [class.ml-6]="child" [attr.data-open]="!!item.children && openSection() === item.label"
+         class="mc-nav-link flex items-center gap-2 px-2 py-1.5 rounded-md text-sm text-muted-foreground hover:text-foreground hover:bg-accent/50 data-[open=true]:bg-accent">
+        @if (!child) {
+          <svg class="size-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" [attr.d]="item.iconPath ?? icon(item.path)" />
+          </svg>
+        }
+        <span class="mc-nav-label truncate">{{ item.label | t }}</span>
+      </a>
+    </ng-template>
   `,
 })
 export class McNavRailComponent {
   private readonly auth = inject(AuthApiService);
+  private readonly destroyRef = inject(DestroyRef);
   private readonly navigation = inject(NavigationStateService);
   private readonly policy = inject(PolicyService);
   private readonly router = inject(Router);
+  private readonly systemApi = inject(SystemApiService);
   protected readonly isAdmin = computed(() => this.policy.userRole() === 'admin');
   protected readonly compact = signal(false);
+  protected readonly runtimeVersion = signal<string | null>(null);
+  protected readonly panelVersion = signal<string | null>(null);
+  protected readonly panelCommit = signal<string | null>(null);
+  protected readonly apiIncompatible = signal(false);
   // Collapsed section labels survive reloads, like the original Mission Control rail.
   private readonly collapsedGroups = signal<string[]>(JSON.parse(localStorage.getItem('mc-nav-collapsed') ?? '[]'));
+  /** One section is open at a time; navigation opens the one that holds the current page. */
+  protected readonly openSection = signal<string | null>(null);
+  protected readonly profile: NavItem = { label: 'Профіль', path: '/mc/profile' };
+  protected readonly mobileItems = computed(() => this.groups()[0].items.flatMap(item => item.children ?? [item]));
+  private readonly url = computed(() => { this.router.lastSuccessfulNavigation(); return this.router.url; });
 
   protected isCollapsed(label: string): boolean {
     return this.collapsedGroups().includes(label);
@@ -142,6 +196,33 @@ export class McNavRailComponent {
     this.navigation.refreshModules().subscribe();
     this.navigation.refreshLab();
     this.navigation.refreshBackup();
+    fetch('/ui-version.json', { cache: 'no-store' })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((identity) => {
+        this.panelVersion.set(identity?.version || null);
+        this.panelCommit.set(identity?.commit_sha || null);
+      })
+      .catch(() => { this.panelVersion.set(null); });
+    this.checkCore();
+    const statusTimer = setInterval(() => { this.checkCore(); this.navigation.refreshAll(); }, 30_000);
+    this.destroyRef.onDestroy(() => clearInterval(statusTimer));
+    effect(() => {
+      const [path, query] = this.url().split('#')[0].split('?');
+      const tab = new URLSearchParams(query).get('tab');
+      const current = this.groups().flatMap(group => group.items).find(item => item.children?.some(page =>
+        page.tab ? path === page.path && tab === page.tab : path === page.path || path.startsWith(page.path + '/')));
+      this.openSection.set(current?.label ?? null);
+    });
+  }
+
+  private checkCore(): void {
+    this.systemApi.status().subscribe({
+      next: (s) => {
+        this.runtimeVersion.set(s.version || null);
+        this.apiIncompatible.set(s.api_major !== undefined && s.api_major !== PANEL_API_MAJOR);
+      },
+      error: () => { this.runtimeVersion.set(null); },
+    });
   }
 
   protected icon(path: string): string {
@@ -158,29 +239,37 @@ export class McNavRailComponent {
   protected readonly groups = computed(() => {
     const moduleItems = this.navigation.moduleItems()
       .filter(({ path }) => /^\/(characters|brands|published|modules\/[^/]+)$/.test(path))
-      .map(item => ({ label: item.label, path: '/mc' + item.path, adminOnly: item.admin_only }));
+      .map((item): NavItem => ({ label: item.label, path: '/mc' + item.path, adminOnly: item.admin_only }));
+    const published = moduleItems.filter(item => item.path === '/mc/published');
+    const extensions = moduleItems.filter(item => item.path.startsWith('/mc/modules/') && item.path !== '/mc/modules/storyboard');
+    const sections = (group: 'system' | 'settings') => MC_SECTIONS.filter(section => section.group === group)
+      .map(({ label, iconPath, pages }): NavItem => {
+        const children = pages.map(page => ({ label: page.label, path: '/mc/settings', tab: page.id }));
+        return { ...children[0], label, iconPath, adminOnly: true, children: children.length > 1 ? children : undefined };
+      });
     const groups: { label: string; items: NavItem[] }[] = [
-      { label: 'Робочий простір', items: [
+      { label: 'Робота', items: [
         { label: 'Дашборд', path: '/mc' },
-        { label: 'Завдання', path: '/mc/jobs' },
-        { label: 'Черга', path: '/mc/queue' },
+        { label: 'Завдання', path: '/mc/jobs', children: [
+          { label: 'Усі завдання', path: '/mc/jobs' },
+          { label: 'Черга виконання', path: '/mc/queue' },
+        ] },
+        ...published,
       ] },
       { label: 'Контент', items: [
-        ...moduleItems.filter(item => !item.path.startsWith('/mc/modules/') || item.path === '/mc/modules/storyboard'),
-        { label: 'Шаблони', path: '/mc/workflows' },
+        ...moduleItems.filter(item => !published.includes(item) && !extensions.includes(item)),
+        { label: 'Шаблони обробки', path: '/mc/workflows' },
       ] },
       { label: 'Система', items: [
+        { label: 'Стан системи', path: '/mc/health' },
         { label: 'Вузли', path: '/mc/workers' },
         { label: 'Модулі', path: '/mc/modules' },
-        ...moduleItems.filter(item => item.path.startsWith('/mc/modules/') && item.path !== '/mc/modules/storyboard'),
-        { label: 'Логи', path: '/mc/logs' },
-        { label: 'Стан системи', path: '/mc/health' },
+        ...extensions,
+        ...sections('system'),
         { label: 'Лабораторія', path: '/mc/lab', adminOnly: true },
-        { label: 'Профіль', path: '/mc/profile' },
+        { label: 'Логи', path: '/mc/logs' },
       ] },
-      { label: 'Налаштування', items: MC_SETTINGS_TABS
-        .map(tab => ({ label: tab.label, path: '/mc/settings', tab: tab.id, adminOnly: true,
-                       iconPath: /d="([^"]+)"/.exec(tab.icon)?.[1] })) },
+      { label: 'Налаштування', items: sections('settings') },
     ];
     return groups.map(group => ({
       ...group,

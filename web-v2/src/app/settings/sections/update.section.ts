@@ -1,5 +1,5 @@
 import { TPipe } from '../../core/i18n/t.pipe';
-import { Component, OnDestroy, OnInit, inject, signal } from '@angular/core';
+import { Component, Input, OnDestroy, OnInit, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { SystemApiService } from '../../core/api/system.api';
@@ -20,12 +20,13 @@ import { ModuleUpdatesComponent } from './module-updates.component';
   imports: [TPipe, CommonModule, FormsModule, LoadingStateComponent, ErrorStateComponent, ModuleUpdatesComponent],
   template: `
     <div class="bg-white rounded-xl border border-slate-200 p-5" data-testid="settings-update">
-      <h3 class="text-lg font-semibold text-slate-900 mb-4">{{ 'Оновлення' | t }}</h3>
+      <h3 class="text-lg font-semibold text-slate-900 mb-4">{{ (part === 'rolling' ? 'Поетапне оновлення вузлів' : 'Оновлення') | t }}</h3>
       @if (loading()) {
         <app-loading-state />
       } @else if (error()) {
         <app-error-state [message]="error()!" (retry)="loadAll()" />
       } @else if (updateStatus()) {
+        @if (part !== 'rolling') {
         <div class="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-2 text-sm mb-4">
           <div class="flex justify-between py-2 border-b border-slate-100">
             <span class="text-slate-500">{{ 'Поточна версія' | t }}</span>
@@ -109,29 +110,34 @@ import { ModuleUpdatesComponent } from './module-updates.component';
             }
           </div>
         }
+        }
         @if (rollingStatus()?.total_batches) {
           <div class="mb-4 text-sm text-slate-600">
             <p>{{ 'Поетапне оновлення:' | t }} {{ (stateLabel(rollingStatus()!.state)) | t }} ({{ rollingStatus()!.current_batch || 0 }}/{{ rollingStatus()!.total_batches || 0 }})</p>
           </div>
         }
         <div class="flex flex-wrap gap-2">
+          @if (part !== 'rolling') {
           <button (click)="checkUpdate()" [disabled]="checking() || !policy.can('start_update').allowed" [title]="(policy.disabledReason('start_update') || '') | t" data-testid="update-check" class="px-3 py-1.5 text-sm border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed">
             {{ (checking() ? 'Перевірка...' : 'Перевірити оновлення') | t }}
           </button>
           <button (click)="installUpdate()" [disabled]="installing() || !canInstall() || !policy.can('start_update').allowed" [title]="(policy.disabledReason('start_update') || installHint()) | t" data-testid="update-install" class="px-3 py-1.5 text-sm bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed">
             {{ (installing() ? 'Оновлення...' : 'ОНОВИТИ') | t }}
           </button>
-          @if (['RUNNING', 'AWAITING_PROMOTION', 'ROLLING_BACK'].includes(rollingStatus()?.state || '')) {
+          }
+          @if (part !== 'system' && ['RUNNING', 'AWAITING_PROMOTION', 'ROLLING_BACK'].includes(rollingStatus()?.state || '')) {
             <button (click)="cancelRolling()" data-testid="update-cancel-rolling" class="px-3 py-1.5 text-sm border border-slate-200 rounded-lg hover:bg-slate-50">{{ 'Скасувати поетапне оновлення' | t }}</button>
           }
-          @if (rollingStatus()?.state === 'AWAITING_PROMOTION') {
+          @if (part !== 'system' && rollingStatus()?.state === 'AWAITING_PROMOTION') {
             <button (click)="promoteCanary()" data-testid="update-promote-canary" class="px-3 py-1.5 text-sm border border-slate-200 rounded-lg hover:bg-slate-50">{{ 'Підтвердити canary' | t }}</button>
             <button (click)="rollbackCanary()" data-testid="update-rollback-canary" class="px-3 py-1.5 text-sm border border-slate-200 rounded-lg hover:bg-slate-50">{{ 'Відкотити canary' | t }}</button>
           }
+          @if (part !== 'rolling') {
           <button (click)="recoverToNormal()" [disabled]="!policy.can('start_recovery').allowed" [title]="(policy.disabledReason('start_recovery') || 'Відновити нормальний стан') | t" data-testid="update-recover-normal" class="px-3 py-1.5 text-sm border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50">{{ 'Відновити нормальний стан' | t }}</button>
+          }
         </div>
-        @if (!['RUNNING', 'AWAITING_PROMOTION', 'ROLLING_BACK'].includes(rollingStatus()?.state || '')) {
-          <details class="mt-5 border-t border-slate-200 pt-4" data-testid="rolling-update-start">
+        @if (part !== 'system' && !['RUNNING', 'AWAITING_PROMOTION', 'ROLLING_BACK'].includes(rollingStatus()?.state || '')) {
+          <details class="mt-5 border-t border-slate-200 pt-4" [open]="part === 'rolling'" data-testid="rolling-update-start">
             <summary class="cursor-pointer text-sm font-semibold text-slate-900 select-none">
               {{ 'Поетапне оновлення вузлів (Rolling Update)' | t }}
             </summary>
@@ -189,11 +195,14 @@ import { ModuleUpdatesComponent } from './module-updates.component';
           </details>
         }
       }
-      <app-module-updates />
+      @if (part === 'all') {
+        <app-module-updates class="block mt-6 border-t border-slate-200 pt-4" />
+      }
     </div>
   `,
 })
 export class UpdateSectionComponent implements OnInit, OnDestroy {
+  @Input() part: 'all' | 'system' | 'rolling' = 'all';
   private progressTimer?: ReturnType<typeof setInterval>;
   updateStatus = signal<UpdateStatus | null>(null);
   readiness = signal<UpdateReadiness | null>(null);

@@ -238,7 +238,7 @@ export class McLogsComponent implements OnInit {
       level: this.level || undefined,
       job_id: this.jobId.trim() || undefined,
       node_name: this.nodeName.trim() || undefined,
-      include_alerts: this.routePrefix === '',
+      include_alerts: true,
     };
   }
 

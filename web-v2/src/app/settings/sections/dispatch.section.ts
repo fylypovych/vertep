@@ -1,4 +1,4 @@
-import { Component, OnInit, computed, inject, signal } from '@angular/core';
+import { Component, Input, OnInit, computed, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { SettingsApiService, DispatchPolicy } from '../../core/api/settings.api';
@@ -24,14 +24,15 @@ const KNOWN_CAPABILITIES = [
   template: `
     <div class="bg-white rounded-xl border border-slate-200 p-5 space-y-5" data-testid="settings-dispatch">
       <div>
-        <h3 class="text-lg font-semibold mb-1">{{ 'Політика розподілу задач' | t }}</h3>
-        <p class="text-sm text-slate-500">{{ 'Черговість вузлів, обов’язкова самодіагностика, виконання на CORE та прив’язка можливостей до конкретних вузлів.' | t }}</p>
+        <h3 class="text-lg font-semibold mb-1">{{ (part === 'bindings' ? 'Прив’язка capabilities до вузлів' : 'Політика розподілу задач') | t }}</h3>
+        <p *ngIf="part === 'all'" class="text-sm text-slate-500">{{ 'Черговість вузлів, обов’язкова самодіагностика, виконання на CORE та прив’язка можливостей до конкретних вузлів.' | t }}</p>
       </div>
 
       <app-loading-state *ngIf="loading()" />
       <app-error-state *ngIf="error()" [message]="error()!" (retry)="load()" />
 
       @if (!loading() && !error()) {
+        @if (part !== 'bindings') {
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div class="border border-slate-200 rounded-xl p-4" data-testid="turn-timeout">
             <label class="block text-sm font-semibold mb-1" for="dispatch-turn-timeout">{{ 'Очікування черги між однаковими вузлами, с' | t }}</label>
@@ -61,10 +62,12 @@ const KNOWN_CAPABILITIES = [
             </label>
           </div>
         </div>
+        }
 
+        @if (part !== 'policy') {
         <div class="border border-slate-200 rounded-xl p-4 space-y-3" data-testid="dispatch-capability-nodes">
           <div>
-            <h4 class="text-sm font-semibold text-slate-900">{{ 'Прив’язка capabilities до вузлів' | t }}</h4>
+            <h4 *ngIf="part === 'all'" class="text-sm font-semibold text-slate-900">{{ 'Прив’язка capabilities до вузлів' | t }}</h4>
             <p class="text-xs text-slate-500">{{ 'Якщо для можливості задано вузли, задачу візьмуть лише вони. Порожній список означає будь-який сумісний вузол.' | t }}</p>
           </div>
 
@@ -136,6 +139,7 @@ const KNOWN_CAPABILITIES = [
             </div>
           </div>
         </div>
+        }
 
         <div class="flex items-center gap-3">
           <button type="button" (click)="savePolicy()"
@@ -150,6 +154,7 @@ const KNOWN_CAPABILITIES = [
   `,
 })
 export class DispatchSectionComponent implements OnInit {
+  @Input() part: 'all' | 'policy' | 'bindings' = 'all';
   private readonly settingsApi = inject(SettingsApiService);
   private readonly workersApi = inject(WorkersApiService);
   private readonly policy = inject(PolicyService);
