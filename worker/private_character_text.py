@@ -16,6 +16,30 @@ _OUTPUT_CONTRACT = (
 )
 
 
+def _object(**fields):
+    return {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
+
+
+def _array(items, maximum=12, minimum=0):
+    return {"type": "array", "items": items, "minItems": minimum, "maxItems": maximum}
+
+
+# This constrains generation syntax only. Engine decoding remains authoritative
+# for byte/decimal bounds, evidence and per-snapshot authorization.
+_ID = {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$"}
+_SHORT = {"type": "string", "minLength": 1, "maxLength": 512}
+_UNIT = {"type": "number", "minimum": 0, "maximum": 1}
+_EVIDENCE = _array(_ID, 8, 1)
+_OUTPUT_SCHEMA = _object(
+    schema_version={"const": "1.0"},
+    reply={"type": "string", "minLength": 1, "maxLength": 4096},
+    observations=_array(_object(kind=_ID, content=_SHORT, evidence_ids=_EVIDENCE, confidence=_UNIT)),
+    proposals=_array(_object(target_type=_ID, target_key=_ID, direction={"enum": ["increase", "decrease"]},
+                             intensity=_UNIT, confidence=_UNIT, evidence_ids=_EVIDENCE, rationale=_SHORT)),
+    intents=_array(_object(kind=_ID, target=_ID, reason=_SHORT)),
+)
+
+
 def configured_origin() -> str | None:
     origin = os.environ.get("VERTEP_PRIVATE_CHARACTER_OLLAMA", "")
     try:
@@ -38,7 +62,7 @@ def execute(task: dict) -> list[dict]:
     if timeout < 1 or task.get("cancelled"):
         raise RuntimeError("private Text cancelled")
     payload = {"model": task["model"], "prompt": _OUTPUT_CONTRACT + task["topic"],
-               "stream": False, "format": "json", "options": {"num_predict": 2048}}
+               "stream": False, "format": _OUTPUT_SCHEMA, "options": {"num_predict": 2048}}
     with httpx.Client(timeout=min(120, timeout), trust_env=False, follow_redirects=False) as client:
         with client.stream("POST", f"{origin}/api/generate", json=payload) as response:
             response.raise_for_status()

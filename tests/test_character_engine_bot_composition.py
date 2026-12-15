@@ -150,3 +150,24 @@ def test_polling_does_not_ack_update_when_engine_is_unavailable(monkeypatch):
     with pytest.raises(character_bot.BotUnavailable):
         character_bot.poll_batch(offset=4, get_updates=lambda *a, **k: {
             "ok": True, "result": [message(4, 101, "fixture")]}, send=lambda *a, **k: pytest.fail("unexpected send"))
+
+
+def test_private_polling_checkpoints_before_uncertain_send(monkeypatch):
+    handled, sent, checkpoints = [], [], []
+    def compose(update, *, require_available):
+        handled.append(update["update_id"])
+        return {"chat_id": 11, "text": "fixture reply", "reply_to_message_id": 100 + update["update_id"]}
+    def send(chat, text, *, reply_to_message_id):
+        sent.append(reply_to_message_id)
+        if reply_to_message_id == 102:
+            raise OSError("uncertain delivery")
+    monkeypatch.setattr(character_bot, "compose_character_text_reply", compose)
+    page = {"ok": True, "result": [message(i, 11, "fixture") for i in range(1, 4)]}
+    with pytest.raises(OSError):
+        character_bot.poll_batch(offset=0, get_updates=lambda *a, **k: page, send=send,
+                                 checkpoint=checkpoints.append)
+    assert checkpoints == [2, 3]
+    assert character_bot.poll_batch(offset=checkpoints[-1], get_updates=lambda *a, **k: page,
+                                    send=send, checkpoint=checkpoints.append) == 4
+    assert sent == [101, 102, 103]
+    assert handled == [1, 2, 3]

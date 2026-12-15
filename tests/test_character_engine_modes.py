@@ -125,3 +125,31 @@ def test_mode_endpoint_only_accepts_scoped_admin(modes_db):
         finally:
             server.shutdown()
             listener.join()
+
+
+def test_advanced_plain_ticks_finish_pending_aging_toggle(modes_db):
+    scope = Scope("instance", "timeline", "person", "actor")
+    support = SupportLedger(modes_db, brand_id="brand", character_id="hero", scope=scope, mode_aware=True)
+    support.create(STATE, policy_revision=0, budget_day=START.date())
+    CharacterModes(modes_db).set("brand", "hero", "advanced", expected_epoch=0)
+    support.initialize_simulation(SimulationCheckpoint(START, aging_enabled=True))
+    boundary = START + timedelta(hours=5)
+    limited = SimulationPolicy("bounded-toggle", max_segments=1)
+    first = support.commit_simulation(SimulationCommand("toggle", 0, boundary, limited, aging_enabled=False))
+    assert first.pending_aging_change is not None
+
+    with pytest.raises(SimulationConflict, match="predates pending"):
+        support.commit_simulation(SimulationCommand("premature", first.revision, START, limited))
+    later = boundary + timedelta(hours=2)
+    result = first
+    for i in range(10):
+        if result.pending_aging_change is None:
+            break
+        result = support.commit_simulation(SimulationCommand(
+            f"continue-{i}", result.revision, later, SimulationPolicy("ordinary-tick")
+        ))
+    assert result.pending_aging_change is None
+    assert result.after.cursor == boundary and not result.after.aging_enabled
+    resumed = support.commit_simulation(SimulationCommand("normal", result.revision, later, limited))
+    assert resumed.after.cursor > boundary
+    assert resumed.after.age_elapsed_days == result.after.age_elapsed_days

@@ -1,7 +1,7 @@
 """No storage here: transient, conversation-bound projection from Characters #506."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 import hashlib
 import json
 import re
@@ -65,20 +65,39 @@ class UnifiedMemory:
         return result == {"stored": True}
 
     def dataset(self, brand, character, scope, query, *, now: datetime, grant=None):
-        result = self._invoke(brand, character, scope, {"operation": "read", "query": query}, grant)
+        result = self._invoke(brand, character, scope, {"operation": "read", "query": query, "provenance": True}, grant)
         rows = result.get("items")
         if type(rows) is not list or len(rows) > 12:
             raise MemoryUnavailable("invalid unified memory result")
         records, text = [], {}
         for item in rows:
-            if (type(item) is not dict or set(item) != {"id", "kind", "text"}
+            if (type(item) is not dict or set(item) != {"id", "kind", "text", "source"}
                     or type(item["id"]) is not str or not _DIGEST.fullmatch(item["id"])
                     or item["id"] in text or item["kind"] not in {"canon", "acquired"}
                     or type(item["text"]) is not str or not 1 <= len(item["text"]) <= 900):
                 raise MemoryUnavailable("invalid unified memory item")
             ident = item["id"]
             canonical = item["kind"] == "canon"
-            label = "Канон" if canonical else "Набуте в цьому діалозі"
+            src = item["source"]
+            if canonical:
+                if (type(src) is not dict or set(src) != {"title", "page", "version"}
+                        or type(src["title"]) is not str or not 1 <= len(src["title"]) <= 160
+                        or not src["title"].isprintable()
+                        or type(src["version"]) is not int or not 1 <= src["version"] < 2**31
+                        or (src["page"] is not None and
+                            (type(src["page"]) is not int or not 1 <= src["page"] <= 100000))):
+                    raise MemoryUnavailable("invalid canonical source")
+                suffix = f", стор. {src['page']}" if src["page"] is not None else ""
+                label = f"Канон: {src['title']}{suffix}, версія {src['version']}"
+            else:
+                if (type(src) is not dict or set(src) != {"date"} or type(src["date"]) is not str
+                        or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", src["date"])):
+                    raise MemoryUnavailable("invalid acquired source")
+                try:
+                    date.fromisoformat(src["date"])
+                except ValueError:
+                    raise MemoryUnavailable("invalid acquired source date") from None
+                label = f"Набуте в цьому діалозі: {src['date']}"
             text[ident] = f"[{label}] {item['text']}"
             records.append(Memory(ident, scope, "semantic", "owner" if canonical else "interactive",
                                   (SourceRef(ident, "506"),), now, now,

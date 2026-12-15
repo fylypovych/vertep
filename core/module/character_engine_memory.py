@@ -110,7 +110,8 @@ def body_with_scope(body, brand, character):
     fields = {"operation", "conversation"}
     op = body.get("operation")
     if op == "read":
-        if set(body) != fields | {"query"} or not _text(body["query"]):
+        if (set(body) not in (fields | {"query"}, fields | {"query", "provenance"})
+                or not _text(body["query"]) or ("provenance" in body and body["provenance"] is not True)):
             raise ValueError("invalid query")
     elif op == "remember":
         if (set(body) != fields | {"memory_id", "text", "occurred_at"} or not _text(body["text"])

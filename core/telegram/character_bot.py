@@ -102,12 +102,13 @@ def handle_character_text_update(update, *, send):
         send(reply["chat_id"], reply["text"], reply_to_message_id=reply["reply_to_message_id"])
 
 
-def poll_batch(*, offset: int, get_updates, send) -> int:
+def poll_batch(*, offset: int, get_updates, send, checkpoint=None) -> int:
     """One explicit poll for the dedicated bot, using its own offset owner.
 
     No auto-start or global service-bot settings. A transient delivery error is
-    surfaced to its explicit caller; the Engine reservation prevents duplicate
-    model work and does not promise Telegram delivery after an ambiguous send.
+    surfaced to its explicit caller. A configured checkpoint advances after
+    the Engine handles an update but before sending its reply: a lost response
+    may lose a reply, but cannot repeat a possibly delivered one.
     """
     if type(offset) is not int or offset < 0:
         raise ValueError("invalid private bot offset")
@@ -120,6 +121,11 @@ def poll_batch(*, offset: int, get_updates, send) -> int:
         seq = update["update_id"]
         if not offset <= seq < 2**53:
             continue
-        handle_character_text_update(update, send=send)
-        offset = seq + 1
+        reply = compose_character_text_reply(update, require_available=True)
+        next_offset = seq + 1
+        if checkpoint is not None:
+            checkpoint(next_offset)
+        offset = next_offset
+        if reply is not None:
+            send(reply["chat_id"], reply["text"], reply_to_message_id=reply["reply_to_message_id"])
     return offset

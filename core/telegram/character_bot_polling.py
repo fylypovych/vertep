@@ -86,6 +86,16 @@ def launch():
         if not stop.is_set():
             client.send(chat_id, text, reply_to_message_id=reply_to_message_id)
 
+    def checkpoint(new):
+        nonlocal offset
+        saved = state.with_suffix(".tmp")
+        with saved.open("w", encoding="ascii") as file:
+            file.write(str(new))
+            file.flush()
+            os.fsync(file.fileno())
+        saved.replace(state)
+        offset = new
+
     def loop():
         nonlocal offset
         while not stop.is_set():
@@ -96,12 +106,8 @@ def launch():
                         or _PERMISSION not in registry.placement.approvals.get("character_engine", ())):
                     stop.wait(5)
                     continue
-                new = poll_batch(offset=offset, get_updates=client.get_updates, send=send)
-                if new != offset:
-                    saved = state.with_suffix(".tmp")
-                    saved.write_text(str(new))
-                    saved.replace(state)
-                    offset = new
+                poll_batch(offset=offset, get_updates=client.get_updates, send=send,
+                           checkpoint=checkpoint)
             except Exception:
                 # A credential or raw update may be attached to a transport error.
                 _LOG.warning("Private Telegram polling paused after a request failure")

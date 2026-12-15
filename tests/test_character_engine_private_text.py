@@ -2,6 +2,9 @@
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
+import base64
+from contextlib import nullcontext
 from threading import RLock, Thread
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -76,7 +79,12 @@ def test_gateway_worker_local_ollama_and_no_workflow_checkpoint(monkeypatch, tmp
     prompt = "synthetic private canary"
     payload = {"topic": prompt, "model": "fixture-local", "timeout": 30}
     saw = []
-    with TestClient(app) as client, _ollama(saw) as origin:
+    real = os.getenv("VERTEP_TEST_REAL_PRIVATE_OLLAMA")
+    if real:
+        assert real.startswith("http://127.0.0.1:")
+        prompt = 'Synthetic smoke only. Return exactly {"schema_version":"1.0","reply":"Test OK","observations":[],"proposals":[],"intents":[]}.'
+        payload.update(topic=prompt, model="smollm2:135m", timeout=90)
+    with TestClient(app) as client, (nullcontext(real) if real else _ollama(saw)) as origin:
         monkeypatch.setenv("VERTEP_PRIVATE_CHARACTER_OLLAMA", origin)
         assert client.post(private.PATH, json=payload, headers={"x-test": "foreign"}).status_code == 403
         created = client.post(private.PATH, json=payload)
@@ -88,6 +96,8 @@ def test_gateway_worker_local_ollama_and_no_workflow_checkpoint(monkeypatch, tmp
         assert task["private_character_text"] and task["topic"] == prompt
         assert "params" not in workers["eligible"].active["request"].payload
         result = execute_task(None, task, "eligible")
+        if real:
+            dispatch.heartbeat("eligible")  # production Worker heartbeats during inference
         assert result["success"]
         reply = {"node_name": "eligible", "task_id": task["task_id"],
                  "lease_id": task["lease_id"], "result": result["artifacts"]}
@@ -98,8 +108,16 @@ def test_gateway_worker_local_ollama_and_no_workflow_checkpoint(monkeypatch, tmp
         assert finished.json()["status"] == "COMPLETED"
         assert client.get(f"{private.PATH}/{job}").status_code == 404
 
-    assert len(saw) == 1 and saw[0][0] == "/api/generate"
-    assert saw[0][1]["format"] == "json" and prompt in saw[0][1]["prompt"]
+    if real:
+        from modules.character_engine.cognition import Snapshot, decode_output
+        f = frozenset()
+        raw = base64.b64decode(result["artifacts"][0]["data_base64"])
+        assert decode_output(raw, Snapshot("test", "test", "test", 0, 0, "test", f, f, f, f)).reply
+    else:
+        assert len(saw) == 1 and saw[0][0] == "/api/generate"
+        assert saw[0][1]["format"]["required"] == ["schema_version", "reply", "observations", "proposals", "intents"]
+        assert saw[0][1]["format"]["additionalProperties"] is False
+        assert prompt in saw[0][1]["prompt"]
     assert prompt not in repr(store.save_worker.call_args_list)
     assert not audit.exists() or prompt not in audit.read_text()
     assert not engine._jobs

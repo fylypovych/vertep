@@ -79,3 +79,19 @@ Characters package (candidate 0.0.4.24) owns both approved canon and
 dialogue-acquired items; it does not expose the private route through the
 generic Gateway. An existing Engine-local development memory table is not
 read or written by the bot in this profile. Nothing is migrated automatically.
+
+For the optional advanced condition store append m008_character_condition
+and provide --condition-migration plus --condition-migration-sha256 for
+creation (digest only for validation). This adds no capability or permission.
+An operator-provisioned scope is required before any values appear, and the
+runtime leaves a missing condition profile unset.
+
+For the optional fictional simulation journal append m009_cycle_journal and
+provide --cycle-migration plus --cycle-migration-sha256 for creation (digest
+only for validation). It depends on the advanced storage profile; it adds no
+memory permission and never accesses #506 outside an authorized turn.
+
+For the optional owner-controlled goal store append m010_character_goals
+and provide --goal-migration plus --goal-migration-sha256 for creation
+(digest only for validation). The model can refer to a bounded list of
+scoped active goals in advanced mode, but cannot create or modify them.

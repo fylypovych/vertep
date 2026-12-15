@@ -51,7 +51,8 @@ def execute(store: CharacterKnowledgeStore, payload: dict) -> dict:
     op = payload.get("operation")
     required = {"brand", "character", "conversation", "operation"}
     if op == "read":
-        if set(payload) != required | {"query"} or not _text(payload["query"]):
+        if (set(payload) not in (required | {"query"}, required | {"query", "provenance"})
+                or not _text(payload["query"]) or ("provenance" in payload and payload["provenance"] is not True)):
             raise ValueError("invalid read request")
     elif op == "remember":
         if (set(payload) != required | {"memory_id", "text", "occurred_at"} or not _text(payload["text"])
@@ -90,25 +91,35 @@ def execute(store: CharacterKnowledgeStore, payload: dict) -> dict:
     canonical = store.query_context(character, {"profile": "script_agent", "mode": "editorial",
         "timeline_id": "main", "query": query, "layers": ["canon", "knowledge"],
         "budget_tokens": 900, "include_shared_characters": False},
-        actor="character-engine", actor_brand=brand, actor_role="moderator", use_cache=False, ensure_timeline=False)
+        actor="character-engine", actor_brand=brand, actor_role="moderator", use_cache=False, ensure_timeline=False, include_source_label=True)
     unified = []
     for item in canonical["items"][:6]:
         if item["epistemic_state"] in {"unaware", "conceals"}:
             continue
         if item["truth_status"] not in {"fictional_canon", "verified"}:
             continue
-        identifier = hashlib.sha256(json.dumps([item["item_id"], item["version"], item["content"]],
-                                                ensure_ascii=False).encode()).hexdigest()
-        unified.append({"id": identifier, "kind": "canon", "text": item["content"][:900]})
-    acquired = db.query("""SELECT m.item_id,m.body FROM character_conversation_memory m
+        src = item["source_label"]
+        title = "".join(ch for ch in str(src["title"]) if ch.isprintable()).strip()[:160]
+        page = src["page"] if type(src["page"]) is int and 1 <= src["page"] <= 100000 else None
+        version = src["version"] if type(src["version"]) is int and 1 <= src["version"] < 2**31 else 1
+        source = {"title": title or "Схвалений канон персонажа", "page": page, "version": version}
+        identifier = hashlib.sha256(json.dumps([item["item_id"], item["version"], item["content"], source],
+                                                ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+        unified.append({"id": identifier, "kind": "canon", "text": item["content"][:900], "source": source})
+    acquired = db.query("""SELECT m.item_id,m.body,m.occurred_at FROM character_conversation_memory m
          JOIN characters c ON c.id=m.character_id AND c.owner_brand_id=m.owner_brand_id
          WHERE m.character_id=%s AND m.owner_brand_id=%s AND m.conversation_digest=%s
            AND m.revoked_at IS NULL ORDER BY occurred_at DESC,item_id LIMIT 32""", (character, brand, conversation))
     terms = set(_tokens(query))
     ranked = sorted(acquired, key=lambda row: len(terms.intersection(_tokens(row[1]))), reverse=True)
-    for ident, text in ranked[:6]:
+    for ident, text, occurred_at in ranked[:6]:
         if not terms or terms.intersection(_tokens(text)):
-            unified.append({"id": ident, "kind": "acquired", "text": text[:900]})
+            unified.append({"id": ident, "kind": "acquired", "text": text[:900],
+                            "source": {"date": occurred_at.astimezone(timezone.utc).date().isoformat()}})
     if store._character_row(character)["owner_brand_id"] != brand:
         raise KnowledgeError("private memory unavailable", 403)
+    if payload.get("provenance") is not True:
+        # Keep the 1.0 response usable by a caller running the preceding package.
+        for item in unified:
+            item.pop("source")
     return {"items": unified}

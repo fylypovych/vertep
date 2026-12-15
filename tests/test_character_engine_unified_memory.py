@@ -55,11 +55,11 @@ def test_real_506_two_sources_one_context_isolation_and_revocation(module_postgr
             ('hero','Hero','brand',true),('other','Other','different',true)""")
         conn.execute("""INSERT INTO character_timelines(timeline_id,character_id,name,created_by)
             VALUES ('main','hero','main','fixture')""")
-        conn.execute("""INSERT INTO character_knowledge_sources(source_id,character_id,title,source_type,rights_status,sha256,created_by)
-            VALUES ('book','hero','book','text','owned',repeat('0',64),'fixture')""")
+        conn.execute("""INSERT INTO character_knowledge_sources(source_id,character_id,title,source_type,rights_status,sha256,created_by,file_path,version)
+            VALUES ('book','hero','Book title','text','owned',repeat('0',64),'fixture','/private/never-return',2)""")
         conn.execute("""INSERT INTO character_knowledge_items
-            (item_id,character_id,source_id,layer,truth_status,title,content,status,created_by,epistemic_state)
-            VALUES ('book-item','hero','book','canon','fictional_canon','tea','Tea should be black.', 'approved','fixture','knows')""")
+            (item_id,character_id,source_id,page_number,layer,truth_status,title,content,status,created_by,epistemic_state)
+            VALUES ('book-item','hero','book',17,'canon','fictional_canon','tea','Tea should be black.', 'approved','fixture','knows')""")
     app = FastAPI()
     app.include_router(gateway.router)
     perms = [policy.PERMISSION]
@@ -97,12 +97,19 @@ def test_real_506_two_sources_one_context_isolation_and_revocation(module_postgr
                 assert client.post(route, json=sample, headers=headers).json() == {"stored": True}
                 assert client.post(route, json={**sample, "text": "replace this"}, headers=headers).status_code == 403
                 assert client.post(route, json={**sample, "layer": "canon"}, headers=headers).status_code == 422
-            request = {"operation": "read", "conversation": first, "query": "tea"}
+            request = {"operation": "read", "conversation": first, "query": "tea", "provenance": True}
             with policy.grant_for_update("engine-node", read_update) as grant:
                 headers = {policy.GRANT_HEADER: grant}
                 result = client.post(route, json=request, headers=headers)
                 assert result.headers["cache-control"] == "private, no-store"
                 assert {item["kind"] for item in result.json()["items"]} == {"canon", "acquired"}
+                sources = {item["kind"]: item["source"] for item in result.json()["items"]}
+                assert sources["canon"] == {"title": "Book title", "page": 17, "version": 2}
+                assert len(sources["acquired"]["date"]) == 10
+                assert "/private/never-return" not in result.text
+                assert all("source" not in item for item in client.post(
+                    route, json={k: v for k, v in request.items() if k != "provenance"},
+                    headers=headers).json()["items"])
                 assert client.post(route, json={**request, "conversation": second}, headers=headers).status_code == 403
                 assert client.post(route, json={**request, "query": "other"}, headers=headers).status_code == 403
             assert client.post(route, json=request, headers=headers).status_code == 403  # closed grant
@@ -117,7 +124,8 @@ def test_real_506_two_sources_one_context_isolation_and_revocation(module_postgr
             monkeypatch.setattr(client_adapter, "_invoke", lambda brand, char, scope, data, grant: result.json())
             ds = client_adapter.dataset("brand", "hero", Scope("instance", "session", "peer", "hero"), "tea",
                                         now=datetime.now(timezone.utc))
-            assert {ds.read_text(item).split("]")[0] for item in ds.records} == {"[Канон", "[Набуте в цьому діалозі"}
+            assert any("Канон: Book title, стор. 17, версія 2" in ds.read_text(item) for item in ds.records)
+            assert any("Набуте в цьому діалозі:" in ds.read_text(item) for item in ds.records)
 
             with connection() as conn:
                 assert conn.execute("SELECT COUNT(*) FROM character_conversation_memory").fetchone()[0] == 1

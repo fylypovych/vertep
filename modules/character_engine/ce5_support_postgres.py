@@ -259,9 +259,9 @@ class SupportLedger(TurnLedger):
             change = None if command.aging_enabled is None else PendingAgingChange(
                 command.now, command.aging_enabled,
                 checkpoint.aging_rate if command.aging_rate is None else command.aging_rate, command.policy)
-            if rebase and prior_pending is not None and change is None:
+            if self._mode_aware and prior_pending is not None and change is None:
                 if command.now < prior_pending.effective_at:
-                    raise SimulationConflict("pending aging change predates the next simulation command")
+                    raise SimulationConflict("simulation command predates pending aging change")
                 change = prior_pending
             if prior_pending is not None and change != prior_pending:
                 raise SimulationConflict("continue the pending aging change at its original effective time")
@@ -272,7 +272,8 @@ class SupportLedger(TurnLedger):
             if plan.before != checkpoint or plan.after.cursor < checkpoint.cursor:
                 raise SimulationConflict("simulation plan moved backwards")
             watermark = plan.after.cursor
-            cycles = plan_due_cycles(scope, checkpoint.cursor, watermark, command.policy)
+            cycles = plan_due_cycles(scope, checkpoint.cursor, watermark,
+                                     change.policy if change else command.policy)
             changed = int(rebase or plan.after != checkpoint or pending != prior_pending)
             receipt = SimulationReceipt(scope, command.request_id, revision + changed, checkpoint, plan.after,
                                         watermark, pending, plan.drafts, cycles, plan.has_more, plan.clock_rollback)
