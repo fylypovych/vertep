@@ -1,0 +1,50 @@
+:root {
+  color-scheme: dark;
+  --bg: #101318;
+  --surface: #181d24;
+  --ink: #f0f3f7;
+  --muted: #bec9d8;
+  --line: #566578;
+  --accent: #9ce8d2;
+  --on-accent: #09291e;
+  --error: #ffc4c4;
+  font: 100%/1.5 system-ui, sans-serif;
+}
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--ink); }
+.masthead { display: flex; flex-wrap: wrap; gap: .5rem 1rem; padding: 1rem max(1rem, (100% - 65rem) / 2); border-bottom: 1px solid var(--line); background: var(--surface); }
+.masthead span, .hint, dt { color: var(--muted); }
+main { width: min(100% - 2rem, 65rem); margin: 2rem auto 4rem; }
+h1 { font-size: clamp(1.45rem, 4vw, 2rem); }
+h2 { font-size: 1.15rem; }
+h3 { font-size: 1rem; }
+h1, h2, h3 { line-height: 1.25; }
+h2 { margin-top: 0; }
+section { min-width: 0; padding: 1rem; margin-block: 1rem; border: 1px solid var(--line); border-radius: .6rem; background: var(--surface); }
+.workspace { display: grid; gap: 1rem; }
+.workspace section { margin: 0; }
+@media (min-width: 44rem) { .workspace { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.actions { display: flex; flex-wrap: wrap; gap: .55rem; }
+fieldset { min-width: 0; border: 0; margin: 0; padding: 0; }
+label { display: block; font-weight: 600; }
+input, select, button { min-height: 2.75rem; font: inherit; border: 1px solid var(--line); border-radius: .35rem; padding: .5rem .7rem; }
+input, select { display: block; width: 100%; margin: .25rem 0 .75rem; background: var(--bg); color: var(--ink); }
+input[type=file] { min-width: 0; }
+button { background: var(--accent); color: var(--on-accent); font-weight: 650; cursor: pointer; }
+button.secondary { background: var(--bg); color: var(--ink); }
+:disabled { opacity: .7; cursor: not-allowed; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+.hint { margin: .25rem 0 .75rem; font-size: .9rem; }
+#status, #error { overflow-wrap: anywhere; }
+#status:not(:empty), #error:not(:empty) { padding: .65rem .8rem; margin: .65rem 0; border: 1px solid currentColor; border-radius: .35rem; }
+#status { color: var(--accent); }
+#error { color: var(--error); }
+.facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .3rem .85rem; }
+dd { margin: 0; overflow-wrap: anywhere; }
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; text-align: left; }
+caption { color: var(--muted); text-align: left; }
+th, td { padding: .45rem; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+#journal { padding-inline-start: 1.4rem; overflow-wrap: anywhere; }
+#journal li { margin-block: .4rem; }
