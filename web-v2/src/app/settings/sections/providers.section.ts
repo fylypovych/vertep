@@ -1,4 +1,5 @@
-import { Component, OnInit, computed, inject, signal } from '@angular/core';
+import { MC_SETTINGS_LAYOUT, SettingsSectionLayout } from './mc-settings-layout';
+import { Component, Input, OnInit, computed, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
@@ -22,9 +23,11 @@ const SLOT_LABELS: Record<string, string> = {
 @Component({
   selector: 'app-settings-providers',
   standalone: true,
+  host: { '[attr.data-settings-layout]': 'layout' },
+  styles: [MC_SETTINGS_LAYOUT],
   imports: [CommonModule, FormsModule, RouterLink, TPipe, LoadingStateComponent, ErrorStateComponent],
   template: `
-    <div class="bg-white rounded-xl border border-slate-200 p-5" data-testid="settings-providers">
+    <div class="mc-settings-surface bg-white rounded-xl border border-slate-200 p-5" data-testid="settings-providers">
       <h3 class="text-lg font-semibold mb-1">{{ 'Провайдери конвеєра' | t }}</h3>
       <p class="text-sm text-slate-500 mb-4">{{ 'Вибір активних бекендів для етапів генерації. Движок фінального складання налаштовується нижче.' | t }}</p>
 
@@ -32,9 +35,9 @@ const SLOT_LABELS: Record<string, string> = {
       <app-error-state *ngIf="error()" [message]="error()!" (retry)="load()" />
 
       @if (!loading() && !error()) {
-        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4" data-testid="providers-matrix">
+        <div class="mc-settings-adaptive-grid grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4" data-testid="providers-matrix">
           @for (entry of entries(); track entry[0]) {
-            <section class="border border-slate-200 rounded-xl p-4" [attr.data-testid]="'provider-slot-' + entry[0]">
+            <section class="mc-settings-subcard border border-slate-200 rounded-xl p-4" [attr.data-testid]="'provider-slot-' + entry[0]">
               <div class="flex items-center justify-between gap-2 mb-2">
                 <h4 class="font-semibold text-slate-900 text-sm">{{ slotLabel(entry[0]) | t }}</h4>
                 <span class="text-xs" [class.text-emerald-700]="entry[1]?.['configured']" [class.text-slate-500]="!entry[1]?.['configured']">
@@ -94,6 +97,7 @@ const SLOT_LABELS: Record<string, string> = {
   `,
 })
 export class ProvidersSectionComponent implements OnInit {
+  @Input() layout: SettingsSectionLayout = 'default';
   private readonly settingsApi = inject(SettingsApiService);
   private readonly policy = inject(PolicyService);
   private readonly toast = inject(ToastService);

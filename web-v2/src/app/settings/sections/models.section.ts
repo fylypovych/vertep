@@ -1,3 +1,4 @@
+import { MC_SETTINGS_LAYOUT, SettingsSectionLayout } from './mc-settings-layout';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { Component, Input, OnInit, signal, OnDestroy } from '@angular/core';
 import { CommonModule } from '@angular/common';
@@ -34,12 +35,14 @@ export function pullFailure(detail: string, status?: number): PullFailure {
 @Component({
   selector: 'app-settings-models',
   standalone: true,
+  host: { '[attr.data-settings-layout]': 'layout' },
+  styles: [MC_SETTINGS_LAYOUT],
   imports: [TPipe, CommonModule, FormsModule, LoadingStateComponent, ErrorStateComponent],
-  template: `<div class="bg-white rounded-xl border border-slate-200 p-5" data-testid="settings-models">
+  template: `<div class="mc-settings-surface bg-white rounded-xl border border-slate-200 p-5" data-testid="settings-models">
   <h3 class="text-lg font-semibold mb-4">{{ (part === 'voice' ? 'Перевірка голосу (TTS)' : 'Моделі (Ollama)') | t }}</h3>
   <div>
     @if (part !== 'voice') {
-    <section class="mb-4" data-testid="model-pull">
+    <section class="mc-settings-subcard mb-4" data-testid="model-pull">
       <h4 class="text-sm font-semibold mb-2">{{ 'Завантажити модель' | t }}</h4>
       <div class="flex flex-wrap gap-2 mb-2">
         <label class="sr-only" for="pull-node-select">{{ 'Вузол' | t }}</label>
@@ -95,7 +98,7 @@ export function pullFailure(detail: string, status?: number): PullFailure {
 
     <div *ngIf="nodes().length" class="mb-4" data-testid="model-nodes-table">
       <h4 class="text-sm font-semibold mb-2">{{ 'Розподіл по вузлах' | t }}</h4>
-      <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+      <div class="mc-settings-adaptive-grid grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         <div *ngFor="let node of nodes()" class="border border-slate-200 rounded-xl p-4 text-sm" [attr.data-testid]="'model-node-' + node.node_name">
           <div class="font-semibold mb-1">{{ node.node_name }}</div>
           <div>{{ 'Стан' | t }}: {{ (node.ready ? 'Готовий' : 'Неготовий') | t }}</div>
@@ -117,7 +120,7 @@ export function pullFailure(detail: string, status?: number): PullFailure {
       </div>
       <p *ngIf="!loading() && !error() && (localStatus() === 'not_configured' || localStatus() === 'not_selected')" class="text-sm text-slate-500" data-testid="installed-not-local">{{ 'Локальна Ollama на CORE не використовується; моделі Text-вузлів показано в розподілі по вузлах.' | t }}</p>
       <p *ngIf="!loading() && !error() && localStatus() === 'ok' && !models().length" class="text-sm text-slate-500" data-testid="installed-empty">{{ 'Моделей ще не встановлено' | t }}</p>
-      <div *ngIf="!loading() && !error()" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+      <div *ngIf="!loading() && !error()" class="mc-settings-adaptive-grid grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
       <div *ngFor="let model of models()" class="flex justify-between gap-2 border border-slate-200 rounded-xl p-4" [attr.data-testid]="'model-row-' + model.name">
         <span>{{ model.name }}
           @if (model.name === activeModel()) {
@@ -166,6 +169,7 @@ export function pullFailure(detail: string, status?: number): PullFailure {
 </div>`,
 })
 export class ModelsSectionComponent implements OnInit, OnDestroy {
+  @Input() layout: SettingsSectionLayout = 'default';
   @Input() part: 'all' | 'ollama' | 'voice' = 'all';
   models = signal<ModelInfo[]>([]);
   readonly activeModel = signal<string | null>(null);

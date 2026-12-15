@@ -56,28 +56,28 @@ import { mcSettingsPage } from '../mc-settings-tabs';
           <div class="bg-card rounded-xl border border-border p-3 md:p-4"><app-module-updates /></div>
         }
         @case ('rolling-update') { <app-settings-update part="rolling" /> }
-        @case ('backup') { <app-settings-backup /> }
+        @case ('backup') { <app-settings-backup layout="mc" /> }
         @case ('self-test') { <app-settings-maintenance part="self-test" /> }
         @case ('cleanup') { <app-settings-maintenance part="cleanup" /> }
         @case ('restart') { <app-settings-maintenance part="restart" /> }
         @case ('module-archives') { <app-settings-maintenance part="archives" /> }
-        @case ('publishing') { <app-settings-publishing /> }
+        @case ('publishing') { <app-settings-publishing layout="mc" /> }
         @case ('request-limit') { <app-settings-request-limit /> }
         @case ('share') { <app-settings-share /> }
         @case ('branding') { <app-settings-branding /> }
-        @case ('providers') { <app-settings-providers /> }
+        @case ('providers') { <app-settings-providers layout="mc" /> }
         @case ('video-engine') { <app-settings-video-engine /> }
         @case ('workflow-mode') { <app-settings-workflow-mode /> }
-        @case ('models') { <app-settings-models part="ollama" /> }
+        @case ('models') { <app-settings-models layout="mc" part="ollama" /> }
         @case ('comfyui') {
           <div class="bg-card rounded-xl border border-border p-3 md:p-4">
             <h3 class="text-sm font-semibold text-foreground mb-2">{{ 'Моделі зображень (ComfyUI)' | t }}</h3>
             <app-comfyui-checkpoint />
           </div>
         }
-        @case ('voice') { <app-settings-models part="voice" /> }
-        @case ('dispatch') { <app-settings-dispatch part="policy" /> }
-        @case ('bindings') { <app-settings-dispatch part="bindings" /> }
+        @case ('voice') { <app-settings-models layout="mc" part="voice" /> }
+        @case ('dispatch') { <app-settings-dispatch layout="mc" part="policy" /> }
+        @case ('bindings') { <app-settings-dispatch layout="mc" part="bindings" /> }
         @case ('lab') {
           <div class="bg-card rounded-xl border border-border p-3 md:p-4">
             <h3 class="text-sm font-semibold text-foreground mb-2">{{ 'Лабораторія (LAB)' | t }}</h3>
@@ -86,7 +86,7 @@ import { mcSettingsPage } from '../mc-settings-tabs';
         }
         @case ('telegram') { <app-settings-telegram /> }
         @case ('secrets') { <app-settings-secrets /> }
-        @case ('users') { <app-settings-users /> }
+        @case ('users') { <app-settings-users layout="mc" /> }
         @case ('security') { <app-settings-security part="check" /> }
         @case ('certificates') { <app-settings-security part="certificates" /> }
       }

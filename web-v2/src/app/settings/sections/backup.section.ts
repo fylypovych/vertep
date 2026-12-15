@@ -1,6 +1,7 @@
+import { MC_SETTINGS_LAYOUT, SettingsSectionLayout } from './mc-settings-layout';
 import { panelRoutePrefix } from '../../core/services/ui-version.service';
 import { TPipe } from '../../core/i18n/t.pipe';
-import { Component, OnInit, inject, signal } from '@angular/core';
+import { Component, Input, OnInit, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { Router, RouterLink } from '@angular/router';
 import { map, Observable, of, throwError, timer } from 'rxjs';
@@ -21,14 +22,16 @@ function mapToSnapshots(): (source: Observable<BackupListResponse>) => Observabl
 @Component({
   selector: 'app-settings-backup',
   standalone: true,
+  host: { '[attr.data-settings-layout]': 'layout' },
+  styles: [MC_SETTINGS_LAYOUT],
   imports: [TPipe, CommonModule, RouterLink, VertepDatePipe, LoadingStateComponent, ErrorStateComponent],
   template: `
-    <div class="bg-white rounded-xl border border-slate-200 p-5" data-testid="settings-backup">
+    <div class="mc-settings-surface bg-white rounded-xl border border-slate-200 p-5" data-testid="settings-backup">
       @if (moduleActive() === false) {
         <h3 class="text-lg font-semibold text-slate-900 mb-2">{{ 'Резервні копії' | t }}</h3>
         <p class="text-sm text-slate-600" data-testid="backup-module-missing">{{ 'Служба резервних копій не запущена: модуль «Резервні копії» не встановлено або не активовано. Встановіть його в розділі' | t }} <a [routerLink]="[routePrefix + '/modules']" class="text-emerald-700 underline">{{ 'Модулі' | t }}</a>.</p>
       } @else {
-      <div class="flex items-center justify-between mb-4">
+      <div class="mc-settings-inline-actions flex items-center justify-between mb-4">
         <h3 class="text-lg font-semibold text-slate-900">{{ 'Резервні копії' | t }}</h3>
         <button (click)="createBackup()" [disabled]="creating.pending()" data-testid="backup-create-button" class="px-3 py-1.5 text-sm bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-50">{{ (creating.pending() ? 'Створення...' : 'Створити') | t }}</button>
       </div>
@@ -66,9 +69,9 @@ function mapToSnapshots(): (source: Observable<BackupListResponse>) => Observabl
         </div>
         <div class="space-y-2">
           @for (backup of list.data(); track backup.snapshot_id) {
-            <div class="flex items-center justify-between py-2 border-b border-slate-100">
+            <div class="mc-settings-inline-actions flex items-center justify-between py-2 border-b border-slate-100">
               <div>
-                <span class="text-sm font-medium text-slate-900">{{ backup.snapshot_id }}</span>
+                <span class="mc-settings-detail text-sm font-medium text-slate-900">{{ backup.snapshot_id }}</span>
                 <span class="text-xs text-slate-500 ml-2">{{ backup.created_at | vertepDate }}</span>
               </div>
               <a [href]="'/api/system/backups/' + backup.snapshot_id + '/download'" [attr.download]="backup.snapshot_id + '.vtbackup'" data-testid="backup-download-link"
@@ -85,6 +88,7 @@ function mapToSnapshots(): (source: Observable<BackupListResponse>) => Observabl
   `,
 })
 export class BackupSectionComponent implements OnInit {
+  @Input() layout: SettingsSectionLayout = 'default';
   readonly list = new RemoteState<BackupInfo[]>([]);
   readonly creating = new RemoteMutation();
   readonly restore = new RemoteMutation();

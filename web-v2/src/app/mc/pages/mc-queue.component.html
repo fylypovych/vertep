@@ -1,0 +1,87 @@
+<section aria-labelledby="queue-title" class="space-y-4 text-foreground" data-testid="queue-page">
+  <header class="flex flex-wrap items-start justify-between gap-3">
+    <div>
+      <h1 id="queue-title" class="text-xl font-semibold">{{ 'Черга виконання' | t }}</h1>
+      <p class="text-sm text-muted-foreground">{{ 'Операційний стан scheduled, ready, inflight і dead-letter етапів життєвого циклу.' | t }}</p>
+    </div>
+    <button type="button" class="rounded-md border border-border px-3 py-1.5" (click)="queue.refresh()">{{ 'Оновити' | t }}</button>
+  </header>
+
+  @if (queue.state.failed()) {
+    <p role="alert" class="rounded-lg border border-border p-3 text-destructive" data-testid="queue-error">{{ queue.error() | t }}</p>
+  }
+  @if (queue.loaded()) {
+    <nav class="queue-metrics" [attr.aria-label]="'Черга виконання' | t">
+      <a href="#mc-queue-scheduled" class="rounded-lg border border-border bg-card p-3">
+        <span>{{ 'Відкладені' | t }}</span><strong>{{ queue.scheduledJobs().length }}</strong>
+      </a>
+      <a href="#mc-queue-ready" class="rounded-lg border border-border bg-card p-3">
+        <span>{{ 'Готові' | t }}</span><strong>{{ queue.readyCount() }}</strong>
+      </a>
+      <a href="#mc-queue-inflight" class="rounded-lg border border-border bg-card p-3">
+        <span>{{ 'В обробці' | t }}</span><strong>{{ queue.inflightCount() }}</strong>
+      </a>
+      <a href="#mc-queue-dead-letter" class="rounded-lg border border-border bg-card p-3">
+        <span>{{ 'Потребують втручання' | t }}</span><strong>{{ queue.deadLetterCount() }}</strong>
+      </a>
+    </nav>
+    <section id="mc-queue-scheduled" class="rounded-lg border border-border bg-card p-3">
+      <h2 class="font-semibold">{{ 'Відкладені завдання' | t }}</h2>
+      <ul class="queue-records mt-2">
+        @for (job of queue.scheduledJobs(); track job.job_id) {
+          <li class="queue-record rounded-md bg-muted p-3">
+            <div><p>{{ job.topic }}</p><p class="text-sm text-muted-foreground">{{ job.job_id }} · {{ job.scheduled_for | vertepDate }}</p></div>
+            <a [routerLink]="['/mc/jobs', job.job_id]" class="underline">{{ 'Відкрити' | t }}</a>
+          </li>
+        } @empty { <li class="text-muted-foreground">{{ 'Черга порожня' | t }}</li> }
+      </ul>
+    </section>
+    <section id="mc-queue-ready" class="rounded-lg border border-border bg-card p-3">
+      <h2 class="font-semibold">{{ 'Готові до виконання' | t }}</h2>
+      <ng-container *ngTemplateOutlet="tasks; context: { $implicit: queue.readyTasks() }" />
+    </section>
+    <section id="mc-queue-inflight" class="rounded-lg border border-border bg-card p-3">
+      <h2 class="font-semibold">{{ 'В процесі виконання' | t }}</h2>
+      <ng-container *ngTemplateOutlet="tasks; context: { $implicit: queue.inflightTasks() }" />
+    </section>
+    <section id="mc-queue-dead-letter" class="rounded-lg border border-border bg-card p-3">
+      <h2 class="font-semibold">{{ 'Dead-letter задачі' | t }}</h2>
+      <ul class="queue-records mt-2">
+        @for (task of queue.deadLetterTasks(); track task.task_id) {
+          <li class="queue-record rounded-md bg-muted p-3">
+            <div>
+              <p>{{ task.job_id }} · {{ task.task_id }}</p>
+              @if (task.scene_id) { <p class="text-sm text-muted-foreground">{{ 'Сцена:' | t }} {{ task.scene_id }}</p> }
+              <p class="text-sm text-destructive">{{ task.error }}</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <a [routerLink]="['/mc/jobs', task.job_id]" class="underline">{{ 'Відкрити' | t }}</a>
+              @if (policy.userRole() === 'admin') {
+                <button type="button" data-testid="mc-queue-retry" class="rounded-md border border-border px-2 py-1 disabled:opacity-50"
+                  (click)="retry(task.task_id)" [disabled]="!!queue.retrying() || !policy.can('retry_job').allowed"
+                  [title]="policy.disabledReason('retry_job') || ''">
+                  {{ (queue.retrying() === task.task_id ? 'Повтор...' : 'Повторити') | t }}
+                </button>
+              }
+            </div>
+          </li>
+        } @empty { <li class="text-muted-foreground">{{ 'Черга порожня' | t }}</li> }
+      </ul>
+    </section>
+  } @else if (!queue.state.failed()) {
+    <p role="status">{{ 'Завантаження...' | t }}</p>
+  }
+</section>
+
+<ng-template #tasks let-tasks>
+  <ul class="queue-records mt-2">
+    @for (task of tasks; track task.task_id) {
+      <li class="queue-record rounded-md bg-muted p-3">
+        <div><p>{{ task.task }}</p><p class="text-sm text-muted-foreground">{{ task.task_id }} · {{ task.job_id }}
+          @if (task.scene_id) { <span> · {{ 'Сцена:' | t }} {{ task.scene_id }}</span> }
+        </p></div>
+        <a [routerLink]="['/mc/jobs', task.job_id]" class="underline">{{ 'Відкрити' | t }}</a>
+      </li>
+    } @empty { <li class="text-muted-foreground">{{ 'Черга порожня' | t }}</li> }
+  </ul>
+</ng-template>

@@ -1,3 +1,4 @@
+import { MC_SETTINGS_LAYOUT, SettingsSectionLayout } from './mc-settings-layout';
 import { panelRoutePrefix } from '../../core/services/ui-version.service';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { Component, Input, OnInit, computed, inject, signal } from '@angular/core';
@@ -16,8 +17,10 @@ export const PUBLISHING_SAVE_TIMEOUT_MS = 30_000;
 @Component({
   selector: 'app-settings-publishing',
   standalone: true,
+  host: { '[attr.data-settings-layout]': 'layout' },
+  styles: [MC_SETTINGS_LAYOUT],
   imports: [TPipe, CommonModule, FormsModule, RouterLink],
-  template: `<div class="bg-white rounded-xl border border-slate-200 p-5" data-testid="settings-publishing" [attr.data-part]="part">
+  template: `<div class="mc-settings-surface bg-white rounded-xl border border-slate-200 p-5" data-testid="settings-publishing" [attr.data-part]="part">
     <h3 class="text-lg font-semibold mb-1">{{ (part === 'address' ? 'Публічна адреса Vertep' : 'Публікація') | t }}</h3>
     <p *ngIf="part === 'all'" class="text-sm text-slate-600 mb-4" data-testid="publishing-brands-hint">{{ 'Куди публікувати, вирішують бренди: канал і його облікові дані задаються в' | t }}
       <a [routerLink]="[routePrefix + '/brands']" class="text-blue-700">«{{ 'Бренди → Канали' | t }}»</a>.</p>
@@ -31,6 +34,7 @@ export const PUBLISHING_SAVE_TIMEOUT_MS = 30_000;
   </div>`,
 })
 export class PublishingSectionComponent implements OnInit {
+  @Input() layout: SettingsSectionLayout = 'default';
   @Input() part: 'all' | 'address' = 'all';
   private readonly router = inject(Router);
   get routePrefix(): string { return panelRoutePrefix(this.router.url); }

@@ -5,22 +5,23 @@ import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterModule } from '@angular/router';
 import { JobsApiService } from '../core/api/jobs.api';
-import { QueueApiService } from '../core/api/queue.api';
+import { QueueController } from './queue.controller';
 import { ResourcesApiService } from '../core/api/resources.api';
 import { ToastService } from '../core/services/toast.service';
 import { ConfirmService } from '../core/services/confirm.service';
-import { Job, Brand, Workflow, JobCreate, JobPage, QueueState, DeadLetterTask } from '../core/models';
+import { Job, Brand, Workflow, JobCreate, JobPage } from '../core/models';
 import { VertepDatePipe } from '../shared/vertep-date.pipe';
 import { LoadingStateComponent } from '../shared/loading-state.component';
 import { ErrorStateComponent } from '../shared/error-state.component';
 import { inStatusGroup, jobActionAllowed, statusLabel } from '../core/presentation';
-import { Subscription, timer, forkJoin, map } from 'rxjs';
+import { Subscription, map } from 'rxjs';
 import { PolicyService } from '../core/services/policy.service';
 import { RemoteState } from '../core/state/remote-state';
 
 @Component({
   selector: 'app-jobs',
   standalone: true,
+  providers: [QueueController],
   imports: [TPipe, CommonModule, FormsModule, VertepDatePipe, RouterModule, LoadingStateComponent, ErrorStateComponent],
   template: `
     <div class="panel-page bg-white rounded-xl border border-slate-200 p-5" data-testid="jobs-page">
@@ -372,21 +373,20 @@ export class JobsComponent implements OnInit, OnDestroy {
 
   statusGroup = '';
 
-  queueState = new RemoteState<QueueState>({ scheduled: [], ready: [], inflight: [], deadLetter: [] } as unknown as QueueState);
-  queueLoading = signal(false);
-  queueError = signal<string | null>(null);
-  scheduledJobs = signal<Job[]>([]);
-  readyTasks = signal<QueueState['ready']>([]);
-  inflightTasks = signal<QueueState['inflight']>([]);
-  deadLetterTasks = signal<DeadLetterTask[]>([]);
-  readyCount = signal(0);
-  inflightCount = signal(0);
-  deadLetterCount = signal(0);
-  retrying = signal<string | null>(null);
-  private queueSubs = new Subscription();
-  private pollTimer: Subscription | null = null;
+  private routeSubscription = new Subscription();
 
-  constructor(private jobsApi: JobsApiService, private queue: QueueApiService, private resources: ResourcesApiService, private toast: ToastService, private confirm: ConfirmService, private router: Router, private route: ActivatedRoute, public policy: PolicyService) {}
+  constructor(private jobsApi: JobsApiService, private queueController: QueueController, private resources: ResourcesApiService, private toast: ToastService, private confirm: ConfirmService, private router: Router, private route: ActivatedRoute, public policy: PolicyService) {}
+
+  get queueState() { return this.queueController.state; }
+  get queueError() { return this.queueController.error; }
+  get scheduledJobs() { return this.queueController.scheduledJobs; }
+  get readyTasks() { return this.queueController.readyTasks; }
+  get inflightTasks() { return this.queueController.inflightTasks; }
+  get deadLetterTasks() { return this.queueController.deadLetterTasks; }
+  get readyCount() { return this.queueController.readyCount; }
+  get inflightCount() { return this.queueController.inflightCount; }
+  get deadLetterCount() { return this.queueController.deadLetterCount; }
+  get retrying() { return this.queueController.retrying; }
 
   get canCreateJob(): boolean { return this.policy.can('create_job').allowed; }
   get createJobReason(): string | null { return this.policy.disabledReason('create_job'); }
@@ -394,7 +394,7 @@ export class JobsComponent implements OnInit, OnDestroy {
   get deleteJobReason(): string | null { return this.policy.disabledReason('delete_job'); }
 
   ngOnInit(): void {
-    this.queueSubs.add(this.route.queryParamMap.subscribe(params => {
+    this.routeSubscription.add(this.route.queryParamMap.subscribe(params => {
       const isQueuePath = this.route.snapshot.url.some(s => s.path === 'queue');
       this.view.set(params.get('tab') === 'queue' || isQueuePath ? 'queue' : 'list');
       this.statusGroup = params.get('group') || '';
@@ -408,10 +408,7 @@ export class JobsComponent implements OnInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
-    this.queueSubs.unsubscribe();
-    if (this.pollTimer) {
-      this.pollTimer.unsubscribe();
-    }
+    this.routeSubscription.unsubscribe();
   }
 
   get routePrefix(): string {
@@ -438,18 +435,9 @@ export class JobsComponent implements OnInit, OnDestroy {
     });
   }
 
-  startQueuePolling(): void {
-    this.stopQueuePolling();
-    this.loadQueue();
-    this.pollTimer = timer(0, 5000).subscribe(() => this.loadQueue());
-  }
+  startQueuePolling(): void { this.queueController.start(); }
 
-  stopQueuePolling(): void {
-    if (this.pollTimer) {
-      this.pollTimer.unsubscribe();
-      this.pollTimer = null;
-    }
-  }
+  stopQueuePolling(): void { this.queueController.stop(); }
 
   onSearchChange(): void {
     this.page = 1;
@@ -504,48 +492,9 @@ export class JobsComponent implements OnInit, OnDestroy {
     this.workflowsState.run(() => this.resources.workflows(), 'Не вдалося завантажити workflow');
   }
 
-  loadQueue(): void {
-    this.queueLoading.set(true);
-    this.queueError.set(null);
-    this.queueState.run(() => new Promise<QueueState>((resolve, reject) => {
-      this.queueSubs.add(forkJoin({ state: this.queue.state(),
-        tasks: this.queue.deadLetter(), jobs: this.jobsApi.list() }).subscribe({
-          next: ({state, tasks, jobs}) => {
-            this.readyTasks.set(state.ready || []);
-            this.inflightTasks.set(state.inflight || []);
-            this.readyCount.set((state.ready || []).length);
-            this.inflightCount.set((state.inflight || []).length);
-            this.deadLetterTasks.set(tasks);
-            this.deadLetterCount.set(tasks.length);
-            this.scheduledJobs.set(jobs.filter(j => j.status === 'NEW' && j.scheduled_for));
-            this.queueLoading.set(false);
-            resolve(state);
-          },
-          error: (err) => {
-            this.queueError.set(err.message || 'Не вдалося завантажити чергу');
-            this.queueLoading.set(false);
-            reject(err);
-          },
-        }));
-    }), 'Не вдалося завантажити чергу');
-  }
+  loadQueue(): void { this.queueController.refresh(); }
 
-  retryTask(taskId: string): void {
-    this.retrying.set(taskId);
-    this.queueSubs.add(
-      this.queue.retryDeadLetter(taskId).subscribe({
-        next: () => {
-          this.toast.show('Задачу відправлено до черги', 'success');
-          this.loadQueue();
-          this.retrying.set(null);
-        },
-        error: (err) => {
-          this.toast.show(err.message || 'Помилка повтору', 'error');
-          this.retrying.set(null);
-        },
-      }),
-    );
-  }
+  retryTask(taskId: string): void { this.queueController.retryTask(taskId); }
 
   isActive(status: string): boolean {
     return inStatusGroup(status, 'active');

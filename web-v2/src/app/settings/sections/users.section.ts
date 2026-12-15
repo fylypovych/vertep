@@ -1,5 +1,6 @@
+import { MC_SETTINGS_LAYOUT, SettingsSectionLayout } from './mc-settings-layout';
 import { TPipe } from '../../core/i18n/t.pipe';
-import { Component, OnInit, signal } from '@angular/core';
+import { Component, Input, OnInit, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { HttpClient } from '@angular/common/http';
@@ -22,13 +23,15 @@ interface AccessUser {
 @Component({
   selector: 'app-settings-users',
   standalone: true,
+  host: { '[attr.data-settings-layout]': 'layout' },
+  styles: [MC_SETTINGS_LAYOUT],
   imports: [TPipe, CommonModule, FormsModule],
-  template: `<div class="bg-white rounded-xl border border-slate-200 p-5 space-y-4" data-testid="settings-users">
+  template: `<div class="mc-settings-surface bg-white rounded-xl border border-slate-200 p-5 space-y-4" data-testid="settings-users">
     <div>
       <h3 class="text-lg font-semibold mb-1">{{ 'Користувачі' | t }}</h3>
       <p class="text-sm text-slate-500">{{ 'Адміністратор має повний доступ. Модератор працює лише з обраними брендами.' | t }}</p>
     </div>
-    <table class="w-full text-sm">
+    <div [class.mc-settings-scroll]="layout === 'mc'"><table class="w-full text-sm">
       <thead><tr class="text-left text-slate-500">
         <th class="py-1">{{ 'Логін' | t }}</th><th>{{ 'Роль' | t }}</th><th>{{ 'Бренди' | t }}</th><th></th>
       </tr></thead>
@@ -105,7 +108,7 @@ interface AccessUser {
           }
         }
       </tbody>
-    </table>
+    </table></div>
     <div class="border-t border-slate-100 pt-4 grid grid-cols-1 md:grid-cols-4 gap-2 items-end" data-testid="user-create">
       <input class="border rounded px-2 py-1" [(ngModel)]="form.user" placeholder="{{ 'Логін' | t }}" data-testid="user-create-login">
       <select class="border rounded px-2 py-1" [(ngModel)]="form.role">
@@ -145,6 +148,7 @@ interface AccessUser {
   </div>`,
 })
 export class UsersSectionComponent implements OnInit {
+  @Input() layout: SettingsSectionLayout = 'default';
   users = signal<AccessUser[]>([]);
   brands = signal<{ id: string; name: string }[]>([]);
   brandsState = signal<'loading' | 'ready' | 'error'>('loading');

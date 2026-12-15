@@ -1,3 +1,4 @@
+import { MC_SETTINGS_LAYOUT, SettingsSectionLayout } from './mc-settings-layout';
 import { Component, Input, OnInit, computed, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
@@ -20,9 +21,11 @@ const KNOWN_CAPABILITIES = [
 @Component({
   selector: 'app-settings-dispatch',
   standalone: true,
+  host: { '[attr.data-settings-layout]': 'layout' },
+  styles: [MC_SETTINGS_LAYOUT],
   imports: [CommonModule, FormsModule, TPipe, LoadingStateComponent, ErrorStateComponent],
   template: `
-    <div class="bg-white rounded-xl border border-slate-200 p-5 space-y-5" data-testid="settings-dispatch">
+    <div class="mc-settings-surface bg-white rounded-xl border border-slate-200 p-5 space-y-5" data-testid="settings-dispatch">
       <div>
         <h3 class="text-lg font-semibold mb-1">{{ (part === 'bindings' ? 'Прив’язка capabilities до вузлів' : 'Політика розподілу задач') | t }}</h3>
         <p *ngIf="part === 'all'" class="text-sm text-slate-500">{{ 'Черговість вузлів, обов’язкова самодіагностика, виконання на CORE та прив’язка можливостей до конкретних вузлів.' | t }}</p>
@@ -33,8 +36,8 @@ const KNOWN_CAPABILITIES = [
 
       @if (!loading() && !error()) {
         @if (part !== 'bindings') {
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div class="border border-slate-200 rounded-xl p-4" data-testid="turn-timeout">
+        <div class="mc-settings-adaptive-grid grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div class="mc-settings-subcard border border-slate-200 rounded-xl p-4" data-testid="turn-timeout">
             <label class="block text-sm font-semibold mb-1" for="dispatch-turn-timeout">{{ 'Очікування черги між однаковими вузлами, с' | t }}</label>
             <p class="text-xs text-slate-500 mb-2">{{ 'Скільки вузол чекає, поки свою задачу візьме сусід. Після цього забирає її сам.' | t }}</p>
             <input id="dispatch-turn-timeout" type="number" min="0" max="600" step="1"
@@ -43,7 +46,7 @@ const KNOWN_CAPABILITIES = [
             <p class="text-xs text-slate-400 mt-1">{{ 'Від 0 до 600 с' | t }}</p>
           </div>
 
-          <div class="border border-slate-200 rounded-xl p-4 space-y-3">
+          <div class="mc-settings-subcard border border-slate-200 rounded-xl p-4 space-y-3">
             <label class="flex items-start gap-2.5 text-sm text-slate-800">
               <input type="checkbox" class="mt-0.5" [(ngModel)]="requireSelfTest"
                      [disabled]="!canEdit() || saving()" data-testid="dispatch-require-self-test">
@@ -65,7 +68,7 @@ const KNOWN_CAPABILITIES = [
         }
 
         @if (part !== 'policy') {
-        <div class="border border-slate-200 rounded-xl p-4 space-y-3" data-testid="dispatch-capability-nodes">
+        <div class="mc-settings-subcard border border-slate-200 rounded-xl p-4 space-y-3" data-testid="dispatch-capability-nodes">
           <div>
             <h4 *ngIf="part === 'all'" class="text-sm font-semibold text-slate-900">{{ 'Прив’язка capabilities до вузлів' | t }}</h4>
             <p class="text-xs text-slate-500">{{ 'Якщо для можливості задано вузли, задачу візьмуть лише вони. Порожній список означає будь-який сумісний вузол.' | t }}</p>
@@ -154,6 +157,7 @@ const KNOWN_CAPABILITIES = [
   `,
 })
 export class DispatchSectionComponent implements OnInit {
+  @Input() layout: SettingsSectionLayout = 'default';
   @Input() part: 'all' | 'policy' | 'bindings' = 'all';
   private readonly settingsApi = inject(SettingsApiService);
   private readonly workersApi = inject(WorkersApiService);
