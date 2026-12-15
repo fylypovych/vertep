@@ -246,17 +246,32 @@ def test_core_deployment_activates_selected_modules_and_discards_old_roles(tmp_p
     assert "text_generation" in environment
 
 
+@pytest.mark.parametrize("modular", [False, True], ids=["legacy", "modular"])
 @pytest.mark.parametrize("wizard_completed", [False, True])
-def test_core_worker_is_not_awaited_before_the_wizard_completes(tmp_path, wizard_completed):
+def test_core_worker_is_not_awaited_before_the_wizard_completes(tmp_path, wizard_completed, modular):
     """The CORE host's Worker enrolls only after the First Run Wizard; before that the
     wizard's own deployment must not wait for it (it would time out and roll back)."""
     root = fixture(tmp_path, "core")
-    roles = json.loads((root / "config/node_roles.json").read_text())
-    plan = module().create_plan(roles, "core", "0.0.0.20", ["gpu"])
-    request_path = root / "config/deployment-request.json"
-    request = json.loads(request_path.read_text())
-    request.update({"additional_roles": ["gpu"], "plan_sha256": plan["sha256"]})
-    request_path.write_text(json.dumps(request), encoding="utf-8")
+    deployment = module()
+    roles = json.loads((root / "config/node_roles.json").read_text(encoding="utf-8"))
+    if modular:
+        inventory = {
+            "core": roles["core"]["services"],
+            "worker": ["worker", "update-agent"],
+            "modules": {"image": ["comfyui"]},
+            "execution": {"core": roles["core"], "image": roles["gpu"]},
+        }
+        (root / "config/deployment-services.json").write_text(json.dumps(inventory), encoding="utf-8")
+        plan = deployment.create_modular_plan(inventory, "core", "0.0.0.20", ["image"])
+    else:
+        plan = deployment.create_plan(roles, "core", "0.0.0.20", ["gpu"])
+    request = {
+        **deployment.deployment_request_fields(plan),
+        "ai_backend": "ollama",
+        "ollama_model": "llama3.2",
+        "core_url": None,
+    }
+    (root / "config/deployment-request.json").write_text(json.dumps(request), encoding="utf-8")
     if wizard_completed:
         (root / "config/installation.json").write_text(json.dumps({"completed_at": "2026-12-01"}), encoding="utf-8")
 
@@ -271,9 +286,9 @@ def test_core_worker_is_not_awaited_before_the_wizard_completes(tmp_path, wizard
         return None
     if wizard_completed:
         with pytest.raises(RuntimeError, match="worker"):
-            module().apply(root, runner=runner)
+            deployment.apply(root, runner=runner)
     else:
-        assert module().apply(root, runner=runner)["state"] == "SUCCEEDED"
+        assert deployment.apply(root, runner=runner)["state"] == "SUCCEEDED"
 
 
 def test_apply_deployment_rejects_environment_injection(tmp_path):
