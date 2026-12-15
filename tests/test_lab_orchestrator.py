@@ -169,7 +169,7 @@ def test_run_cycle_stops_on_the_first_blocking_result(environment, gate, ledger,
 
 
 def test_an_expired_run_is_blocked_before_any_role_invocation(environment, gate, ledger,
-                                                              tmp_path):
+                                                              monkeypatch):
     calls = []
 
     def executor(task, *, model, provider, workspace):
@@ -178,8 +178,11 @@ def test_an_expired_run_is_blocked_before_any_role_invocation(environment, gate,
 
     orchestrator = Orchestrator(environment, gate, ledger,
                                 provider=FakeResourceProvider(), executor=executor)
-    # The cycle budget is already spent: the run must stop, not execute.
-    orchestrator.started = time.monotonic() - 3600
+    # Static checks consume the current run's budget.
+    from types import SimpleNamespace
+    import lab.orchestrator as orchestration
+    readings = iter((0.0, 3600.0))
+    monkeypatch.setattr(orchestration, "time", SimpleNamespace(monotonic=lambda: next(readings)))
     result = orchestrator.run_once()
     assert result["state"] == RunState.BLOCKED.value
     assert result["reason"] == "run timeout"
@@ -194,4 +197,39 @@ def test_status_maps_the_gpu_and_budget_state(environment, gate, ledger, tmp_pat
     assert status["budget"]["max_runs_per_day"] == 24
     assert status["roles"] == ["architect", "backend", "ai_gpu", "frontend",
                                "devops", "qa", "security", "reviewer"]
-    assert status["executor"] == {"configured": False}
+    assert status["executor"] == {"configured": False, "supported_task_kinds": None}
+
+
+def test_long_lived_orchestrator_gives_each_run_a_fresh_timeout(environment, gate, ledger, monkeypatch):
+    from types import SimpleNamespace
+    import lab.orchestrator as orchestration
+
+    clock = [0.0]
+    monkeypatch.setattr(orchestration, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    def execute(task, **kwargs):
+        return {"result": task.kind, "tokens_used": 0}
+    execute.timeout = 90
+    orch = Orchestrator(environment, gate, ledger, executor=execute)
+    clock[0] = 1801
+    orch.enqueue("audit", "reviewer", task_id="late-audit")
+    assert orch.run_once()["state"] == RunState.COMPLETED.value
+    assert execute.timeout == 90
+
+
+def test_read_only_executor_blocks_implementation_and_dependent_stages(environment, gate, ledger):
+    from lab.executor import EndpointRoleExecutor
+
+    def unexpected_http(*args, **kwargs):
+        pytest.fail("No role invocation should be sent")
+    endpoint = EndpointRoleExecutor("http://lab-executor:8100", enabled=True, opener=unexpected_http)
+    orch = Orchestrator(environment, gate, ledger, executor=endpoint)
+    payload = {"issue": {"number": 624}}
+    # An old queue may already contain dependent tasks ahead of the prerequisite.
+    orch.enqueue("review", "reviewer", task_id="issue-624-review", payload=payload)
+    orch.enqueue("verify", "qa", task_id="issue-624-verify", payload=payload)
+    orch.enqueue("implement", "backend", task_id="issue-624-implement", payload=payload)
+    assert orch.status()["executor"]["supported_task_kinds"] == ["audit", "report", "review"]
+    blocked = orch.run_once()
+    assert blocked["task"]["task_id"] == "issue-624-implement" and blocked["state"] == "BLOCKED"
+    waiting = orch.run_once()
+    assert waiting["state"] == "BLOCKED" and "prerequisite" in waiting["reason"]

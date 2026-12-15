@@ -9,8 +9,13 @@ Issue (#561).  Every route needs an administrator or the LAB token and the
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import os
+import secrets
+from threading import Lock
+import time
 from concurrent.futures import Future, ThreadPoolExecutor
 
 from fastapi import APIRouter, HTTPException, Request
@@ -45,6 +50,7 @@ class RunRequest(BaseModel):
     rt_id: str = Field(min_length=1, max_length=128)
     check_names: list[str] | None = None
     confirm_destructive: bool = False
+    confirmation_token: str | None = Field(default=None, max_length=128)
 
 class ErrorReport(BaseModel):
     timestamp: str
@@ -68,7 +74,8 @@ def _check_operation() -> None:
         )
 
 
-def _execute_run(runner: RealTestRunner, run, check_names: list[str] | None) -> None:
+def _execute_run(runner: RealTestRunner, run, check_names: list[str] | None,
+                 confirmed_plan: dict | None = None) -> None:
     from ..real_tests.models import TestRunStatus, utc_now
     from ..logging_config import secret_redact
 
@@ -86,6 +93,11 @@ def _execute_run(runner: RealTestRunner, run, check_names: list[str] | None) -> 
             )
 
     try:
+        if confirmed_plan is not None:
+            from ..real_tests.scenarios import find_scenario
+            scenario = find_scenario(rt_id=run.rt_id)
+            if scenario is None or _lab_plan(run.rt_id, scenario) != confirmed_plan:
+                raise RuntimeError("The confirmed LAB plan changed before execution")
         run = runner.run_checks(run, check_names=check_names)
         run = runner.finalize(run)
     except Exception as exc:
@@ -137,6 +149,55 @@ def scenarios():
     }
 
 
+# LOCAL CORE process state is intentional: a restart or routing to a different
+# process invalidates approval instead of accidentally allowing an old plan.
+_lab_confirmations: dict[str, tuple[float, str]] = {}
+_lab_confirmation_lock = Lock()
+_LAB_CONFIRMATION_SECONDS = 120
+
+
+def _lab_plan(rt_id: str, scenario: dict) -> dict:
+    from ..real_tests import scenarios as helpers
+    from ..real_tests.runner import _git_commit
+    return {"rt_id": rt_id, "name": scenario.get("name", ""),
+            "checks": list(scenario.get("checks") or []),
+            "core_node_id": helpers.core_node_id(),
+            "worker_node_ids": sorted(str(node["node_id"]) for node in helpers.nodes_list()),
+            "version": helpers.current_version(), "commit": _git_commit()}
+
+
+def _plan_fingerprint(plan: dict, credential: str) -> str:
+    subject = {"plan": plan, "credential": hashlib.sha256(credential.encode()).hexdigest()}
+    return hashlib.sha256(json.dumps(subject, sort_keys=True).encode()).hexdigest()
+
+
+@router.get("/api/real-tests/scenarios/{rt_id}/lab-confirmation")
+def lab_confirmation(rt_id: str, request: Request):
+    _check_operation()
+    from ..real_tests.scenarios import find_scenario
+    credential = request.headers.get("x-vertep-lab-token", "")
+    if not lab_token_valid(credential):
+        raise HTTPException(403, "LAB connection is required")
+    scenario = find_scenario(rt_id=rt_id)
+    if scenario is None:
+        raise HTTPException(404, "Unknown rt_id")
+    if not _DESTRUCTIVE_CHECKS.intersection(scenario.get("checks") or []):
+        return {"requires_confirmation": False}
+    plan = _lab_plan(rt_id, scenario)
+    if not plan["core_node_id"]:
+        raise HTTPException(409, "Cannot identify the target CORE")
+    now = time.monotonic()
+    with _lab_confirmation_lock:
+        for key in [key for key, row in _lab_confirmations.items() if row[0] <= now]:
+            del _lab_confirmations[key]
+        if len(_lab_confirmations) >= 128:
+            raise HTTPException(429, "Too many pending confirmations")
+        token = secrets.token_urlsafe(32)
+        _lab_confirmations[token] = (now + _LAB_CONFIRMATION_SECONDS, _plan_fingerprint(plan, credential))
+    return {"requires_confirmation": True, "confirmation_token": token,
+            "expires_in": _LAB_CONFIRMATION_SECONDS, "plan": plan}
+
+
 @router.post("/api/real-tests/run")
 def run_test(payload: RunRequest, request: Request):
     _check_operation()
@@ -146,17 +207,28 @@ def run_test(payload: RunRequest, request: Request):
     requires_confirmation = bool(
         scenario and any(c in _DESTRUCTIVE_CHECKS for c in scenario.get("checks", []))
     )
-    if requires_confirmation and not payload.confirm_destructive:
-        raise HTTPException(
-            status_code=403,
-            detail="Destructive confirmation required; set confirm_destructive=true",
-        )
+    lab_credential = request.headers.get("x-vertep-lab-token", "")
+    is_lab = lab_token_valid(lab_credential)
+    confirmed_plan = None
+    if requires_confirmation:
+        if is_lab:
+            # The LAB confirmation displays the complete ordered check list.
+            if not payload.confirm_destructive or not payload.confirmation_token or payload.check_names is not None:
+                raise HTTPException(403, "Confirm the current complete LAB test plan")
+            confirmed_plan = _lab_plan(payload.rt_id, scenario)
+            expected = _plan_fingerprint(confirmed_plan, lab_credential)
+            with _lab_confirmation_lock:
+                grant = _lab_confirmations.pop(payload.confirmation_token, None)
+            if grant is None or grant[0] <= time.monotonic() or not secrets.compare_digest(grant[1], expected):
+                raise HTTPException(403, "LAB test plan confirmation expired or no longer matches")
+        elif not payload.confirm_destructive:
+            raise HTTPException(403, "Destructive confirmation required; set confirm_destructive=true")
     import base64 as _b64
     import binascii as _binascii
     from core.security import _authenticate_user as _auth_user, _valid_session as _valid_sess
     actor = "unknown"
     _identity = _valid_sess(request.cookies.get("vertep_session", ""))
-    if lab_token_valid(request.headers.get("x-vertep-lab-token", "")):
+    if is_lab:
         actor = "lab"
     elif _identity:
         actor = _identity[0]
@@ -185,7 +257,10 @@ def run_test(payload: RunRequest, request: Request):
     update_test_run(run)
     _audit(run.test_run_id, "confirmed",
            "pre-execution confirmation by {}".format(actor), actor)
-    future = _run_executor.submit(_execute_run, runner, run, payload.check_names)
+    if confirmed_plan is None:
+        future = _run_executor.submit(_execute_run, runner, run, payload.check_names)
+    else:
+        future = _run_executor.submit(_execute_run, runner, run, confirmed_plan["checks"], confirmed_plan)
     future.add_done_callback(lambda completed: _observe_run(completed, run.test_run_id))
     return {"test_run_id": run.test_run_id, "status": "RUNNING",
             "result": None, "rt_id": run.rt_id, "progress": run.progress}

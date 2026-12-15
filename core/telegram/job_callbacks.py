@@ -205,10 +205,13 @@ def _handle_publish_all(callback: dict, chat_id: str, job_id: str) -> dict:
         return TelegramAdapter().answer_callback(callback_id, "Job not found")
     channels = [ch for ch in store.repository.list_channels(job.brand_id) if ch.enabled]
     results = []
+    statuses = []
     for channel in channels:
         result = _publish_to_channel(job, channel)
-        status = "✅" if result.get("status") == "PUBLISHED" else "❌"
-        results.append(f"{status} {channel.channel_type}: {channel.target}")
+        status = result.get("status")
+        statuses.append(status)
+        label = {"PUBLISHED": "✅ Опубліковано", "QUEUED": "⏳ У черзі"}.get(status, "❌ Не опубліковано")
+        results.append(f"{label} · {channel.channel_type}: {channel.target}")
     summary = "\n".join(results) or "Немає активних каналів"
     for admin_chat in _admin_chat_ids():
         try:
@@ -216,24 +219,50 @@ def _handle_publish_all(callback: dict, chat_id: str, job_id: str) -> dict:
                 admin_chat, f"📊 Підсумок публікації {job_id}:\n{summary}")
         except Exception:
             pass
-    return TelegramAdapter().answer_callback(callback_id, "Публікацію завершено")
+    if "QUEUED" in statuses:
+        summary_status = "Публікація в черзі"
+    elif statuses and all(status == "PUBLISHED" for status in statuses):
+        summary_status = "Публікацію завершено"
+    elif statuses:
+        summary_status = "Не всі канали опубліковано"
+    else:
+        summary_status = "Немає активних каналів"
+    return TelegramAdapter().answer_callback(callback_id, summary_status)
 
 
 def _publish_to_channel(job, channel) -> dict:
+    # Repeated/cross-device callbacks must not race the durable per-channel map.
+    with store.lock:
+        return _publish_to_channel_locked(job, channel)
+
+
+def _publish_to_channel_locked(job, channel) -> dict:
     if job.approval_status != "approved":
         return {"status": "REJECTED", "error": "Job не схвалено для публікації"}
     if not _has_publisher_worker(store):
         return {"status": "NOT_CONFIGURED", "error": "Publisher Worker не зареєстровано; публікація неможлива без Publisher Worker"}
-    receipt = (getattr(job, "publication_results", None) or {}).get(channel.channel_type)
+    from core.api.job_helpers.publish import publish_dispatch_key
+    from core.publishing_targets import exact_brand_channel
+    record = exact_brand_channel(job.brand_id, channel.channel_type, channel.channel_id)
+    if record is None:
+        return {"status": "REJECTED", "error": "Канал не належить бренду або вимкнений"}
+    key = publish_dispatch_key(record.channel_type, record.channel_id)
+    receipts = getattr(job, "publication_results", None) or {}
+    receipt = receipts.get(key)
+    legacy = receipts.get(record.channel_type)
+    if legacy and legacy.get("status") == "PUBLISHED" and not receipt:
+        if legacy.get("channel_id") == record.channel_id or legacy.get("target") == record.target:
+            receipt = legacy
+        elif not (legacy.get("channel_id") or legacy.get("target")):
+            return {"status": "REJECTED", "error": "Попередня публікація не має ID каналу; перевірте її перед повтором"}
     if receipt and receipt.get("status") == "PUBLISHED":
-        return {"status": "PUBLISHED", "channel": channel.channel_type,
+        return {"status": "PUBLISHED", "channel": record.channel_type, "channel_id": record.channel_id,
                 "remote_id": receipt.get("remote_id"), "url": receipt.get("url"),
                 "duplicate": True}
-    in_flight = {value for value in (getattr(job, "publish_task_ids", None) or {}).values()}
-    if channel.channel_type in in_flight:
-        return {"status": "QUEUED", "channel": channel.channel_type, "duplicate": True}
-    # The chosen brand channel is the target, so a Telegram post goes to it (var.0.0.4.86).
-    queued = _enqueue_publish_task(store, job, channel.channel_type, target=channel.target)
+    in_flight = set((getattr(job, "publish_task_ids", None) or {}).values())
+    if key in in_flight or record.channel_type in in_flight:
+        return {"status": "QUEUED", "channel": record.channel_type, "channel_id": record.channel_id, "duplicate": True}
+    queued = _enqueue_publish_task(store, job, record.channel_type, target=record.target, channel_record=record)
     if queued is None:
         return {"status": "NOT_CONFIGURED", "error": f"Publisher для {channel.channel_type} не налаштовано"}
     if job.status != JobStatus.PUBLISHING:

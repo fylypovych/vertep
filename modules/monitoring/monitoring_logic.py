@@ -4,10 +4,25 @@ import logging
 import pg8000.native
 from typing import Dict, Any, List, Optional
 from dataclasses import dataclass, asdict
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from contextlib import contextmanager
 
 logger = logging.getLogger(__name__)
+
+
+def sample_status(timestamp, *, now=None) -> str:
+    """A sample is stale after three missed collector periods."""
+    if timestamp is None:
+        return "missing"
+    try:
+        recorded = timestamp if isinstance(timestamp, datetime) else datetime.fromisoformat(str(timestamp).replace("Z", "+00:00"))
+        if recorded.tzinfo is None:
+            recorded = recorded.replace(tzinfo=timezone.utc)
+        now = now or datetime.now(timezone.utc)
+        interval = max(1.0, float(os.getenv("MONITORING_COLLECT_INTERVAL_SECONDS", "60")))
+        return "stale" if (now - recorded).total_seconds() > 3 * interval else "fresh"
+    except (TypeError, ValueError):
+        return "missing"
 
 
 @dataclass
@@ -325,7 +340,7 @@ class MonitoringModule:
         with self._conn() as conn:
             # Node count
             # No "nodes" table in the module schema: the last collected CORE value.
-            nodes = conn.run("SELECT value::bigint FROM metrics WHERE name = 'workers_online' ORDER BY timestamp DESC LIMIT 1")
+            nodes = conn.run("SELECT value::bigint, timestamp FROM metrics WHERE name = 'workers_online' ORDER BY timestamp DESC LIMIT 1")
             # Active alerts
             alerts = conn.run("SELECT COUNT(*) FROM alerts WHERE active = true")
             # Critical alerts
@@ -337,7 +352,8 @@ class MonitoringModule:
             health = conn.run("SELECT status, COUNT(*) FROM health_checks WHERE checked_at >= :since GROUP BY status", since=since)
             health_map = {row[0]: row[1] for row in health}
             return {
-                "online_nodes": nodes[0][0] if nodes else 0,
+                "online_nodes": nodes[0][0] if nodes else None,
+                "online_nodes_status": sample_status(nodes[0][1] if nodes else None),
                 "active_alerts": alerts[0][0] if alerts else 0,
                 "critical_alerts": critical[0][0] if critical else 0,
                 "recent_errors": errors[0][0] if errors else 0,

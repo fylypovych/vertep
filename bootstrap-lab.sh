@@ -201,6 +201,7 @@ fi
 # Added separately so a re-run upgrades an older lab.env without touching its secrets.
 install -d -m 0755 "$LAB_ROOT/ca"
 set_default(){ grep -q "^$1=." "$env_file" || { sed -i "/^$1=/d" "$env_file"; printf '%s=%s\n' "$1" "$2" >> "$env_file"; }; }
+# The bundled executor advertises read-only audit, report and review; no implement/verify.
 set_default LAB_ROLE_EXECUTOR_URL http://lab-executor:8100
 set_default LAB_ROLE_EXECUTOR_ENABLED true
 set_default LAB_ROLE_EXECUTOR_TOKEN "$(openssl rand -hex 32)"

@@ -71,7 +71,7 @@ const NAV_ICONS: Record<string, string> = {
           <span class="mc-nav-label">Vertep</span>
         </a>
         <button type="button" class="hidden md:grid size-7 place-items-center rounded-md text-muted-foreground hover:bg-accent"
-                (click)="compact.set(!compact())"
+                (click)="compactPreference.set(!compact())"
                 [attr.aria-label]="(compact() ? 'Розгорнути меню' : 'Згорнути меню') | t"
                 [attr.aria-expanded]="!compact()" aria-controls="mc-navigation">
           <span aria-hidden="true">{{ compact() ? '›' : '‹' }}</span>
@@ -164,13 +164,26 @@ export class McNavRailComponent {
   private readonly router = inject(Router);
   private readonly systemApi = inject(SystemApiService);
   protected readonly isAdmin = computed(() => this.policy.userRole() === 'admin');
-  protected readonly compact = signal(false);
+  protected readonly compactPreference = signal<boolean | null>(null);
+  protected readonly compact = computed(() => {
+    this.router.lastSuccessfulNavigation();
+    return !this.mobileOpen() && (this.compactPreference() ?? this.router.url.split(/[?#]/, 1)[0] === '/mc');
+  });
   protected readonly runtimeVersion = signal<string | null>(null);
   protected readonly panelVersion = signal<string | null>(null);
   protected readonly panelCommit = signal<string | null>(null);
   protected readonly apiIncompatible = signal(false);
   // Collapsed section labels survive reloads, like the original Mission Control rail.
-  private readonly collapsedGroups = signal<string[]>(JSON.parse(localStorage.getItem('mc-nav-collapsed') ?? '[]'));
+  private readonly collapsedGroups = signal<string[]>(this.readCollapsedGroups());
+
+  private readCollapsedGroups(): string[] {
+    try {
+      const value: unknown = JSON.parse(localStorage.getItem('mc-nav-collapsed') ?? '[]');
+      return Array.isArray(value) ? value.filter((label): label is string => typeof label === 'string') : [];
+    } catch {
+      return [];
+    }
+  }
   /** One section is open at a time; navigation opens the one that holds the current page. */
   protected readonly openSection = signal<string | null>(null);
   protected readonly profile: NavItem = { label: 'Профіль', path: '/mc/profile' };
@@ -186,7 +199,11 @@ export class McNavRailComponent {
       ? this.collapsedGroups().filter(item => item !== label)
       : [...this.collapsedGroups(), label];
     this.collapsedGroups.set(next);
-    localStorage.setItem('mc-nav-collapsed', JSON.stringify(next));
+    try {
+      localStorage.setItem('mc-nav-collapsed', JSON.stringify(next));
+    } catch {
+      // The control still works for this session when persistent storage is blocked.
+    }
   }
   mobileOpen = input(false);
   openMobile = output<void>();
@@ -252,6 +269,7 @@ export class McNavRailComponent {
         { label: 'Дашборд', path: '/mc' },
         { label: 'Завдання', path: '/mc/jobs', children: [
           { label: 'Усі завдання', path: '/mc/jobs' },
+          { label: 'Дошка завдань', path: '/mc/production-board' },
           { label: 'Черга виконання', path: '/mc/queue' },
         ] },
         ...published,

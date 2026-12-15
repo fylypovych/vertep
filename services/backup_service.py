@@ -26,6 +26,8 @@ from fastapi.responses import StreamingResponse
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
+from core.system_state import RESTORE_ADMISSION_MARKER
+
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -192,12 +194,49 @@ def _release_restore_guard(guard: str | None) -> None:
         pass
 
 
+def _restore_marker() -> Path:
+    override = os.getenv("BACKUP_ADMISSION_CONFIG_ROOT", "").strip()
+    config = (Path(override) if override else
+              dict(_sources()).get("config", Path(os.getenv("BACKUP_CONFIG_ROOT", "/data/config"))))
+    return config / RESTORE_ADMISSION_MARKER
+
+
+def _sync_marker_directory(path: Path) -> None:
+    if hasattr(os, "O_DIRECTORY"):
+        fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def _begin_restore_admission(snapshot_id: str) -> None:
+    """Install a complete, exclusive marker before modifying DB or files."""
+    path = _restore_marker()
+    temporary = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
+    try:
+        _atomic_write_json(temporary, {"snapshot_id": snapshot_id})
+        os.link(temporary, path)  # Atomic create without overwriting any prior recovery fence.
+        _sync_marker_directory(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _clear_restore_admission(snapshot_id: str) -> None:
+    path = _restore_marker()
+    current = _read_json_file(path, {}) if not path.is_symlink() else None
+    if isinstance(current, dict) and current.get("snapshot_id") == snapshot_id:
+        path.unlink()
+        _sync_marker_directory(path)
+
+
 def _finalize_restore_failure(snapshot_id: str, message: str, emergency_reason: str) -> None:
     """Persist an explicit failure result, recording whether EMERGENCY was confirmed."""
     emergency_confirmed = False
     emergency_error = None
     try:
         _set_emergency(emergency_reason)
+        _clear_restore_admission(snapshot_id)
         emergency_confirmed = True
     except Exception as error:  # noqa: BLE001 - must not hide the original failure
         emergency_error = str(error)[:500]
@@ -219,10 +258,15 @@ def recover_interrupted_restore() -> None:
     guard = _read_json_file(_restore_state_dir() / _RESTORE_GUARD_NAME, {})
     snapshot_id = guard.get("snapshot_id")
     pid = guard.get("pid")
-    if not snapshot_id or not isinstance(pid, int) or psutil.pid_exists(pid):
+    if isinstance(pid, int) and psutil.pid_exists(pid):
+        return
+    marker_data = _read_json_file(_restore_marker(), {})
+    marker_owner = marker_data.get("snapshot_id") if isinstance(marker_data, dict) else None
+    snapshot_id = marker_owner or snapshot_id
+    if not snapshot_id:
         return
     operation = _load_operations().get(snapshot_id, {})
-    if operation.get("status") == "running":
+    if marker_owner or operation.get("status") == "running":
         _finalize_restore_failure(snapshot_id, "Restore process interrupted",
                                   "Restore owner exited before completion")
 
@@ -246,7 +290,26 @@ def _sources() -> list[tuple[str, Path]]:
 # The key cannot protect a copy of itself and must survive a restore untouched.
 # The removal ownership inventory describes this host's resources, not user state (#524):
 # an older copy must not make images pulled since then look like Vertep's own.
-_SNAPSHOT_EXCLUDED = {"backup.key", "removal-ownership.json"}
+_SNAPSHOT_EXCLUDED = {"backup.key", "removal-ownership.json", RESTORE_ADMISSION_MARKER}
+
+
+def _backup_key_paths() -> frozenset[Path]:
+    """The configured key's own path and its target, if it is a link."""
+    raw = os.getenv("BACKUP_ENCRYPTION_KEY_FILE", "")
+    if not raw:
+        return frozenset()
+    path = Path(os.path.abspath(raw))
+    return frozenset((path, path.resolve()))
+
+
+def _excluded_source_paths(root: Path) -> set[Path]:
+    # Express both key paths through the source root, including a symlinked root.
+    excluded = set()
+    for key_path in _backup_key_paths():
+        for source_root in (Path(os.path.abspath(root)), root.resolve()):
+            if key_path.is_relative_to(source_root):
+                excluded.add(root / key_path.relative_to(source_root))
+    return excluded
 
 
 def _part_size() -> int:
@@ -564,7 +627,8 @@ def _archive(destination: Path, include_files: bool = True) -> None:
     with tarfile.open(destination, "w:gz") as archive:
         # #524: a database-only copy carries no file sources, so its restore leaves the storage as is.
         for label, root in (_sources() if include_files else []):
-            if not root.exists():
+            excluded = _excluded_source_paths(root)
+            if not root.exists() or root in excluded or root.name in _SNAPSHOT_EXCLUDED:
                 continue
             # Issue #60: preserve empty directories explicitly so they survive round-trip.
             # tarfile.add(recursive=False) only adds the exact path; rglob("*") skips dirs
@@ -573,7 +637,7 @@ def _archive(destination: Path, include_files: bool = True) -> None:
             archive.add(root, arcname=label, recursive=False)
             seen_dirs: set[str] = {label}
             for path in sorted(root.rglob("*")):
-                if path.name in _SNAPSHOT_EXCLUDED:
+                if path in excluded or path.name in _SNAPSHOT_EXCLUDED:
                     continue
                 arcname_base = (Path(label) / path.relative_to(root)).as_posix()
                 if path.is_dir() and not path.is_symlink():
@@ -695,12 +759,12 @@ def _create_snapshot(job_id: str, apply_retention: bool = True, scope: str = "fu
             part.replace(root / part.name.replace(encrypted.name, destination.name, 1))
         encrypted.replace(destination)
         inventory = [{"label": label, "path": str(path)} for label, path in _sources()] if scope == "full" else []
-        # Issue #36/#16: run remote copy inside the snapshot flow and record its REAL
-        # outcome in the receipt. A configured remote copy that fails raises and the
-        # snapshot is not reported as successful.
         files = _snapshot_files(destination)
+        # Stage a receipt before any transfer. The .json is the last file
+        # published remotely: files without it cannot be restored as a complete
+        # set. Publish the local receipt only after the configured sink succeeds.
+        staged_receipt = Path(temporary) / receipt_path.name
         try:
-            remote_copied = any([_remote_copy(path) for path in files])
             receipt = {"snapshot_id": snapshot_id, "job_id": job_id,
                        "created_at": datetime.now(timezone.utc).isoformat(),
                        "format": "VERTEP-BACKUP-v1", "encryption": "AES-256-GCM", "scope": scope,
@@ -711,8 +775,17 @@ def _create_snapshot(job_id: str, apply_retention: bool = True, scope: str = "fu
                        "inventory": inventory,
                        "retention_days": _retention_days(),
                        "max_snapshots": _max_snapshots(),
-                       "remote_copy": remote_copied}
-            receipt_path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2), encoding="utf-8")
+                       "remote_copy": False}
+            _atomic_write_json(staged_receipt, receipt)
+            if os.getenv("BACKUP_REMOTE_CMD", "").strip():
+                for path in files:
+                    if not _remote_copy(path):
+                        raise RuntimeError("BACKUP_REMOTE_CMD disabled before encrypted transfer completed")
+                receipt["remote_copy"] = True
+                _atomic_write_json(staged_receipt, receipt)
+                if not _remote_copy(staged_receipt):
+                    raise RuntimeError("BACKUP_REMOTE_CMD disabled before receipt transfer completed")
+            staged_receipt.replace(receipt_path)
         except Exception:
             for path in files:
                 path.unlink(missing_ok=True)
@@ -950,6 +1023,32 @@ def _execute_restore(snapshot_id: str, token: str | None = None) -> dict:
             with tarfile.open(decrypted, "r:gz") as tar:
                 _safe_extract(tar, extracted)
                 
+            # The snapshot can overwrite the PostgreSQL-backed global state.
+            # CORE must acknowledge the shared filesystem fence before mutations.
+            try:
+                _begin_restore_admission(snapshot_id)
+            except FileExistsError as error:
+                message = "A previous restore still owns the CORE admission fence"
+                _set_restore_progress(snapshot_id, 0, message, status="failed")
+                raise _RefusedBeforeChanges(message) from error
+            if os.getenv("BACKUP_CORE_URL", os.getenv("CORE_ADDRESS", "")).rstrip("/"):
+                visible = _get_system_state() or {}
+                if visible.get("operation_id") != "restore:active":
+                    _clear_restore_admission(snapshot_id)
+                    raise RuntimeError("CORE did not acknowledge the restore admission fence")
+
+            # Apply the transactional PostgreSQL restore before replacing live files. A
+            # failed pg_restore must not leave new config beside the previous database.
+            db_root = extracted / "db"
+            if db_root.is_dir():
+                _set_restore_progress(snapshot_id, 55, "Відновлення PostgreSQL...")
+                pg_dump = db_root / "postgres.dump"
+                if pg_dump.exists():
+                    override = os.getenv("BACKUP_PG_RESTORE_CMD")
+                    pg_restore = _pg_restore_default(pg_dump) if override is None else override
+                    result = _run_command(pg_restore, timeout=300)
+                    if result.returncode != 0:
+                        raise RuntimeError(f"pg_restore failed: {result.stderr.decode()}")
             _set_restore_progress(snapshot_id, 60, "Очищення старих файлів...")
             destinations = dict(_sources())
             for label, destination in destinations.items():
@@ -962,6 +1061,7 @@ def _execute_restore(snapshot_id: str, token: str | None = None) -> dict:
                 protected = {path for path in destination.rglob("system-state.json")
                              if _read_json_file(path, {}).get("operation_id") == f"restore:{snapshot_id}"}
                 protected |= {destination / name for name in _SNAPSHOT_EXCLUDED}
+                protected |= _excluded_source_paths(destination)
                 snapshot_files = set(protected)
                 for item in sorted(source_root.rglob("*")):
                     relative = item.relative_to(source_root)
@@ -992,15 +1092,7 @@ def _execute_restore(snapshot_id: str, token: str | None = None) -> dict:
                             pass  # still holds protected files: keep it
 
             _set_restore_progress(snapshot_id, 70, "Відновлення бази даних...")
-            db_root = extracted / "db"
             if db_root.is_dir():
-                pg_dump = db_root / "postgres.dump"
-                if pg_dump.exists():
-                    override = os.getenv("BACKUP_PG_RESTORE_CMD")
-                    pg_restore = _pg_restore_default(pg_dump) if override is None else override
-                    result = _run_command(pg_restore, timeout=300)
-                    if result.returncode != 0:
-                        raise RuntimeError(f"pg_restore failed: {result.stderr.decode()}")
                 redis_rdb = db_root / "redis.rdb"
                 if redis_rdb.exists():
                     redis_data = Path(os.getenv("REDIS_DATA_DIR", str(_redis_dump_path()))).parent
@@ -1017,6 +1109,7 @@ def _execute_restore(snapshot_id: str, token: str | None = None) -> dict:
 
         # Issue #136: NORMAL is restored only after health verification passed.
         _set_system_state("NORMAL", f"System restored from {snapshot_id}")
+        _clear_restore_admission(snapshot_id)
         _set_restore_progress(snapshot_id, 100, "Відновлення завершено", status="done")
         return {"snapshot_id": snapshot_id, "restored": [], "sha256": encrypted_digest, "status": "done",
                 "pre_restore_snapshot": pre_restore["snapshot_id"]}
@@ -1195,12 +1288,15 @@ def _set_emergency(reason: str) -> None:
         req = urllib.request.Request(f"{core_url}/api/system/state", data=payload,
                                      headers=headers, method="POST")
         with urllib.request.urlopen(req, timeout=5) as resp:
-            resp.read()
+            committed = json.loads(resp.read().decode("utf-8"))
     except Exception as error:
         raise RuntimeError(f"Failed to set EMERGENCY via core API: {error}") from error
     # Verify the ACTUAL CORE state changed rather than trusting that the call succeeded.
-    state = _get_system_state()
-    if not state or state.get("state") != "EMERGENCY":
+    # While the admission marker is present, GET deliberately hides the
+    # historical database state. The authenticated POST in this case returns
+    # the state that CORE just persisted; do not remove the marker beforehand.
+    state = committed if _restore_marker().exists() else _get_system_state()
+    if not isinstance(state, dict) or state.get("state") != "EMERGENCY":
         raise RuntimeError("EMERGENCY state was not confirmed on CORE after restore failure")
 
 

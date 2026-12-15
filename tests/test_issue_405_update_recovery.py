@@ -36,11 +36,13 @@ def test_compose_without_release_layout_uses_the_root(tmp_path, module):
 
 
 @pytest.mark.parametrize("phase", ["UPDATING", "RESTARTING", "VERIFYING", "RECOVERING"])
-def test_every_interrupted_phase_is_rolled_back(tmp_path, monkeypatch, phase):
-    (tmp_path / "status.json").write_text(json.dumps({"state": "RUNNING", "phase": phase}))
-    monkeypatch.setattr(recovery, "run", lambda *args, **kwargs: "ok")
-    assert recovery.recover_interrupted_update(tmp_path, tmp_path) is True
-    assert json.loads((tmp_path / "status.json").read_text())["state"] == "ROLLED_BACK"
+def test_startup_does_not_infer_apply_from_status_phase(tmp_path, monkeypatch, phase):
+    path = tmp_path / "status.json"
+    initial = {"state": "RUNNING", "phase": phase}
+    path.write_text(json.dumps(initial))
+    monkeypatch.setattr(recovery, "run", lambda *args, **kwargs: pytest.fail("unexpected rollback"))
+    assert recovery.recover_interrupted_update(tmp_path, tmp_path) is False
+    assert json.loads(path.read_text()) == initial
 
 
 def test_finished_update_is_left_alone(tmp_path):
@@ -110,12 +112,12 @@ def test_unhealthy_rollback_ends_in_emergency_not_normal(tmp_path, monkeypatch):
 
     states = []
     monkeypatch.setattr(agent, "core_json", core_json)
-    monkeypatch.setattr(agent, "run", lambda *args, **kwargs: "rollback output")
+    monkeypatch.setattr(agent, "run_fenced", lambda *args, **kwargs: "rollback output")
     monkeypatch.setattr(agent, "_record_system_state",
                         lambda state, value, *args: states.append(value.value))
     monkeypatch.setenv("UPDATE_ROLLBACK_HEALTH_TIMEOUT_SECONDS", "0")
     state = {"request_id": "r", "log": []}
-    agent._attempt_rollback(tmp_path, tmp_path, state)
+    agent._attempt_rollback(tmp_path, tmp_path, state, object())
     assert state["phase"] == "EMERGENCY"
     assert states == ["EMERGENCY"]
 

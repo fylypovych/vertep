@@ -1,4 +1,5 @@
-import { Component, computed, inject, signal } from '@angular/core';
+import { DOCUMENT } from '@angular/common';
+import { Component, computed, effect, inject, signal } from '@angular/core';
 import { Router, RouterOutlet } from '@angular/router';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { LanguageSwitchComponent } from '../../shared/language-switch.component';
@@ -24,7 +25,7 @@ import { McThemeSelectorComponent } from '../mc-theme-selector.component';
          [class]="theme.theme()" [class.mc-dark]="theme.isDark()">
       <app-mc-nav-rail [mobileOpen]="mobileMenuOpen()" (openMobile)="mobileMenuOpen.set(true)" (closeMobile)="mobileMenuOpen.set(false)" />
       <div class="flex-1 flex flex-col min-w-0">
-        <header class="h-14 shrink-0 bg-card/80 backdrop-blur-xs border-b border-border flex items-center justify-between px-3 md:px-4 gap-2">
+        <header class="relative z-20 h-14 shrink-0 bg-card/80 backdrop-blur-xs border-b border-border flex items-center justify-between px-3 md:px-4 gap-2">
           <span class="min-w-0 flex-1 truncate text-sm font-medium">@for (part of pageTitle(); track $index) { {{ $index ? ' / ' : '' }}{{ part | t }}}</span>
           <app-language-switch />
           <app-mc-theme-selector />
@@ -61,4 +62,17 @@ export class McLayoutComponent {
   });
   mobileMenuOpen = signal(false);
   protected readonly theme = inject(McThemeService);
+  private readonly document = inject(DOCUMENT);
+
+  constructor() {
+    effect(onCleanup => {
+      const root = this.document.documentElement;
+      root.setAttribute('data-vertep-mc-theme', this.theme.theme());
+      if (this.theme.isDark()) root.setAttribute('data-vertep-mc-dark', '');
+      onCleanup(() => {
+        root.removeAttribute('data-vertep-mc-theme');
+        root.removeAttribute('data-vertep-mc-dark');
+      });
+    });
+  }
 }

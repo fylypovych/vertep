@@ -37,32 +37,16 @@ def get_update_state_dir() -> Path:
 
 def recover_interrupted_update(root: Path, state_dir: Path) -> bool:
     """Return True when a release was rolled back and must still prove its health."""
-    status_file = state_dir / "status.json"
-    if not status_file.exists():
-        return False
-    try:
-        status = json.loads(status_file.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return False
-    phase = status.get("phase")
-    if status.get("state") != "RUNNING" or phase not in {"UPDATING", "RESTARTING", "VERIFYING", "RECOVERING"}:
-        return False
-    print(f"{now()} STARTUP-RECOVERY: interrupted update detected, rolling back", file=sys.stderr)
-    rollback_script = root / "scripts" / "vertep"
-    output = run(["/bin/bash", str(rollback_script), "rollback"], cwd=root)
-    print(f"{now()} STARTUP-RECOVERY: rollback result: {output}", file=sys.stderr)
-    if output.startswith("ERROR"):
-        status.update({"state": "FAILED", "phase": "EMERGENCY", "message": output})
-        (state_dir / "system-state.json").write_text(json.dumps({
-            "state": "EMERGENCY", "updated_at": now(),
-            "reason": "Startup rollback failed", "operation_id": status.get("request_id")
-        }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    else:
-        status.update({"state": "ROLLED_BACK", "phase": "NORMAL",
-                       "message": "Interrupted update rolled back"})
-    status["updated_at"] = now()
-    status_file.write_text(json.dumps(status, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    return not output.startswith("ERROR")
+    # Use the same verifier and lease as the update service. A boot-time
+    # status record alone is not proof that apply changed the live release.
+    import importlib.util
+    source = Path(__file__).with_name("update-agent.py")
+    spec = importlib.util.spec_from_file_location("startup_update_recovery", source)
+    if not spec or not spec.loader:
+        raise RuntimeError("Update recovery module is unavailable")
+    agent = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(agent)
+    return bool(agent.recover_if_interrupted(root, state_dir))
 
 
 def restore_system_state(root: Path, state_dir: Path) -> None:

@@ -49,11 +49,11 @@ import { mcSettingsPage } from '../mc-settings-tabs';
     MaintenanceSectionComponent,
   ],
   template: `
-    <div class="min-w-0" data-testid="settings-page">
+    <div class="mc-settings-page min-w-0 mx-auto w-full max-w-[74rem]" data-testid="settings-page">
       @switch (activeTab()) {
         @case ('update') { <app-settings-update part="system" /> }
         @case ('module-updates') {
-          <div class="bg-white rounded-xl border border-slate-200 p-5"><app-module-updates /></div>
+          <div class="bg-card rounded-xl border border-border p-3 md:p-4"><app-module-updates /></div>
         }
         @case ('rolling-update') { <app-settings-update part="rolling" /> }
         @case ('backup') { <app-settings-backup /> }
@@ -70,8 +70,8 @@ import { mcSettingsPage } from '../mc-settings-tabs';
         @case ('workflow-mode') { <app-settings-workflow-mode /> }
         @case ('models') { <app-settings-models part="ollama" /> }
         @case ('comfyui') {
-          <div class="bg-white rounded-xl border border-slate-200 p-5">
-            <h3 class="text-lg font-semibold mb-2">{{ 'Моделі зображень (ComfyUI)' | t }}</h3>
+          <div class="bg-card rounded-xl border border-border p-3 md:p-4">
+            <h3 class="text-sm font-semibold text-foreground mb-2">{{ 'Моделі зображень (ComfyUI)' | t }}</h3>
             <app-comfyui-checkpoint />
           </div>
         }
@@ -79,8 +79,8 @@ import { mcSettingsPage } from '../mc-settings-tabs';
         @case ('dispatch') { <app-settings-dispatch part="policy" /> }
         @case ('bindings') { <app-settings-dispatch part="bindings" /> }
         @case ('lab') {
-          <div class="bg-white rounded-xl border border-slate-200 p-5">
-            <h3 class="text-lg font-semibold mb-2">{{ 'Лабораторія (LAB)' | t }}</h3>
+          <div class="bg-card rounded-xl border border-border p-3 md:p-4">
+            <h3 class="text-sm font-semibold text-foreground mb-2">{{ 'Лабораторія (LAB)' | t }}</h3>
             <app-lab-connection />
           </div>
         }

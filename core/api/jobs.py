@@ -26,7 +26,7 @@ from adapters.providers import providers
 
 from ..module.gateway import call_module
 from ..module.navigation import require_module
-from ..artifacts import register_artifact, verify_artifacts, write_manifest
+from ..artifacts import register_artifact, verify_artifact, verify_artifacts, write_manifest
 from ..configuration import (CharacterConfig, DefaultCharacterError, default_character_id, load_character,
                              missing_character_files)
 from ..dispatcher import can_retry
@@ -987,10 +987,12 @@ def publish_job(job_id: str, channels: list[str] | None = None):
         raise HTTPException(400, f"Unknown publishers: {', '.join(unknown)}")
     # A retry after partial success must not upload the same video version again (#538).
     def already_published(channel: str) -> bool:
-        receipt = job.publication_results.get(channel) or {}
-        return receipt.get("status") == "PUBLISHED" and (
-            job.active_video_version is None
-            or str(receipt.get("video_version")) == str(job.active_video_version))
+        from .job_helpers.publish import publish_dispatch_key
+        default = brand_channel(job.brand_id, channel)
+        keys = [channel, publish_dispatch_key(channel, default.channel_id)] if default else [channel]
+        return any(receipt.get("status") == "PUBLISHED" and (
+            job.active_video_version is None or str(receipt.get("video_version")) == str(job.active_video_version)
+        ) for receipt in (job.publication_results.get(key) or {} for key in keys))
     targets = [channel for channel in targets if not already_published(channel)]
     from .job_helpers import _enqueue_publish_task, _has_publisher_worker, _publish_local
     has_publisher = _has_publisher_worker(store)
@@ -1091,7 +1093,7 @@ def download_artifact(job_id: str, artifact_id: str, http_request: Request = Non
     artifact = next((item for item in job.artifacts if item.artifact_id == artifact_id), None)
     if not artifact:
         raise HTTPException(404, "Artifact not found")
-    integrity = next(item for item in verify_artifacts(job, store.root) if item["artifact_id"] == artifact_id)
+    integrity = verify_artifact(job, store.root, artifact)
     if not integrity["valid"]:
         raise HTTPException(409, "Artifact failed its integrity check")
     path = store.root / job_id / artifact.path

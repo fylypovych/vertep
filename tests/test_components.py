@@ -233,9 +233,11 @@ def test_the_component_workflow_publishes_only_after_tests_and_never_as_latest()
     assert "needs.impact.outputs.release_components" in jobs["publish"]["if"]
     assert jobs["tests"]["needs"] == "impact"
     script = "\n".join(step.get("run", "") for step in jobs["publish"]["steps"])
-    assert "--latest=false" in script and "plan" in script and "--verify-tag" in script
-    # An annotated tag on a runner needs a committer identity before the first "git tag -a" (#510).
-    assert script.index("git config user.email") < script.index("git tag -a")
+    helper = (ROOT / "scripts/publish-component-draft.sh").read_text()
+    assert "make_latest=false" in helper and "plan" in script and "read_tag" in helper
+    # An annotated tag on a runner needs a committer identity before the helper runs (#510).
+    assert script.index("git config user.email") < script.index("publish-component-draft.sh")
+    assert helper.index("Draft $tag is missing asset") < helper.index("git tag -a")
 
 
 def test_the_transition_record_matches_the_registry_and_the_manifests():
@@ -559,3 +561,38 @@ def test_ci_job_groups_keep_all_coverage_when_base_is_unavailable():
         sys.executable, str(cli), "impact", "--base", "missing-ci-base-ref",
     ]))
     assert payload["full_suite"] and all(payload["ci"].values())
+
+
+@pytest.mark.parametrize(("tag_owner", "release", "publish", "error"), [
+    ("same", None, True, False),  # legacy orphan at exactly the selected SHA
+    ("same", {"draft": True, "target": "same"}, True, False),
+    (None, {"draft": True, "target": "same"}, True, False),
+    (None, {"draft": True, "target": "other"}, False, True),
+    ("other", {"draft": True, "target": "other"}, False, True),
+    ("other", None, False, True),  # changed LAB cannot reuse occupied versions
+    ("same", {"assets": ["package.json", "package.json.sha256", "TAG.manifest.json"]}, False, False),
+])
+def test_component_plan_retries_only_same_sha(tmp_path, monkeypatch, tag_owner, release, publish, error):
+    import importlib.util
+    from types import SimpleNamespace
+    spec = importlib.util.spec_from_file_location("component_release_620", ROOT / "scripts" / "component-release.py")
+    cli = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cli)
+    sha, other = "a" * 40, "b" * 40
+    tag = c.tag_name("lab", c.declared_version("lab"))
+    owners = {"same": sha, "other": other}
+    monkeypatch.setattr(cli, "_tags", lambda: {tag: owners[tag_owner]} if tag_owner else {})
+    monkeypatch.setattr(cli, "_git", lambda *_: "deploy/lab/web/nginx.conf\n")
+    release_path = tmp_path / "releases.json"
+    if release is not None:
+        release = {"tag": tag, **release}
+        if "assets" in release:
+            release["assets"] = [asset.replace("TAG", tag) for asset in release["assets"]]
+        if release.get("target"):
+            release["target"] = owners[release["target"]]
+    release_path.write_text(json.dumps([release] if release else []))
+    entry = cli.cmd_plan(SimpleNamespace(components="lab", sha=sha, releases=str(release_path)))["lab"]
+    assert entry["tag"] == tag
+    assert entry["publish"] is publish
+    assert not entry["backfill"]
+    assert ("error" in entry) is error

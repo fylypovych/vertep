@@ -574,8 +574,12 @@ def test_core_failure_rolls_back_ready_worker(monkeypatch, tmp_path):
     update_core_coordinator("core", {"version": "2.0.0"})
     reconcile_rollout(workers)  # core SELF_TESTING
     update_core_coordinator("core", {
-        "self_test": {"status": "FAILED", "error": "boom",
+        "self_test": {"status": "FAILED", "error": "stale",
                       "checked_at": "2099-12-31T23:59:59+00:00"}})
+    assert reconcile_rollout(workers)["state"] == "RUNNING"
+    update_core_coordinator("core", {
+        "self_test": {**_bound_test("core", checked_at="2099-12-31T23:59:59+00:00",
+                                   status="FAILED"), "error": "boom"}})
     result = reconcile_rollout(workers)
 
     assert result["state"] == "ROLLING_BACK"

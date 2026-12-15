@@ -190,6 +190,7 @@ def test_core_caller_fences_writers_and_unhealthy_restore_cannot_enter_normal(ba
         core_port = socket_probe.getsockname()[1]
     internal_key = "synthetic-backup-internal-key"
     _, service = backup_process["launch"]({"BACKUP_CORE_URL": f"http://127.0.0.1:{core_port}",
+                                          "BACKUP_ADMISSION_CONFIG_ROOT": str(config),
                                           "INTERNAL_API_KEY": internal_key})
     core_env = {"CONFIG_ROOT": str(config), "UPDATE_STATE_DIR": str(root / "core-update"),
         "STORAGE_ROOT": str(root / "core-storage"), "JOB_ROOT": str(root / "core-jobs"),
@@ -246,6 +247,7 @@ def test_connected_healthy_restore_returns_normal_after_core_restart(
     internal_key = "synthetic-healthy-restore-key"
     dependencies = connected_restore_dependencies
     _, service = backup_process["launch"]({"BACKUP_CORE_URL": f"http://127.0.0.1:{core_port}",
+                                           "BACKUP_ADMISSION_CONFIG_ROOT": str(config),
                                            "INTERNAL_API_KEY": internal_key})
     core_env = {
         "CONFIG_ROOT": str(config), "UPDATE_STATE_DIR": str(root / "healthy-core-update"),
@@ -297,6 +299,7 @@ def test_core_caller_surfaces_restore_refusals_without_mutation(backup_process):
     internal_key = "synthetic-refusal-internal-key"
     _, service = backup_process["launch"]({
         "BACKUP_CORE_URL": f"http://127.0.0.1:{core_port}",
+        "BACKUP_ADMISSION_CONFIG_ROOT": str(config),
         "INTERNAL_API_KEY": internal_key,
     })
     core_env = {
@@ -410,7 +413,8 @@ def _core_caller(backup_process, label: str, backup_overrides: dict | None = Non
         core_port = socket_probe.getsockname()[1]
     internal_key = f"synthetic-{label}-internal-key"
     _, service = backup_process["launch"]({
-        "BACKUP_CORE_URL": f"http://127.0.0.1:{core_port}", "INTERNAL_API_KEY": internal_key,
+        "BACKUP_CORE_URL": f"http://127.0.0.1:{core_port}",
+        "BACKUP_ADMISSION_CONFIG_ROOT": str(config), "INTERNAL_API_KEY": internal_key,
         **(backup_overrides or {})})
     password = f"{label}-process-admin"
     _, api = backup_process["launch"]({
@@ -634,6 +638,7 @@ def connected_core(backup_process, dependencies, name: str) -> dict:
         core_port = socket_probe.getsockname()[1]
     internal_key = f"synthetic-{name}-internal-key"
     _, service = backup_process["launch"]({"BACKUP_CORE_URL": f"http://127.0.0.1:{core_port}",
+                                           "BACKUP_ADMISSION_CONFIG_ROOT": str(config),
                                            "INTERNAL_API_KEY": internal_key})
     password = f"{name}-restore-admin"
     env = {

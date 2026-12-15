@@ -13,6 +13,7 @@ from core.models import JobStatus
 from core.models import utc_now
 from core.orchestration import interrupt_scene
 from core.state import executor
+from core.state import logger
 from core.state import store
 from core.state import task_queue
 from core.system_state import dispatch_allowed
@@ -145,9 +146,8 @@ def handle_expired_script_lease(task: dict) -> bool:
     job.script_attempt += 1
     store.repository.record_task(task, "RELEASED", owner, error="script task lease expired")
     if job.script_attempt <= job.max_retries:
-        from .api.job_helpers import _load_character_prompt, _enqueue_script_task
-        prompt, character = _load_character_prompt(job)
-        _enqueue_script_task(store, job, prompt, character, revision=job.revision)
+        from .api.job_helpers.script import _retry_script_after_profile_lookup
+        _retry_script_after_profile_lookup(store, job, task)
     else:
         task_queue.dead_letter(task, "script task lease expired (attempts exhausted)")
         store.repository.record_task(task, "FAILED", owner, error="script task lease expired (attempts exhausted)")
@@ -286,33 +286,39 @@ def _run_maintenance_cleanup() -> None:
     last_maintenance = time.time()
 
 
+async def _watchdog_tick() -> None:
+    from core.workflow.runtime import workflow_runtime
+    workflow = workflow_runtime()
+    if workflow is not None:
+        await asyncio.to_thread(workflow.tick)
+    await asyncio.to_thread(_enforce_module_advisories)
+    await asyncio.to_thread(_offer_local_worker_enrollment)
+    if not dispatch_allowed():
+        return
+    lock_ttl = max(2, int(float(os.getenv("WATCHDOG_INTERVAL", "5")) * 2))
+    if not await asyncio.to_thread(task_queue.acquire_watchdog_lock, lock_ttl):
+        return
+    await asyncio.to_thread(_recover_stale_workers)
+    await asyncio.to_thread(advance_rollout)
+    for job in list(store.jobs.values()):
+        if job.status == JobStatus.WAITING_FOR_SYSTEM:
+            await asyncio.to_thread(store.update, job, JobStatus.NEW, "SYSTEM RETURNED TO NORMAL")
+        if (job.status == JobStatus.NEW and job.job_id not in _preparing
+                and await asyncio.to_thread(_job_is_due, job)):
+            # The scheduler call yields the loop, so the Job may have changed.
+            if job.status != JobStatus.NEW or job.job_id not in store.jobs:
+                continue
+            await asyncio.to_thread(store.update, job, JobStatus.SCRIPTING, "SCHEDULED JOB STARTED")
+            job.status = JobStatus.NEW
+            _submit_prepare(job)
+    await asyncio.to_thread(_process_expired_leases)
+    await asyncio.to_thread(_run_maintenance_cleanup)
+
+
 async def _watchdog() -> None:
     while True:
         await asyncio.sleep(float(os.getenv("WATCHDOG_INTERVAL", "5")))
-        from core.workflow.runtime import workflow_runtime
-        workflow = workflow_runtime()
-        if workflow is not None:
-            await asyncio.to_thread(workflow.tick)
-        await asyncio.to_thread(_enforce_module_advisories)
-        await asyncio.to_thread(_offer_local_worker_enrollment)
-        if not dispatch_allowed():
-            continue
-        lock_ttl = max(2, int(float(os.getenv("WATCHDOG_INTERVAL", "5")) * 2))
-        if not await asyncio.to_thread(task_queue.acquire_watchdog_lock, lock_ttl):
-            continue
-        await asyncio.to_thread(_recover_stale_workers)
-        await asyncio.to_thread(advance_rollout)
-        for job in list(store.jobs.values()):
-            if job.status == JobStatus.WAITING_FOR_SYSTEM:
-                await asyncio.to_thread(store.update, job, JobStatus.NEW, "SYSTEM RETURNED TO NORMAL")
-            if (job.status == JobStatus.NEW and job.job_id not in _preparing
-                    and await asyncio.to_thread(_job_is_due, job)):
-                # The scheduler call yields the loop, so the Job may have changed.
-                if job.status != JobStatus.NEW or job.job_id not in store.jobs:
-                    continue
-                await asyncio.to_thread(store.update, job, JobStatus.SCRIPTING, "SCHEDULED JOB STARTED")
-                job.status = JobStatus.NEW
-                _submit_prepare(job)
-        await asyncio.to_thread(_process_expired_leases)
-        await asyncio.to_thread(_run_maintenance_cleanup)
-
+        try:
+            await _watchdog_tick()
+        except Exception:
+            logger.exception("Watchdog iteration failed; will retry on next tick")

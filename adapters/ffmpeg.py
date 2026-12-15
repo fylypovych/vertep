@@ -32,7 +32,8 @@ class FFmpegAdapter:
 
     def assemble_clips(self, output: Path, clips: list[Path], audio: Path | None = None,
                        subtitles: Path | None = None, aspect_ratio: str = "16:9",
-                       preset: str | None = None) -> Path:
+                       preset: str | None = None, *, music: Path | None = None,
+                       watermark: Path | None = None) -> Path:
         if not clips:
             raise ValueError("At least one video clip is required")
         output.parent.mkdir(parents=True, exist_ok=True)
@@ -40,10 +41,15 @@ class FFmpegAdapter:
         command = [self._executable(), "-y"]
         for clip in clips:
             command.extend(["-i", str(clip)])
-        audio_index = None
-        if audio and audio.is_file():
-            audio_index = len(clips)
-            command.extend(["-i", str(audio)])
+        next_index = len(clips)
+        indexes = {}
+        for name, source in (("voice", audio), ("music", music), ("logo", watermark)):
+            if source and source.is_file():
+                if name == "music":
+                    command.extend(["-stream_loop", "-1"])
+                command.extend(["-i", str(source)])
+                indexes[name] = next_index
+                next_index += 1
         filters = []
         labels = []
         for index in range(len(clips)):
@@ -54,14 +60,30 @@ class FFmpegAdapter:
             labels.append(f"[{label}]")
         filters.append(f"{''.join(labels)}concat=n={len(clips)}:v=1:a=0[combined]")
         video_label = "combined"
+        if "logo" in indexes:
+            filters.append(f"[{indexes['logo']}:v]scale={max(80, width // 7)}:-1[logo]")
+            filters.append("[combined][logo]overlay=W-w-24:H-h-24:eof_action=repeat[branded]")
+            video_label = "branded"
         if subtitles and subtitles.is_file() and os.getenv("BURN_SUBTITLES", "false").lower() == "true":
             escaped = str(subtitles.resolve()).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
-            filters.append(f"[combined]subtitles='{escaped}'[subtitled]")
+            filters.append(f"[{video_label}]subtitles='{escaped}'[subtitled]")
             video_label = "subtitled"
-        command.extend(["-filter_complex", ";".join(filters), "-map", f"[{video_label}]", "-c:v", "libx264",
+        # Pad narration with silence so -shortest uses the video as its clock.
+        # Music loops until the video ends, including beyond a short narration.
+        audio_labels = []
+        if "voice" in indexes:
+            filters.append(f"[{indexes['voice']}:a]apad[voice]")
+            audio_labels.append("voice")
+        if "music" in indexes:
+            filters.append(f"[{indexes['music']}:a]volume=0.15[music]")
+            audio_labels.append("music")
+        if len(audio_labels) == 2:
+            filters.append("[voice][music]amix=inputs=2:duration=longest:normalize=0[mixed]")
+            audio_labels = ["mixed"]
+        command.extend(["-filter_complex_threads", "1", "-filter_complex", ";".join(filters), "-map", f"[{video_label}]", "-c:v", "libx264",
                         "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-r", str(fps)])
-        if audio_index is not None:
-            command.extend(["-map", f"{audio_index}:a", "-c:a", "aac", "-shortest"])
+        if audio_labels:
+            command.extend(["-map", f"[{audio_labels[0]}]", "-c:a", "aac", "-shortest"])
         command.extend(["-movflags", "+faststart", str(output)])
         subprocess.run(command, check=True, capture_output=True)
         self.probe(output)

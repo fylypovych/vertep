@@ -394,33 +394,27 @@ def _write_subtitles(store: JobStore, job: Job) -> Path | None:
     return path
 
 def _send_video_approval_to_telegram(job: Job) -> None:
-    """Send video approval request to Telegram admin chats."""
+    """Only the source chat has authority to use Telegram video approval buttons."""
     chat_id = job.source.split(":", 2)[1]
     from .storyboard_telegram import send_video_for_approval, video_approval_keyboard
     keyboard = video_approval_keyboard(job.job_id, job.active_video_version)
+    delivered = send_video_for_approval(chat_id, job)
+    text = (f"🎥 Відео {job.job_id} зібрано. Затвердити для публікації?" if delivered else
+            f"⚠️ MP4 для {job.job_id} не доставлено в Telegram. Перегляньте відео у Web UI.")
     try:
-        send_video_for_approval(chat_id, job)
+        TelegramAdapter().send_message(chat_id, text, keyboard if delivered else None)
     except Exception:
-        pass
-    try:
-        TelegramAdapter().send_message(
-            chat_id,
-            f"🎥 Відео {job.job_id} зібрано. Затвердити для публікації?",
-            keyboard,
-        )
-    except Exception:
-        logger.warning("Telegram video approval notification failed",
-                       extra={"job_id": job.job_id})
-    for admin_chat in _admin_chat_ids():
+        logger.warning("Telegram video approval notification failed", extra={"job_id": job.job_id})
+    for admin_chat in dict.fromkeys(str(item) for item in _admin_chat_ids()):
+        if admin_chat == chat_id:
+            continue
+        delivered_copy = send_video_for_approval(admin_chat, job)
+        copy_text = (f"🎥 Відео {job.job_id} очікує затвердження в чаті-джерелі." if delivered_copy else
+                     f"⚠️ MP4 для {job.job_id} не доставлено в Telegram. Статус доступний у Web UI.")
         try:
-            send_video_for_approval(admin_chat, job)
-            TelegramAdapter().send_message(
-                admin_chat,
-                f"🎥 Відео {job.job_id} потребує затвердження.",
-                keyboard,
-            )
+            TelegramAdapter().send_message(admin_chat, copy_text)
         except Exception:
-            pass
+            logger.warning("Telegram admin video notification failed", extra={"job_id": job.job_id})
 
 
 def _send_script_approval_to_telegram(job: Job) -> None:

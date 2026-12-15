@@ -304,6 +304,8 @@ def test_removal_confirmation(install, monkeypatch, answer):
     prompts = []
     def reply(prompt):
         prompts.append(prompt)
+        if prompt == "Оберіть 1 або 2: ":
+            return "2"
         return "none" if prompt.startswith("Оберіть копію") else answer
     monkeypatch.setattr("builtins.input", reply)
     executed = []
@@ -311,10 +313,10 @@ def test_removal_confirmation(install, monkeypatch, answer):
         executed.append(selected["plan_sha256"])
         return {"state": "SUCCEEDED"}
     monkeypatch.setattr(r, "execute", execute)
-    assert r.main(["--root",str(host.root),"--dry-run"])==0
+    assert r.main(["--root",str(host.root),"--dry-run","--scope","keep-backups"])==0
     assert not prompts and not executed
     assert r.main(["--root", str(host.root)]) == (0 if answer == "YES" else 1)
-    assert prompts == (["Оберіть копію [full/db/none]: ", "Підтвердити видалення за цим переліком? [YES/NO]: "]
+    assert prompts == (["Оберіть 1 або 2: ", "Оберіть копію [full/db/none]: ", "Підтвердити видалення за цим переліком? [YES/NO]: "]
                        if answer is not None else [])
     assert executed == ([r.plan(host, True)["plan_sha256"]] if answer == "YES" else [])
     assert "own" in runtime.containers
@@ -410,8 +412,8 @@ def test_purge_keeps_unknown_content_and_reports_partial(install, monkeypatch):
     assert not (host.root/"config").exists() and not (host.root/"storage").exists()
 
 
-def test_purge_removes_unrecorded_content_present_at_confirmation(install):
-    """Owner decision 24.11.2026: copied notes and leftover trees in the root go too."""
+def test_purge_retains_unrecorded_content_present_at_confirmation(install):
+    """The selected removal scope never confers ownership on foreign content."""
     host, runtime, journal = install
     (host.root/"AGENTS.md").write_text("copied by hand")
     (host.root/"core/__pycache__").mkdir(parents=True, exist_ok=True)
@@ -422,10 +424,14 @@ def test_purge_removes_unrecorded_content_present_at_confirmation(install):
     outside.write_text("keep")
     (host.root/"link-out").symlink_to(outside)
     selected = r.plan(host, True)
-    assert {"AGENTS.md", "core", "agent", "link-out"} <= set(selected["other"])
-    assert "Каталог інсталяції видаляється повністю" in r.summary(host.root, selected)
+    assert selected["other"] == []
+    assert str(host.root/"AGENTS.md") in r.summary(host.root, selected)
     result = r.execute(host, selected, journal)
-    assert result["state"] == "SUCCEEDED" and not host.root.exists()
+    assert result["state"] == "PARTIAL"
+    assert (host.root/"AGENTS.md").read_text() == "copied by hand"
+    assert (host.root/"core/__pycache__/x.pyc").read_bytes() == b"x"
+    assert (host.root/"agent/active").is_symlink()
+    assert (host.root/"link-out").is_symlink()
     assert outside.read_text() == "keep"
 
 
@@ -578,6 +584,7 @@ def test_resume_after_core_containers_removed_handles_module_containers(install)
     # Simulate crash right after CORE container "own" was removed, leaving only module container.
     del runtime.containers["own"]
     runtime.networks["vertep-mod-storyboard"]["Containers"] = {"mod-sb": {}}
+    r.atomic(host.root / "config/removal-in-progress.json", r._removal_marker(selected))
     journal.mkdir(parents=True, exist_ok=True)
     (journal / "state.json").write_text(json.dumps({
         "state": "FAILED",
@@ -614,3 +621,74 @@ def test_saved_executor_has_shebang_and_full_resume_hint(install, capsys):
     # Verify CLI error hint includes --root and --resume when --resume fails with journal present
     rc = r.main(["--root", str(host.root), "--confirm", "NO"])
     assert rc == 1
+
+
+def _local_snapshot_fixture(host):
+    import hashlib
+    directory = host.root / "backups"
+    directory.mkdir(exist_ok=True)
+    name = "fixture"
+    part = directory / (name + ".vtbackup")
+    part.write_bytes(b"synthetic authenticated ciphertext")
+    (directory / (name + ".json")).write_text(json.dumps({
+        "snapshot_id": name, "format": "VERTEP-BACKUP-v1", "scope": "db",
+        "parts": [part.name], "sha256": hashlib.sha256(part.read_bytes()).hexdigest(),
+    }))
+    key = host.root / "config/backup.key"
+    key.write_bytes(b"fixture key")
+    return directory, part, key
+
+
+def test_removal_scopes_have_distinct_hashes_and_keep_keys(install, monkeypatch):
+    host, _, journal = install
+    directory, part, key = _local_snapshot_fixture(host)
+    monkeypatch.setattr(r, "_owned_backup_service", lambda *_args: "test-backup-service")
+    delete = r.plan(host, True, "delete")
+    keep = r.plan(host, True, "keep")
+    assert delete["plan_sha256"] != keep["plan_sha256"]
+    assert keep["backup_files"] == {}
+    assert keep["preserve_files"] == ["config/backup.key"]
+    assert set(delete["backup_files"]) == {"backups/fixture.json", "backups/fixture.vtbackup"}
+    assert delete["preserve_files"] == []
+    assert r.execute(host, keep, journal)["state"] == "SUCCEEDED"
+    assert part.read_bytes() == b"synthetic authenticated ciphertext"
+    assert key.read_bytes() == b"fixture key"
+    assert directory.is_dir()
+
+
+def test_delete_backups_refuses_authentication_failure_before_any_removal(install, monkeypatch):
+    host, runtime, journal = install
+    _, part, key = _local_snapshot_fixture(host)
+    monkeypatch.setattr(r, "_owned_backup_service", lambda *_args: "test-backup-service")
+    run = host.command
+    def command(args, **kw):
+        if args[:2] == ["docker", "exec"]:
+            raise RuntimeError("unverified ciphertext")
+        return run(args, **kw)
+    monkeypatch.setattr(host, "command", command)
+    with pytest.raises(RuntimeError, match="unverified ciphertext"):
+        r.execute(host, r.plan(host, True, "delete"), journal)
+    assert part.is_file() and key.is_file()
+    assert "own" in runtime.containers
+
+
+def test_delete_backups_only_targets_verified_parts_never_untracked_archives(install, monkeypatch):
+    host, _, journal = install
+    directory, part, key = _local_snapshot_fixture(host)
+    unknown = directory / "legacy-update"
+    unknown.mkdir()
+    (unknown / "operator-data").write_text("leave intact")
+    monkeypatch.setattr(r, "_owned_backup_service", lambda *_args: "test-backup-service")
+    run = host.command
+    def command(args, **kw):
+        if args[:2] == ["docker", "exec"]:
+            assert "verify_snapshot" in args[5]
+            return '{"verified":true,"snapshot_id":"fixture"}'
+        return run(args, **kw)
+    monkeypatch.setattr(host, "command", command)
+    selected = r.plan(host, True, "delete")
+    assert unknown.as_posix() in r.summary(host.root, selected)
+    assert r.execute(host, selected, journal)["state"] == "PARTIAL"
+    assert not part.exists() and not (directory/"fixture.json").exists()
+    assert (unknown/"operator-data").read_text() == "leave intact"
+    assert key.read_bytes() == b"fixture key"

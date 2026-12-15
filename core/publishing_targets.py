@@ -26,6 +26,15 @@ def brand_channel(brand_id: str | None, channel_type: str, target: str | None = 
     return candidates[0] if candidates else None
 
 
+
+def exact_brand_channel(brand_id: str | None, platform: str, channel_id: str | None):
+    """An explicit channel ID never falls back to another target or credential."""
+    from .brand_store import list_channels
+    if not brand_id or not channel_id:
+        return None
+    return next((channel for channel in list_channels(brand_id)
+                 if channel.enabled and channel.channel_type == platform and channel.channel_id == channel_id), None)
+
 def brand_targets(brand_id: str | None, channel_type: str) -> list[str]:
     """Targets of the enabled channels of ``channel_type`` on a brand, in a stable order."""
     from .brand_store import list_channels

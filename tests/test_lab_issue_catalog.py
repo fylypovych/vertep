@@ -199,7 +199,11 @@ def test_core_client_uses_lab_token(monkeypatch):
     assert client.start("rt::S01")["test_run_id"] == "r1"
     assert seen[0].full_url == "https://core:8443/api/real-tests/run"
     assert seen[0].get_header("X-vertep-lab-token") == "lab-token"
-    assert json.loads(seen[0].data) == {"rt_id": "rt::S01", "confirm_destructive": True}
+    assert json.loads(seen[0].data) == {"rt_id": "rt::S01"}
+    client.start("rt::S04", confirmation_token="explicit-plan-token")
+    assert json.loads(seen[1].data) == {
+        "rt_id": "rt::S04", "confirm_destructive": True, "confirmation_token": "explicit-plan-token"
+    }
     monkeypatch.delenv("LAB_VERTEP_URL", raising=False)
     monkeypatch.delenv("LAB_RESOURCE_TOKEN", raising=False)
     with pytest.raises(RealTestsError, match="не налаштовано"):

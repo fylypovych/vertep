@@ -35,13 +35,19 @@ HTTP 503, якщо каталог неможливо створити або в�
 
 Аудит writable paths: snapshot і тимчасові файли restore використовують
 `BACKUP_ROOT`; відновлення джерел пише в змонтовані `/data/config`, `/data/storage`, `/vertep_share/library` і `/vertep_share/assets`.
-PostgreSQL dump використовує `/tmp/vertep.dump`, для якого вже налаштовано writable
-tmpfs `/tmp` (128 MiB). Більший dump потребує окремого перегляду цього ліміту.
-Виявлено окрему наявну проблему Redis restore: без `REDIS_DATA_DIR` він намагається
-писати в `/app/var/lib/redis`, а локальний Redis data volume у Backup Service
-не змонтовано. Це виправлення каталогу snapshot не вирішує підключення Redis data
-для backup/restore. Довільні `BACKUP_*_CMD` і `BACKUP_SOURCES` також мають
-використовувати доступні mounts.
+Backup Service має writable tmpfs `/tmp` (512 MiB) для обмежених тимчасових
+операцій. PostgreSQL dump та матеріали відновлення БД пишуться на файловий
+розділ резервних копій (`BACKUP_ROOT`), а не в tmpfs; для них потрібен вільний
+простір на цьому розділі.
+
+У production Compose `BACKUP_REDIS_LOGICAL=true` вмикає логічний експорт та
+імпорт ключів через підключення до запущеного Redis, сумісно з AOF; порожній
+`BACKUP_REDIS_DUMP_CMD` не запускає зовнішній RDB dump. Backup
+Service не монтує Redis data volume й не копіює `dump.rdb` поверх AOF.
+Це опис саме Backup Service: окремий host update/rollback executor може
+працювати зі своїм історичним snapshot-контрактом.
+Довільні `BACKUP_*_CMD` і `BACKUP_SOURCES` мають використовувати доступні
+mounts.
 
 Штатний сценарій приймання: backup → контрольована зміна/видалення даних → restore → verified health (файли, записи БД, jobs/history/receipts, checksums). Успішний mock restore доказом не є.
 

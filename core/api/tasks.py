@@ -107,7 +107,7 @@ def _claim_task(payload: TaskClaim):
     if hold_gpu_for_laboratory(registered_worker):
         return {"task": None, "worker_state": "WAITING_FOR_LAB_RELEASE"}
     worker_data = dict(registered_worker)
-    claim_metrics = payload.model_dump(exclude={"node_name", "capabilities"})
+    claim_metrics = payload.model_dump(exclude={"node_name", "capabilities", "publish_channel_id_contract"})
     worker_data.update(claim_metrics)
     # A claim that does not restate the voice catalog must not erase the one
     # the heartbeat declared: ``None`` means "not stated by this claim".
@@ -286,10 +286,16 @@ def _claim_task(payload: TaskClaim):
                 f"SCRIPT TASK {task['task_id']} ASSIGNED TO {payload.node_name}")
             return {"task": task}
         if task.get("task") == "publish":
-            channel = task.get("channel")
+            dispatch_key = (task.get("publish_intent") or {}).get("dispatch_key")
+            channel = dispatch_key or task.get("channel")
             if job.status != JobStatus.PUBLISHING or job.publish_task_ids.get(
                     task.get("task_id")) != channel:
                 task_queue.ack(task["task_id"])
+                continue
+            if dispatch_key and not payload.publish_channel_id_contract:
+                # The worker must not attempt a real upload whose receipt and
+                # idempotency ledger cannot identify the destination.
+                held_tasks.append(task["task_id"])
                 continue
             from ..shared_content import publication_allowed
             rights_error = None
@@ -308,6 +314,12 @@ def _claim_task(payload: TaskClaim):
                 allowed, reason = publication_allowed(job, store.root)
                 if rights_error:
                     allowed, reason = False, rights_error
+                if ":" in channel:
+                    from ..publishing_targets import exact_brand_channel
+                    intent = job.publish_intent.get(channel) or {}
+                    destination = exact_brand_channel(job.brand_id, task["channel"], intent.get("channel_id"))
+                    if destination is None or destination.target != intent.get("target"):
+                        allowed, reason = False, "Publication destination no longer available"
                 if not allowed:
                     # #500 AC6/AC7: revoked or changed before the send started.
                     task_queue.ack(task["task_id"])
@@ -497,6 +509,15 @@ def renew_task(payload: TaskRenew, request: Request):
             raise HTTPException(
                 409, "Task is no longer assigned to this worker")
         return {"renewed": task_queue.renew(payload.task_id)}
+    publish_job = next((job for job in store.jobs.values()
+                        if payload.task_id in job.publish_task_ids), None)
+    if publish_job is not None:
+        worker = store.workers.get(payload.node_name)
+        if (publish_job.status != JobStatus.PUBLISHING or not worker
+                or worker.get("current_task") != payload.task_id
+                or worker.get("current_job") != publish_job.job_id):
+            raise HTTPException(409, "Task is no longer assigned to this worker")
+        return {"renewed": task_queue.renew(payload.task_id, active_only=True)}
     # Issue #122 P6: an assembly attempt is long-running, so its lease must be
     # renewable too. Ownership is fenced on the Job mapping and the worker
     # record.
@@ -556,10 +577,16 @@ def _publish_channel(task_id: str, request: Request):
     names, channel = _publish_secret_scope(task_id, request)
     worker = store.workers.get(request.headers.get("x-vertep-node", "")) or {}
     job = store.jobs.get(worker.get("current_job") or "")
-    from ..publishing_targets import brand_channel
+    from ..publishing_targets import brand_channel, exact_brand_channel
     intent = (getattr(job, "publish_intent", None) or {}).get(channel) or {}
-    return names, brand_channel(getattr(job, "brand_id", None) or "brand01", channel, intent.get("target"),
-                                intent.get("channel_id"))
+    from .job_helpers.publish import publish_platform
+    brand_id = getattr(job, "brand_id", None) or "brand01"
+    platform = publish_platform(channel)
+    record = (exact_brand_channel(brand_id, platform, intent.get("channel_id")) if ":" in channel
+              else brand_channel(brand_id, platform, intent.get("target"), intent.get("channel_id")))
+    if ":" in channel and (record is None or record.target != intent.get("target")):
+        raise HTTPException(409, "Publication destination no longer available")
+    return names, record
 
 
 def _publish_secret_scope(task_id: str, request: Request) -> tuple[set[str], str]:
@@ -574,8 +601,9 @@ def _publish_secret_scope(task_id: str, request: Request) -> tuple[set[str], str
     if worker.get("current_task") != task_id or not channel:
         raise HTTPException(409, "Task is no longer owned by this worker")
     # var.0.0.4.86: the bot that takes user requests is not a publication credential.
+    from .job_helpers.publish import publish_platform
     return {name for name in INTEGRATION_SECRET_NAMES
-            if name.startswith(f"{channel}_") and name not in INTAKE_ONLY_SECRET_NAMES}, channel
+            if name.startswith(f"{publish_platform(channel)}_") and name not in INTAKE_ONLY_SECRET_NAMES}, channel
 
 
 @router.get("/api/tasks/{task_id}/secrets")
@@ -820,17 +848,19 @@ def retry_dead_letter_task(task_id: str):
     # processed (inflight lease) or already present on the ready queue.
     if task_queue.has_task(task_id):
         raise HTTPException(409, "Task already queued or inflight")
+    entry = next((item for item in task_queue.dead_letters()
+                  if item.get("task_id") == task_id), None)
+    if entry is None:
+        raise HTTPException(404, "Dead-letter task not found")
+    if not entry.get("scene_id") or entry.get("task") in {"script", "publish", "storyboard", "assembly"}:
+        raise HTTPException(409, "Retry is only supported for scene tasks")
+    job = store.jobs.get(entry.get("job_id"))
+    scene = next((item for item in job.scenes if item.scene_id == entry["scene_id"]), None) if job else None
+    if not job or not scene:
+        raise HTTPException(409, "Job or scene no longer exists")
     queued = task_queue.requeue_dead_letter(task_id)
     if not queued:
         raise HTTPException(404, "Dead-letter task not found")
-    job = store.jobs.get(queued.get("job_id"))
-    scene_id = queued.get("scene_id")
-    scene = next(
-        (item for item in job.scenes if item.scene_id == scene_id),
-        None) if job else None
-    if not job or not scene:
-        task_queue.discard(queued["task_id"])
-        raise HTTPException(409, "Job or scene no longer exists")
     scene.status = StageStatus.FAILED
     scene.task_id = queued["task_id"]
     job.active_task_ids[queued["task_id"]] = scene.scene_id

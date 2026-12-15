@@ -34,13 +34,10 @@ def _git(*args: str) -> str:
 def _tags() -> dict[str, str]:
     """tag -> commit, from the local repository (the workflow fetches all tags first)."""
     result = {}
-    for line in _git("show-ref", "--tags", "-d").splitlines():
-        sha, ref = line.split(" ", 1)
-        name = ref.removeprefix("refs/tags/")
-        if name.endswith("^{}"):
-            result[name[:-3]] = sha
-        else:
-            result.setdefault(name, sha)
+    for line in _git("for-each-ref", "--format=%(refname:strip=2) %(objectname) %(*objectname)", "refs/tags").splitlines():
+        fields = line.split()
+        name, object_sha = fields[:2]
+        result[name] = fields[2] if len(fields) == 3 else object_sha
     return result
 
 
@@ -98,39 +95,43 @@ def cmd_impact(args) -> dict:
 def cmd_plan(args) -> dict:
     registry = c.load_registry()
     tags = _tags()
-    assets = {}
+    releases = {}
     if args.releases:
-        # [{"tag": ..., "assets": [names]}] from the GitHub releases API.
-        assets = {item["tag"]: set(item.get("assets") or []) for item in json.loads(Path(args.releases).read_text())}
+        releases = {item["tag"]: item for item in json.loads(Path(args.releases).read_text())}
     plan = {}
     for component in [item for item in args.components.split(",") if item]:
         spec = registry["components"][component]
         version = c.declared_version(component, ROOT, registry)
-        entry = {"version": version, "kind": spec["kind"]}
-        if spec.get("image"):
-            entry["image"] = spec["image"]
-        if spec.get("extra_images"):
-            entry["extra_images"] = spec["extra_images"]
+        tag = c.tag_name(component, version)
+        owner = tags.get(tag)
+        release = releases.get(tag)
+        expected_assets = {f"{tag}.manifest.json", "package.json", "package.json.sha256"}
+        missing_assets = expected_assets.difference((release or {}).get("assets") or [])
+        entry = {"version": version, "kind": spec["kind"], "tag": tag, "publish": False, "backfill": False}
+        for field in ("image", "extra_images"):
+            if spec.get(field):
+                entry[field] = spec[field]
         try:
-            entry["tag"] = c.check_release(component, version, args.sha, tags)
-            entry["publish"] = spec["kind"] == "module" and entry["tag"] not in tags
+            c.check_release(component, version, args.sha, tags)
+            if spec["kind"] == "module":
+                if release and not release.get("draft"):
+                    if owner != args.sha:
+                        raise c.ComponentError(f"Published release {tag} has no verified matching tag")
+                    entry["backfill"] = bool(spec.get("image") and missing_assets)
+                else:
+                    if release and release.get("target") != args.sha and not (owner == args.sha and release.get("target") in {None, "main"}):
+                        raise c.ComponentError(f"Draft release {tag} does not target {args.sha}")
+                    entry["publish"] = True
         except c.ComponentError as error:
             entry["error"] = str(error)
-            entry["publish"] = False
-        entry["backfill"] = False
-        tag = c.tag_name(component, version)
-        entry["tag"] = tag  # also when the release already exists (backfill uploads to it)
-        if tag in tags:
-            changed = _git("diff", "--name-only", tags[tag], args.sha).split()
-            if not [path for path in changed if any(fnmatch.fnmatch(path, pattern) for pattern in spec["paths"])]:
-                # Same files as the published release: nothing to publish and nothing refused
-                # (a shared change elsewhere only pulled the component into the run).
-                entry.pop("error", None)
-                entry["publish"] = False
-                if (spec["kind"] == "module" and spec.get("image") and tag in assets
-                        and "package.json" not in assets[tag]):
-                    # Published before packages existed (#510): add its package, no new tag.
-                    entry.update(backfill=True, commit=tags[tag])
+            # A different-SHA *published* release with unchanged component content is
+            # not a new release. Preserve the historical package backfill only there.
+            if owner and owner != args.sha and (not release or not release.get("draft")):
+                changed = _git("diff", "--name-only", owner, args.sha).splitlines()
+                if not any(fnmatch.fnmatch(path, pattern) for path in changed for pattern in spec["paths"]):
+                    entry.pop("error", None)
+                    if release and spec["kind"] == "module" and spec.get("image") and missing_assets:
+                        entry.update(backfill=True, commit=owner)
         plan[component] = entry
     return plan
 
@@ -211,6 +212,7 @@ def main() -> None:
     plan.add_argument("--components", required=True)
     plan.add_argument("--sha", required=True)
     plan.add_argument("--releases")
+    plan.add_argument("--check", action="store_true", help="exit nonzero if any affected component has a conflict")
     sub.add_parser("history")
     manifest = sub.add_parser("manifest")
     manifest.add_argument("--component", required=True)
@@ -229,7 +231,10 @@ def main() -> None:
     args = parser.parse_args()
     handler = {"impact": cmd_impact, "plan": cmd_plan, "history": cmd_history, "manifest": cmd_manifest,
                "package": cmd_package}[args.command]
-    print(json.dumps(handler(args), ensure_ascii=False, indent=2))
+    result = handler(args)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    if args.command == "plan" and args.check and any("error" in entry for entry in result.values()):
+        sys.exit(1)
 
 
 if __name__ == "__main__":

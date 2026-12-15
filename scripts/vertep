@@ -517,10 +517,35 @@ print("\x1f".join(str(s.get(k, "")) for k in ("request_id", "state", "progress",
     [[ ${#services[@]} -gt 0 ]] || { echo "No Vertep services selected for image prefetch" >&2; exit 1; }
     compose_with_progress pull --policy missing "${services[@]}"
     ;;
+  verify-update-recovery)
+    transaction_id=${2:-}
+    target_version=${3:-}
+    [[ "$transaction_id" =~ ^[a-f0-9]{32}$ && "$target_version" =~ ^[0-9]+(\.[0-9]+){2,3}$ ]] \
+      || { echo "Invalid update recovery identity" >&2; exit 1; }
+    [[ -L "$ROOT/current" && "$(readlink -f "$ROOT/current")" == "$ROOT/releases/$target_version" ]] \
+      || { echo "Target release was not activated; refusing automatic rollback" >&2; exit 1; }
+    backup=$(cat "$ROOT/.vertep-last-good")
+    canonical=$(realpath -e -- "$backup")
+    [[ "$canonical" == "$ROOT"/backups/update-* && "$(dirname "$canonical")" == "$ROOT/backups" \
+        && -s "$canonical/backup.tar.enc" ]] \
+      || { echo "Verified update snapshot is required" >&2; exit 1; }
+    opened_backup=$(mktemp -d "$ROOT/.update-backup-open.XXXXXX")
+    trap 'rm -rf "$opened_backup"' EXIT
+    open_update_backup "$canonical" "$opened_backup"
+    [[ -s "$opened_backup/application.tar.gz" && -s "$opened_backup/SHA256SUMS" ]] \
+      || { echo "Update snapshot is incomplete" >&2; exit 1; }
+    (cd "$opened_backup" && sha256sum --quiet -c SHA256SUMS)
+    [[ "$(cat "$opened_backup/operation-id")" == "$transaction_id" \
+        && "$(cat "$opened_backup/target-version")" == "$target_version" ]] \
+      || { echo "Update snapshot does not match the transaction and target" >&2; exit 1; }
+    ;;
   apply-update)
     package=${2:-}
     target_version=${3:-}
     [[ -f "$package" && -n "$target_version" ]] || { echo "Signed update package and version are required" >&2; exit 2; }
+    transaction_id=${VERTEP_UPDATE_TRANSACTION_ID:-}
+    [[ -z "$transaction_id" || "$transaction_id" =~ ^[a-f0-9]{32}$ ]] \
+      || { echo "Invalid update transaction" >&2; exit 1; }
     resume=false
     if [[ -L "$ROOT/current" && "$(readlink -f "$ROOT/current")" == "$ROOT/releases/$target_version" ]]; then
       stage_update_payload
@@ -535,6 +560,10 @@ print("\x1f".join(str(s.get(k, "")) for k in ("request_id", "state", "progress",
          && "$(cat "$previous_backup/target-version")" == "$target_version" ]] \
         || { echo "A completed backup for this update is required to resume" >&2; exit 1; }
       (cd "$previous_backup" && sha256sum --quiet -c SHA256SUMS)
+      if [[ -n "$transaction_id" ]]; then
+        [[ "$(cat "$previous_backup/operation-id")" == "$transaction_id" ]] \
+          || { echo "Update resume belongs to a different transaction" >&2; exit 1; }
+      fi
       update_progress 70 UPDATING "Resuming a verified release"
       resume=true
     fi
@@ -550,6 +579,7 @@ print("\x1f".join(str(s.get(k, "")) for k in ("request_id", "state", "progress",
     backup=$(mktemp -d "$ROOT/backups/.work-XXXXXX")
     trap 'rm -rf "$backup"' EXIT
     printf '%s\n' "$target_version" > "$backup/target-version"
+    printf '%s\n' "$transaction_id" > "$backup/operation-id"
     archive_live "$backup/application.tar.gz" tar --exclude=.git --exclude=backups --exclude=runtime \
       --exclude=releases --exclude=current --exclude=.update-backup.key --exclude='*.pyc' -czf - -C "$ROOT" .
     for item in .env config /etc/vertep/node.conf; do
@@ -767,6 +797,11 @@ sys.exit(0 if core_ok and not non_gpu_failed else 1)
     [[ -f "$backup/application.tar.gz" ]] || { echo "Last-good application backup is missing" >&2; exit 1; }
     [[ -f "$backup/SHA256SUMS" ]] || { echo "Last-good backup has no checksum manifest" >&2; exit 1; }
     (cd "$backup" && sha256sum -c SHA256SUMS)
+    if [[ ( "$role" == "core" || "$role" == "core-worker" ) \
+          && -f "$backup/database-restore-required" && ! -s "$backup/postgres.sql" ]]; then
+      echo "Snapshot requires database restore but has no PostgreSQL dump" >&2
+      exit 1
+    fi
     python3 "$ROOT/scripts/release-layout.py" rollback "$ROOT"
     release_root="$ROOT/current"
     [[ ! -f "$backup/.env" ]] || cp -a "$backup/.env" "$ROOT/.env"
@@ -795,11 +830,17 @@ sys.exit(0 if core_ok and not non_gpu_failed else 1)
         sleep 2
       done
       [[ "$database_ready" == true ]] || { echo "PostgreSQL did not become ready for rollback" >&2; exit 1; }
+      # The schema replacement and import are one transaction. Validate a
+      # real restored table before commit; a later independent read proves
+      # the committed schema is available through a new DB connection.
       "${compose[@]}" exec -T postgres \
-        psql -v ON_ERROR_STOP=1 -U vertep -d vertep \
-        -c 'DROP SCHEMA public CASCADE; CREATE SCHEMA public;'
+        psql -X -v ON_ERROR_STOP=1 --single-transaction -U vertep -d vertep \
+        -c 'DROP SCHEMA public CASCADE; CREATE SCHEMA public;' \
+        -f - -c 'SELECT version FROM public.schema_migrations ORDER BY applied_at DESC LIMIT 1;' \
+        < "$backup/postgres.sql"
       "${compose[@]}" exec -T postgres \
-        psql -v ON_ERROR_STOP=1 -U vertep -d vertep < "$backup/postgres.sql"
+        psql -X -v ON_ERROR_STOP=1 -U vertep -d vertep \
+        -c 'SELECT version FROM public.schema_migrations ORDER BY applied_at DESC LIMIT 1;'
       if [[ -s "$backup/storage.tar.gz" ]]; then
         "${compose[@]}" up -d core
         "${compose[@]}" exec -T core tar -xzf - -C / < "$backup/storage.tar.gz"

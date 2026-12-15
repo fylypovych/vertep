@@ -17,7 +17,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 
-REPORT_KINDS = {"audit", "review", "report"}
+from .executor import READ_ONLY_TASK_KINDS
 MAX_CONTEXT_BYTES = 20000
 
 
@@ -155,7 +155,7 @@ def create_app() -> FastAPI:
 
     @app.get("/health")
     def health() -> dict:
-        return {"status": "HEALTHY"}
+        return {"status": "HEALTHY", "supported_task_kinds": sorted(READ_ONLY_TASK_KINDS)}
 
     @app.post("/invoke")
     async def invoke(request: Request) -> dict:
@@ -165,7 +165,7 @@ def create_app() -> FastAPI:
             raise HTTPException(401, "Invalid executor token")
         payload = await request.json()
         task = payload.get("task") or {}
-        if task.get("kind") not in REPORT_KINDS:
+        if task.get("kind") not in READ_ONLY_TASK_KINDS:
             return {"status": "blocked", "reason": f"task kind {task.get('kind')!r} is not supported"}
         lease = payload.get("resource_lease") or {}
         if not lease.get("lease_id"):

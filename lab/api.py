@@ -112,6 +112,7 @@ class IssueDispatchRequest(BaseModel):
 class RealTestRunRequest(BaseModel):
     rt_id: str
     issue_number: int | None = None
+    confirmation_token: str | None = None
 
 
 class IrConsolidateRequest(BaseModel):
@@ -394,6 +395,14 @@ def create_app(state_dir=None, workspace_root=None, *, provider=None,
         except RealTestsError as error:
             raise HTTPException(503, str(error)) from error
 
+    @app.get("/api/lab/real-tests/scenarios/{rt_id}/confirmation")
+    def real_test_confirmation(rt_id: str, raw_request: Request) -> dict:
+        _require_owner(raw_request)
+        try:
+            return real_tests.core.confirmation(rt_id)
+        except RealTestsError as error:
+            raise HTTPException(503, str(error)) from error
+
     @app.post("/api/lab/real-tests/run")
     def real_test_run(request: RealTestRunRequest, raw_request: Request) -> dict:
         actor = _require_owner(raw_request)
@@ -403,7 +412,8 @@ def create_app(state_dir=None, workspace_root=None, *, provider=None,
             if issue is None:
                 raise HTTPException(422, reason)
         try:
-            return real_tests.start(request.rt_id, actor=actor, issue=issue)
+            return real_tests.start(request.rt_id, actor=actor, issue=issue,
+                                    confirmation_token=request.confirmation_token)
         except RealTestsError as error:
             raise HTTPException(503, str(error)) from error
 

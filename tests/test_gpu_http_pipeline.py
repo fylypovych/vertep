@@ -2,7 +2,7 @@
 
 The GPU path is exercised over a real socket (no stubbed ``httpx``): a local
 ComfyUI server implements ``/prompt``, ``/history/{id}``, ``/view`` and
-``DELETE /queue``, the real worker executor renders through the real
+``POST /queue`` with a ``delete`` list, the real worker executor renders through the real
 ``ComfyUIAdapter``, and the real CORE API accepts and verifies the resulting
 artifact.  Replacing only the orchestration would not prove that the transport,
 the media integrity checks and the cancellation isolation actually work.
@@ -233,6 +233,8 @@ class FakeComfyUI:
     def __init__(self):
         self.prompts = {}
         self.removed = []
+        self.queue_posts = []
+        self.start_on_delete = False
         self.interrupts = 0
         self.requests = []
         self.view_body = PNG
@@ -265,24 +267,28 @@ class FakeComfyUI:
                     return self._send(200, {})
                 length = int(self.headers.get("Content-Length", 0))
                 payload = json.loads(self.rfile.read(length) or b"{}")
+                if self.path == "/queue":
+                    outer.queue_posts.append(payload)
+                    if outer.start_on_delete:
+                        outer.never_finishes = True
+                    for prompt_id in payload.get("delete", []):
+                        if prompt_id in outer.prompts and not outer.never_finishes:
+                            del outer.prompts[prompt_id]
+                            outer.removed.append(prompt_id)
+                    return self._send(200, raw=b"")
+                if self.path != "/prompt":
+                    return self._send(404)
                 prompt_id = f"prompt-{len(outer.prompts) + 1}"
                 outer.prompts[prompt_id] = payload.get("prompt", {})
                 return self._send(200, {"prompt_id": prompt_id})
 
-            def do_DELETE(self):
-                outer.requests.append(("DELETE", self.path))
-                if self.path.startswith("/queue"):
-                    from urllib.parse import parse_qs, urlparse
-                    prompt_id = (parse_qs(urlparse(self.path).query).get("prompt_id") or [None])[0]
-                    if prompt_id in outer.prompts and not outer.never_finishes:
-                        del outer.prompts[prompt_id]
-                        outer.removed.append(prompt_id)
-                        return self._send(200, {})
-                    return self._send(400, {"error": "prompt is executing"})
-                return self._send(404, {})
-
             def do_GET(self):
                 outer.requests.append(("GET", self.path))
+                if self.path == "/queue":
+                    rows = [[index, prompt_id, prompt, {}, []]
+                            for index, (prompt_id, prompt) in enumerate(outer.prompts.items())]
+                    return self._send(200, {"queue_running": rows if outer.never_finishes else [],
+                                            "queue_pending": [] if outer.never_finishes else rows})
                 if self.path.startswith("/history/"):
                     prompt_id = self.path.rsplit("/", 1)[-1]
                     if outer.history_override is not None:
@@ -422,9 +428,25 @@ def test_queued_prompt_is_removed_without_touching_others(comfyui):
     ComfyUIAdapter().submit({"1": {}})
     adapter.submit({"1": {}})
     adapter.current_prompt_id = next(iter(comfyui.prompts))
+    prompt_id = adapter.current_prompt_id
     assert adapter.cancel() is True
+    assert comfyui.queue_posts == [{"delete": [prompt_id]}]
+    assert comfyui.removed == [prompt_id]
+    assert comfyui.requests[-3:] == [("GET", "/queue"), ("POST", "/queue"), ("GET", "/queue")]
     assert comfyui.interrupts == 0
     assert len(comfyui.prompts) == 1
+
+
+
+def test_queue_delete_200_is_not_proof_that_running_work_stopped(comfyui):
+    adapter = ComfyUIAdapter()
+    prompt_id = adapter.submit({"1": {}})["prompt_id"]
+    adapter.current_prompt_id = prompt_id
+    comfyui.start_on_delete = True
+    assert adapter.cancel() is False
+    assert comfyui.queue_posts == [{"delete": [prompt_id]}]
+    assert comfyui.removed == []
+    assert comfyui.interrupts == 0
 
 
 def test_late_result_after_cancellation_is_rejected(comfyui, monkeypatch):

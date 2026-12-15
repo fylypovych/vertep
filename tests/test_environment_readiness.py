@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from tests.module_postgres import module_postgres  # noqa: F401 (fixture)
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -396,7 +397,7 @@ def test_reconcile_initial_modules_continues_after_module_failure(client, monkey
     assert progress["monitoring"]["state"] in {"installing", "installed", "waiting"}
 
 
-def test_setup_activates_all_selected_application_modules_only_after_the_local_worker_is_ready(client, monkeypatch):
+def test_setup_activates_all_selected_application_modules_only_after_the_local_worker_is_ready(client, monkeypatch, module_postgres):
     from core import deployment_plan, node_registry, system_state
     from core.first_run import _read, _write
     from core.module.first_run import module_setup_progress, reconcile_initial_modules
@@ -411,6 +412,7 @@ def test_setup_activates_all_selected_application_modules_only_after_the_local_w
     monkeypatch.setenv("VERTEP_MODULE_LIFECYCLE_ROOT", str(root / "module-lifecycle"))
     monkeypatch.setenv("VERTEP_MODULE_PLACEMENT_FILE", str(root / "module-placement.json"))
     monkeypatch.setenv("NODE_NAME", "local-worker")
+    monkeypatch.setenv("VERTEP_MODULE_DATABASE_URL", module_postgres)
     monkeypatch.setattr(system_state, "dispatch_allowed", lambda: True)
     node = {"node_id": "local-worker", "role": "core"}
     monkeypatch.setattr(node_registry, "registered_nodes", lambda: [node])
@@ -454,8 +456,6 @@ def test_setup_activates_all_selected_application_modules_only_after_the_local_w
     assert secured.get("/api/setup/module-progress", headers={"X-Vertep-Setup-Token": "setup-test-code"}).json()[
         "modules"]["brands"] == {"state": "pending"}
     runtime = module_runtime()
-    runtime.lifecycle.self_test = lambda _manifest: True
-    runtime.lifecycle._prepare_data = lambda _record: None
     reconcile_initial_modules()
     assert set(runtime.lifecycle.records()) == set(selected_modules)
     assert {state["state"] for state in runtime.lifecycle.records().values()} == {"INSTALLED"}
@@ -470,6 +470,8 @@ def test_setup_activates_all_selected_application_modules_only_after_the_local_w
     assert runtime.modules.placement.placement == {name: ["local-worker"] for name in selected_modules}
     assert runtime.modules.placement.approvals["monitoring"] == ["monitoring.read"]
 
+    import psycopg
+
     reports = []
     for name in selected_modules:
         reports.append({**bundled_manifest(name), "ready": True, "origin": "bundled", "enabled": False,
@@ -478,8 +480,6 @@ def test_setup_activates_all_selected_application_modules_only_after_the_local_w
     reconcile_initial_modules()
     assert all(runtime.lifecycle.record(name)["state"] == "INSTALLED" for name in selected_modules)
     runtime.modules.report_node("local-worker", reports)
-    for name in selected_modules:
-        runtime.lifecycle.activate(name)
     reconcile_initial_modules()
     states = {name: runtime.lifecycle.record(name)["state"] for name in selected_modules}
     reasons = {name: [(item.node_id, item.reported_ready, item.reasons)
@@ -487,9 +487,13 @@ def test_setup_activates_all_selected_application_modules_only_after_the_local_w
     assert all(state == "ACTIVE" for state in states.values()), (states, reasons)
     assert all(state["state"] == "complete" for state in module_setup_progress().values())
 
-    install_count = len(runtime.lifecycle.records())
+    with psycopg.connect(module_postgres) as database:
+        schemas = {row[0] for row in database.execute("SELECT schema_name FROM information_schema.schemata")}
+    assert {f"mod_{name}" for name in selected_modules} <= schemas
+
+    original_records = runtime.lifecycle.records()
     reconcile_initial_modules()
-    assert len(runtime.lifecycle.records()) == install_count
+    assert runtime.lifecycle.records() == original_records
     assert all(runtime.lifecycle.record(name)["state"] == "ACTIVE" for name in selected_modules)
 
     runtime.lifecycle.deactivate("brands")

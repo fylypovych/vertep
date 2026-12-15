@@ -67,3 +67,55 @@ def test_styles_and_charts_work_under_the_module_iframe_csp():
             assert not [text for text in violations if "script-src" in text or "style-src" in text], violations
         finally:
             browser.close()
+
+
+def test_unfiltered_logs_url_from_built_page_reaches_logs_endpoint(monkeypatch):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("needs node")
+    html = PAGE.read_text(encoding="utf-8")
+    start = html.index("        async function loadLogs()")
+    end = html.index("\n        }", start + 1) + len("\n        }")
+    actual_load_logs = html[start:end]
+    local_fetch = """
+const API = '/api/modules/monitoring/v1';
+const document = {getElementById: () => ({value: '', innerHTML: ''})};
+const fetchJSON = async (target) => {
+    const url = new URL(target, 'http://localhost');
+    if (url.pathname !== '/api/modules/monitoring/v1/logs' ||
+        url.searchParams.get('limit') !== '200') throw new Error('Bad log request URL: ' + target);
+    console.log(target);
+    return [];
+};
+"""
+    result = subprocess.run([node, "-e", local_fetch + actual_load_logs +
+                             "\nloadLogs().catch(error => {console.error(error); process.exitCode = 1;})"],
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    target = result.stdout.strip()
+    from http.client import HTTPConnection
+    from http.server import ThreadingHTTPServer
+    from threading import Thread
+    from types import SimpleNamespace
+    monkeypatch.syspath_prepend(str(MODULE))
+    import monitoring_module
+    monkeypatch.setattr(monitoring_module.MonitoringHandler, "_guard", lambda *_args: "test-user")
+    received = []
+    def get_logs(**filters):
+        received.append(filters)
+        return []
+    monkeypatch.setattr(monitoring_module, "MODULE", SimpleNamespace(get_logs=get_logs))
+    with ThreadingHTTPServer(("127.0.0.1", 0), monitoring_module.MonitoringHandler) as server:
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        connection = HTTPConnection("127.0.0.1", server.server_address[1], timeout=5)
+        try:
+            # The module gateway maps its public prefix to the module API prefix.
+            connection.request("GET", target.replace("/api/modules/monitoring/v1", "/api/v1", 1))
+            response = connection.getresponse()
+            assert response.status == 200 and response.read() == b"[]"
+        finally:
+            connection.close()
+            server.shutdown()
+            thread.join(timeout=5)
+    assert received == [{"level": None, "component": None, "since": None, "limit": 200}]

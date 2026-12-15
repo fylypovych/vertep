@@ -1,330 +1,205 @@
 #!/usr/bin/env python3
+"""#615: smoke a production ComfyUI image from a verified release image lock.
+
+Run on a disposable GPU host, not a production Docker context. The caller must
+verify the signed release bundle before passing its images.json and source SHA.
 """
-Smoke test for ComfyUI production images (NVIDIA/AMD) with VideoHelperSuite.
-
-This test:
-1. Builds/pulls both docker/comfyui-nvidia and docker/comfyui-amd images
-2. Starts containers with GPU access
-3. Verifies no libxcb.so.1/libGL.so.1 import errors
-4. Queries /object_info and confirms VHS_VideoCombine registration
-5. Records variant, digest, and test output
-
-Run from /home/vertep/projects/vertep
-"""
-
-import json
-import subprocess
-import sys
-import time
+import argparse
 import hashlib
+import json
 from pathlib import Path
-from typing import Dict, Any, Optional, Tuple
-import urllib.request
+import re
+import subprocess
+import time
 import urllib.error
+import urllib.request
+import uuid
 
 
-class ComfyUISmokeTest:
-    """Smoke test for ComfyUI Docker images."""
+IMAGES = {"nvidia": "comfyui", "amd": "comfyui-amd"}
+DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+CID = re.compile(r"[0-9a-f]{64}")
+PORT = re.compile(r"127\.0\.0\.1:([1-9][0-9]{0,4})")
+DOCKER = ("docker", "--host", "unix:///var/run/docker.sock")
 
-    def __init__(self, project_root: Path):
-        self.project_root = project_root
-        self.results = []
 
-    def log(self, message: str):
-        """Log a message with timestamp."""
-        print(f"[{time.strftime('%H:%M:%S')}] {message}")
+class SmokeError(RuntimeError):
+    pass
 
-    def run_command(self, cmd: list, cwd: Optional[Path] = None, timeout: int = 300) -> Tuple[int, str, str]:
-        """Run a command and return (returncode, stdout, stderr)."""
-        self.log(f"Running: {' '.join(cmd)}")
+
+def pinned_ref(lock, variant):
+    name = IMAGES[variant]
+    record = lock.get(name)
+    if not isinstance(record, dict):
+        raise SmokeError(f"Image lock missing {name}")
+    ref, digest = record.get("reference"), record.get("digest")
+    repo = rf"ghcr\.io/[a-z0-9][a-z0-9-]*/vertep-{name}"
+    if not isinstance(ref, str) or not re.fullmatch(repo + r"(?::[\w][\w.-]{0,127})?", ref):
+        raise SmokeError(f"Invalid production reference for {name}")
+    if not isinstance(digest, str) or not DIGEST.fullmatch(digest):
+        raise SmokeError(f"Invalid OCI digest for {name}")
+    platforms = record.get("platforms")
+    if not isinstance(platforms, list) or "linux/amd64" not in platforms:
+        raise SmokeError(f"Image lock has no linux/amd64 for {name}")
+    return ref.split(":")[0] + "@" + digest, digest
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def read_object_info(endpoint):
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    with opener.open(endpoint, timeout=5) as response:
+        payload = response.read(32 * 1024 * 1024 + 1)
+    if len(payload) > 32 * 1024 * 1024:
+        raise SmokeError("Unexpected oversized /object_info")
+    data = json.loads(payload)
+    if not isinstance(data, dict):
+        raise SmokeError("/object_info did not return an object")
+    return data
+
+
+def startup_failure(logs):
+    return next((line for line in logs.splitlines() if re.search(
+        r"libxcb\.so\.1|libGL\.so\.1|ImportError|IMPORT FAILED.*VideoHelperSuite",
+        line, re.I)), None)
+
+
+def run_variant(variant, lock, report, *, timeout=180, gpu_index="0",
+                execute=subprocess.run, probe=read_object_info):
+    commands = []
+    result = {"variant": variant, "status": "FAIL", "oci_digest": None,
+              "local_image_id": None, "commands": commands, "stage": "resolve",
+              "startup_logs": None, "object_info": None}
+    cid = None
+
+    def docker(*args, deadline=30, check=True):
+        cmd = [*DOCKER, *args]
+        event = {"argv": cmd}
+        commands.append(event)
         try:
-            result = subprocess.run(
-                cmd,
-                cwd=cwd or self.project_root,
-                capture_output=True,
-                text=True,
-                timeout=timeout
-            )
-            return result.returncode, result.stdout, result.stderr
-        except subprocess.TimeoutExpired:
-            return -1, "", f"Command timed out after {timeout}s"
-        except Exception as e:
-            return -1, "", str(e)
+            completed = execute(cmd, capture_output=True, text=True, timeout=deadline)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            event["error"] = str(exc)
+            raise SmokeError(str(exc)) from exc
+        event.update(returncode=completed.returncode, stdout=completed.stdout, stderr=completed.stderr)
+        if check and completed.returncode:
+            raise SmokeError(completed.stderr.strip() or f"docker {args[0]} failed")
+        return completed
 
-    def get_image_digest(self, image_name: str) -> str:
-        """Get the digest of a Docker image."""
-        code, stdout, stderr = self.run_command(["docker", "inspect", "--format={{.Id}}", image_name])
-        if code == 0:
-            return stdout.strip()
-        return "unknown"
+    try:
+        ref, result["oci_digest"] = pinned_ref(lock, variant)
+        result["image_ref"] = ref
+        result["stage"] = "pull"
+        docker("pull", "--platform", "linux/amd64", ref, deadline=900)
+        result["stage"] = "verify-image"
+        image = json.loads(docker("image", "inspect", ref).stdout)[0]
+        if ref not in (image.get("RepoDigests") or []):
+            raise SmokeError("Pulled image did not record the exact requested RepoDigest")
+        image_id = image.get("Id")
+        if not isinstance(image_id, str) or not DIGEST.fullmatch(image_id):
+            raise SmokeError("Docker returned no valid local image ID")
+        result["local_image_id"] = image_id
 
-    def build_image(self, variant: str) -> Tuple[bool, str, str]:
-        """Build a ComfyUI Docker image."""
-        dockerfile_path = self.project_root / "docker" / f"comfyui-{variant}" / "Dockerfile"
-        image_name = f"vertep/comfyui-{variant}:smoke-test"
+        result["stage"] = "start"
+        name = f"vertep-vhs-smoke-{variant}-{uuid.uuid4().hex}"
+        # Create does not execute. Capture the ID before start so that GPU errors
+        # can preserve logs and remove only the container this invocation created.
+        gpu = ["--gpus", f"device={gpu_index}"] if variant == "nvidia" else [
+            "--device", "/dev/kfd", "--device", f"/dev/dri/renderD{128 + int(gpu_index)}"]
+        output = docker("create", "--name", name, "--platform", "linux/amd64",
+                        "--pull", "never", "--publish", "127.0.0.1::8188/tcp", *gpu, image_id).stdout.strip()
+        if not CID.fullmatch(output):
+            raise SmokeError("Unrecognized ID from docker create; not removing by name")
+        cid = output
+        result["container_name"] = name
+        docker("start", cid)
+        address = docker("port", cid, "8188/tcp").stdout.strip()
+        match = PORT.fullmatch(address)
+        if not match or int(match[1]) > 65535:
+            raise SmokeError("No unique loopback port bound to this container")
+        endpoint = f"http://{address}/object_info"
+        result["endpoint"] = endpoint
 
-        self.log(f"Building {variant} image...")
-        code, stdout, stderr = self.run_command(
-            ["docker", "build", "-f", str(dockerfile_path), "-t", image_name, str(self.project_root)],
-            timeout=600
-        )
-
-        if code == 0:
-            digest = self.get_image_digest(image_name)
-            return True, image_name, digest
-        return False, "", stderr
-
-    def start_container(self, image_name: str, variant: str, gpu_type: str) -> Tuple[bool, str, str]:
-        """Start a ComfyUI container."""
-        container_name = f"comfyui-{variant}-smoke"
-
-        # Stop and remove any existing container
-        self.run_command(["docker", "rm", "-f", container_name])
-
-        # Build docker run command
-        cmd = [
-            "docker", "run", "-d",
-            "--name", container_name,
-            "-p", "8188:8188",
-            "--rm"
-        ]
-
-        # Add GPU access based on variant
-        if variant == "nvidia":
-            cmd.extend(["--gpus", "all"])
-        elif variant == "amd":
-            cmd.extend(["--device", "/dev/kfd", "--device", "/dev/dri"])
-
-        cmd.append(image_name)
-
-        code, stdout, stderr = self.run_command(cmd)
-        if code == 0:
-            container_id = stdout.strip()
-            return True, container_id, ""
-        return False, "", stderr
-
-    def wait_for_comfyui(self, timeout: int = 120) -> bool:
-        """Wait for ComfyUI to be ready."""
-        self.log("Waiting for ComfyUI to start...")
-        start_time = time.time()
-        while time.time() - start_time < timeout:
+        result["stage"] = "object-info"
+        end = time.monotonic() + timeout
+        last_error = "not attempted"
+        while time.monotonic() < end:
+            running = docker("container", "inspect", "--format", "{{.State.Running}}", cid).stdout.strip()
+            if running != "true":
+                raise SmokeError("ComfyUI container stopped before readiness")
             try:
-                response = urllib.request.urlopen("http://localhost:8188/object_info", timeout=5)
-                if response.status == 200:
-                    self.log("ComfyUI is ready!")
-                    return True
-            except Exception:
-                pass
-            time.sleep(2)
-        return False
+                payload = probe(endpoint)
+            except (OSError, ValueError, SmokeError) as exc:
+                last_error = str(exc)
+                time.sleep(min(2, max(0, end - time.monotonic())))
+                continue
+            result["object_info"] = f"{variant}.object-info.json"
+            (report / result["object_info"]).write_text(json.dumps(payload, indent=2) + "\n")
+            if not isinstance(payload.get("VHS_VideoCombine"), dict) or not payload["VHS_VideoCombine"]:
+                raise SmokeError("Live /object_info did not register VHS_VideoCombine")
+            break
+        else:
+            raise SmokeError(f"ComfyUI readiness timeout: {last_error}")
 
-    def check_container_logs(self, container_name: str) -> Tuple[bool, str]:
-        """Check container logs for import errors."""
-        code, stdout, stderr = self.run_command(["docker", "logs", container_name])
-        if code != 0:
-            return False, f"Failed to get logs: {stderr}"
-
-        # Check for libxcb.so.1 and libGL.so.1 errors
-        errors = []
-        if "libxcb.so.1" in stdout or "libxcb.so.1" in stderr:
-            errors.append("libxcb.so.1 import error found")
-        if "libGL.so.1" in stdout or "libGL.so.1" in stderr:
-            errors.append("libGL.so.1 import error found")
-        if "ImportError" in stdout or "ImportError" in stderr:
-            errors.append("General ImportError found")
-
-        if errors:
-            return False, "; ".join(errors) + f"\n--- stdout ---\n{stdout[-2000:]}\n--- stderr ---\n{stderr[-2000:]}"
-
-        return True, "No import errors found"
-
-    def query_object_info(self) -> Tuple[bool, Dict[str, Any]]:
-        """Query /object_info endpoint."""
-        try:
-            response = urllib.request.urlopen("http://localhost:8188/object_info", timeout=10)
-            if response.status == 200:
-                return True, json.loads(response.read().decode())
-        except urllib.error.HTTPError as e:
-            return False, {"error": f"HTTP {e.code}: {e.reason}"}
-        except Exception as e:
-            return False, {"error": str(e)}
-        return False, {"error": "Unknown error"}
-
-    def check_vhs_video_combine(self, object_info: Dict[str, Any]) -> Tuple[bool, str]:
-        """Check if VHS_VideoCombine is registered in object_info."""
-        if "VHS_VideoCombine" in object_info:
-            node_info = object_info["VHS_VideoCombine"]
-            return True, f"VHS_VideoCombine found: {json.dumps(node_info, indent=2)[:500]}"
-        return False, "VHS_VideoCombine NOT found in /object_info"
-
-    def stop_container(self, container_name: str):
-        """Stop and remove a container."""
-        self.run_command(["docker", "rm", "-f", container_name])
-
-    def run_test_for_variant(self, variant: str, gpu_type: str) -> Dict[str, Any]:
-        """Run smoke test for a specific variant."""
-        self.log(f"\n{'='*60}")
-        self.log(f"Testing {variant.upper()} variant")
-        self.log(f"{'='*60}")
-
-        result = {
-            "variant": variant,
-            "gpu_type": gpu_type,
-            "image_name": "",
-            "image_digest": "",
-            "build_success": False,
-            "container_started": False,
-            "comfyui_ready": False,
-            "import_errors_check": False,
-            "import_errors_detail": "",
-            "object_info_query": False,
-            "vhs_video_combine": False,
-            "vhs_detail": "",
-            "overall_success": False,
-            "error": ""
-        }
-
-        try:
-            # Build image
-            build_ok, image_name, digest = self.build_image(variant)
-            result["build_success"] = build_ok
-            result["image_name"] = image_name
-            result["image_digest"] = digest
-
-            if not build_ok:
-                result["error"] = f"Build failed: {digest}"
-                return result
-
-            # Start container
-            container_name = f"comfyui-{variant}-smoke"
-            start_ok, container_id, err = self.start_container(image_name, variant, gpu_type)
-            result["container_started"] = start_ok
-
-            if not start_ok:
-                result["error"] = f"Container start failed: {err}"
-                return result
-
-            # Wait for ComfyUI
-            ready = self.wait_for_comfyui()
-            result["comfyui_ready"] = ready
-
-            if not ready:
-                result["error"] = "ComfyUI did not become ready in time"
-                self.stop_container(container_name)
-                return result
-
-            # Check logs for import errors
-            import_ok, import_detail = self.check_container_logs(container_name)
-            result["import_errors_check"] = import_ok
-            result["import_errors_detail"] = import_detail
-
-            if not import_ok:
-                result["error"] = f"Import errors detected: {import_detail}"
-                self.stop_container(container_name)
-                return result
-
-            # Query object_info
-            obj_ok, object_info = self.query_object_info()
-            result["object_info_query"] = obj_ok
-
-            if not obj_ok:
-                result["error"] = f"Failed to query /object_info: {object_info.get('error', 'unknown')}"
-                self.stop_container(container_name)
-                return result
-
-            # Check for VHS_VideoCombine
-            vhs_ok, vhs_detail = self.check_vhs_video_combine(object_info)
-            result["vhs_video_combine"] = vhs_ok
-            result["vhs_detail"] = vhs_detail
-
-            if not vhs_ok:
-                result["error"] = vhs_detail
-                self.stop_container(container_name)
-                return result
-
-            # All checks passed
-            result["overall_success"] = True
-            result["error"] = ""
-
-            # Cleanup
-            self.stop_container(container_name)
-
-        except Exception as e:
-            result["error"] = f"Test exception: {str(e)}"
-            self.stop_container(f"comfyui-{variant}-smoke")
-
-        return result
-
-    def run_all_tests(self) -> Dict[str, Any]:
-        """Run smoke tests for all variants."""
-        # Test NVIDIA variant
-        nvidia_result = self.run_test_for_variant("nvidia", "nvidia")
-
-        # Small delay between tests
-        time.sleep(5)
-
-        # Test AMD variant
-        amd_result = self.run_test_for_variant("amd", "amd")
-
-        summary = {
-            "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "project_root": str(self.project_root),
-            "tests": [nvidia_result, amd_result],
-            "overall": all(t["overall_success"] for t in [nvidia_result, amd_result])
-        }
-
-        return summary
-
-    def print_summary(self, summary: Dict[str, Any]):
-        """Print test summary."""
-        print(f"\n{'='*60}")
-        print("SMOKE TEST SUMMARY")
-        print(f"{'='*60}")
-        print(f"Timestamp: {summary['timestamp']}")
-        print(f"Project: {summary['project_root']}")
-        print(f"Overall: {'PASSED' if summary['overall'] else 'FAILED'}")
-        print()
-
-        for test in summary["tests"]:
-            print(f"Variant: {test['variant'].upper()} ({test['gpu_type']})")
-            print(f"  Image: {test['image_name']}")
-            print(f"  Digest: {test['image_digest']}")
-            print(f"  Build: {'PASS' if test['build_success'] else 'FAIL'}")
-            print(f"  Container Start: {'PASS' if test['container_started'] else 'FAIL'}")
-            print(f"  ComfyUI Ready: {'PASS' if test['comfyui_ready'] else 'FAIL'}")
-            print(f"  Import Errors Check: {'PASS' if test['import_errors_check'] else 'FAIL'}")
-            print(f"  Object Info Query: {'PASS' if test['object_info_query'] else 'FAIL'}")
-            print(f"  VHS_VideoCombine: {'PASS' if test['vhs_video_combine'] else 'FAIL'}")
-            print(f"  Overall: {'PASS' if test['overall_success'] else 'FAIL'}")
-            if test['error']:
-                print(f"  Error: {test['error']}")
-            print()
-
-    def save_report(self, summary: Dict[str, Any], output_path: Path):
-        """Save test report to JSON file."""
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(output_path, "w") as f:
-            json.dump(summary, f, indent=2)
-        self.log(f"Report saved to {output_path}")
+        result["stage"] = "logs"
+        logs = docker("logs", cid)
+        if error := startup_failure(logs.stdout + "\n" + logs.stderr):
+            raise SmokeError(f"Startup import failure: {error}")
+        if docker("container", "inspect", "--format", "{{.State.Running}}", cid).stdout.strip() != "true":
+            raise SmokeError("ComfyUI stopped during the smoke test")
+        result.update(status="PASS", stage="complete")
+    except (SmokeError, ValueError, TypeError, IndexError, KeyError) as exc:
+        result["error"] = str(exc)
+    finally:
+        if cid is not None:
+            try:
+                diagnostic = docker("logs", cid, check=False)
+                result["startup_logs"] = f"{variant}.docker.log"
+                (report / result["startup_logs"]).write_text(diagnostic.stdout + "\n" + diagnostic.stderr)
+            except (SmokeError, OSError) as exc:
+                result.update(status="FAIL", diagnostic_error=str(exc))
+            try:
+                docker("rm", "--force", cid)
+            except SmokeError as exc:
+                result.update(status="FAIL", cleanup_error=str(exc))
+    return result
 
 
 def main():
-    project_root = Path(__file__).resolve().parents[1]
-    test = ComfyUISmokeTest(project_root)
-
-    print("Starting ComfyUI Smoke Test")
-    print(f"Project root: {project_root}")
-
-    summary = test.run_all_tests()
-    test.print_summary(summary)
-
-    # Save report
-    report_path = project_root / "reports" / f"comfyui-smoke-test-{time.strftime('%Y%m%d-%H%M%S')}.json"
-    test.save_report(summary, report_path)
-
-    # Exit with appropriate code
-    sys.exit(0 if summary["overall"] else 1)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--images-json", required=True, type=Path)
+    parser.add_argument("--release-sha", required=True)
+    parser.add_argument("--report-dir", required=True, type=Path)
+    parser.add_argument("--disposable", action="store_true", required=True,
+                        help="confirm isolated host with dedicated GPU access")
+    parser.add_argument("--variant", choices=IMAGES, action="append")
+    parser.add_argument("--gpu-index", default="0", choices=[str(i) for i in range(16)],
+                        help="NVIDIA index or AMD render node offset (128 + index)")
+    args = parser.parse_args()
+    if not re.fullmatch(r"[a-f0-9]{40}", args.release_sha):
+        parser.error("--release-sha must be a full Git SHA")
+    raw = args.images_json.read_bytes()
+    lock = json.loads(raw)
+    if not isinstance(lock, dict):
+        parser.error("Expected an object in images.json")
+    args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
+    requested = set(args.variant or IMAGES)
+    results = [run_variant(variant, lock, args.report_dir, gpu_index=args.gpu_index)
+               if variant in requested else {"variant": variant, "status": "NOT RUN"}
+               for variant in IMAGES]
+    summary = {"claimed_release_source_sha": args.release_sha,
+               "images_json_sha256": hashlib.sha256(raw).hexdigest(),
+               "images_json_signature_verified_by_smoke": False, "variants": results}
+    path = args.report_dir / "result.json"
+    path.write_text(json.dumps(summary, indent=2) + "\n")
+    for item in results:
+        print(f"{item['variant']}: {item['status']} {item.get('error', '')}")
+    print(path)
+    return int(any(item["status"] != "PASS" for item in results if item["variant"] in requested))
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

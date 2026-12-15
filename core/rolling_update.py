@@ -363,17 +363,16 @@ def _reconcile_core_active(rollout: dict, node: dict, workers: dict[str, dict]) 
                                 "self_test_request": request})
     elif node["phase"] == "SELF_TESTING":
         test = coordinator.get("self_test") or {}
-        if test.get("status") == "FAILED":
-            node.update({"phase": "FAILED", "error": test.get("error", "Self-test failed")})
-            return _begin_rollback(rollout, workers, node["error"])
         _ensure_self_test_request(node, rollout, rollout["target_version"], coordinator)
-        bound = _self_test_bound(test, node, rollout)
+        bound = (_self_test_bound(test, node, rollout)
+                 and coordinator.get("version") == rollout["target_version"]
+                 and str(test.get("checked_at", "")) >= str(node.get("phase_started_at", "")))
         if not bound:
             coordinator["self_test_requested_at"] = _now()
-        if (bound
-                and test.get("status") == "PASSED"
-                and coordinator.get("version") == rollout["target_version"]
-                and str(test.get("checked_at", "")) >= str(node.get("phase_started_at", ""))):
+        if bound and test.get("status") == "FAILED":
+            node.update({"phase": "FAILED", "error": test.get("error", "Self-test failed")})
+            return _begin_rollback(rollout, workers, node["error"])
+        if bound and test.get("status") == "PASSED":
             node["phase"] = "READY"
             coordinator.update({"coordinator_state": "READY"})
             coordinator.pop("self_test_requested_at", None)
@@ -470,24 +469,16 @@ def reconcile_rollout(workers: dict[str, dict]) -> dict:
                 worker.update({"desired_state": "SELF_TESTING", "self_test_requested_at": _now()})
         elif active["phase"] == "SELF_TESTING":
             test = worker.get("self_test") or {}
-            if test.get("status") == "FAILED":
-                active.update({"phase": "FAILED", "error": test.get("error", "Self-test failed")})
-                return _begin_rollback(rollout, workers, active["error"])
-            # The self-test must be PASSED, the worker must be at the target
-            # version, AND the test result must not predate the phase start
-            # to prevent a stale PASSED result from approving a different
-            # target version.  (Issue #53, #15 — self-test binding.)  Equality
-            # is accepted: coarse host clocks can stamp both within one tick.
             _ensure_self_test_request(active, rollout, rollout["target_version"], worker)
-            bound = _self_test_bound(test, active, rollout)
+            bound = (_self_test_bound(test, active, rollout)
+                     and worker.get("version") == rollout["target_version"]
+                     and str(test.get("checked_at", "")) >= str(active.get("phase_started_at", "")))
             if not bound:
                 worker["self_test_requested_at"] = _now()
-            phase_started = active.get("phase_started_at", "")
-            checked_at = str(test.get("checked_at", ""))
-            if (bound
-                    and test.get("status") == "PASSED"
-                    and worker.get("version") == rollout["target_version"]
-                    and checked_at >= phase_started):
+            if bound and test.get("status") == "FAILED":
+                active.update({"phase": "FAILED", "error": test.get("error", "Self-test failed")})
+                return _begin_rollback(rollout, workers, active["error"])
+            if bound and test.get("status") == "PASSED":
                 active["phase"] = "READY"
                 worker.pop("desired_state", None)
                 worker.pop("update_target_version", None)

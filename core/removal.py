@@ -49,9 +49,9 @@ def digest(path):
 
 
 @contextmanager
-def fence(root):
+def fence(root, path=None):
     """Same local OS lock as UpdateLease; independent recovery script needs no installed imports."""
-    path = root / "config/update" / ("update.lock.guard" if os.name == "nt" else "update.lock")
+    path = path or root / "config/update" / ("update.lock.guard" if os.name == "nt" else "update.lock")
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a+") as stream:
         if os.name == "nt":
@@ -302,13 +302,126 @@ def data_files(host, selected):
     return files
 
 
-def plan(host, purge=False):
+def _owned_backup_service(containers, root):
+    services = [
+        item for item in containers
+        if ((item.get("Config") or {}).get("Labels") or {}).get("com.docker.compose.service") == "backup-service"
+        and (item.get("State") or {}).get("Running")
+        and any(mount.get("Type") == "bind" and mount.get("Source") == str(root / "backups")
+                and mount.get("Destination") == "/data/backups" for mount in item.get("Mounts", []))
+    ]
+    return services[0]["Id"] if len(services) == 1 else None
+
+
+def _mount_records():
+    """Linux mount points, including same-filesystem binds os.path.ismount misses."""
+    try:
+        lines = Path("/proc/self/mountinfo").read_text(encoding="utf-8").splitlines()
+        return {
+            Path(re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)),
+                        left.split()[4])): right.split()[0]
+            for line in lines for left, right in [line.split(" - ", 1)]
+        }
+    except (OSError, ValueError, IndexError):
+        return {}
+
+
+def _local_backup_directory(directory):
+    mounts = _mount_records()
+    candidates = [parent for parent in mounts if directory.is_relative_to(parent)]
+    if not candidates or directory in mounts or os.path.ismount(directory):
+        return False
+    kind = mounts[max(candidates, key=lambda parent: len(parent.parts))]
+    return kind in {"ext4", "xfs", "btrfs", "zfs", "overlay", "tmpfs"}
+
+
+def _backup_inventory(host, result, ours):
     root = host.root
+    directory = root / "backups"
+    result["backup_files"] = {}
+    result["backup_snapshots"] = {}
+    result["preserve_files"] = []
+    if not directory.exists():
+        return
+    if not directory.is_dir() or directory.is_symlink() or not _local_backup_directory(directory):
+        result["retained"].append("Не підтверджено локальний каталог копій: " + str(directory))
+        entries = [directory]
+    else:
+        entries = sorted(directory.iterdir())
+        if result["backup_scope"] == "delete" and _owned_backup_service(ours, root):
+            for receipt in entries:
+                snapshot = receipt.stem
+                if (receipt.suffix != ".json" or receipt.is_symlink() or not receipt.is_file()
+                        or not re.fullmatch(r"[A-Za-z0-9_-]+", snapshot)):
+                    continue
+                try:
+                    value = read(receipt, {})
+                    if not isinstance(value, dict):
+                        continue
+                    names = value.get("parts")
+                    scope = value.get("scope", "full")
+                    if (value.get("snapshot_id") != snapshot or value.get("format") != "VERTEP-BACKUP-v1"
+                            or scope not in {"full", "db"} or not isinstance(names, list)
+                            or names != [snapshot + ".vtbackup", *[
+                                snapshot + f".vtbackup.part{n:04d}" for n in range(1, len(names))
+                            ]]):
+                        continue
+                    paths = [directory / name for name in names]
+                    mounted = _mount_records()
+                    if any(item.is_symlink() or not item.is_file() or item in mounted or os.path.ismount(item)
+                           for item in [*paths, receipt]):
+                        continue
+                    combined = hashlib.sha256()
+                    fingerprints = {}
+                    for item in paths:
+                        part = hashlib.sha256()
+                        with item.open("rb") as stream:
+                            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                                combined.update(chunk)
+                                part.update(chunk)
+                        fingerprints[str(item.relative_to(root))] = part.hexdigest()
+                    if combined.hexdigest() != value.get("sha256"):
+                        continue
+                    fingerprints[str(receipt.relative_to(root))] = digest(receipt)
+                    result["backup_files"].update(fingerprints)
+                    result["backup_snapshots"][snapshot] = scope
+                except (OSError, ValueError, UnicodeError):
+                    continue
+    retained = [item for item in entries if str(item.relative_to(root)) not in result["backup_files"]]
+    if retained:
+        result["retained"].extend("Копія або неінвентаризований файл: " + str(item) for item in retained)
+        for key in ("config/backup.key", ".update-backup.key"):
+            if (root / key).exists() or (root / key).is_symlink():
+                result["preserve_files"].append(key)
+
+
+def _verify_backup_candidates(host, selected):
+    if not selected.get("backup_snapshots"):
+        return
+    service = _owned_backup_service(owned_containers(host, host.inventory(), host.root), host.root)
+    if not service:
+        raise RuntimeError("Немає перевіреного локального Backup Service; копії не видалено")
+    for snapshot, scope in selected["backup_snapshots"].items():
+        # Authenticate/decrypt using this installation's key and check archive
+        # contents, without contacting configured remote backup providers.
+        output = host.command(["docker", "exec", service, "python", "-c",
+                               "import json,sys; from services.backup_service import verify_snapshot;"
+                               "print(json.dumps(verify_snapshot(sys.argv[1], sys.argv[2])))",
+                               snapshot, scope], timeout=BACKUP_TIMEOUT)
+        receipt = json.loads(output.strip().splitlines()[-1])
+        if receipt.get("verified") is not True or receipt.get("snapshot_id") != snapshot:
+            raise RuntimeError("Не вдалося підтвердити належність резервної копії")
+
+
+def plan(host, purge=False, backup_scope="keep"):
+    root = host.root
+    if backup_scope not in {"keep", "delete"}:
+        raise RuntimeError("Невідомий обсяг резервних копій")
     ledger = read(root / "config/removal-ownership.json")
     if not isinstance(ledger, dict) or ledger.get("schema") != 1 or ledger.get("root") != str(root):
         raise RuntimeError("Немає перевіреного ownership inventory. Стару/часткову інсталяцію слід окремо інвентаризувати; видалення заблоковано")
     result = {"schema": 1, "root": str(root), "installation_id": ledger["installation_id"],
-              "purge_data": purge, "files": {}, "units": {}, "containers": [], "networks": [],
+              "purge_data": purge, "backup_scope": backup_scope, "files": {}, "units": {}, "containers": [], "networks": [],
               "images": [], "volumes": [], "data": [], "other": [], "retained": [], "blocked": []}
     software = dict(ledger["files"])
     for name in ledger["files"]:
@@ -430,37 +543,36 @@ def plan(host, purge=False):
             result["volumes"].append(name)
         else:
             result["retained"].append("Volume: " + name)
-    # Inventory all data entries, with content fingerprints so a confirmation cannot silently grow.
+    if purge:
+        _backup_inventory(host, result, ours)
     for name in sorted(DATA):
         path = root / name
+        if purge and (name == "backups" or name in result["preserve_files"]):
+            continue
         if path.is_symlink():
             result["blocked"].append("Data symlink потребує окремого рішення: " + name)
             continue
         if not path.exists():
             continue
         if purge:
-            # The data root is confirmed, not each file's content: running services keep
-            # writing (logs, queues) until they are stopped, and a per-file hash made every
-            # live removal fail with "the list changed" (#524). Ownership is the location.
             paths = sorted(path.rglob("*")) if path.is_dir() else [path]
+            if os.path.ismount(path):
+                result["blocked"].append("Окреме монтування потребує явної перевірки: " + name)
+                continue
             for entry in paths:
-                if entry.relative_to(root).as_posix() in KEPT_DURING_REMOVAL:
+                relative = entry.relative_to(root).as_posix()
+                if relative in KEPT_DURING_REMOVAL or relative in result["preserve_files"]:
                     continue
-                if entry.is_symlink() or not entry.resolve().is_relative_to(root):
-                    raise RuntimeError("Symlink у даних; автоматичне видалення заблоковано")
+                if entry.is_symlink() or not entry.resolve().is_relative_to(root) or os.path.ismount(entry):
+                    raise RuntimeError("Symlink або mount у даних; автоматичне видалення заблоковано")
             result["data"].append({"path": str(path.relative_to(root)), "kind": "dir" if path.is_dir() else "file"})
         else:
             result["retained"].append(str(path))
     if purge:
-        # Owner decision 24.11.2026: the installation root goes completely, including content
-        # Vertep did not record (copied notes, old checkouts). Only the top-level names present
-        # now are confirmed; anything that appears later stays and is reported (PARTIAL).
+        confirmed_roots = {name.split("/", 1)[0] for name in result["files"]} | DATA
         for entry in sorted(root.iterdir()):
-            if entry.name not in DATA:
-                if not entry.is_symlink() and entry.is_dir() and any(
-                        child.is_dir() and os.path.ismount(child) for child in [entry, *entry.rglob("*")]):
-                    result["blocked"].append("Точка монтування в каталозі інсталяції: " + entry.name)
-                result["other"].append(entry.name)
+            if entry.name not in confirmed_roots:
+                result["retained"].append("Неінвентаризований ресурс: " + str(entry))
     result["volumes"] = sorted(set(result["volumes"]))
     result["retained"] = sorted(set(result["retained"]))
     result["retained"].append("Спільні пакети, apt repositories, Docker/SSH/UFW settings: походження/використання не доведено")
@@ -495,8 +607,13 @@ def summary(root, selected):
     lines.append("Буде видалено: контейнери %d, образи %d, volumes %d, systemd units %d, файли ПЗ %d, файли даних %d"
                  % (len(selected["containers"]), len(selected["images"]), len(selected["volumes"]),
                     len(selected["units"]), len(selected["files"]), len(selected["data"])))
-    if selected.get("other"):
-        lines.append("Каталог інсталяції видаляється повністю, включно з невідомим вмістом: " + str(root))
+    if selected["purge_data"]:
+        lines.append("Обсяг: повне видалення інсталяції; попередні перевірені локальні копії: "
+                     + ("видалити" if selected.get("backup_scope") == "delete" else "зберегти"))
+        lines.append(f"Файлів наявних локальних копій у плані: {len(selected.get('backup_files', {}))}")
+        lines.extend("Лишається: " + item for item in selected["retained"]
+                     if item.startswith(("Копія", "Неінвентаризований", "Не підтверджено")))
+        lines.append("Зовнішні локальні та віддалені копії ця команда не видаляє.")
     lines.append("Зберігаються сторонні та спільні ресурси: %d (перелік — у --dry-run і журналі)" % len(selected["retained"]))
     lines += ["Заблоковано: " + reason for reason in selected["blocked"]]
     return "\n".join(lines)
@@ -515,7 +632,7 @@ def create_backup(host, mode):
                and (item.get("State") or {}).get("Running")]
     if not service:
         raise RuntimeError("Backup Service цієї інсталяції не запущений")
-    output = host.command(["docker", "exec", service[0]["Id"], "python", "-m", "services.backup_service",
+    output = host.command(["docker", "exec", "-e", "BACKUP_REMOTE_CMD=", service[0]["Id"], "python", "-m", "services.backup_service",
                            "removal-snapshot", "--scope", mode], timeout=BACKUP_TIMEOUT)
     receipt = json.loads((output.strip().splitlines() or ["{}"])[-1])
     ident = str(receipt.get("snapshot_id", ""))
@@ -565,6 +682,41 @@ def stop_update_units(host, selected):
             host.command(["systemctl", "stop", name])
 
 
+def _removal_marker(plan):
+    return {"plan_sha256": plan["plan_sha256"], "installation_id": plan["installation_id"]}
+
+
+def _verify_resume_identity(host, state):
+    plan = state["plan"]
+    config = host.root / "config"
+    marker = config / "removal-in-progress.json"
+    ledger = config / "removal-ownership.json"
+    if config.is_symlink() or marker.is_symlink() or ledger.is_symlink():
+        raise RuntimeError("Небезпечний шлях ідентифікації інсталяції")
+    current = read(ledger)
+    if current is not None and (not isinstance(current, dict)
+            or current.get("root") != str(host.root)
+            or current.get("installation_id") != plan["installation_id"]):
+        raise RuntimeError("На цьому шляху вже інша інсталяція Vertep")
+    active = read(marker)
+    if active == _removal_marker(plan):
+        return
+    if active == {"plan_sha256": plan["plan_sha256"]} and current:
+        return  # old marker, additionally tied to a still-present ownership record
+    if active is not None or not state.get("finalization_cleanup_complete"):
+        raise RuntimeError("Маркер видалення відсутній або належить іншому переліку")
+    # After the durable cleanup checkpoint, only empty-directory cleanup may
+    # run. If a directory was removed and recreated, refuse to touch it.
+    identities = state.get("finalization_directories") or {}
+    for directory in (host.root, config, config / "update"):
+        if directory.is_symlink():
+            raise RuntimeError("Шлях фіналізації замінено")
+        if directory.exists():
+            stat = directory.stat()
+            if identities.get(str(directory)) != [stat.st_dev, stat.st_ino]:
+                raise RuntimeError("Каталог фіналізації замінено")
+
+
 def execute(host, selected, journal_dir, resume=False):
     config=host.root/"config"
     if config.is_symlink() or not config.resolve().is_relative_to(host.root):
@@ -576,57 +728,101 @@ def execute(host, selected, journal_dir, resume=False):
         for directory in [journal_dir.parent,journal_dir]:
             if directory.exists() and (directory.is_symlink() or directory.stat().st_uid!=0 or directory.stat().st_mode & 0o022):
                 raise RuntimeError("Небезпечний каталог recovery journal")
+    if selected.get("other"):
+        raise RuntimeError("Старий план видаляє неінвентаризовані ресурси; потрібен новий план")
     if selected["blocked"]:
         raise RuntimeError("Є ресурси з непідтвердженою належністю: " + "; ".join(selected["blocked"]))
-    if not resume and plan(host, selected["purge_data"]) != selected:
+    if resume:
+        state_path = journal_dir / "state.json"
+        if any(path.is_symlink() for path in (state_path, journal_dir, *journal_dir.parents)):
+            raise RuntimeError("Symlink у шляху журналу видалення")
+        state = read(state_path, {})
+        if state.get("plan") != selected:
+            raise RuntimeError("Журнал належить іншому переліку видалення")
+        if state.get("state") in {"SUCCEEDED", "PARTIAL"}:
+            return state  # a repeat can read the prior receipt; it cannot start another removal
+        _verify_resume_identity(host, state)
+        if state.get("state") == "FINALIZING":
+            if not selected.get("purge_data"):
+                raise RuntimeError("Журнал фіналізації не описує повне видалення")
+            return _finalize_removal(host, journal_dir)
+    if not resume and plan(host, selected["purge_data"], selected.get("backup_scope", "keep")) != selected:
         raise RuntimeError("Перелік змінився; повторіть dry-run і підтвердження")
+    if not resume:
+        _verify_backup_candidates(host, selected)
     stop_update_units(host, selected)
     with fence(host.root):
-        if not resume and plan(host, selected["purge_data"]) != selected:
+        if not resume and plan(host, selected["purge_data"], selected.get("backup_scope", "keep")) != selected:
             raise RuntimeError("Перелік змінився; повторіть dry-run і підтвердження")
         # Close CORE admission before stopping the confirmed units and containers.
-        atomic(host.root / "config/removal-in-progress.json", {"plan_sha256": selected["plan_sha256"]})
+        if resume:
+            _verify_resume_identity(host, state)
+        atomic(host.root / "config/removal-in-progress.json", _removal_marker(selected))
         state = _execute(host, selected, journal_dir)
     if selected["purge_data"]:
         # After the fence is released its lock file is no longer needed by any executor.
-        state = _finish_purge(host, journal_dir, state)
+        state = _finalize_removal(host, journal_dir)
     return state
+
+
+def _finalize_removal(host, journal_dir):
+    lock_path = journal_dir / "finalize.lock"
+    if lock_path.is_symlink():
+        raise RuntimeError("Symlink у шляху фіналізації")
+    with fence(host.root, path=lock_path):
+        state = read(journal_dir / "state.json")
+        if state["state"] in {"SUCCEEDED", "PARTIAL"}:
+            return state
+        if state["state"] != "FINALIZING":
+            raise RuntimeError("Журнал не готовий до фіналізації")
+        _verify_resume_identity(host, state)
+        return _finish_purge(host, journal_dir, state)
 
 
 def _finish_purge(host, journal_dir, state):
     """Remove the installation root with all content confirmed in the plan; anything newer is kept and reported."""
     root = host.root
-    for name in ["config/update/update.lock", "config/update/update.lock.guard"]:
-        target = root / name
-        if target.is_file() and not target.is_symlink() and target.parent.resolve().is_relative_to(root):
-            try:
-                target.unlink()
-            except OSError:
-                pass
-    for name in sorted(DATA):
-        directory = root / name
-        if directory.is_dir() and not directory.is_symlink():
-            for child in sorted(directory.rglob("*"), key=lambda p: len(p.parts), reverse=True):
-                if child.is_dir() and not child.is_symlink():
-                    try:
-                        child.rmdir()
-                    except OSError:
-                        pass
-            try:
+    if not state.get("finalization_cleanup_complete"):
+        for name in ["config/update/update.lock", "config/update/update.lock.guard"]:
+            target = root / name
+            if target.is_file() and not target.is_symlink() and target.parent.resolve().is_relative_to(root):
+                try:
+                    target.unlink()
+                except OSError:
+                    pass
+        mounted = _mount_records()
+        for name in sorted(DATA):
+            directory = root / name
+            if (directory.is_dir() and not directory.is_symlink() and directory not in mounted
+                    and not os.path.ismount(directory) and not any(directory.iterdir())):
                 directory.rmdir()
-            except OSError:
-                pass
-    confirmed = set(state["plan"].get("other", []))
-    for entry in sorted(root.iterdir()) if root.is_dir() else []:
-        if entry.name in confirmed:
-            if entry.is_symlink() or not entry.is_dir():
-                entry.unlink()  # a symlink is removed, never followed
-            else:
-                shutil.rmtree(entry)  # does not follow symlinks inside the tree
+        state["finalization_directories"] = {}
+        for directory in (root, root / "config", root / "config/update"):
+            if directory.is_dir() and not directory.is_symlink():
+                stat = directory.stat()
+                state["finalization_directories"][str(directory)] = [stat.st_dev, stat.st_ino]
+        state["finalization_cleanup_complete"] = True
+        atomic(journal_dir.resolve() / "state.json", state)
+    # The marker is the last file removed from config after all substantive
+    # steps. Keep FINALIZING until even empty directory cleanup has completed.
+    marker = root / "config/removal-in-progress.json"
+    if marker.parent.is_dir() and not marker.parent.is_symlink():
+        marker.unlink(missing_ok=True)
+        for directory in (root / "config/update", marker.parent):
+            if directory.is_dir() and not directory.is_symlink() and not any(directory.iterdir()):
+                directory.rmdir()
     leftovers = sorted(str(item) for item in root.iterdir()) if root.is_dir() else []
+    if state["plan"].get("backup_scope") == "keep":
+        intentionally_kept = {str(root / name) for name in state["plan"].get("preserve_files", [])}
+        if (root / "backups").is_dir():
+            intentionally_kept.add(str(root / "backups"))
+        config = root / "config"
+        if config.is_dir() and not config.is_symlink() and all(str(item) in intentionally_kept for item in config.iterdir()):
+            intentionally_kept.add(str(config))
+        leftovers = [name for name in leftovers if name not in intentionally_kept]
     # Earlier "not empty" notes are stale once the confirmed tree is gone.
     state["retained_unknown"] = leftovers
-    if not leftovers and root.is_dir():
+    if root.is_dir() and not any(root.iterdir()):
         root.rmdir()
     state["state"] = "PARTIAL" if state.get("retained_unknown") else "SUCCEEDED"
     atomic(journal_dir.resolve() / "state.json", state)
@@ -646,7 +842,9 @@ def find_journal(base, root):
         raise RuntimeError("Немає незавершеного журналу видалення для " + str(root))
     marker = read(root / "config/removal-in-progress.json", {})
     if len(found) > 1 and isinstance(marker, dict) and marker.get("plan_sha256"):
-        matched = [item for item in found if item.name == marker["plan_sha256"]]
+        matched = [item for item in found
+                   if (read(item / "state.json", {}).get("plan") or {}).get("plan_sha256")
+                   == marker["plan_sha256"]]
         if len(matched) == 1:
             return matched[0]
     if len(found) > 1:
@@ -737,6 +935,21 @@ def _execute(host, selected, journal_dir):
                         raise RuntimeError("Файл змінився після підтвердження: " + n)
                     target.unlink()
             step("file:" + name, remove_file)
+        # Backup payloads are explicit, fingerprinted files, never a recursive
+        # directory removal. Verify again before touching any planned copy.
+        pending_backups = [
+            (name, expected) for name, expected in selected.get("backup_files", {}).items()
+            if "backup:" + name not in state["done"]
+        ]
+        for name, expected in pending_backups:
+            backup_path = host.root / name
+            if (backup_path.parent != host.root / "backups" or backup_path.parent.is_symlink()
+                    or not _local_backup_directory(backup_path.parent) or backup_path.is_symlink()
+                    or backup_path in _mount_records()
+                    or (backup_path.exists() and (not backup_path.is_file() or digest(backup_path) != expected))):
+                raise RuntimeError("Змінився файл резервної копії: " + name)
+        for name, _ in pending_backups:
+            step("backup:" + name, lambda item=host.root / name: item.unlink(missing_ok=True))
         for item in selected["data"]:
             def remove_data(item=item):
                 # Services are stopped by now; everything in the confirmed data root goes,
@@ -751,8 +964,13 @@ def _execute(host, selected, journal_dir):
                 if target.is_file():
                     target.unlink()
                     return
-                for entry in sorted(target.rglob("*"), key=lambda p: len(p.parts), reverse=True):
-                    if entry.relative_to(host.root).as_posix() in KEPT_DURING_REMOVAL:
+                entries = sorted(target.rglob("*"), key=lambda p: len(p.parts), reverse=True)
+                mounts = _mount_records()
+                if (os.path.ismount(target) or any(mount.is_relative_to(target) for mount in mounts)
+                        or any(entry.is_dir() and os.path.ismount(entry) for entry in entries)):
+                    raise RuntimeError("Нове монтування всередині інсталяції; видалення заблоковано")
+                for entry in entries:
+                    if entry.relative_to(host.root).as_posix() in (KEPT_DURING_REMOVAL | set(selected.get("preserve_files", []))):
                         continue
                     if entry.is_symlink() or entry.is_file():
                         entry.unlink()
@@ -778,18 +996,22 @@ def _execute(host, selected, journal_dir):
                 raise RuntimeError("Змінився стан стороннього контейнера; потрібна перевірка")
         for name in selected["units"]:
             if host.unit_path(name).exists():raise RuntimeError("Залишився systemd unit")
-        # Remove only empty software directories, never recursively delete unknown contents.
-        for name in ["core", "scripts", "db", "runtime", "releases", "monitoring", "installer"]:
-            directory=host.root/name
-            if directory.is_dir() and not directory.is_symlink():
-                for child in sorted(directory.rglob("*"),key=lambda p:len(p.parts),reverse=True):
-                    if child.is_dir() and not child.is_symlink():
-                        try: child.rmdir()
-                        except OSError: pass
-                try: directory.rmdir()
-                except OSError: state.setdefault("retained_unknown",[]).append(str(directory))
-        (host.root / "config/removal-in-progress.json").unlink(missing_ok=True)
-        state["state"] = "PARTIAL" if state.get("retained_unknown") else "SUCCEEDED"
+        # Only directories implied by confirmed software records are ours
+        # to remove; do not strip handmade empty trees in those directories.
+        roots = {parent for name in selected["files"] for parent in Path(name).parents if parent != Path(".")}
+        for name in sorted(roots, key=lambda path: len(path.parts), reverse=True):
+            directory = host.root / name
+            if (directory.is_dir() and not directory.is_symlink()
+                    and directory.resolve().is_relative_to(host.root) and not os.path.ismount(directory)):
+                try:
+                    directory.rmdir()
+                except OSError:
+                    state.setdefault("retained_unknown", []).append(str(directory))
+        if selected["purge_data"]:
+            state["state"] = "FINALIZING"
+        else:
+            (host.root / "config/removal-in-progress.json").unlink(missing_ok=True)
+            state["state"] = "PARTIAL" if state.get("retained_unknown") else "SUCCEEDED"
         atomic(path, state)
         return state
     except Exception as error:
@@ -803,9 +1025,13 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Видалення лише підтверджених ресурсів інсталяції Vertep")
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--dry-run", action="store_true")
-    # #524: removal is always complete; the flag is accepted for older scripts.
+    # Both scopes remove the installed runtime and its data; backup scope
+    # is intentionally never inferred from this legacy flag.
     parser.add_argument("--purge-data", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--backup", choices=sorted(BACKUP_MODES), help="Резервна копія перед видаленням")
+    parser.add_argument("--scope", choices=("delete-backups", "keep-backups"),
+                        help="Обсяг щодо вже наявних локальних копій")
+    parser.add_argument("--backup", choices=sorted(BACKUP_MODES),
+                        help="Окрема нова копія перед видаленням (поза installation root)")
     parser.add_argument("--record", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--confirm", default="", help="SHA256 переліку, показаного dry-run")
     parser.add_argument("--resume", action="store_true")
@@ -814,27 +1040,45 @@ def main(argv=None):
         if sys.platform != "linux" or os.geteuid() != 0:
             raise RuntimeError("Потрібні Linux та права root")
         host=Host(args.root)
-        for protected in [host.root,host.root/"config"]:
+        previous = {}
+        if args.resume:
+            if args.scope is not None or args.backup is not None:
+                raise RuntimeError("Під час --resume обсяг і копія вже визначені журналом")
+            recovery = Path(__file__).resolve().parent
+            if (recovery/"state.json").exists() and recovery.is_relative_to(JOURNAL_BASE):
+                journal = recovery
+            else:
+                journal = find_journal(JOURNAL_BASE, host.root)
+            state_file = journal / "state.json"
+            if any(path.is_symlink() for path in (state_file, journal, *journal.parents)):
+                raise RuntimeError("Symlink у шляху журналу видалення")
+            previous = read(state_file, {})
+            selected = previous.get("plan") or {}
+            if selected.get("root") != str(host.root):
+                raise RuntimeError("Журнал іншої інсталяції")
+        for protected in [host.root, host.root/"config"]:
+            # A confirmed purge can already have removed these empty directories.
+            if (args.resume and previous.get("state") == "FINALIZING"
+                    and not protected.exists() and not protected.is_symlink()):
+                continue
             if protected.is_symlink() or not protected.is_dir() or protected.stat().st_uid != 0 or protected.stat().st_mode & 0o022:
                 raise RuntimeError("Installation root/config мають належати root і не дозволяти сторонній запис")
         if args.record:
             record(host); return 0
-        ledger=read(host.root/"config/removal-ownership.json",{})
-        key=hashlib.sha256((str(host.root)+str(ledger.get("installation_id",""))).encode()).hexdigest()[:24]
-        journal=JOURNAL_BASE/key
+        if not args.resume:
+            scope = args.scope
+            if scope is None and not args.confirm and sys.stdin.isatty():
+                print("1) Повністю видалити інсталяцію та її перевірені локальні резервні копії")
+                print("2) Повністю видалити інсталяцію, але зберегти її локальні резервні копії")
+                scope = {"1": "delete-backups", "2": "keep-backups"}.get(input("Оберіть 1 або 2: ").strip())
+            if scope is None:
+                raise RuntimeError("Потрібно явно обрати --scope delete-backups|keep-backups")
+            ledger = read(host.root/"config/removal-ownership.json", {})
+            key = hashlib.sha256((str(host.root)+str(ledger.get("installation_id",""))).encode()).hexdigest()[:24]
+            selected = plan(host, True, scope.split("-")[0])
+            journal = JOURNAL_BASE / (key+"-"+selected["plan_sha256"][:16])
         if args.resume:
-            recovery=Path(__file__).resolve().parent
-            if (recovery/"state.json").exists() and recovery.is_relative_to(JOURNAL_BASE):
-                journal=recovery
-            else:
-                journal=find_journal(JOURNAL_BASE,host.root)
-            previous=read(journal/"state.json")
-            if not previous: raise RuntimeError("Немає журналу для продовження")
-            selected=previous["plan"]
-            if selected["root"] != str(host.root):raise RuntimeError("Журнал іншої інсталяції")
-        else:
-            selected=plan(host,True)
-            journal=journal.with_name(journal.name+"-"+selected["plan_sha256"][:16])
+            _verify_resume_identity(host, previous)
         if args.dry_run or args.resume:
             print(json.dumps({**selected, "data_files": data_files(host, selected)},ensure_ascii=False,indent=2))
         else:
@@ -846,7 +1090,7 @@ def main(argv=None):
                 raise RuntimeError("Є ресурси з непідтвердженою належністю")
             backup=args.backup
             if backup is None and not args.confirm and sys.stdin.isatty():
-                print("Резервна копія перед видаленням: full — "+BACKUP_MODES["full"]+"; db — "+BACKUP_MODES["db"]+"; none — "+BACKUP_MODES["none"])
+                print("Окрема НОВА копія перед видаленням, поза інсталяцією (не змінює обсяг наявних копій): full — "+BACKUP_MODES["full"]+"; db — "+BACKUP_MODES["db"]+"; none — "+BACKUP_MODES["none"])
                 backup=input("Оберіть копію [full/db/none]: ").strip().lower()
             if backup not in BACKUP_MODES:
                 raise RuntimeError("Не вибрано резервну копію: --backup full|db|none")
@@ -867,6 +1111,9 @@ def main(argv=None):
             print("Резервну копію збережено поза інсталяцією: "+str(copy))
         result=execute(host,selected,journal,resume=args.resume)
         print("Результат видалення: " + result["state"] + "; журнал: " + str(journal/"state.json"))
+        for item in selected.get("retained", []):
+            if item.startswith(("Копія", "Неінвентаризований", "Не підтверджено")):
+                print("Збережено: " + item)
         for item in result.get("retained_unknown",[]):
             print("Лишилося (невідомий вміст не видаляється): "+item)
         return 0 if result["state"] == "SUCCEEDED" else 2

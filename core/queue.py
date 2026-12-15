@@ -30,6 +30,7 @@ return nil
 local raw = redis.call('HGET', KEYS[1], ARGV[1])
 if not raw then return 0 end
 local record = cjson.decode(raw)
+if ARGV[3] ~= '' and tonumber(record['lease_until']) <= tonumber(ARGV[3]) then return 0 end
 record['lease_until'] = tonumber(ARGV[2])
 redis.call('HSET', KEYS[1], ARGV[1], cjson.encode(record))
 return 1
@@ -75,7 +76,10 @@ return cjson.encode(task)
             candidate.ping()
             self._redis = candidate
         except Exception:
-            self._redis = None
+            if os.getenv("VERTEP_REQUIRE_REDIS_QUEUE", "false").strip().lower() == "true":
+                # A deployment may restart and reconnect, but must never accept
+                # work in a volatile queue during a startup Redis outage.
+                raise RuntimeError("Redis task queue required but unavailable at startup") from None
 
     @property
     def backend(self) -> str:
@@ -234,13 +238,15 @@ return cjson.encode(task)
             with self._lock:
                 self._inflight.pop(task_id, None)
 
-    def renew(self, task_id: str, lease_seconds: int | None = None) -> bool:
-        deadline = time.time() + (lease_seconds or int(os.getenv("TASK_LEASE_SECONDS", "90")))
+    def renew(self, task_id: str, lease_seconds: int | None = None, *, active_only: bool = False) -> bool:
+        now = time.time()
+        deadline = now + (lease_seconds or int(os.getenv("TASK_LEASE_SECONDS", "90")))
         if self._redis:
-            return bool(self._redis.eval(self.RENEW_LUA, 1, "vertep:tasks:inflight", task_id, deadline))
+            return bool(self._redis.eval(self.RENEW_LUA, 1, "vertep:tasks:inflight",
+                                         task_id, deadline, now if active_only else ""))
         with self._lock:
             record = self._inflight.get(task_id)
-            if not record:
+            if not record or (active_only and record[0] <= time.time()):
                 return False
             self._inflight[task_id] = (deadline, record[1])
             return True
@@ -367,11 +373,11 @@ return cjson.encode(task)
     def requeue_dead_letter(self, task_id: str) -> dict | None:
         if self._redis:
             rows = self._redis.lrange("vertep:tasks:dead", 0, -1)
-            for index, raw in enumerate(rows):
+            for raw in rows:
                 item = json.loads(raw)
                 if item.get("task_id") == task_id:
-                    self._redis.lset("vertep:tasks:dead", index, "__removed__")
-                    self._redis.lrem("vertep:tasks:dead", 1, "__removed__")
+                    if not self._redis.lrem("vertep:tasks:dead", 1, raw):
+                        return None
                     item.pop("error", None)
                     item.pop("failed_at", None)
                     return self.enqueue(item, new_attempt=True)

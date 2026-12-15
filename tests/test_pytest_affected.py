@@ -22,3 +22,17 @@ def test_any_other_change_forces_the_full_suite():
 
 def test_testmon_data_is_not_committed():
     assert "/.testmondata" in (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+
+
+def test_only_documentation_paths_ignore_textual_changes():
+    meaningful = ["requirements.txt", "requirements-dev.txt", "characters/test/system_prompt.txt",
+                  "lab/task_contract.md", "deploy/lab/requirements.txt", "docker/readme.txt"]
+    docs = ["docs/notes.txt", "docs/nested/design.md", "releases/0.0.5.62.md", "README.md"]
+    assert affected.needs_full_suite(meaningful + docs) == meaningful
+
+
+def test_rename_checks_both_exact_paths(monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(affected.subprocess, "run",
+                        lambda *args, **kwargs: SimpleNamespace(stdout="R  docs/new name.txt\x00characters/test/system_prompt.txt\x00"))
+    assert affected.needs_full_suite(affected.changed_files()) == ["characters/test/system_prompt.txt"]

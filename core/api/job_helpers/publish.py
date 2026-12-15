@@ -37,7 +37,15 @@ def _public_video_url(job) -> dict:
     return {"video_url": f"{base}/api/public/videos/{job.job_id}/{version}/{expires}/{signature}.mp4"}
 
 
-def _publish_task_for(job, channel: str, target: str | None = None) -> dict:
+def publish_dispatch_key(channel: str, channel_id: str | None = None) -> str:
+    return f"{channel}:{channel_id}" if channel_id else channel
+
+
+def publish_platform(dispatch_key: str) -> str:
+    return dispatch_key.split(":", 1)[0]
+
+
+def _publish_task_for(job, channel: str, target: str | None = None, *, channel_record=None) -> dict:
     """Build a publish task carrying the durable delivery contract.
 
     The contract pins the exact video version (path + sha256 + size) that the
@@ -47,26 +55,31 @@ def _publish_task_for(job, channel: str, target: str | None = None) -> dict:
     channel) that CORE uses to match an incoming receipt back to the intent.
     """
     delivery = _publish_delivery_contract(job)
+    key = publish_dispatch_key(channel, channel_record.channel_id if channel_record else None)
+    previous = job.publish_intent.get(key) or {}
     intent = {
         "job_id": job.job_id,
         "channel": channel,
         "video_version": delivery.get("version"),
         "video_sha256": delivery.get("sha256"),
         "video_size": delivery.get("size"),
-        "attempt": (job.publish_retry_count.get(channel, 0) + 1),
+        "attempt": (job.publish_retry_count.get(key, 0) + 1),
     }
     telegram_chat_id = ""
     if channel == "telegram":
         # var.0.0.4.86: the target is the Telegram channel of the job's brand.
         from ...publishing_targets import telegram_target
-        telegram_chat_id = telegram_target(job, target)
+        telegram_chat_id = telegram_target(job, previous.get("target") if channel_record and previous else target)
         intent["target"] = telegram_chat_id
     from ...publishing_targets import brand_channel
-    record = brand_channel(job.brand_id, channel, intent.get("target"),
-                           ((job.publish_intent or {}).get(channel) or {}).get("channel_id"))
+    record = channel_record or brand_channel(job.brand_id, channel, intent.get("target"),
+                                             previous.get("channel_id"))
     if record is not None:
         intent["channel_id"] = record.channel_id
-    job.publish_intent[channel] = intent
+    if channel_record is not None:
+        intent["target"] = previous.get("target") or channel_record.target
+        intent["dispatch_key"] = key
+    job.publish_intent[key] = intent
     # Threads downloads the video itself; other channels receive the file.
     public_link = _public_video_url(job) if channel == "threads" else {}
     if channel == "telegram":
@@ -129,6 +142,8 @@ def _match_publish_receipt(
     """
     intent = job.publish_intent.get(channel)
     if intent:
+        if ":" in channel and receipt.get("channel_id") != intent.get("channel_id"):
+            return "reject", "Receipt does not match the issued publication channel ID"
         receipt_version = receipt.get(
             "video_version") or receipt.get("version")
         if receipt_version is not None and intent.get("video_version") is not None \
@@ -149,21 +164,36 @@ def _enqueue_publish_task(
         job,
         channel: str,
         delay: float = 0,
-        target: str | None = None) -> dict | None:
+        target: str | None = None, *, channel_record=None) -> dict | None:
     has_publisher = _has_publisher_worker(job_store)
     from ...local_fallback import local_fallback_allowed
     if not has_publisher and local_fallback_allowed():
         _publish_local(job_store, job, channel)
         return None
-    task = _publish_task_for(job, channel, target)
+    task = _publish_task_for(job, channel, target, channel_record=channel_record) if channel_record else _publish_task_for(job, channel, target)
     if delay:
         task["not_before"] = time.time() + delay
     queued = task_queue.enqueue(task)
-    job.publish_task_ids[queued["task_id"]] = channel
+    job.publish_task_ids[queued["task_id"]] = task["publish_intent"].get("dispatch_key") or channel
     job_store.repository.record_task(queued, "QUEUED")
     job_store.event(
         job, f"PUBLISH TASK {queued['task_id']} QUEUED FOR {channel}")
     return queued
+
+
+def _reenqueue_publish_task(job_store, job, key: str, *, delay: float = 0):
+    """Retry the same destination/credentials, never another channel of its platform."""
+    if ":" not in key:
+        return _enqueue_publish_task(job_store, job, key, delay=delay) if delay else _enqueue_publish_task(job_store, job, key)
+    from ...publishing_targets import exact_brand_channel
+    platform = publish_platform(key)
+    intent = job.publish_intent.get(key) or {}
+    record = exact_brand_channel(job.brand_id, platform, intent.get("channel_id"))
+    if record is None or record.target != intent.get("target"):
+        job.publication_results[key] = {"channel": platform, "channel_id": intent.get("channel_id"),
+                                        "status": "FAILED", "error": "Publication destination no longer available"}
+        return None
+    return _enqueue_publish_task(job_store, job, platform, delay=delay, target=record.target, channel_record=record)
 
 
 def _publish_local(job_store, job, channel: str) -> dict:
@@ -248,6 +278,7 @@ def _handle_publish_result(
         result,
         artifacts,
         channel: str) -> None:
+    platform = publish_platform(channel)
     success = result.get("success", False)
     task_id = result.get("task_id")
     if job.active_task_id == task_id:
@@ -294,15 +325,18 @@ def _handle_publish_result(
                 job,
                 JobStatus.PUBLISHING,
                 f"PUBLISH RETRY {attempt}/{job.max_retries}: {channel} ({reason})")
-            _enqueue_publish_task(job_store, job, channel, delay=delay)
+            queued = _reenqueue_publish_task(job_store, job, channel, delay=delay)
+            if queued is None and ":" in channel and not job.publish_task_ids:
+                job_store.update(job, JobStatus.FAILED, f"Publication destination unavailable: {channel}")
         else:
             job.publish_retry_count[channel] = attempt
             job.publication_results.setdefault(
                 channel, {
-                    "channel": channel, "status": "FAILED", "error": f"{reason} AFTER RETRIES"})
+                    "channel": platform, "status": "FAILED", "error": f"{reason} AFTER RETRIES",
+                     **({"channel_id": channel.split(":", 1)[1]} if ":" in channel else {})})
             job_store.update(
                 job,
-                JobStatus.FAILED,
+                JobStatus.PUBLISHING if job.publish_task_ids else JobStatus.FAILED,
                 f"PUBLISH {channel} FAILED: {reason} AFTER RETRIES")
 
     if success:
@@ -331,7 +365,7 @@ def _handle_publish_result(
         receipt = _redact_payload(receipt)
 
         # Validate receipt schema
-        valid, error = _validate_publication_receipt(receipt, channel)
+        valid, error = _validate_publication_receipt(receipt, platform)
         if not valid:
             job_store.event(
                 job, f"PUBLISH {channel}: INVALID RECEIPT: {error}")
@@ -353,7 +387,7 @@ def _handle_publish_result(
                 job.publish_task_ids.pop(task_id, None)
             job_store.update(
                 job,
-                JobStatus.FAILED,
+                JobStatus.PUBLISHING if job.publish_task_ids else JobStatus.FAILED,
                 f"PUBLISH {channel} FAILED: RECEIPT REJECTED")
             return
         if decision == "skip":
@@ -369,8 +403,8 @@ def _handle_publish_result(
 
         if receipt_status == "PUBLISHED":
             job.published_channels.add(channel)
-            if channel not in job.published_to:
-                job.published_to.append(channel)
+            if platform not in job.published_to:
+                job.published_to.append(platform)
             job.publish_retry_count[channel] = 0
             job.publish_intent.pop(channel, None)
             # Only pop the task_id after successful validation and processing

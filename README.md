@@ -208,7 +208,9 @@ git diff --check
 Один версійний commit містить зміни, `VERSION`, запис у `CHANGELOG.md` і `releases/<VERSION>.md`; назва commit — тільки номер. Підготовка локального commit не дозволяє push.
 
 - `пуш` — підготовка версії, швидкі перевірки без локальних тестів, один commit з `[skip ci]` і відправлення в `main`; без tag, Release та автоматичного CI/Browser запуску.
-- `тест` — підготовка версії й повний локальний pytest за AGENTS.md, commit без `[skip ci]`, відправлення в `main` та CI/Browser для цього SHA; без tag і Release.
+- `тест` — підготовка версії й відбір локальних тестів через `python scripts/pytest-affected.py` (pytest-testmon для Python і погодженої документації, повний набір для змін інших файлів), commit без `[skip ci]`, відправлення в `main` та CI/Browser для цього SHA; без tag і Release.
+
+Перед push/релізом компонентів звіряйте актуальні remote-теги (`git fetch --tags origin`, без `--force`). Після підготовки кандидатного commit визначте змінені компоненти через `python scripts/component-release.py impact --base origin/main --head HEAD` і передайте список `release_components` через кому в `python scripts/component-release.py plan --components <список> --sha "$(git rev-parse HEAD)" --check`. Ненульовий код означає конфлікт; старий тег не пересувайте.
 - `реліз` — перевірка стану, за потреби повний цикл `тест`, потім GitHub Actions release workflow; без зайвого commit, якщо дерево вже чисте.
 - Release workflow збирає й перевіряє артефакти конкретного SHA. Browser gate цього SHA має бути успішним до фінальної публікації.
 

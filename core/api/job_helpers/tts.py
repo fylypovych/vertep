@@ -26,13 +26,9 @@ from ...state import (
 )
 
 
-def _tts_task_for(job, scene) -> dict:
-    character = load_character(
-        Path(
-            os.getenv(
-                "CHARACTERS_ROOT",
-                "characters")),
-        job.character_id)
+def _tts_task_for(job, scene, *, character=None) -> dict:
+    if character is None:
+        character = load_character(Path(os.getenv("CHARACTERS_ROOT", "characters")), job.character_id)
     voice_config = character.voice or {}
     return {
         "job_id": job.job_id,
@@ -216,8 +212,8 @@ def _authorize_voice_task(job, task: dict, stage: StageName, *, query: str) -> b
     return True
 
 
-def _enqueue_tts_task(job, scene, *, delay: float = 0) -> dict | None:
-    task = _tts_task_for(job, scene)
+def _enqueue_tts_task(job, scene, *, delay: float = 0, character=None) -> dict | None:
+    task = _tts_task_for(job, scene, character=character) if character is not None else _tts_task_for(job, scene)
     narration = "\n".join(item.voiceover for item in job.scenes if item.voiceover)
     if not _authorize_voice_task(job, task, StageName.TTS, query=narration or task["topic"]):
         return None

@@ -247,15 +247,16 @@ def test_bootstrap_installs_only_checksum_verified_host_update_executor():
 def test_bootstrap_defers_background_runtime_writers_until_health_is_recorded():
     bootstrap = (Path(__file__).parents[1] / "bootstrap.sh").read_text()
     stop = bootstrap.index('systemctl stop "$trigger"')
-    guard = bootstrap.index('systemctl show -p ActiveState --value "$executor"')
+    check = '\ncheck_bootstrap_executors\n'
+    guard = bootstrap.index(check)
+    post_stop_guard = bootstrap.index(check, stop)
     start = bootstrap.index('"${compose[@]}" up -d --remove-orphans')
     inventory = bootstrap.index('chmod 0600 "$INSTALL_ROOT/config/runtime-inventory.json"')
     resume = bootstrap.index('systemctl enable --no-reload --now vertep-update.path vertep-update.timer')
     capability_gate = bootstrap.index('systemctl show --property=Version --value')
-    assert capability_gate < stop
-    assert stop < guard < start < inventory < resume
+    assert capability_gate < guard < stop < post_stop_guard < start < inventory < resume
     assert bootstrap.count('systemctl enable --no-reload --now vertep-update.path') == 1
-    assert 'active|activating|deactivating)' in bootstrap
+    assert 'active|activating|deactivating|reloading)' in bootstrap
 
 
 def test_bootstrap_preflight_and_text_model_provisioning_contract():
@@ -355,36 +356,10 @@ def _load_agent():
     return module
 
 
-def test_has_interrupt_evidence_returns_false_when_empty(tmp_path):
-    """No audit log, no requests directory -> no evidence."""
-    agent = _load_agent()
-    assert agent._has_interrupt_evidence(tmp_path) is False
-
-
-def test_has_interrupt_evidence_returns_true_for_audit_log(tmp_path):
-    """Non-empty audit.jsonl is durable evidence of a mid-flight update."""
-    agent = _load_agent()
-    (tmp_path / "audit.jsonl").write_text(
-        '{"operation_id":"a","phase":"CHECKING","event_hash":"x","previous_hash":"0000"}\n',
-        encoding="utf-8")
-    assert agent._has_interrupt_evidence(tmp_path) is True
-
-
-def test_has_interrupt_evidence_returns_true_for_pending_requests(tmp_path):
-    """A pending request file is durable evidence."""
-    agent = _load_agent()
-    requests_dir = tmp_path / "requests"
-    requests_dir.mkdir()
-    (requests_dir / "req-abc.json").write_text('{"action":"update"}', encoding="utf-8")
-    assert agent._has_interrupt_evidence(tmp_path) is True
-
-
-def test_has_interrupt_evidence_handles_unreadable_audit(tmp_path):
-    """Corrupted/unreadable audit.jsonl should not cause a crash."""
-    agent = _load_agent()
-    audit = tmp_path / "audit.jsonl"
-    audit.write_bytes(b"\xff\xfe\x00\x00\x80")  # noqa: use raw bytes, not encoding
-    assert agent._has_interrupt_evidence(tmp_path) is False
+def _write_apply_transaction(state_dir):
+    (state_dir / "apply-transaction.json").write_text(json.dumps({
+        "phase": "APPLY", "request_id": "a" * 32, "target_version": "0.0.5.62"
+    }), encoding="utf-8")
 
 
 def test_interrupted_update_recovery_after_restart_rolls_back(tmp_path, monkeypatch):
@@ -397,25 +372,38 @@ def test_interrupted_update_recovery_after_restart_rolls_back(tmp_path, monkeypa
     (state_dir / "status.json").write_text(json.dumps({
         "state": "RUNNING", "phase": "UPDATING", "request_id": "a" * 32,
         "log": []}), encoding="utf-8")
+    _write_apply_transaction(state_dir)
     commands = []
-    monkeypatch.setattr(agent, "run",
-                        lambda cmd, root, **kw: commands.append(cmd) or "")
-    agent.recover_if_interrupted(tmp_path / "root", state_dir)
-    assert len(commands) == 1 and "rollback" in " ".join(commands[0])
+    monkeypatch.setattr(agent, "run_fenced",
+                        lambda cmd, *_args, **_kw: commands.append(cmd) or "")
+    assert agent.recover_if_interrupted(tmp_path / "root", state_dir)
+    assert commands[0][-3:] == ["verify-update-recovery", "a" * 32, "0.0.5.62"]
+    assert commands[1][-1] == "rollback"
+    assert not (state_dir / "apply-transaction.json").exists()
     status = json.loads((state_dir / "status.json").read_text(encoding="utf-8"))
     assert status["state"] == "ROLLED_BACK"
 
-def test_recover_if_interrupted_unreadable_status_with_evidence(tmp_path, monkeypatch):
-    """When status.json is unreadable but audit.jsonl has entries, recovery triggers."""
+def test_recovery_ignores_audit_and_queued_request(tmp_path, monkeypatch):
     agent = _load_agent()
-    monkeypatch.setenv("UPDATE_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(agent, "run_fenced", lambda *a, **k: pytest.fail("unexpected recovery"))
     agent.append_audit(tmp_path, {"operation_id": "test", "phase": "UPDATING"})
+    (tmp_path / "requests").mkdir()
+    (tmp_path / "requests" / "queued.json").write_text('{"action":"update"}')
     (tmp_path / "status.json").write_bytes(b"{truncated")
-    with pytest.raises(Exception):
-        agent.recover_if_interrupted(Path("/nonexistent"), tmp_path)
-    status = json.loads((tmp_path / "status.json").read_text(encoding="utf-8"))
-    assert status["phase"] == "RECOVERING"
-    assert "unreadable" in status["message"]
+    assert not agent.recover_if_interrupted(tmp_path, tmp_path)
+    assert (tmp_path / "status.json").read_bytes() == b"{truncated"
+
+
+def test_recovery_rejects_unverified_snapshot(tmp_path, monkeypatch):
+    agent = _load_agent()
+    _write_apply_transaction(tmp_path)
+    commands = []
+    def verify(cmd, *_args, **_kwargs):
+        commands.append(cmd)
+        raise RuntimeError("snapshot operation-id mismatch")
+    monkeypatch.setattr(agent, "run_fenced", verify)
+    assert not agent.recover_if_interrupted(tmp_path, tmp_path)
+    assert len(commands) == 1 and commands[0][-3] == "verify-update-recovery"
 
 
 def test_recover_if_interrupted_unreadable_status_no_evidence(tmp_path, monkeypatch):
@@ -744,6 +732,7 @@ def test_recover_blocks_on_cancel_fence(tmp_path, monkeypatch):
     (tmp_path / "status.json").write_text(
         json.dumps({"state": "RUNNING", "phase": "UPDATING",
                     "request_id": "a" * 32, "log": []}), encoding="utf-8")
+    _write_apply_transaction(tmp_path)
     (tmp_path / "cancel-fence.json").write_text(
         json.dumps({"operation_id": "a" * 32}), encoding="utf-8")
     attempts: list = []
@@ -870,6 +859,8 @@ def _assert_failed_apply_rolls_back(tmp_path, monkeypatch, failure, expected):
     commands = []
     monkeypatch.setattr(agent, "run", lambda cmd, root, **kw: commands.append(cmd) or "")
     def timed_out(cmd, *_args, **_kwargs):
+        if "verify-update-recovery" in cmd:
+            return ""
         if "rollback" in cmd:
             return commands.append(cmd) or ""
         raise RuntimeError(failure)
@@ -921,13 +912,13 @@ def test_rollback_invokes_vertep_script(tmp_path, monkeypatch):
     agent = _load_agent()
     monkeypatch.setattr(agent, "verify_restored_release", lambda: None)
     commands_run = []
-    monkeypatch.setattr(agent, "run", lambda cmd, root, **kw: (
+    monkeypatch.setattr(agent, "run_fenced", lambda cmd, *_args, **kw: (
         commands_run.append(cmd), "rollback output")[1])
     monkeypatch.setattr(agent, "atomic_json", lambda *a, **kw: None)
     import core.system_state as _ss
     monkeypatch.setattr(_ss, "set_system_state", lambda *a, **kw: None)
     state = {"state": "RUNNING", "phase": "UPDATING", "log": []}
-    agent._attempt_rollback(tmp_path, tmp_path, state)
+    agent._attempt_rollback(tmp_path, tmp_path, state, object())
     assert any("rollback" in str(cmd) for cmd in commands_run)
     assert state["state"] == "ROLLED_BACK"
 

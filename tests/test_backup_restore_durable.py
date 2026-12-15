@@ -221,3 +221,123 @@ def test_restore_preserves_file_hashes_and_is_idempotent(backup_env, monkeypatch
     src = inspect.getsource(backup_service)
     assert "operations.json" in src
     assert ".restore-state" in src
+
+
+def test_failed_pg_restore_leaves_live_config_and_storage_untouched(monkeypatch, backup_env):
+    from pathlib import Path
+    from subprocess import CompletedProcess
+
+    config = backup_env.parent / "config"
+    storage = backup_env.parent / "storage"
+    dump = backup_env.parent / "disposable.dump"
+    monkeypatch.setenv("BACKUP_PG_DUMP_CMD", "synthetic-pg-dump")
+    monkeypatch.setenv("BACKUP_PG_DUMP_PATH", str(dump))
+    monkeypatch.delenv("BACKUP_PG_RESTORE_CMD", raising=False)
+    monkeypatch.setattr(backup_service, "_pg_client_mismatch", lambda: None)
+    commands = []
+
+    def commands_without_postgres(command, **kwargs):
+        commands.append(command)
+        if command == "synthetic-pg-dump":
+            dump.write_bytes(b"synthetic-database-dump")
+            return CompletedProcess(command, 0)
+        assert command[0] == "pg_restore"
+        assert "--single-transaction" in command
+        assert Path(command[-1]).read_bytes() == b"synthetic-database-dump"
+        return CompletedProcess(command, 1, stderr=b"synthetic restore failure")
+
+    monkeypatch.setattr(backup_service, "_run_command", commands_without_postgres)
+    emergency = []
+    monkeypatch.setattr(backup_service, "_set_emergency", emergency.append)
+    client = TestClient(backup_service.app)
+    record = storage / "job.txt"
+    record.write_text("snapshot artifact", encoding="utf-8")
+    snapshot = client.post("/snapshots", json={"job_id": "d9-config"})
+    assert snapshot.status_code == 200
+    sid = snapshot.json()["snapshot_id"]
+    cfg = config / "a.txt"
+    cfg.write_text("current config", encoding="utf-8")
+    record.write_text("current artifact", encoding="utf-8")
+    added = config / "current-only.txt"
+    added.write_text("must not be deleted", encoding="utf-8")
+    token = client.post(f"/snapshots/{sid}/restore").json()["confirmation_token"]
+    response = client.post(f"/snapshots/{sid}/restore/confirm", params={"token": token})
+    assert response.status_code == 500, response.text
+    assert "pg_restore failed" in response.text and emergency
+    assert len(commands) == 3  # original snapshot, pre-restore snapshot, failed pg_restore
+    assert cfg.read_text(encoding="utf-8") == "current config"
+    assert record.read_text(encoding="utf-8") == "current artifact"
+    assert added.read_text(encoding="utf-8") == "must not be deleted"
+    assert client.get(f"/snapshots/{sid}/restore/progress").json()["status"] == "error"
+
+
+def test_postgres_normal_from_snapshot_cannot_open_restore_admission(monkeypatch, backup_env):
+    from subprocess import CompletedProcess
+    from core import system_state
+
+    config = backup_env.parent / "config"
+    storage = backup_env.parent / "storage"
+    monkeypatch.setenv("CONFIG_ROOT", str(config))
+    monkeypatch.setenv("SYSTEM_STATE_BACKEND", "postgres")
+    monkeypatch.setenv("BACKUP_CORE_URL", "http://synthetic.invalid")
+    dump = backup_env.parent / "disposable.dump"
+    monkeypatch.setenv("BACKUP_PG_DUMP_CMD", "synthetic-pg-dump")
+    monkeypatch.setenv("BACKUP_PG_DUMP_PATH", str(dump))
+    monkeypatch.delenv("BACKUP_PG_RESTORE_CMD", raising=False)
+    monkeypatch.setattr(backup_service, "_pg_client_mismatch", lambda: None)
+    marker = config / system_state.RESTORE_ADMISSION_MARKER
+    database = {"state": "MAINTENANCE"}
+    monkeypatch.setattr(system_state, "_database_state", database.copy)
+    monkeypatch.setattr(backup_service, "_get_system_state", system_state.get_system_state)
+
+    def fake_global_state(state, *_args, **_kwargs):
+        database["state"] = state
+    monkeypatch.setattr(backup_service, "_set_system_state", fake_global_state)
+
+    def fake_pg(command, **_kwargs):
+        if command == "synthetic-pg-dump":
+            dump.write_bytes(b"synthetic-dump")
+        else:
+            assert command[0] == "pg_restore"
+            assert marker.exists()
+            database["state"] = "NORMAL"  # The restored singleton says NORMAL; CORE must ignore it.
+            assert system_state.get_system_state()["state"] == "RECOVERING"
+            assert not system_state.jobs_may_be_created() and not system_state.dispatch_allowed()
+            assert not system_state.operation_allowed("configuration")
+        return CompletedProcess(command, 0)
+
+    def fake_health(_destinations):
+        assert marker.exists()
+        assert (storage / "job.txt").read_text() == "snapshot artifact"
+        assert not system_state.jobs_may_be_created()
+
+    monkeypatch.setattr(backup_service, "_run_command", fake_pg)
+    monkeypatch.setattr(backup_service, "_post_restore_health_check", fake_health)
+    client = TestClient(backup_service.app)
+    record = storage / "job.txt"
+    record.write_text("snapshot artifact")
+    snapshot = client.post("/snapshots", json={"job_id": "restore-admission"})
+    assert snapshot.status_code == 200
+    sid = snapshot.json()["snapshot_id"]
+    record.write_text("live artifact")
+    token = client.post(f"/snapshots/{sid}/restore").json()["confirmation_token"]
+    response = client.post(f"/snapshots/{sid}/restore/confirm", params={"token": token})
+    assert response.status_code == 200, response.text
+    assert not marker.exists() and system_state.get_system_state()["state"] == "NORMAL"
+
+
+def test_invalid_snapshot_does_not_leave_restore_admission_marker(monkeypatch, backup_env):
+    from core import system_state
+
+    client = TestClient(backup_service.app)
+    sid = client.post("/snapshots", json={"job_id": "extract-failure"}).json()["snapshot_id"]
+    token = client.post(f"/snapshots/{sid}/restore").json()["confirmation_token"]
+
+    def fail_before_mutation(*_args):
+        raise ValueError("Synthetic validation failure")
+
+    monkeypatch.setattr(backup_service, "_safe_extract", fail_before_mutation)
+    monkeypatch.setattr(backup_service, "_set_emergency", lambda _reason: None)
+    response = client.post(f"/snapshots/{sid}/restore/confirm", params={"token": token})
+    assert response.status_code == 500
+    assert not (backup_env.parent / "config" / system_state.RESTORE_ADMISSION_MARKER).exists()

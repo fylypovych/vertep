@@ -121,9 +121,14 @@ export class LabApiService {
     return this.http.get<Record<string, any>>(`${BASE}/real-tests/scenarios`);
   }
 
-  startRealTest(rt_id: string, issue_number: number | null): Observable<Record<string, any>> {
+  realTestConfirmation(rtId: string): Observable<Record<string, any>> {
+    return this.http.get<Record<string, any>>(`${BASE}/real-tests/scenarios/${encodeURIComponent(rtId)}/confirmation`,
+      { headers: this.owner.headers() });
+  }
+
+  startRealTest(rt_id: string, issue_number: number | null, confirmation_token?: string): Observable<Record<string, any>> {
     return this.http.post<Record<string, any>>(`${BASE}/real-tests/run`,
-      { rt_id, issue_number }, { headers: this.owner.headers() });
+      { rt_id, issue_number, confirmation_token }, { headers: this.owner.headers() });
   }
 
   realTestRuns(): Observable<{ runs: Record<string, any>[] }> {

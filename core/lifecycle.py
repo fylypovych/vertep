@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from core.api.job_helpers import _job_is_due
 from core.api.job_helpers import _prepare_and_dispatch
 from core.models import JobStatus
@@ -16,6 +16,17 @@ import logging
 import os
 from core.runtime import _watchdog
 from core.telegram.handlers import (_start_telegram_polling, _stop_telegram_polling, _recover_stale_update_operations, _reconcile_restart_operations)
+
+async def _supervise_watchdog() -> None:
+    while True:
+        try:
+            await _watchdog()
+        except Exception:
+            logger.exception("Watchdog stopped unexpectedly; restarting")
+        else:
+            logger.error("Watchdog exited unexpectedly; restarting")
+        await asyncio.sleep(1)
+
 
 async def _refresh_node_crl() -> None:
     while True:
@@ -121,7 +132,7 @@ async def lifespan(_app):
                 store.save_worker(worker)
         store.repository.record_task(task, "RELEASED", owner, error="task interrupted by CORE restart")
     _redispatch_after_restart()
-    watchdog_task = asyncio.create_task(_watchdog())
+    watchdog_task = asyncio.create_task(_supervise_watchdog(), name="core-watchdog")
     from .module.first_run import provision_initial_modules
     module_setup_task = asyncio.create_task(provision_initial_modules())
     # Issue #174.3: an update operation whose host request was lost must reach
@@ -153,10 +164,14 @@ async def lifespan(_app):
     # reconciliation above has queued, so it starts after the recovery.
     _start_telegram_polling()
     crl_task = asyncio.create_task(_refresh_node_crl()) if mtls_required else None
-    yield
-    if crl_task is not None:
-        crl_task.cancel()
-    watchdog_task.cancel()
-    module_setup_task.cancel()
-    _stop_telegram_polling()
+    try:
+        yield
+    finally:
+        if crl_task is not None:
+            crl_task.cancel()
+        watchdog_task.cancel()
+        module_setup_task.cancel()
+        _stop_telegram_polling()
+        with suppress(asyncio.CancelledError):
+            await watchdog_task
 

@@ -192,6 +192,9 @@ class AssemblyProvider(ABC):
         subtitles: Path | None = None,
         aspect_ratio: str = "16:9",
         preset: str | None = None,
+        *,
+        music: Path | None = None,
+        watermark: Path | None = None,
     ) -> Path:
         ...
 

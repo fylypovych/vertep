@@ -283,7 +283,7 @@ input[type='file']::file-selector-button:hover {
 
 /* ===== Mission Control theme tokens (MIT, Builderz Labs) ===== */
 @layer base {
-  .mc-shell {
+  :is(.mc-shell, :root[data-vertep-mc-theme]) {
     /* oklch-based color system for perceptual uniformity */
     --background: 0 0% 100%;
     --foreground: 240 10% 3.9%;
@@ -328,7 +328,7 @@ input[type='file']::file-selector-button:hover {
     --surface-3: 240 5% 88%;
   }
 
-  .mc-shell.mc-dark {
+  :is(.mc-shell.mc-dark, :root[data-vertep-mc-dark]) {
     /* Void palette */
     --background: 215 27% 4%;
     --foreground: 210 20% 92%;
@@ -384,7 +384,7 @@ input[type='file']::file-selector-button:hover {
   /* Inherits from .mc-dark — no overrides needed */
 }
 
-.mc-shell.midnight-blue {
+:is(.mc-shell.midnight-blue, :root[data-vertep-mc-theme="midnight-blue"]) {
   --background: 222 47% 5%;
   --foreground: 213 20% 92%;
   --card: 222 44% 8%;
@@ -421,7 +421,7 @@ input[type='file']::file-selector-button:hover {
   --surface-3: 222 25% 16%;
 }
 
-.mc-shell.synthwave {
+:is(.mc-shell.synthwave, :root[data-vertep-mc-theme="synthwave"]) {
   --background: 270 30% 5%;
   --foreground: 300 10% 92%;
   --card: 270 35% 9%;
@@ -458,7 +458,7 @@ input[type='file']::file-selector-button:hover {
   --surface-3: 270 22% 18%;
 }
 
-.mc-shell.solarized-dark {
+:is(.mc-shell.solarized-dark, :root[data-vertep-mc-theme="solarized-dark"]) {
   --background: 192 100% 5%;
   --foreground: 44 10% 80%;
   --card: 192 81% 8%;
@@ -495,7 +495,7 @@ input[type='file']::file-selector-button:hover {
   --surface-3: 194 35% 16%;
 }
 
-.mc-shell.catppuccin {
+:is(.mc-shell.catppuccin, :root[data-vertep-mc-theme="catppuccin"]) {
   --background: 240 21% 12%;
   --foreground: 227 68% 88%;
   --card: 240 21% 15%;
@@ -532,7 +532,7 @@ input[type='file']::file-selector-button:hover {
   --surface-3: 240 15% 23%;
 }
 
-.mc-shell.dracula {
+:is(.mc-shell.dracula, :root[data-vertep-mc-theme="dracula"]) {
   --background: 231 15% 16%;
   --foreground: 60 30% 96%;
   --card: 232 14% 19%;
@@ -569,7 +569,7 @@ input[type='file']::file-selector-button:hover {
   --surface-3: 232 10% 28%;
 }
 
-.mc-shell.nord {
+:is(.mc-shell.nord, :root[data-vertep-mc-theme="nord"]) {
   --background: 220 16% 16%;
   --foreground: 219 28% 88%;
   --card: 222 16% 19%;
@@ -606,7 +606,7 @@ input[type='file']::file-selector-button:hover {
   --surface-3: 220 12% 28%;
 }
 
-.mc-shell.vercel {
+:is(.mc-shell.vercel, :root[data-vertep-mc-theme="vercel"]) {
   --background: 0 0% 0%;
   --foreground: 0 0% 93%;
   --card: 0 0% 7%;
@@ -643,7 +643,7 @@ input[type='file']::file-selector-button:hover {
   --surface-3: 0 0% 15%;
 }
 
-.mc-shell.retro-terminal {
+:is(.mc-shell.retro-terminal, :root[data-vertep-mc-theme="retro-terminal"]) {
   --background: 0 0% 2%;
   --foreground: 120 100% 50%;
   --card: 0 0% 5%;
@@ -680,7 +680,7 @@ input[type='file']::file-selector-button:hover {
   --surface-3: 120 10% 13%;
 }
 
-.mc-shell.paper {
+:is(.mc-shell.paper, :root[data-vertep-mc-theme="paper"]) {
   --background: 40 40% 95%;
   --foreground: 30 10% 15%;
   --card: 40 35% 92%;
@@ -1290,3 +1290,10 @@ app-setup.mc-public > div > main {
 .mc-shell.mc-dark .text-amber-500 { color: hsl(var(--warning)); }
 .mc-shell.mc-dark .text-violet-500 { color: hsl(var(--void-violet)); }
 .mc-shell.mc-dark .text-red-500 { color: hsl(var(--destructive)); }
+
+/* Mission Control dashboard density and semantic telemetry track; other panels are unchanged. */
+.mc-shell .mc-dashboard-resource-track { background-color: hsl(var(--muted)); }
+.mc-shell .mc-health-ok-surface { background-color: hsl(var(--success) / 0.12); }
+.mc-shell .mc-health-error-surface { background-color: hsl(var(--destructive) / 0.12); }
+.mc-shell .mc-health-fill-success { background-color: hsl(var(--success)); }
+.mc-shell .mc-health-fill-warning { background-color: hsl(var(--warning)); }

@@ -24,10 +24,7 @@ from .assembly import (
     _assembly_retry_task,
 )
 from .tts import _tts_attempts_used
-from .script import (
-    _enqueue_script_task,
-    _load_character_prompt,
-)
+from .script import _retry_script_after_profile_lookup
 from .publish import _enqueue_publish_task
 from .dispatch import (
     _dispatch_tts,
@@ -83,15 +80,10 @@ def _recover_stale_workers(lost_nodes: set[str] | None = None) -> None:
                 worker.get("node_name"),
                 error="script worker heartbeat timed out")
             if job.script_attempt <= getattr(job, "max_retries", 3):
-                system_prompt, character = _load_character_prompt(job)
-                _enqueue_script_task(
-                    store,
-                    job,
-                    system_prompt,
-                    character,
-                    revision=job.revision)
-                store.event(
-                    job, f"{worker.get('node_name')} OFFLINE; SCRIPT TASK {current_task} REQUEUED")
+                task = {"job_id": job.job_id, "task_id": current_task, "task": "script"}
+                if _retry_script_after_profile_lookup(store, job, task):
+                    store.event(
+                        job, f"{worker.get('node_name')} OFFLINE; SCRIPT TASK {current_task} REQUEUED")
             else:
                 task_queue.dead_letter({"job_id": job.job_id,
                                         "task_id": current_task,
@@ -119,7 +111,13 @@ def _recover_stale_workers(lost_nodes: set[str] | None = None) -> None:
             task_queue.discard(current_task)
             channel = job.publish_task_ids.pop(current_task, None)
             job.assigned_worker = None
-            _enqueue_publish_task(store, job, channel)
+            if ":" in (channel or ""):
+                from .publish import _reenqueue_publish_task
+                queued = _reenqueue_publish_task(store, job, channel)
+                if queued is None and not job.publish_task_ids:
+                    store.update(job, JobStatus.FAILED, f"Publication destination unavailable: {channel}")
+            else:
+                _enqueue_publish_task(store, job, channel)
             store.event(
                 job, f"PUBLISH TASK {current_task} REQUEUED FOR {channel}")
             worker["current_job"] = None

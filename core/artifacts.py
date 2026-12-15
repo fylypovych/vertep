@@ -62,15 +62,20 @@ def get_job_artifacts(job: Job, job_root: Path) -> list[dict]:
     return [item.model_dump() for item in job.artifacts]
 
 
+def _verify_artifact_at(base: Path, item: ArtifactRecord) -> dict:
+    path = (base / item.path).resolve()
+    exists = base in path.parents and path.is_file()
+    actual_sha256 = _digest(path) if exists else None
+    return {"artifact_id": item.artifact_id, "path": item.path,
+            "exists": exists, "valid": exists and actual_sha256 == item.sha256,
+            "expected_sha256": item.sha256, "actual_sha256": actual_sha256}
+
+
+def verify_artifact(job: Job, job_root: Path, item: ArtifactRecord) -> dict:
+    """Verify one registered artifact without reading other Job files."""
+    return _verify_artifact_at((job_root / job.job_id).resolve(), item)
+
+
 def verify_artifacts(job: Job, job_root: Path) -> list[dict]:
     base = (job_root / job.job_id).resolve()
-    results = []
-    for item in job.artifacts:
-        path = (base / item.path).resolve()
-        safe = path == base or base in path.parents
-        exists = safe and path.is_file()
-        actual_sha256 = _digest(path) if exists else None
-        results.append({"artifact_id": item.artifact_id, "path": item.path,
-                        "exists": exists, "valid": exists and actual_sha256 == item.sha256,
-                        "expected_sha256": item.sha256, "actual_sha256": actual_sha256})
-    return results
+    return [_verify_artifact_at(base, item) for item in job.artifacts]

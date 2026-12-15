@@ -13,6 +13,7 @@ import hashlib
 import hmac
 import json
 import threading
+from contextlib import suppress
 import time
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
@@ -80,7 +81,8 @@ def installed(api, tmp_path, monkeypatch, module_postgres, character_database_po
     _finish_executor_work(executor)
     server.shutdown()
     server.server_close()
-    connection.close()
+    with suppress(pg8000.dbapi.InterfaceError):
+        connection.close()
 
 
 def _call(installed, method, path, *, role="moderator", brands="brand-b", body=None):
@@ -144,6 +146,11 @@ def test_deactivation_spares_running_and_pending_material_and_archive_restores_e
     assert result["migrated"] == ["legacy-hero"] and not result["errors"]
     assert _call(installed, "POST", "/characters/legacy-hero/activate?brand_id=brand-b")[0] == 200
 
+    # CORE cannot access the module filesystem: this is a Gateway-only profile.
+    core_characters = tmp_path / "empty-core-characters"
+    core_characters.mkdir()
+    monkeypatch.setenv("CHARACTERS_ROOT", str(core_characters))
+
     # -- brand A uses B's active character: one job runs, one waits for approval --
     def create(brand):
         return api.post("/api/jobs", json={"topic": "Спільний", "character_id": "legacy-hero", "brand_id": brand})
@@ -174,7 +181,23 @@ def test_deactivation_spares_running_and_pending_material_and_archive_restores_e
     # The generation that was already running finishes its step after the deactivation.
     from tests.test_features import _complete_script_task
     monkeypatch.setenv("NODE_API_TOKEN", "worker-token")
+    monkeypatch.setenv("DEMO_MODE", "true")  # no inference service/network in this test
+    from worker import role_executor
+    execute = role_executor.execute_role_task
+    claimed = []
+
+    def observe(role, task, **options):
+        if not options:
+            claimed.append(task)
+        return execute(role, task, **options)
+
+    monkeypatch.setattr(role_executor, "execute_role_task", observe)
     _complete_script_task(api, running_job.job_id)
+    [script_task] = claimed
+    assert script_task["job_id"] == running_job.job_id
+    assert script_task["character"]["id"] == "legacy-hero"
+    assert script_task["system_prompt"] == profile["system_prompt"]
+    assert script_task["character"]["generation"] == profile["generation"]
     finished = store.jobs[running_job.job_id]
     assert finished.script is not None and finished.status != running_status, finished.status
     decision = api.post(f"/api/jobs/{pending_job.job_id}/shared-approval",

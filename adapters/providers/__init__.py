@@ -177,10 +177,13 @@ class DefaultAssemblyProvider(AssemblyProvider):
         subtitles: Path | None = None,
         aspect_ratio: str = "16:9",
         preset: str | None = None,
+        *,
+        music: Path | None = None,
+        watermark: Path | None = None,
     ) -> Path:
         return self._adapter.assemble_clips(
             output, clips, audio=audio, subtitles=subtitles,
-            aspect_ratio=aspect_ratio, preset=preset,
+            aspect_ratio=aspect_ratio, preset=preset, music=music, watermark=watermark,
         )
 
     def concat_audio(self, sources: list[Path], output: Path) -> Path:

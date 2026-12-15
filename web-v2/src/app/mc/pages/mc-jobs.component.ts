@@ -1,6 +1,6 @@
 import { panelRoutePrefix } from '../../core/services/ui-version.service';
 import { TPipe } from '../../core/i18n/t.pipe';
-import { Component, Input, OnInit, signal, OnDestroy } from '@angular/core';
+import { Component, Input, OnInit, computed, signal, OnDestroy } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterModule } from '@angular/router';
@@ -9,12 +9,12 @@ import { QueueApiService } from '../../core/api/queue.api';
 import { ResourcesApiService } from '../../core/api/resources.api';
 import { ToastService } from '../../core/services/toast.service';
 import { ConfirmService } from '../../core/services/confirm.service';
-import { Job, Character, Brand, Workflow, JobCreate, JobPage, QueueState, DeadLetterTask } from '../../core/models';
+import { Job, Brand, Workflow, JobCreate, JobPage, QueueState, DeadLetterTask } from '../../core/models';
 import { VertepDatePipe } from '../../shared/vertep-date.pipe';
 import { LoadingStateComponent } from '../../shared/loading-state.component';
 import { ErrorStateComponent } from '../../shared/error-state.component';
 import { inStatusGroup, jobActionAllowed, statusLabel } from '../../core/presentation';
-import { Subscription, timer, forkJoin } from 'rxjs';
+import { Subscription, timer, forkJoin, map } from 'rxjs';
 import { PolicyService } from '../../core/services/policy.service';
 import { RemoteState } from '../../core/state/remote-state';
 
@@ -231,6 +231,18 @@ import { RemoteState } from '../../core/state/remote-state';
       <div class="bg-card rounded-xl p-6 w-full max-w-lg mx-4">
         <h3 class="text-lg font-semibold text-foreground mb-4">{{ 'Нове завдання' | t }}</h3>
         <div class="space-y-4">
+          @if (jobResourcesLoading()) {
+            <app-loading-state />
+          }
+          @if (charactersState.failed()) {
+            <app-error-state data-testid="job-characters-error" [message]="'Не вдалося завантажити персонажів' | t" (retry)="loadCharacters()" />
+          }
+          @if (brandsState.failed()) {
+            <app-error-state data-testid="job-brands-error" [message]="'Не вдалося завантажити бренди' | t" (retry)="loadBrands()" />
+          }
+          @if (workflowsState.failed()) {
+            <app-error-state data-testid="job-workflows-error" [message]="'Не вдалося завантажити workflow' | t" (retry)="loadWorkflows()" />
+          }
           <div>
             <label class="block text-sm font-medium text-slate-700 mb-1">{{ 'Тема' | t }}</label>
             <input [(ngModel)]="newJob.topic" data-testid="job-topic-input" placeholder="{{ 'Наприклад, Історія про діда Самогонщика' | t }}" class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500">
@@ -239,7 +251,7 @@ import { RemoteState } from '../../core/state/remote-state';
           <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
               <label class="block text-sm font-medium text-slate-700 mb-1">{{ 'Персонаж' | t }}</label>
-              <select [(ngModel)]="newJob.character_id" class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500">
+              <select [(ngModel)]="newJob.character_id" data-testid="job-character-select" [disabled]="!charactersState.ready()" class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500">
                 <option value="">{{ 'За замовчуванням' | t }}</option>
                 @for (character of characters(); track character.id) {
                   <option [value]="character.id">{{ character.name }} ({{ character.id }})</option>
@@ -248,7 +260,7 @@ import { RemoteState } from '../../core/state/remote-state';
             </div>
             <div>
               <label class="block text-sm font-medium text-slate-700 mb-1">{{ 'Бренд' | t }}</label>
-              <select [(ngModel)]="newJob.brand_id" class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500">
+              <select [(ngModel)]="newJob.brand_id" data-testid="job-brand-select" [disabled]="!brandsState.ready()" class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500">
                 <option value="">{{ 'За замовчуванням' | t }}</option>
                 @for (brand of brands(); track brand.id) {
                   <option [value]="brand.id">{{ brand.name }} ({{ brand.id }})</option>
@@ -274,7 +286,7 @@ import { RemoteState } from '../../core/state/remote-state';
           <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
               <label class="block text-sm font-medium text-slate-700 mb-1">Workflow</label>
-              <select [(ngModel)]="newJob.workflow" class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500">
+              <select [(ngModel)]="newJob.workflow" data-testid="job-workflow-select" [disabled]="!workflowsState.ready()" class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500">
                 <option value="">{{ 'Без workflow' | t }}</option>
                 @for (workflow of workflows(); track workflow.kind + '/' + workflow.name) {
                   <option [value]="'workflows/' + workflow.kind + '/' + workflow.name">{{ workflow.kind }}/{{ workflow.name }}</option>
@@ -313,7 +325,7 @@ import { RemoteState } from '../../core/state/remote-state';
         </div>
         <div class="flex justify-end gap-2 mt-6">
           <button (click)="showCreateModal = false" class="px-4 py-2 text-muted-foreground hover:text-slate-800 text-sm font-medium">{{ 'Скасувати' | t }}</button>
-          <button (click)="createJob()" [disabled]="creating" class="px-4 py-2 bg-emerald-600 text-primary-foreground rounded-lg hover:bg-emerald-700 text-sm font-medium disabled:opacity-50">{{ (creating ? 'Створення...' : 'Створити') | t }}</button>
+          <button (click)="createJob()" data-testid="job-create-submit" [disabled]="creating || !jobResourcesReady()" class="px-4 py-2 bg-emerald-600 text-primary-foreground rounded-lg hover:bg-emerald-700 text-sm font-medium disabled:opacity-50">{{ (creating ? 'Створення...' : 'Створити') | t }}</button>
         </div>
       </div>
     </div>
@@ -334,9 +346,16 @@ export class McJobsComponent implements OnInit, OnDestroy {
   page = 1;
   pageSize = 10;
 
-  characters = signal<Character[]>([]);
-  brands = signal<Brand[]>([]);
-  workflows = signal<Workflow[]>([]);
+  readonly charactersState = new RemoteState<{ id: string; name: string }[]>([]);
+  readonly brandsState = new RemoteState<Brand[]>([]);
+  readonly workflowsState = new RemoteState<Workflow[]>([]);
+  readonly characters = this.charactersState.data;
+  readonly brands = this.brandsState.data;
+  readonly workflows = this.workflowsState.data;
+  readonly jobResourcesLoading = computed(() =>
+    this.charactersState.loading() || this.brandsState.loading() || this.workflowsState.loading());
+  readonly jobResourcesReady = computed(() =>
+    this.charactersState.ready() && this.brandsState.ready() && this.workflowsState.ready());
 
   newJob: Partial<JobCreate> = {
     topic: '',
@@ -470,24 +489,19 @@ export class McJobsComponent implements OnInit, OnDestroy {
   }
 
   loadCharacters(): void {
-    this.resources.characters().subscribe({
-      next: (characters) => this.characters.set(characters),
-      error: () => {},
-    });
+    this.charactersState.run(() => this.resources.characterCatalog().pipe(
+      map(({ items }) => items
+        .filter(character => (character.active ?? character.enabled) !== false)
+        .flatMap(character => character.id ? [{ id: character.id, name: character.name }] : [])),
+    ), 'Не вдалося завантажити персонажів');
   }
 
   loadBrands(): void {
-    this.resources.brands().subscribe({
-      next: (brands) => this.brands.set(brands),
-      error: () => {},
-    });
+    this.brandsState.run(() => this.resources.brands(), 'Не вдалося завантажити бренди');
   }
 
   loadWorkflows(): void {
-    this.resources.workflows().subscribe({
-      next: (workflows) => this.workflows.set(workflows),
-      error: () => {},
-    });
+    this.workflowsState.run(() => this.resources.workflows(), 'Не вдалося завантажити workflow');
   }
 
   loadQueue(): void {
@@ -556,7 +570,7 @@ export class McJobsComponent implements OnInit, OnDestroy {
   }
 
   createJob(): void {
-    if (!this.newJob.topic?.trim()) return;
+    if (!this.jobResourcesReady() || !this.newJob.topic?.trim()) return;
     this.creating = true;
     const payload: JobCreate = {
       topic: this.newJob.topic,

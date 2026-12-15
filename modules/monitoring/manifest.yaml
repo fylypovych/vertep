@@ -1,7 +1,7 @@
 schema_version: "2.0"
 name: monitoring
 module_id: monitoring
-version: "0.0.4.18"
+version: "0.0.4.19"
 kind: application
 label: Моніторинг
 core_compatibility: {min: "0.0.3.95", max: "0.0.9.99"}
@@ -42,7 +42,7 @@ ui:
   navigation:
     - {id: monitoring, label: "Моніторинг"}
   files:
-    index.html: "5405de9d16064bc8681bb3e02ceec63e1333a70fb8cfea42772727bfb9dd745a"
+    index.html: "0f35d575633f7aa79af16f83ee50ffc2b34414efcccabef5586cee0dfc88055e"
 permissions:
   # #503: read-only ingest of CORE metrics, alert states and health checks.
   - monitoring.read

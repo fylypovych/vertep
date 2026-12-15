@@ -12,6 +12,7 @@ only their brands; a READY module that stops answering fails closed.
 import json
 import sys
 import threading
+from contextlib import suppress
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -59,7 +60,10 @@ def brands(api, tmp_path, monkeypatch, module_postgres):
     yield {"api": api, "server": server, "connection": connection, "legacy": legacy, "lifecycle": lifecycle,
            "credentials": credentials, "dsn": module_postgres}
     server.shutdown()
-    connection.close()
+    server.server_close()
+    for active_connection in {connection, brands_module._state.get("connection")} - {None}:
+        with suppress(pg8000.dbapi.InterfaceError):
+            active_connection.close()
 
 
 def _rows(brands, sql):

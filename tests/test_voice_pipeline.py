@@ -560,3 +560,32 @@ def test_tts_resume_resets_the_scene_budget(monkeypatch, tmp_path):
     from core.api.job_helpers import _job_action
     _job_action(job.job_id, JobStatus.NEW, "RESUMED")
     assert job.tts_attempts == {}
+
+def test_tts_character_profile_outage_never_marks_voice_ready(monkeypatch, tmp_path):
+    from core.api.job_helpers import dispatch
+    job, _ = _voice_job_with_budget(monkeypatch, tmp_path)
+    job.status = JobStatus.TTS_GENERATING
+
+    def unavailable(*_args, **_kwargs):
+        raise OSError("Characters service is offline")
+
+    monkeypatch.setattr(dispatch, "load_character", unavailable)
+    dispatch._dispatch_tts(store, job)
+    assert job.status == JobStatus.FAILED
+    assert job.stages["TTS"].status == StageStatus.FAILED
+    assert "voice profile unavailable" in job.stages["TTS"].attempts[-1].error
+    assert not job.tts_active_task_ids
+
+
+def test_tts_explicit_none_is_a_valid_skip(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from core.api.job_helpers import dispatch
+
+    job, _ = _voice_job_with_budget(monkeypatch, tmp_path)
+    job.status = JobStatus.TTS_GENERATING
+    monkeypatch.setattr(dispatch, "load_character", lambda *_args, **_kwargs: SimpleNamespace(voice={"provider": "none"}))
+    monkeypatch.setattr(dispatch, "_ordered_scene_files", lambda _job: [])
+    dispatch._dispatch_tts(store, job)
+    assert job.status == JobStatus.TTS_READY
+    assert job.stages["TTS"].status == StageStatus.READY
+    assert not job.tts_active_task_ids

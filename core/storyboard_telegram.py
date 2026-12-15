@@ -76,23 +76,26 @@ def video_approval_keyboard(job_id: str, version: int | None = None) -> dict:
     ]}
 
 
-def send_video_for_approval(chat_id: str, job: Job) -> None:
-    """Send the rendered video to the Telegram chat for approval."""
+def send_video_for_approval(chat_id: str, job: Job) -> bool:
+    """Return whether Telegram accepted the MP4; keep the reason in CORE logs."""
     from adapters.telegram import TelegramAdapter
     adapter = TelegramAdapter()
-    if not adapter.configured():
-        return
-    video_path = job.output_path
-    if not video_path:
-        return
-    path = Path(video_path)
-    if not path.exists():
-        return
-    caption = f"🎥 Відео {job.job_id} готове. Затвердити?"
     try:
-        adapter.send_video(str(chat_id), str(path), caption=caption[:1024])
-    except Exception:
-        pass
+        if not adapter.configured():
+            reason = "adapter_not_configured"
+        elif not job.output_path or not Path(job.output_path).is_file():
+            reason = "mp4_unavailable"
+        else:
+            caption = f"🎥 Відео {job.job_id} готове."
+            result = adapter.send_video(str(chat_id), str(job.output_path), caption=caption[:1024])
+            if isinstance(result, dict) and result.get("ok") is True:
+                return True
+            reason = "telegram_did_not_accept_mp4"
+    except Exception as error:
+        # httpx exceptions can include the bot-token URL; never log raw exceptions.
+        reason = type(error).__name__
+    logger.warning("Telegram video delivery failed: %s", reason, extra={"job_id": job.job_id})
+    return False
 
 
 def _scene_text(scene) -> str:

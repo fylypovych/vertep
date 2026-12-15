@@ -18,6 +18,7 @@ class SystemState(str, Enum):
 
 
 _lock = threading.RLock()
+RESTORE_ADMISSION_MARKER = "restore-admission.json"
 
 
 def _database_url() -> str | None:
@@ -49,12 +50,36 @@ def _path(state_dir: Path | None = None) -> Path:
     return (state_dir or default_update_state_dir()) / "system-state.json"
 
 
+def _restore_gate_state(marker: Path) -> dict | None:
+    try:
+        # Even unreadable or malformed marker content means mutations must stay
+        # fenced; the database may have just been restored to an older NORMAL.
+        marker.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return {"state": SystemState.RECOVERING.value, "updated_at": None,
+                "reason": "Не вдалося перевірити блокування відновлення", "operation_id": "restore:unknown"}
+    else:
+        return {"state": SystemState.RECOVERING.value, "updated_at": None,
+                "reason": "Триває відновлення; записи заблоковано", "operation_id": "restore:active"}
+
+
 def get_system_state() -> dict:
     from .first_run import config_root
     if (config_root() / "removal-in-progress.json").exists():
         return {"state": SystemState.MAINTENANCE.value, "updated_at": None,
                 "reason": "Триває видалення Vertep; dispatch заблоковано", "operation_id": "removal"}
+    marker = config_root() / RESTORE_ADMISSION_MARKER
+    restoring = _restore_gate_state(marker)
+    if restoring is not None:
+        return restoring
     database = _database_state()
+    # A query already in progress when restore took over could have waited on
+    # its transaction and returned the historical NORMAL after it committed.
+    restoring = _restore_gate_state(marker)
+    if restoring is not None:
+        return restoring
     if database is not None:
         return database
     path = _path()

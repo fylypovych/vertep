@@ -1038,6 +1038,7 @@ def main() -> None:
                                                                           "vram_mb": payload["vram_mb"],
                                                                           "free_vram_mb": payload.get("free_vram_mb"),
                                                                           "supported_tasks": supported_tasks,
+                                                                          "publish_channel_id_contract": True,
                                                                           "supported_workflows": supported_workflows,
                                                                           "capabilities": capabilities,
                                                                           "video_engine": (claim_video_engine_state()

@@ -1,9 +1,9 @@
 import { panelRoutePrefix } from '../core/services/ui-version.service';
 import { TPipe } from '../core/i18n/t.pipe';
-import { Component, OnInit, inject, signal } from '@angular/core';
+import { Component, OnDestroy, OnInit, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Router, RouterModule } from '@angular/router';
-import { finalize } from 'rxjs';
+import { finalize, Subscription } from 'rxjs';
 import { LogsApiService } from '../core/api/logs.api';
 import { OperationsApiService } from '../core/api/operations.api';
 import { ToastService } from '../core/services/toast.service';
@@ -140,7 +140,7 @@ import { RemoteState } from '../core/state/remote-state';
     </div>
   `,
 })
-export class LogsComponent implements OnInit {
+export class LogsComponent implements OnInit, OnDestroy {
   private readonly router = inject(Router);
   get routePrefix(): string { return panelRoutePrefix(this.router.url); }
   readonly logsState = new RemoteState<LogEntry[]>([]);
@@ -163,33 +163,52 @@ export class LogsComponent implements OnInit {
     this.loadLogs();
   }
 
+  private latestRequest?: Subscription;
+  private olderRequest?: Subscription;
+  private appliedQuery?: ReturnType<LogsComponent['query']>;
+
+  ngOnDestroy(): void {
+    this.latestRequest?.unsubscribe();
+    this.olderRequest?.unsubscribe();
+  }
+
   loadLogs(): void {
-    this.logsState.run(() => new Promise<LogEntry[]>((resolve, reject) => {
-      this.logsApi.logs(this.query()).pipe(finalize(() => {})).subscribe({
-        next: (entries) => {
-          resolve(entries);
-          this.hasMore.set(entries.length >= this.limit);
-        },
-        error: (err) => reject(err),
-      });
-    }), 'Не вдалося завантажити логи');
+    // A previous page belongs to its original filter/cursor, never to the new list.
+    this.latestRequest?.unsubscribe();
+    this.olderRequest?.unsubscribe();
+    this.hasMore.set(false);
+    this.logsState.phase.set('loading');
+    this.logsState.error.set(null);
+    const query = this.appliedQuery = this.query();
+    this.latestRequest = this.logsApi.logs(query).subscribe({
+      next: (entries) => {
+        this.logsState.data.set(entries);
+        this.logsState.phase.set('success');
+        this.hasMore.set(entries.length >= query.limit);
+      },
+      error: (error) => {
+        this.logsState.error.set(this.errorMessage(error, 'Не вдалося завантажити логи'));
+        this.logsState.phase.set('error');
+      },
+    });
   }
 
   loadOlder(): void {
     const current = this.logsState.data();
-    if (current.length === 0 || this.loadingOlder()) {
+    if (current.length === 0 || this.loadingOlder() || this.logsState.loading()) {
       return;
     }
     const last = current[current.length - 1];
     const oldest = last.cursor || last.timestamp;
     this.loadingOlder.set(true);
-    this.logsApi.logs({ ...this.query(), before: oldest }).pipe(finalize(() => this.loadingOlder.set(false))).subscribe({
+    const query = this.appliedQuery ?? this.query();
+    this.olderRequest = this.logsApi.logs({ ...query, before: oldest }).pipe(finalize(() => this.loadingOlder.set(false))).subscribe({
       next: (older) => {
         const identity = (entry: LogEntry) => entry.cursor || `${entry.timestamp}_${entry.logger}_${entry.message}`;
         const seen = new Set(current.map(identity));
         const appended = older.filter((entry) => !seen.has(identity(entry)));
         this.logsState.data.set([...current, ...appended]);
-        this.hasMore.set(older.length >= this.limit && appended.length > 0);
+        this.hasMore.set(older.length >= query.limit && appended.length > 0);
       },
       error: (error) => this.logsState.error.set(this.errorMessage(error, 'Не вдалося завантажити старіші логи')),
     });

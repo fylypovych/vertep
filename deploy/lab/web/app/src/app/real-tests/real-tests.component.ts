@@ -98,9 +98,32 @@ export class RealTestsComponent implements OnDestroy {
 
   start(rtId: string): void {
     this.error.set('');
-    this.api.startRealTest(rtId, this.issue()).subscribe({
-      next: () => this.loadRuns(),
-      error: (err) => this.error.set(String(err?.error?.detail || err?.message || err)),
+    const issue = this.issue();
+    const fail = (err: any) => this.error.set(String(err?.error?.detail || err?.message || err));
+    this.api.realTestConfirmation(rtId).subscribe({
+      next: (offer) => {
+        if (offer['requires_confirmation']) {
+          const plan = offer['plan'];
+          if (!plan?.core_node_id || !offer['confirmation_token']) {
+            this.error.set('Не вдалося перевірити ціль або план запуску.');
+            return;
+          }
+          const targets = [plan.core_node_id, ...(plan.worker_node_ids || [])].join(', ');
+          const checks = plan.checks.join(', ');
+          if (!window.confirm(`Підтвердити деструктивний сценарій ${plan.rt_id}: ${plan.name}?
+`
+              + `Ціль (CORE, Workers): ${targets}
+Версія: ${plan.version} (${plan.commit})
+`
+              + `Перевірки: ${checks}`)) {
+            return;
+          }
+        }
+        this.api.startRealTest(rtId, issue, offer['confirmation_token']).subscribe({
+          next: () => this.loadRuns(), error: fail,
+        });
+      },
+      error: fail,
     });
   }
 }

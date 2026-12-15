@@ -22,16 +22,16 @@ import { RemoteState } from '../../core/state/remote-state';
   standalone: true,
   imports: [TPipe, CommonModule, FormsModule, RouterModule, VertepDatePipe, LoadingStateComponent, ErrorStateComponent, LabConnectionComponent],
   template: `
-    <div class="panel-page bg-card rounded-xl border border-border p-5" data-testid="workers-page">
+    <div class="panel-page bg-card rounded-xl border border-border p-3 md:p-4" data-testid="workers-page">
       <div class="panel-page-heading flex items-center justify-between mb-4">
         <h3 class="text-lg font-semibold text-foreground">{{ 'Вузли Vertep' | t }}</h3>
-        <button (click)="openWizard()" [disabled]="!policy.can('update_worker').allowed" data-testid="create-worker-button" class="px-4 py-2 bg-emerald-600 text-primary-foreground rounded-lg hover:bg-emerald-700 text-sm font-medium disabled:opacity-50">
+        <button (click)="openWizard()" [disabled]="!policy.can('update_worker').allowed" data-testid="create-worker-button" class="px-4 py-2 bg-primary text-primary-foreground rounded-lg hover:opacity-90 text-sm font-medium disabled:opacity-50">
           {{ 'Додати вузол' | t }}
         </button>
       </div>
 
       <div class="panel-page-filters mb-4">
-        <input [(ngModel)]="search" data-testid="workers-search" placeholder="{{ 'Пошук за назвою або ID...' | t }}" class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm">
+        <input [(ngModel)]="search" data-testid="workers-search" placeholder="{{ 'Пошук за назвою або ID...' | t }}" class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary text-sm">
       </div>
 
       @if (workersState.loading()) {
@@ -41,7 +41,7 @@ import { RemoteState } from '../../core/state/remote-state';
       } @else {
         <div class="panel-page-table overflow-x-auto">
           <table role="table" class="panel-list-table w-full text-sm text-left" data-testid="workers-table">
-            <thead role="rowgroup" class="text-xs text-muted-foreground uppercase bg-slate-50">
+            <thead role="rowgroup" class="text-xs text-muted-foreground uppercase bg-secondary">
               <tr role="row">
                 <th role="columnheader" class="px-4 py-3">{{ 'Назва' | t }}</th>
                 <th role="columnheader" class="px-4 py-3">{{ 'Тип вузла' | t }}</th>
@@ -54,7 +54,7 @@ import { RemoteState } from '../../core/state/remote-state';
             </thead>
             <tbody role="rowgroup">
                @for (worker of pagedWorkers; track worker.node_id) {
-                 <tr role="row" class="border-t border-slate-100">
+                 <tr role="row" class="border-t border-border">
                    <td role="cell" [attr.data-label]="'Назва' | t" class="px-4 py-3">
                      <a [routerLink]="[routePrefix + '/workers', worker.node_id]" class="font-medium text-foreground hover:text-primary">{{ worker.node_name }}</a>
                      <div class="text-xs text-muted-foreground">{{ worker.node_id }}</div>
@@ -64,9 +64,9 @@ import { RemoteState } from '../../core/state/remote-state';
                   <td role="cell" data-label="Runtime" class="px-4 py-3">
                     <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium"
                       [class.bg-accent]="runtimeStatusLabel(worker.runtime_status) === 'Готовий'"
-                      [class.text-emerald-700]="runtimeStatusLabel(worker.runtime_status) === 'Готовий'"
+                      [class.text-success]="runtimeStatusLabel(worker.runtime_status) === 'Готовий'"
                       [class.bg-accent]="runtimeStatusLabel(worker.runtime_status) === 'Очікує self-test'"
-                      [class.text-amber-700]="runtimeStatusLabel(worker.runtime_status) === 'Очікує self-test'"
+                      [class.text-warning]="runtimeStatusLabel(worker.runtime_status) === 'Очікує self-test'"
                       [class.bg-muted]="!['Готовий', 'Очікує self-test'].includes(runtimeStatusLabel(worker.runtime_status))"
                       [class.text-muted-foreground]="!['Готовий', 'Очікує self-test'].includes(runtimeStatusLabel(worker.runtime_status))"
                       [attr.data-testid]="'worker-runtime-status-' + worker.node_id">
@@ -79,12 +79,12 @@ import { RemoteState } from '../../core/state/remote-state';
                   <td role="cell" [attr.data-label]="'Статус' | t" class="px-4 py-3">
                     <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium"
                       [class.bg-accent]="['READY', 'ONLINE', 'FREE'].includes(worker.status)"
-                      [class.text-emerald-700]="['READY', 'ONLINE', 'FREE'].includes(worker.status)"
+                      [class.text-success]="['READY', 'ONLINE', 'FREE'].includes(worker.status)"
                       [class.bg-muted]="!['READY', 'ONLINE', 'FREE'].includes(worker.status)"
                       [class.text-muted-foreground]="!['READY', 'ONLINE', 'FREE'].includes(worker.status)">
                       <span class="w-1.5 h-1.5 rounded-full"
                         [class.bg-accent0]="['READY', 'ONLINE', 'FREE'].includes(worker.status)"
-                        [class.bg-slate-400]="!['READY', 'ONLINE', 'FREE'].includes(worker.status)"></span>
+                        [class.bg-secondary]="!['READY', 'ONLINE', 'FREE'].includes(worker.status)"></span>
                       {{ (nodeStatusLabel(worker.status)) | t }}
                     </span>
                     @if (worker.compatibility_issue) {
@@ -94,10 +94,10 @@ import { RemoteState } from '../../core/state/remote-state';
                   <td role="cell" [attr.data-label]="'Навантаження' | t" class="px-4 py-3">{{ nodeLoad(worker) | t }}{{ worker.temperature != null ? ' · ' + worker.temperature + '°C' : '' }}</td>
                   <td role="cell" [attr.data-label]="'Дії' | t" class="px-4 py-3">
                     <a [routerLink]="[routePrefix + '/workers', worker.node_id]"
-                       class="text-primary hover:text-emerald-700 text-sm font-medium mr-2">{{ 'Налаштування' | t }}</a>
-                    <button (click)="openActions(worker)" class="text-primary hover:text-emerald-700 text-sm font-medium mr-2">{{ 'Дії з вузлом' | t }}</button>
+                       class="text-primary hover:underline text-sm font-medium mr-2">{{ 'Налаштування' | t }}</a>
+                    <button (click)="openActions(worker)" class="text-primary hover:underline text-sm font-medium mr-2">{{ 'Дії з вузлом' | t }}</button>
                     @if (worker.role !== 'core') {
-                      <button (click)="deleteWorker(worker)" class="text-destructive hover:text-red-700 text-sm font-medium">{{ 'Видалити' | t }}</button>
+                      <button (click)="deleteWorker(worker)" class="text-destructive hover:underline text-sm font-medium">{{ 'Видалити' | t }}</button>
                     }
                   </td>
                 </tr>
@@ -125,34 +125,34 @@ import { RemoteState } from '../../core/state/remote-state';
         @if (addingLab()) {
           <app-lab-connection [showPanelSettings]="false" />
           <div class="flex justify-end gap-3 mt-4">
-            <button type="button" class="text-emerald-700" (click)="addingLab.set(false)">{{ 'Назад' | t }}</button>
+            <button type="button" class="text-success" (click)="addingLab.set(false)">{{ 'Назад' | t }}</button>
             <button type="button" (click)="closeWizard()">{{ 'Закрити' | t }}</button>
           </div>
         } @else if (!tokenResult()) {
           <div class="space-y-4">
             <div>
-              <select [(ngModel)]="wizard.role" data-testid="worker-role-select" class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500">
+              <select [(ngModel)]="wizard.role" data-testid="worker-role-select" class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary">
                 <option value="worker">{{ 'Універсальний вузол' | t }}</option>
               </select>
             </div>
             @if (policy.can('update_settings').allowed) {
-              <button type="button" class="text-emerald-700" (click)="addingLab.set(true)" data-testid="add-installed-lab">
+              <button type="button" class="text-success" (click)="addingLab.set(true)" data-testid="add-installed-lab">
                 {{ 'Підключити встановлену LAB' | t }}
               </button>
             }
             <div class="flex justify-end gap-2 mt-6">
-              <button (click)="showWizard = false" class="px-4 py-2 text-muted-foreground hover:text-slate-800 text-sm font-medium">{{ 'Скасувати' | t }}</button>
-              <button (click)="generateToken()" [disabled]="creating" data-testid="generate-token-button" class="px-4 py-2 bg-emerald-600 text-primary-foreground rounded-lg hover:bg-emerald-700 text-sm font-medium disabled:opacity-50">{{ (creating ? 'Генерація...' : 'Згенерувати токен') | t }}</button>
+              <button (click)="showWizard = false" class="px-4 py-2 text-muted-foreground hover:text-foreground text-sm font-medium">{{ 'Скасувати' | t }}</button>
+              <button (click)="generateToken()" [disabled]="creating" data-testid="generate-token-button" class="px-4 py-2 bg-primary text-primary-foreground rounded-lg hover:opacity-90 text-sm font-medium disabled:opacity-50">{{ (creating ? 'Генерація...' : 'Згенерувати токен') | t }}</button>
             </div>
           </div>
         } @else if (pollingNode()) {
           <div class="space-y-3">
-            <p class="text-sm text-slate-700">{{ (onboardingStatus()) | t }}</p>
+            <p class="text-sm text-foreground">{{ (onboardingStatus()) | t }}</p>
             <div class="flex items-center gap-3">
               <div class="w-5 h-5 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin"></div>
               <span class="text-sm text-muted-foreground">{{ 'Перевірка /api/nodes' | t }}</span>
             </div>
-            <div class="bg-slate-50 rounded-lg p-3 text-xs space-y-1" data-testid="token-display">
+            <div class="bg-secondary rounded-lg p-3 text-xs space-y-1" data-testid="token-display">
               <p><span class="font-medium">{{ 'Токен:' | t }}</span> {{ tokenResult()!.token }}</p>
               <p><span class="font-medium">{{ 'Діє до:' | t }}</span> {{ tokenResult()!.expires_at | vertepDate }}</p>
               <p><span class="font-medium">{{ 'Тип вузла' | t }}</span> {{ nodeRoleLabel(tokenResult()!.role) | t }}</p>
@@ -161,27 +161,27 @@ import { RemoteState } from '../../core/state/remote-state';
         } @else if (registeredNode()) {
           <div class="space-y-3">
             <h4 class="text-sm font-medium text-emerald-900">{{ 'Вузол зареєстровано' | t }}</h4>
-            <div class="bg-slate-50 rounded-lg p-3 text-xs space-y-1" data-testid="token-display">
+            <div class="bg-secondary rounded-lg p-3 text-xs space-y-1" data-testid="token-display">
               <p><span class="font-medium">ID:</span> {{ registeredNode()!.node_id }}</p>
               <p><span class="font-medium">{{ 'Назва:' | t }}</span> {{ registeredNode()!.node_name }}</p>
               <p><span class="font-medium">{{ 'Тип вузла' | t }}</span> {{ nodeRoleLabel(registeredNode()!.role) | t }}</p>
               <p><span class="font-medium">{{ 'Статус:' | t }}</span> {{ (registeredNode()!.status) | t }}</p>
             </div>
             <div class="flex justify-end gap-2 mt-6">
-              <button (click)="closeWizard()" class="px-4 py-2 text-muted-foreground hover:text-slate-800 text-sm font-medium">{{ 'Закрити' | t }}</button>
+              <button (click)="closeWizard()" class="px-4 py-2 text-muted-foreground hover:text-foreground text-sm font-medium">{{ 'Закрити' | t }}</button>
             </div>
           </div>
         } @else {
           <div class="space-y-3">
-            <p class="text-sm text-slate-700">{{ 'Використовуйте ці дані для реєстрації вузла:' | t }}</p>
-            <div class="bg-slate-50 rounded-lg p-3 text-xs space-y-1" data-testid="token-display">
+            <p class="text-sm text-foreground">{{ 'Використовуйте ці дані для реєстрації вузла:' | t }}</p>
+            <div class="bg-secondary rounded-lg p-3 text-xs space-y-1" data-testid="token-display">
               <p><span class="font-medium">{{ 'Токен:' | t }}</span> {{ tokenResult()!.token }}</p>
               <p><span class="font-medium">{{ 'Діє до:' | t }}</span> {{ tokenResult()!.expires_at | vertepDate }}</p>
               <p><span class="font-medium">{{ 'Тип вузла' | t }}</span> {{ nodeRoleLabel(tokenResult()!.role) | t }}</p>
               <p><span class="font-medium">Core URL:</span> {{ locationOrigin }}</p>
             </div>
             <div class="flex justify-end gap-2 mt-6">
-              <button (click)="showWizard = false" class="px-4 py-2 text-muted-foreground hover:text-slate-800 text-sm font-medium">{{ 'Закрити' | t }}</button>
+              <button (click)="showWizard = false" class="px-4 py-2 text-muted-foreground hover:text-foreground text-sm font-medium">{{ 'Закрити' | t }}</button>
               <button (click)="startPolling()" [disabled]="polling" class="px-4 py-2 bg-blue-600 text-primary-foreground rounded-lg hover:bg-blue-700 text-sm font-medium disabled:opacity-50">{{ (polling ? 'Очікування...' : 'Перевірити статус') | t }}</button>
             </div>
           </div>
@@ -195,8 +195,8 @@ import { RemoteState } from '../../core/state/remote-state';
         <h3 id="worker-actions-title" class="text-lg font-semibold text-foreground mb-4">{{ 'Дії з вузлом' | t }} · {{ selectedWorker?.node_name }}</h3>
         <div class="space-y-4">
           <div>
-            <label class="block text-sm font-medium text-slate-700 mb-1">{{ 'Дія' | t }}</label>
-            <select [(ngModel)]="workerAction" class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500">
+            <label class="block text-sm font-medium text-foreground mb-1">{{ 'Дія' | t }}</label>
+            <select [(ngModel)]="workerAction" class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary">
               <option value="">{{ 'Обрати дію...' | t }}</option>
               <option value="drain">{{ 'Завершити поточні завдання' | t }}</option>
               <option value="disable">{{ 'Вимкнути' | t }}</option>
@@ -206,8 +206,8 @@ import { RemoteState } from '../../core/state/remote-state';
           </div>
         </div>
         <div class="flex justify-end gap-2 mt-6">
-          <button (click)="showActions = false" class="px-4 py-2 text-muted-foreground hover:text-slate-800 text-sm font-medium">{{ 'Закрити' | t }}</button>
-          <button (click)="applyAction()" [disabled]="actioning || !workerAction" class="px-4 py-2 bg-emerald-600 text-primary-foreground rounded-lg hover:bg-emerald-700 text-sm font-medium disabled:opacity-50">{{ (actioning ? 'Застосування...' : 'Застосувати') | t }}</button>
+          <button (click)="showActions = false" class="px-4 py-2 text-muted-foreground hover:text-foreground text-sm font-medium">{{ 'Закрити' | t }}</button>
+          <button (click)="applyAction()" [disabled]="actioning || !workerAction" class="px-4 py-2 bg-primary text-primary-foreground rounded-lg hover:opacity-90 text-sm font-medium disabled:opacity-50">{{ (actioning ? 'Застосування...' : 'Застосувати') | t }}</button>
         </div>
       </div>
     </div>

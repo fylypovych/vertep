@@ -335,7 +335,8 @@ def _task_secret_source(task: dict):
     base = _core_base_url()
     node_name = str(os.getenv("NODE_NAME") or os.getenv("WORKER_NAME") or "")
     task_id = task.get("task_id")
-    if os.getenv("DATABASE_URL") or not base or not node_name or not task_id:
+    explicit_channel = bool((task.get("publish_intent") or {}).get("dispatch_key"))
+    if (os.getenv("DATABASE_URL") and not explicit_channel) or not base or not node_name or not task_id:
         return None
     return TaskSecrets(
         f"{base}/api/tasks/{task_id}/secrets",

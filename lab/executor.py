@@ -38,13 +38,21 @@ class ExecutorUnavailable(ExecutorError):
     """No enabled role executor is configured — a run must not pretend otherwise."""
 
 
+READ_ONLY_TASK_KINDS = frozenset({"audit", "report", "review"})
+
+
 class EndpointRoleExecutor:
     """HTTP client for the controlled role-execution endpoint."""
 
     def __init__(self, endpoint: str, *, token: str | None = None,
                  timeout: float = 60.0, enabled: bool | None = None,
                  opener=None, contract_version: str = ROLE_EXECUTOR_CONTRACT):
+        from urllib.parse import urlsplit
+
         self.endpoint = str(endpoint or "").rstrip("/")
+        # bootstrap-lab installs the bundled read-only executor under this service name.
+        self.supported_task_kinds = (READ_ONLY_TASK_KINDS
+                                     if urlsplit(self.endpoint).hostname == "lab-executor" else None)
         self.token = token if token is not None else os.getenv("LAB_ROLE_EXECUTOR_TOKEN", "")
         if enabled is None:
             enabled = os.getenv("LAB_ROLE_EXECUTOR_ENABLED", "").lower() in {"true", "1", "yes"}

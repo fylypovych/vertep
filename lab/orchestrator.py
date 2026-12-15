@@ -132,7 +132,6 @@ class Orchestrator:
         self.leases = (LeaseManager(provider, state_dir=workspace.state_dir, actor=actor)
                        if provider is not None else None)
         self.queue: list[Task] = []
-        self.started = time.monotonic()
         self._load_queue()
 
     # -- state -----------------------------------------------------------
@@ -223,19 +222,26 @@ class Orchestrator:
         return read_json(self._handoff_path, default={}) or {}
 
     # -- run -------------------------------------------------------------
-    def _expired(self) -> bool:
-        return (time.monotonic() - self.started) > self.timeout_seconds
+    def _dependencies_met(self, task: Task) -> bool:
+        issue = task.payload.get("issue") or {}
+        number = issue.get("number")
+        prerequisites = {"verify": ("implement",), "review": ("implement", "verify")}
+        required = prerequisites.get(task.kind, ())
+        if number is None or task.task_id != f"issue-{number}-{task.kind}":
+            return True
+        completed = {item.task_id for item in self.queue if item.state == RunState.COMPLETED.value}
+        return all(f"issue-{number}-{kind}" in completed for kind in required)
 
     def _next_task(self) -> Task | None:
-        for task in self.queue:
-            if task.state == RunState.PENDING.value:
-                return task
-        return None
+        return next((task for task in self.queue
+                     if task.state == RunState.PENDING.value and self._dependencies_met(task)), None)
 
     def status(self) -> dict:
         report = {"workspace": self.workspace.as_dict(), "policy": self.gate.status(),
                   "budget": self.budget.usage(), "roles": list(ROLES),
-                  "executor": {"configured": self.executor is not None},
+                  "executor": {"configured": self.executor is not None,
+                               "supported_task_kinds": sorted(self.executor.supported_task_kinds)
+                               if getattr(self.executor, "supported_task_kinds", None) is not None else None},
                   "queue": [task.as_dict() for task in self.queue],
                   "handoff": self.read_handoff()}
         if self.leases is not None:
@@ -248,6 +254,7 @@ class Orchestrator:
                  provider: str = "ollama", executor=None) -> dict:
         """Execute one queued task end-to-end, fail-closed at every gate."""
         result: dict = {"state": RunState.BLOCKED.value, "checks": None, "reason": ""}
+        deadline = time.monotonic() + self.timeout_seconds
         active_executor = self.executor if executor is None else executor
         try:
             self.workspace.require_isolated()
@@ -287,9 +294,23 @@ class Orchestrator:
                               reason=reason)
             return {**result, "state": RunState.BLOCKED.value, "reason": reason}
 
-        if self._expired():
+        if time.monotonic() >= deadline:
             self.budget.record_run(status="blocked", detail="run timeout")
             return {**result, "state": RunState.BLOCKED.value, "reason": "run timeout"}
+
+        task = self._next_task()
+        if task is None and any(item.state == RunState.PENDING.value for item in self.queue):
+            reason = "queued tasks are waiting for successful prerequisite stages"
+            self.budget.record_run(status="blocked", detail=reason)
+            return {**result, "reason": reason}
+        supported = getattr(active_executor, "supported_task_kinds", None)
+        if task is not None and supported is not None and task.kind not in supported:
+            reason = f"configured role executor does not support task kind {task.kind!r}"
+            task.state = RunState.BLOCKED.value
+            self._save_queue()
+            self.budget.record_run(status="blocked", detail=reason)
+            self._record_result(task, task.state, reason=reason)
+            return {**result, "task": task.as_dict(), "reason": reason}
 
         # GPU only under a production lease (Issue #107, rule 3): a denial
         # blocks the run before any task — and therefore before any AI call —
@@ -302,7 +323,6 @@ class Orchestrator:
                 return {**result, "state": RunState.BLOCKED.value,
                         "reason": f"gpu lease denied: {error}"}
 
-        task = self._next_task()
         standing = task is None
         if standing:
             # The laboratory always has one standing unit of work (the code
@@ -312,6 +332,7 @@ class Orchestrator:
         task.state = RunState.RUNNING.value
         task.attempts += 1
         invoked = False
+        executor_timeout = getattr(active_executor, "timeout", None)
         try:
             if not standing:
                 self._save_queue()
@@ -340,8 +361,10 @@ class Orchestrator:
                 task.payload["task_contract"] = contract.as_dict()
                 self.gate.require(Action.EXECUTE_APPROVED_TASK, actor=self.actor,
                                   subject=task.task_id, scope=task.approval_scope)
-            if hasattr(active_executor, "timeout"):
-                active_executor.timeout = min(active_executor.timeout, max(.01, self.timeout_seconds - (time.monotonic() - self.started)))
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Laboratory run timeout exceeded")
+            if executor_timeout is not None:
+                active_executor.timeout = min(executor_timeout, max(.01, deadline - time.monotonic()))
             if hasattr(active_executor, "resource_lease"):
                 active_executor.resource_lease = self.leases.assert_usable().as_dict() if self.leases is not None else None
             remaining_tokens = self.budget.max_tokens_per_day - self.budget.usage()["known_tokens_last_day"]
@@ -353,7 +376,7 @@ class Orchestrator:
             if self.leases is not None and self.leases.lease is not None:
                 self.leases.heartbeat()
                 self.leases.assert_usable()
-            if self._expired():
+            if time.monotonic() >= deadline:
                 raise TimeoutError("Laboratory run timeout exceeded")
             task.state = RunState.COMPLETED.value
             tokens_used = task_result.get("tokens_used")
@@ -383,6 +406,8 @@ class Orchestrator:
             result.update({"state": RunState.FAILED.value, "task": task.as_dict(),
                            "reason": str(error)})
         finally:
+            if executor_timeout is not None:
+                active_executor.timeout = executor_timeout
             try:
                 if not standing:
                     self._save_queue()

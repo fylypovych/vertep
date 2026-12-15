@@ -1,0 +1,104 @@
+import { expect, test } from '@playwright/test';
+
+test.beforeEach(async ({ page }) => {
+  await page.route(url => !['127.0.0.1', 'localhost'].includes(url.hostname), route => route.abort());
+  await page.route('**/api/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/session')) {
+      return route.fulfill({ json: { authenticated: true, user: 'fixture', role: 'admin' } });
+    }
+    if (path.endsWith('/setup')) return route.fulfill({ json: { configured: true } });
+    if (path.endsWith('/status')) return route.fulfill({ json: { system: { state: 'NORMAL' } } });
+    if (path.endsWith('/modules/navigation')) return route.fulfill({ json: { items: [{ path: '/brands', label: 'Бренди' }] } });
+    if (path === '/api/brands') return route.fulfill({ json: [{ id: 'alpha', name: 'Alpha', enabled: true }] });
+    return route.fulfill({ json: [] });
+  });
+});
+
+for (const path of ['/jobs', '/mc/jobs']) {
+  test(`${path}: catalog outages are visible, and the recovered modular ID is submitted`, async ({ page }) => {
+    const errors = {
+      '/api/modules/characters/v1/characters': 'job-characters-error',
+      '/api/brands': 'job-brands-error',
+      '/api/workflows': 'job-workflows-error',
+    };
+    let legacyCalls = 0;
+    await page.route('**/api/characters', route => {
+      legacyCalls++;
+      return route.fulfill({ json: [{ id: 'legacy', name: 'Should not fall back' }] });
+    });
+    for (const [endpoint] of Object.entries(errors)) {
+      let failed = false;
+      await page.route(`**${endpoint}`, route => {
+        if (!failed) {
+          failed = true;
+          return route.fulfill({ status: 503, json: { detail: 'fixture unavailable' } });
+        }
+        const items = endpoint.endsWith('characters')
+          ? [{ id: 'module-only', name: 'Module only', active: true }]
+          : [];
+        return route.fulfill({ json: items });
+      });
+    }
+    let postedCharacter = '';
+    await page.route('**/api/jobs', route => {
+      if (route.request().method() === 'POST') {
+        postedCharacter = route.request().postDataJSON().character_id;
+        return route.fulfill({ json: { job_id: 'fixture-001' } });
+      }
+      return route.fulfill({ json: [] });
+    });
+
+    await page.goto(path);
+    await page.getByTestId('create-job-button').click();
+    const modal = page.getByTestId('create-job-modal');
+    await expect(modal.getByTestId('job-create-submit')).toBeDisabled();
+    for (const error of Object.values(errors)) {
+      await expect(modal.getByTestId(error)).toBeVisible();
+      await modal.getByTestId(error).getByRole('button').click();
+    }
+    await expect(modal.getByTestId('job-create-submit')).toBeEnabled();
+    await modal.getByTestId('job-topic-input').fill('Test catalog flow');
+    await modal.getByTestId('job-character-select').selectOption('module-only');
+    await modal.getByTestId('job-create-submit').click();
+    await expect.poll(() => postedCharacter).toBe('module-only');
+    expect(legacyCalls).toBe(0);
+  });
+}
+
+test('older CORE with a missing module route uses the legacy catalog', async ({ page }) => {
+  await page.route('**/api/modules/characters/v1/characters', route =>
+    route.fulfill({ status: 404, json: { detail: 'Not Found' } }));
+  await page.route('**/api/characters', route =>
+    route.fulfill({ json: [{ id: 'legacy-only', name: 'Legacy only', enabled: true }] }));
+  await page.goto('/mc/jobs');
+  await page.getByTestId('create-job-button').click();
+  await page.getByTestId('job-character-select').selectOption('legacy-only');
+  await expect(page.getByTestId('job-characters-error')).toHaveCount(0);
+});
+
+test('Brands can recover separate character and moderator errors without silent fallback', async ({ page }) => {
+  let moduleCalls = 0;
+  let moderatorCalls = 0;
+  let legacyCalls = 0;
+  await page.route('**/api/characters', route => {
+    legacyCalls++;
+    return route.fulfill({ json: [] });
+  });
+  await page.route('**/api/modules/characters/v1/characters', route => {
+    if (++moduleCalls === 1) return route.fulfill({ status: 502, json: { detail: 'Module API is unavailable' } });
+    return route.fulfill({ json: [{ id: 'char1', name: 'Character One', owner_brand_id: 'alpha', active: true }] });
+  });
+  await page.route('**/api/settings/users', route => {
+    if (++moderatorCalls === 1) return route.fulfill({ status: 403, json: { detail: 'fixture denied' } });
+    return route.fulfill({ json: { users: [{ user: 'moderator', role: 'moderator', brands: ['alpha'] }] } });
+  });
+  await page.goto('/mc/brands');
+  await expect(page.getByTestId('brand-characters-error')).toBeVisible();
+  await expect(page.getByTestId('brand-moderators-error')).toBeVisible();
+  await page.getByTestId('brand-characters-error').getByRole('button').click();
+  await page.getByTestId('brand-moderators-error').getByRole('button').click();
+  await expect(page.getByText('Character One', { exact: true })).toBeVisible();
+  await expect(page.getByTestId('brand-moderators-error')).toHaveCount(0);
+  expect(legacyCalls).toBe(0);
+});

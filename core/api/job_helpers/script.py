@@ -7,7 +7,7 @@ from pathlib import Path
 from ...configuration import load_character
 from ...models import JobStatus
 from ...script_schema import normalize_script
-from ...state import task_queue
+from ...state import logger, task_queue
 
 
 def _script_task_for(
@@ -94,6 +94,24 @@ def _write_script_files(store, job) -> None:
         }, indent=2), encoding="utf-8")
 
 
+def _retry_script_after_profile_lookup(store, job, task: dict) -> bool:
+    try:
+        prompt, character = _load_character_prompt(job)
+    except Exception:
+        logger.exception("Script retry profile unavailable for Job %s", job.job_id)
+        job.script_task_id = None
+        job.active_task_id = None
+        job.assigned_worker = None
+        error = "SCRIPT RETRY BLOCKED: CHARACTER PROFILE UNAVAILABLE"
+        job.script_error = error
+        task_queue.dead_letter(task, error)
+        store.repository.record_task(task, "FAILED", error=error)
+        store.update(job, JobStatus.SCRIPT_FAILED, error)
+        return False
+    _enqueue_script_task(store, job, prompt, character, revision=job.revision)
+    return True
+
+
 def _handle_script_result(store, job, result, artifacts) -> None:
     success = result.get("success", False)
     task_id = result.get("task_id")
@@ -108,13 +126,8 @@ def _handle_script_result(store, job, result, artifacts) -> None:
         store.event(job, f"SCRIPT TASK FAILED: {error}")
         job.script_attempt = (job.script_attempt or 0) + 1
         if job.script_attempt <= job.max_retries:
-            system_prompt, character = _load_character_prompt(job)
-            _enqueue_script_task(
-                store,
-                job,
-                system_prompt,
-                character,
-                revision=job.revision)
+            _retry_script_after_profile_lookup(
+                store, job, {"job_id": job.job_id, "task_id": task_id, "task": "script"})
         else:
             task_queue.dead_letter(
                 {"job_id": job.job_id, "task_id": task_id, "task": "script"}, error)
@@ -130,13 +143,8 @@ def _handle_script_result(store, job, result, artifacts) -> None:
         store.event(job, "SCRIPT TASK COMPLETED BUT NO SCRIPT ARTIFACT")
         job.script_attempt = (job.script_attempt or 0) + 1
         if job.script_attempt <= job.max_retries:
-            system_prompt, character = _load_character_prompt(job)
-            _enqueue_script_task(
-                store,
-                job,
-                system_prompt,
-                character,
-                revision=job.revision)
+            _retry_script_after_profile_lookup(
+                store, job, {"job_id": job.job_id, "task_id": task_id, "task": "script"})
         else:
             store.update(
                 job,
@@ -157,13 +165,8 @@ def _handle_script_result(store, job, result, artifacts) -> None:
         store.event(job, f"SCRIPT ARTIFACT MALFORMED: {exc}")
         job.script_attempt = (job.script_attempt or 0) + 1
         if job.script_attempt <= job.max_retries:
-            system_prompt, character = _load_character_prompt(job)
-            _enqueue_script_task(
-                store,
-                job,
-                system_prompt,
-                character,
-                revision=job.revision)
+            _retry_script_after_profile_lookup(
+                store, job, {"job_id": job.job_id, "task_id": task_id, "task": "script"})
         else:
             store.update(
                 job,

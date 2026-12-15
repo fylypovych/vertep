@@ -44,6 +44,8 @@ def run_publication(task: dict, *, artifact: Callable[[str, str, bytes], dict],
     identity = {"job_id": task["job_id"], "channel": channel,
                 "video_version": publish_intent.get("video_version"),
                 "video_sha256": publish_intent.get("video_sha256")}
+    if publish_intent.get("dispatch_key"):
+        identity["channel_id"] = publish_intent["channel_id"]
     if task.get("task_id") and identity["video_version"] is not None and identity["video_sha256"]:
         key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
         ledger_path = Path(os.getenv("JOB_ROOT", "/data/jobs")) / task["job_id"] / "publication-ledger" / f"{key}.json"
@@ -73,6 +75,8 @@ def run_publication(task: dict, *, artifact: Callable[[str, str, bytes], dict],
                         "channel": channel,
                         "video_version": publish_intent.get("video_version"),
                         "video_sha256": publish_intent.get("video_sha256")})
+        if publish_intent.get("dispatch_key"):
+            receipt["channel_id"] = publish_intent["channel_id"]
         return [artifact("publication.json", "publication_receipt",
                           json.dumps(receipt, sort_keys=True).encode("utf-8"))]
     if cached_receipt and cached_receipt.get("status") == "PUBLISHED":
@@ -94,6 +98,10 @@ def run_publication(task: dict, *, artifact: Callable[[str, str, bytes], dict],
     publisher = LIVE_PUBLISHERS.get(channel)
     # The node may have no DATABASE_URL/env tokens: credentials come from CORE per task.
     secrets = secret_source(task)
+    if publish_intent.get("dispatch_key") and secrets is None:
+        return receiptartifact({"channel": channel, "status": "NOT_CONFIGURED",
+                                "error": "Task-scoped channel credentials are unavailable",
+                                "timestamp": _time.time()})
     with use_task_secrets(secrets):
         configured = publisher is not None and publisher.configured()
     if not configured:

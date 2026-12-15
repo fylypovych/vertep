@@ -382,6 +382,7 @@ def publish_result(job, result: TaskResult):
     # result is rejected without releasing the Worker or acking the task,
     # so a lost ack / restart can retry the same channel safely.
     active_channel = job.publish_task_ids.get(result.task_id)
+    from .job_helpers.publish import publish_platform
     worker = store.workers.get(result.node_name)
     owns_task = (
         worker is not None
@@ -403,13 +404,14 @@ def publish_result(job, result: TaskResult):
                     artifact["data_base64"],
                     validate=True))
             valid, detail = _validate_publication_receipt(
-                receipt, active_channel)
+                receipt, publish_platform(active_channel))
             if not valid:
                 raise ValueError(detail)
             intent = job.publish_intent.get(active_channel) or {}
             for field, expected in {"job_id": job.job_id, "task_id": result.task_id,
                                     "video_version": intent.get("video_version"),
-                                    "video_sha256": intent.get("video_sha256")}.items():
+                                    "video_sha256": intent.get("video_sha256"),
+                                    "channel_id": intent.get("channel_id") if ":" in active_channel else None}.items():
                 if expected is not None and str(
                         receipt.get(field)) != str(expected):
                     raise ValueError(
@@ -706,6 +708,8 @@ def scene_result(job, result: TaskResult):
         raise HTTPException(409, "Result does not match the active task")
     if scene.assigned_worker != result.node_name:
         raise HTTPException(409, "Task is assigned to another worker")
+    if job.task_type == "video" and not task_queue.inflight_active(result.task_id):
+        raise HTTPException(409, "Video scene result does not match the active task lease")
     if job.status in {JobStatus.CANCELLED, JobStatus.PAUSED}:
         raise HTTPException(409, f"Job is {job.status.value}")
     worker = store.workers.get(result.node_name)
@@ -952,13 +956,20 @@ def scene_result(job, result: TaskResult):
             terminal = JobStatus.PUBLISHED if job.task_type == "publish" else JobStatus.READY
             return store.update(
                 job, terminal, f"{job.task_type.upper()} TASK COMPLETED")
-        if _pending_voice_scenes(job) and _character_voice_enabled(
-                job) and _has_voice_worker(store):
+        from .job_helpers.dispatch import CharacterVoiceUnavailable, _fail_character_voice, _load_character_voice
+        character = None
+        if _pending_voice_scenes(job):
+            try:
+                character = _load_character_voice(job)
+            except CharacterVoiceUnavailable as error:
+                _fail_character_voice(store, job, error)
+                return job
+        if character is not None and _character_voice_enabled(job, character=character) and _has_voice_worker(store):
             store.transition(
                 job,
                 JobStatus.TTS_GENERATING,
                 "TTS GENERATION STARTED")
-            _dispatch_tts(store, job)
+            _dispatch_tts(store, job, character=character)
             return job
         ordered_images = _ordered_scene_files(job)
         executor.submit(_finalize_and_notify, job, ordered_images)

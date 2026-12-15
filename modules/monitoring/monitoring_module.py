@@ -153,7 +153,7 @@ class MonitoringHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         if urlparse(self.path).path == "/health":
             # The Worker's supervisor marks the module ready only on "ready": true (module contract).
-            return self._json_response({"status": "ok", "ready": True})  # container liveness, no data
+            return self._json_response({"status": "ok", "ready": True, "scope": "liveness"})
         if self._guard("GET") is None:
             return
         if self._retention("GET"):
@@ -177,7 +177,8 @@ class MonitoringHandler(BaseHTTPRequestHandler):
             elif path == "/api/v1/metrics/latest":
                 node_id = query.get("node_id", [None])[0]
                 metrics = MODULE.get_latest_metrics(node_id=node_id)
-                self._json_response([m.__dict__ for m in metrics])
+                from monitoring_logic import sample_status
+                self._json_response([{**m.__dict__, "sample_status": sample_status(m.timestamp)} for m in metrics])
             elif path == "/api/v1/alerts":
                 active_only = query.get("active_only", ["false"])[0].lower() == "true"
                 severity = query.get("severity", [None])[0]

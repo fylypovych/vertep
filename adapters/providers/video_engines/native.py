@@ -66,6 +66,8 @@ class NativeVertepEngine(VideoEngine):
                 subtitles=subtitles,
                 aspect_ratio=aspect_ratio,
                 preset=preset,
+                music=music,
+                watermark=watermark,
             )
         else:
             self._assembly.assemble(

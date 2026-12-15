@@ -4,7 +4,7 @@ import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { Router, RouterModule } from '@angular/router';
 import { HttpClient, HttpContext } from '@angular/common/http';
-import { catchError, of } from 'rxjs';
+import { map } from 'rxjs';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { characterAvatarReference } from '../../core/presentation';
 import { panelRoutePrefix, panelTestId } from '../../core/services/ui-version.service';
@@ -92,25 +92,37 @@ interface AccessUserSummary {
                 <!-- Team Members column: Brand Characters + (for admin) Brand Moderators -->
                 <div class="lg:col-span-5 space-y-4">
                   <div class="rounded-xl border p-4" style="background-color: var(--v3-surface-subtle); border-color: var(--v3-border)">
-                    <app-v3-members-list
+                    @if (charactersState.loading()) {
+                      <app-loading-state />
+                    } @else if (charactersState.failed()) {
+                      <app-error-state data-testid="brand-characters-error" [message]="'Не вдалося завантажити персонажів' | t" (retry)="loadCharacters()" />
+                    } @else {
+                      <app-v3-members-list
                       title="Персонажі бренду"
                       emptyText="До цього бренду ще не прив'язано персонажів"
                       [items]="charactersForBrand(brand.id)"
                       [embedded]="true"
                       [testId]="tid('brand-characters-' + brand.id)" />
+                    }
                     <a [routerLink]="[panel + '/characters', 'new']" [queryParams]="{ brand: brand.id }"
                        class="v3-btn-secondary !py-1 !px-3 text-xs inline-block mt-3" [attr.data-testid]="tid('brand-new-character-' + brand.id)">+ {{ 'Новий персонаж' | t }}</a>
                   </div>
 
                   @if (isAdmin()) {
                     <div class="rounded-xl border p-4" style="background-color: var(--v3-surface-subtle); border-color: var(--v3-border)">
+                      @if (usersState.loading()) {
+                      <app-loading-state />
+                    } @else if (usersState.failed()) {
+                      <app-error-state data-testid="brand-moderators-error" [message]="'Не вдалося завантажити модераторів' | t" (retry)="loadUsers()" />
+                    } @else {
                       <app-v3-members-list
                         title="Модератори бренду"
                         emptyText="Закріплених модераторів немає"
                         [items]="moderatorsForBrand(brand.id)"
                         [embedded]="true"
                         [testId]="tid('brand-moderators-' + brand.id)" />
-                      @if (moderatorCandidates(brand.id).length) {
+                    }
+                      @if (usersState.ready() && moderatorCandidates(brand.id).length) {
                         <div class="flex gap-2 mt-3">
                           <select #moderatorPick class="v3-input flex-1 min-w-0 !py-1.5 text-sm" [attr.data-testid]="tid('brand-moderator-pick-' + brand.id)">
                             @for (u of moderatorCandidates(brand.id); track u.user) {
@@ -188,8 +200,10 @@ interface AccessUserSummary {
 })
 export class V3BrandsComponent implements OnInit {
   brands = signal<Brand[]>([]);
-  characters = signal<(Character & { references?: { filename: string }[] })[]>([]);
-  users = signal<AccessUserSummary[]>([]);
+  readonly charactersState = new RemoteState<(Character & { references?: { filename: string }[] })[]>([]);
+  readonly usersState = new RemoteState<AccessUserSummary[]>([]);
+  readonly characters = this.charactersState.data;
+  readonly users = this.usersState.data;
   loading = signal(false);
   error = signal<string | null>(null);
   saving = signal(false);
@@ -240,27 +254,23 @@ export class V3BrandsComponent implements OnInit {
       },
     });
 
-    this.resources.moduleCharacters().pipe(
-      catchError(() => {
-        this.useModuleCharacters.set(false);
-        return this.resources.characters().pipe(catchError(() => of([] as Character[])));
-      }),
-    ).subscribe(items => {
-      const list = Array.isArray(items) ? items : [];
-      if (list.length && ('is_owner' in list[0] || 'references' in list[0])) {
-        this.useModuleCharacters.set(true);
-      }
-      this.characters.set(list as (ModuleCharacter | Character)[]);
-    });
+    this.loadCharacters();
+    if (this.isAdmin()) this.loadUsers();
+  }
 
-    if (this.isAdmin()) {
-      this.http.get<{ users: AccessUserSummary[] }>(`${this.base.url}/settings/users`, {
-        headers: this.base.headers(),
-        context: new HttpContext().set(BACKGROUND_REQUEST, true),
-      }).pipe(catchError(() => of({ users: [] }))).subscribe(res => {
-        this.users.set(Array.isArray(res?.users) ? res.users : []);
-      });
-    }
+  loadCharacters(): void {
+    this.charactersState.run(() => this.resources.characterCatalog().pipe(map(({items, source}) => {
+      this.useModuleCharacters.set(source === 'module');
+      return items as (ModuleCharacter | Character)[];
+    })), 'Не вдалося завантажити персонажів');
+  }
+
+  loadUsers(): void {
+    if (!this.isAdmin()) return;
+    this.usersState.run(() => this.http.get<{ users: AccessUserSummary[] }>(`${this.base.url}/settings/users`, {
+      headers: this.base.headers(),
+      context: new HttpContext().set(BACKGROUND_REQUEST, true),
+    }).pipe(map(res => res.users)), 'Не вдалося завантажити модераторів');
   }
 
   loadChannels(brandId: string): void {

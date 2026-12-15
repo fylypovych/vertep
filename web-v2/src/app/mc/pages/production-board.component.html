@@ -1,0 +1,86 @@
+<section class="production-board" aria-labelledby="production-board-title" data-testid="production-board">
+  <header>
+    <h1 id="production-board-title">Дошка завдань · Production</h1>
+    <p>Лише перегляд. Для повної історії відкрийте завдання.</p>
+  </header>
+
+  <div class="board-filters" role="group" aria-label="Фільтри виробничої дошки">
+    <label>Бренд
+      <select (change)="setFilter('brand_id', $any($event.target).value)">
+        <option value="">Усі доступні бренди</option>
+        @for (id of filters().brand_ids; track id) { <option [value]="id">{{ id }}</option> }
+      </select>
+    </label>
+    <label>Точний статус
+      <select (change)="setFilter('status', $any($event.target).value)">
+        <option value="">Усі статуси</option>
+        @for (state of filters().statuses; track state) {
+          <option [value]="state">{{ statusName(state) }} ({{ state }})</option>
+        }
+      </select>
+    </label>
+    <label>Пошук за темою або ID
+      <input type="search" maxlength="200" [value]="searchText()" (input)="search($any($event.target).value)">
+    </label>
+  </div>
+
+  @if (failed()) {
+    <div class="board-error" role="alert">
+      @if (board()) { <span>Не вдалося оновити. Показано останні отримані дані.</span> }
+      @else { <span>Не вдалося завантажити дошку.</span> }
+      <button type="button" (click)="retry()">Оновити дані</button>
+    </div>
+  }
+
+  @if (board(); as data) {
+    <p class="board-freshness">Дані з CORE: <time [attr.datetime]="data.observed_at">{{ data.observed_at | date:'dd.MM.yyyy HH:mm:ss' }}</time></p>
+    <label class="board-lane-select">Колонка
+      <select [value]="mobileLane()" (change)="mobileLane.set($any($event.target).value)">
+        @for (lane of data.lanes; track lane.id) {
+          <option [value]="lane.id">{{ lanes[lane.id] }} ({{ lane.total }})</option>
+        }
+      </select>
+    </label>
+    <div class="board-grid">
+      @for (lane of data.lanes; track lane.id) {
+        <section class="board-lane" [class.mobile-selected]="mobileLane() === lane.id"
+          [attr.data-testid]="'production-lane-' + lane.id" [attr.aria-labelledby]="'board-lane-' + lane.id">
+          <h2 [id]="'board-lane-' + lane.id">{{ lanes[lane.id] }} <span>{{ lane.total }}</span></h2>
+          <ng-container *ngTemplateOutlet="cardList; context: { $implicit: lane.cards, active: lane.id === 'active', unknown: false }" />
+        </section>
+      }
+    </div>
+    @if (data.unknown.total) {
+      <section class="board-lane board-unknown" aria-labelledby="board-unknown">
+        <h2 id="board-unknown">Невідомий статус <span>{{ data.unknown.total }}</span></h2>
+        <p>Ці завдання не включені до п’яти підсумків.</p>
+        <ng-container *ngTemplateOutlet="cardList; context: { $implicit: data.unknown.cards, active: false, unknown: true }" />
+      </section>
+    }
+    <nav class="board-pages" aria-label="Сторінки карток у колонках">
+      <button type="button" (click)="page(-1)" [disabled]="data.offset === 0">Попередня</button>
+      <span>Сторінка {{ data.offset / data.limit + 1 }} · до {{ data.limit }} карток на колонку</span>
+      <button type="button" (click)="page(1)" [disabled]="data.offset + data.limit >= maxTotal()">Наступна</button>
+    </nav>
+  } @else if (!failed()) {
+    <p role="status">Завантаження дошки…</p>
+  }
+</section>
+
+<ng-template #cardList let-cards let-active="active" let-unknown="unknown">
+  <ul class="board-cards">
+    @for (card of cards; track card.job_id) {
+      <li class="board-card">
+        <a [routerLink]="['/mc/jobs', card.job_id]" [attr.aria-label]="'Відкрити завдання ' + card.job_id + ': ' + card.topic">
+          <strong>{{ card.job_id }}</strong> · {{ card.topic }}
+        </a>
+        <span>{{ card.brand_id }}</span>
+        <span>{{ unknown ? 'Невідомий статус' : statusName(card.status) }} <code>{{ card.status }}</code></span>
+        @if (active) { <span>Виконавець: {{ card.worker?.node_name || 'не підтверджено' }}</span> }
+        <time [attr.datetime]="card.updated_at">{{ card.updated_at | date:'dd.MM HH:mm:ss' }}</time>
+      </li>
+    } @empty {
+      <li class="board-empty">На цій сторінці немає карток.</li>
+    }
+  </ul>
+</ng-template>

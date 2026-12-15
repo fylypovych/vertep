@@ -68,8 +68,15 @@ class CoreRealTests:
     def scenarios(self) -> dict:
         return self._call("GET", "/api/real-tests/scenarios")
 
-    def start(self, rt_id: str) -> dict:
-        return self._call("POST", "/api/real-tests/run", {"rt_id": rt_id, "confirm_destructive": True})
+    def confirmation(self, rt_id: str) -> dict:
+        from urllib.parse import quote
+        return self._call("GET", f"/api/real-tests/scenarios/{quote(rt_id, safe='')}/lab-confirmation")
+
+    def start(self, rt_id: str, *, confirmation_token: str | None = None) -> dict:
+        payload = {"rt_id": rt_id}
+        if confirmation_token:
+            payload.update(confirm_destructive=True, confirmation_token=confirmation_token)
+        return self._call("POST", "/api/real-tests/run", payload)
 
     def report(self, test_run_id: str) -> dict:
         return self._call("GET", f"/api/real-tests/runs/{test_run_id}")
@@ -114,10 +121,12 @@ class RealTests:
     def _save(self, runs: list) -> None:
         write_json(self.path, runs)
 
-    def start(self, rt_id: str, *, actor: str, issue: dict | None = None) -> dict:
+    def start(self, rt_id: str, *, actor: str, issue: dict | None = None,
+              confirmation_token: str | None = None) -> dict:
         """Start one scenario on the stand for ``issue`` (an owner act, audited)."""
         try:
-            answer = self.core.start(rt_id)
+            answer = (self.core.start(rt_id, confirmation_token=confirmation_token)
+                      if confirmation_token else self.core.start(rt_id))
         except RealTestsError as error:
             self.gate.trail.append(actor=actor, action="real_test:start", subject=rt_id,
                                    decision="FAILED", rule="core_runner", reason=str(error))

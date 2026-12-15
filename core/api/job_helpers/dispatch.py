@@ -144,25 +144,28 @@ def _pending_voice_scenes(job) -> list[SceneRecord]:
             and scene.scene_id not in tts_scene_ids and scene.voiceover]
 
 
-def _character_voice_enabled(job) -> bool:
-    """Whether the character's voice config requests TTS synthesis.
+class CharacterVoiceUnavailable(RuntimeError):
+    """The character profile could not establish whether narration is wanted."""
 
-    An explicitly disabled provider (``disabled``/``off``/``false``/empty) means
-    no voice is wanted, so CORE skips the TTS stage cleanly instead of enqueuing
-    a synthesis task that the Voice Worker would reject.
-    """
+
+def _load_character_voice(job):
     try:
-        character = load_character(
-            Path(
-                os.getenv(
-                    "CHARACTERS_ROOT",
-                    "characters")),
-            job.character_id)
-        provider = (character.voice or {}).get("provider")
-    except Exception:
-        return False
-    return bool(provider) and str(provider).strip(
-    ).lower() not in {"disabled", "off", "false"}
+        return load_character(Path(os.getenv("CHARACTERS_ROOT", "characters")), job.character_id)
+    except Exception as error:
+        raise CharacterVoiceUnavailable("TTS FAILED: Characters voice profile unavailable") from error
+
+
+def _character_voice_enabled(job, *, character=None) -> bool:
+    """Explicitly disabled/empty voices are valid; unreadable profiles are not."""
+    if character is None:
+        character = _load_character_voice(job)
+    provider = str((character.voice or {}).get("provider") or "").strip().lower()
+    return provider not in {"", "none", "disabled", "off", "false"}
+
+
+def _fail_character_voice(store, job, error: CharacterVoiceUnavailable) -> None:
+    transition_stage(job, StageName.TTS, StageStatus.FAILED, str(error))
+    store.update(job, JobStatus.FAILED, str(error))
 
 
 def _has_voice_worker(store: JobStore) -> bool:
@@ -170,7 +173,7 @@ def _has_voice_worker(store: JobStore) -> bool:
         "role") == "voice" for worker in store.workers.values())
 
 
-def _dispatch_tts(store, job) -> None:
+def _dispatch_tts(store, job, *, character=None) -> None:
     initialize_plan(job)
     if job.stages[StageName.TTS.value].status == StageStatus.PENDING:
         transition_stage(job, StageName.TTS, StageStatus.RUNNING)
@@ -182,20 +185,32 @@ def _dispatch_tts(store, job) -> None:
         job.tts_max_retries = max(0, int(os.getenv("TTS_MAX_RETRIES", "3")))
     except (TypeError, ValueError):
         job.tts_max_retries = 3
-    if _pending_voice_scenes(job) and not _character_voice_enabled(job):
-        transition_stage(job, StageName.TTS, StageStatus.READY)
-        if job.task_type in {"image", "video"}:
-            store.transition(job, JobStatus.ASSETS_READY,
-                             "TTS SKIPPED; VOICE DISABLED")
-        return
+    pending = _pending_voice_scenes(job)
+    if pending:
+        try:
+            if character is None:
+                character = _load_character_voice(job)
+            enabled = _character_voice_enabled(job, character=character)
+        except CharacterVoiceUnavailable as error:
+            _fail_character_voice(store, job, error)
+            return
+        if not enabled:
+            transition_stage(job, StageName.TTS, StageStatus.READY)
+            if job.status == JobStatus.TTS_GENERATING:
+                store.transition(job, JobStatus.TTS_READY, "TTS SKIPPED; VOICE DISABLED")
+                ordered = _ordered_scene_files(job)
+                if ordered:
+                    from ...state import executor
+                    executor.submit(_finalize_and_notify, job, ordered)
+            return
     if not job.tts_active_task_ids and not _pending_voice_scenes(job):
         transition_stage(job, StageName.TTS, StageStatus.READY)
         if job.task_type in {"image", "video"}:
             store.transition(job, JobStatus.ASSETS_READY,
                              "TTS SKIPPED; NO VOICEOVER")
         return
-    for scene in _pending_voice_scenes(job):
-        if _tts_attempts_remaining(job, scene) and _enqueue_tts_task(job, scene) is None:
+    for scene in pending:
+        if _tts_attempts_remaining(job, scene) and _enqueue_tts_task(job, scene, character=character) is None:
             return
     # Issue i.0.0.1.5: a scene whose separate TTS budget is already spent is
     # never silently re-dispatched.  It fails the TTS stage and is dead-lettered

@@ -1,6 +1,6 @@
 import { Injectable } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
-import { Observable } from 'rxjs';
+import { Observable, throwError } from 'rxjs';
 import { catchError, map } from 'rxjs/operators';
 import { BaseApiService } from './base-api.service';
 import { Character, Brand, Channel, Workflow, BrandCreateDTO, BrandUpdateDTO, ChannelCreateDTO, ChannelUpdateDTO, WorkflowSaveResponse, WorkflowDeleteResponse } from '../models';
@@ -271,6 +271,17 @@ export class ResourcesApiService {
 
   // Characters Module API (Application Module)
   moduleCharacters = (): Observable<ModuleCharacter[]> => this.http.get<ModuleCharacter[]>(`${this.base.url}/modules/characters/v1/characters`, { headers: this.h() }).pipe(catchError(this.base.handleError));
+  /** Older COREs without the module router return plain FastAPI 404 Not Found.
+   *  An installed gateway's 404/502, version errors or access failures must stay visible. */
+  characterCatalog(): Observable<{ items: (ModuleCharacter | Character)[]; source: 'module' | 'legacy' }> {
+    return this.moduleCharacters().pipe(
+      map(items => ({ items, source: 'module' as const })),
+      catchError((err: { status?: number; detail?: unknown }) =>
+        err.status === 404 && err.detail === 'Not Found'
+          ? this.characters().pipe(map(items => ({ items, source: 'legacy' as const })))
+          : throwError(() => err)),
+    );
+  }
   moduleCharacter = (id: string): Observable<ModuleCharacter> => this.http.get<ModuleCharacter>(`${this.base.url}/modules/characters/v1/characters/${this.base.enc(id)}`, { headers: this.h() }).pipe(catchError(this.base.handleError));
   moduleCreateCharacter = (p: Character, brandId?: string): Observable<ModuleCharacter> => this.http.post<ModuleCharacter>(`${this.base.url}/modules/characters/v1/characters${ownerBrand(brandId)}`, p, { headers: this.h() }).pipe(catchError(this.base.handleError));
   moduleUpdateCharacter = (id: string, p: Character, brandId?: string): Observable<ModuleCharacter> => this.http.put<ModuleCharacter>(`${this.base.url}/modules/characters/v1/characters/${this.base.enc(id)}${ownerBrand(brandId)}`, p, { headers: this.h() }).pipe(catchError(this.base.handleError));

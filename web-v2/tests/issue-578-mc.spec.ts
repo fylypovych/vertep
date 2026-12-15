@@ -31,10 +31,12 @@ for (const width of [1280, 390]) {
 
     const shell = page.locator('.mc-shell');
     await expect(shell).toHaveCSS('background-color', 'rgb(7, 10, 13)');
+    await expect(page.locator('html')).toHaveAttribute('data-vertep-mc-theme', 'void');
     await shell.getByTestId('mc-theme-toggle').click();
     await expect(shell.getByRole('menuitemradio')).toHaveCount(11);
     await shell.getByTestId('mc-theme-light').click();
     await expect(shell).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+    await expect(page.locator('html')).toHaveAttribute('data-vertep-mc-theme', 'light');
 
     if (width === 390) {
       await page.getByTestId('mc-mobile-menu-toggle').click();
@@ -50,6 +52,7 @@ for (const width of [1280, 390]) {
     await expect(shell.getByTestId('switch-to-v3')).toBeVisible();
     await shell.getByTestId('switch-to-v2').click();
     await expect(shell).toHaveCount(0);
+    await expect(page.locator('html')).not.toHaveAttribute('data-vertep-mc-theme', /.+/);
     await expect(page.locator('html')).not.toHaveClass(/\b(void|light|mc-dark)\b/);
   });
 }
@@ -325,3 +328,67 @@ test('MC sidebar shows CORE version, panel build, and API incompatibility warnin
   await expect(nav.getByTestId('panel-version')).toContainText('abcdef123456');
   await expect(nav.getByTestId('panel-incompatible')).toBeVisible();
 });
+
+for (const width of [1280, 390]) {
+  test(`MC Dashboard resource tracks and navigation at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.route('**/api/status', route => route.fulfill({
+      json: { system: { state: 'NORMAL' }, resources: { cpu: 33, ram: 50, disk: 24 } },
+    }));
+    await page.goto('/mc');
+    const tracks = page.getByTestId('resources').locator('.mc-dashboard-resource-track');
+    await expect(tracks).toHaveCount(3);
+    const cpu = tracks.nth(0).locator(':scope > div');
+    await expect(cpu).toHaveAttribute('style', /width:\s*33%/);
+    await expect(cpu).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    await expect(tracks.nth(0)).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    const voidColor = await cpu.evaluate(el => getComputedStyle(el).backgroundColor);
+    await page.getByTestId('mc-theme-toggle').click();
+    await page.getByTestId('mc-theme-light').click();
+    await expect(cpu).not.toHaveCSS('background-color', voidColor);
+    await expect(cpu).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    if (width === 1280) {
+      await page.getByRole('button', { name: 'Розгорнути меню' }).click();
+      await expect(page.getByRole('button', { name: 'Згорнути меню' })).toBeVisible();
+    } else {
+      await page.getByTestId('mc-mobile-menu-toggle').click();
+      await expect(page.getByRole('link', { name: 'Вузли' })).toBeVisible();
+      await page.getByRole('button', { name: 'Закрити меню' }).click();
+      await expect(page.getByTestId('mc-mobile-menu-toggle')).toBeVisible();
+    }
+  });
+}
+
+for (const role of ['admin', 'moderator'] as const) {
+  test(`MC Health and Modules render dedicated screens with ${role} access`, async ({ page }) => {
+    await page.route('**/api/**/session', route => route.fulfill({
+      json: { authenticated: true, user: role, role, brands: ['brand01'] },
+    }));
+    await page.route('**/api/health', route => route.fulfill({
+      json: { status: 'HEALTHY', service: 'core', checks: { queue: [true, 'ok'] } },
+    }));
+    await page.route('**/api/health/history**', route => route.fulfill({ json: { history: [] } }));
+    await page.route('**/api/metrics', route => route.fulfill({ json: { jobs_total: 12, jobs_by_status: {}, scenes_by_status: {} } }));
+    await page.route('**/api/nodes/module-catalog', route => route.fulfill({
+      json: { nodes: [], modules: [{
+        module_id: 'fixture', label: 'Fixture Module', version: '1.0', kind: 'service',
+        bundled: true, state: 'NOT_INSTALLED', runtime_role: null, requires_gpu: false,
+        target: 'production', scaling: '', resources: {}, dependencies: [], permissions: [],
+        approved_permissions: [], placement: [], nodes: [],
+      }] },
+    }));
+    await page.route('**/api/system/roles', route => route.fulfill({
+      json: { active_roles: [], queued: false, requested_roles: null, deployment: null },
+    }));
+    await page.goto('/mc/health');
+    const health = page.locator('app-mc-health').getByTestId('health-page');
+    await expect(health.getByText('12')).toBeVisible();
+    await expect(page.locator('app-mc-health app-health')).toHaveCount(0);
+    await expect(page.locator('app-mc-health app-settings-integrations')).toHaveCount(role === 'admin' ? 1 : 0);
+    await page.goto('/mc/modules');
+    const modules = page.locator('app-mc-modules').getByTestId('module-management');
+    await expect(modules.getByTestId('module-fixture')).toBeVisible();
+    await expect(page.locator('app-mc-modules app-module-management')).toHaveCount(0);
+    await expect(modules.getByTestId('install-fixture')).toHaveCount(role === 'admin' ? 1 : 0);
+  });
+}

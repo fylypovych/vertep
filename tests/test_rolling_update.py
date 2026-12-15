@@ -93,6 +93,22 @@ def test_rollout_rejects_parallel_operation(monkeypatch, tmp_path):
 # ── self-test binding to target version/time (Issue #53, #15) ───────────────
 
 
+def test_outdated_worker_failure_does_not_preempt_current_self_test(monkeypatch, tmp_path):
+    monkeypatch.setenv("UPDATE_STATE_DIR", str(tmp_path))
+    start_rollout("2.0.0", ["gpu-1"])
+    workers = {"gpu-1": {"node_name": "gpu-1", "status": "FREE", "version": "1.0.0",
+                         "current_task": None}}
+    reconcile_rollout(workers)
+    workers["gpu-1"]["version"] = "2.0.0"
+    reconcile_rollout(workers)
+    _inject_self_test(workers, "gpu-1", checked_at="2000-01-01T00:00:00+00:00", status="FAILED")
+    reconcile_rollout(workers)
+    assert rollout_status()["nodes"][0]["phase"] == "SELF_TESTING"
+    _inject_self_test(workers, "gpu-1", checked_at="2099-12-31T23:59:59+00:00", status="FAILED")
+    reconcile_rollout(workers)
+    assert rollout_status()["nodes"][0]["phase"] != "SELF_TESTING"
+
+
 def test_stale_self_test_does_not_approve_node(monkeypatch, tmp_path):
     """A PASSED self-test with checked_at BEFORE phase_started_at must not promote to READY."""
     monkeypatch.setenv("UPDATE_STATE_DIR", str(tmp_path))

@@ -218,14 +218,9 @@ class ComfyUIAdapter:
     def cancel(self) -> bool:
         """Cancel *only* this adapter's prompt.
 
-        Returns ``True`` when the prompt was actually removed from the ComfyUI
-        queue.  ComfyUI has no per-prompt cancel for an already executing prompt:
-        the only way to stop it is the global ``/interrupt`` endpoint, which aborts
-        whatever else the single shared ComfyUI instance is running — including
-        prompts owned by other jobs, other workers and the interactive UI.  This
-        adapter therefore never calls ``/interrupt``; when the prompt is already
-        executing it is *abandoned* instead, and its late result is rejected by
-        :meth:`wait_for_result` rather than reported as a success.
+        Only queued work may be removed on a shared ComfyUI. Running work is
+        abandoned locally: its late result is refused. Never interrupt another
+        prompt or request a global interrupt.
         """
         if os.getenv("DEMO_MODE", "false").lower() == "true":
             self.current_prompt_id = None
@@ -236,15 +231,24 @@ class ComfyUIAdapter:
             return True
         self.current_prompt_id = None
         self._abandoned_prompts.add(prompt_id)
-        try:
-            response = httpx.delete(f"{os.getenv('COMFYUI_URL', 'http://localhost:8188')}/queue",
-                                    params={"prompt_id": prompt_id},
-                                    timeout=10)
+        url = f"{os.getenv('COMFYUI_URL', 'http://localhost:8188')}/queue"
+
+        def queue_ids():
+            response = httpx.get(url, timeout=10)
             response.raise_for_status()
-        except httpx.HTTPError:
-            # Executing (or already finished) prompts cannot be removed one by one.
+            state = response.json()
+            return tuple({entry[1] for entry in state[name] if len(entry) > 1}
+                         for name in ("queue_running", "queue_pending"))
+
+        try:
+            running, pending = queue_ids()
+            if prompt_id in running or prompt_id not in pending:
+                return False
+            response = httpx.post(url, json={"delete": [prompt_id]}, timeout=10)
+            response.raise_for_status()
+            # Upstream returns 200 even for a no-op, including if execution
+            # started between the read and the deletion.
+            running, pending = queue_ids()
+            return prompt_id not in running and prompt_id not in pending
+        except (httpx.HTTPError, ValueError, TypeError, KeyError):
             return False
-        # ComfyUI answers 200 even when the prompt had already started executing, so
-        # the prompt stays abandoned either way: a removal that worked makes the waiter
-        # time out, and a removal that did not must not deliver a late result as success.
-        return True

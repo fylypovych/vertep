@@ -42,10 +42,20 @@ rollback_after_failure(){
   printf 'VERTEP: bootstrap failed; restoring the previous release\n' >&2
   "$INSTALL_ROOT/scripts/vertep" rollback >&2 \
     || printf 'VERTEP: automatic rollback failed; run: sudo vertep rollback\n' >&2
-  systemctl start vertep-update.path vertep-update.timer vertep-deployment.path \
-    vertep-watchdog.timer >/dev/null 2>&1 || true
+  return 0
 }
-fail(){ printf 'VERTEP: %s\n' "$*" >&2; rollback_after_failure; exit 1; }
+paused_triggers=()
+bootstrap_exit(){
+  if [[ $1 != 0 ]]; then
+    rollback_after_failure
+    if ((${#paused_triggers[@]})); then
+      systemctl start "${paused_triggers[@]}" >/dev/null 2>&1 ||
+        printf 'VERTEP: failed to restore previously active triggers: %s\n' "${paused_triggers[*]}" >&2
+    fi
+  fi
+}
+trap 'bootstrap_exit "$?"' EXIT
+fail(){ printf 'VERTEP: %s\n' "$*" >&2; exit 1; }
 progress(){ printf '\n==> %s\n' "$*"; }
 select_runtime_health_contract(){
   # The published signed payload may predate this bootstrap checkout. Only
@@ -234,17 +244,54 @@ fi
 [[ ! -e "$INSTALL_ROOT/config/removal-in-progress.json" ]] \
   || fail "Vertep removal is unfinished for $INSTALL_ROOT; resume it with 'sudo vertep remove --resume' or the saved executor in /var/lib/vertep-remove before reinstalling; no changes made"
 
-# Only a fully supported host may quiesce the existing installation.
+# Finalization may already have removed the in-root marker. Consult the
+# protected exterior journal before touching install state or starting units.
+python3 - "$INSTALL_ROOT" <<'PY_FIND_REMOVAL' \
+  || fail "An unfinished removal journal exists for $INSTALL_ROOT; finish removal before reinstalling"
+import json
+from pathlib import Path
+import sys
+import stat
+
+root = Path(sys.argv[1]).resolve()
+base = Path("/var/lib/vertep-remove")
+for state_file in base.glob("*/state.json"):
+    try:
+        protected = (base, state_file.parent, state_file)
+        if any(path.is_symlink() or path.stat().st_uid != 0
+               or path.stat().st_mode & (stat.S_IWGRP | stat.S_IWOTH) for path in protected):
+            continue
+        data = json.loads(state_file.read_text(encoding="utf-8"))
+        if data.get("state") == "FINALIZING" and data.get("plan", {}).get("root") == str(root):
+            sys.exit(1)
+    except (OSError, ValueError, AttributeError):
+        continue
+PY_FIND_REMOVAL
+
+# Refuse busy executors before stopping anything; recheck after quiesce to
+# cover an executor triggered between the first check and the stop.
+check_bootstrap_executors(){
+  local executor executor_state
+  for executor in vertep-update.service vertep-deployment.service vertep-watchdog.service vertep-startup-recovery.service; do
+    executor_state=$(systemctl show -p ActiveState --value "$executor" 2>/dev/null) ||
+      fail "Could not read the state of $executor"
+    case "$executor_state" in
+      active|activating|deactivating|reloading)
+        fail "$executor is currently active; wait for it to finish before running bootstrap" ;;
+    esac
+  done
+}
+check_bootstrap_executors
 for trigger in vertep-update.path vertep-update.timer vertep-deployment.path vertep-watchdog.timer; do
-  systemctl stop "$trigger" >/dev/null 2>&1 || true
-done
-for executor in vertep-update.service vertep-deployment.service vertep-watchdog.service vertep-startup-recovery.service; do
-  executor_state=$(systemctl show -p ActiveState --value "$executor" 2>/dev/null || true)
-  case "$executor_state" in
-    active|activating|deactivating)
-      fail "$executor is currently active; wait for it to finish before running bootstrap" ;;
+  trigger_state=$(systemctl show -p ActiveState --value "$trigger" 2>/dev/null) ||
+    fail "Could not read the state of $trigger"
+  case "$trigger_state" in
+    active|activating|reloading)
+      paused_triggers+=("$trigger")
+      systemctl stop "$trigger" >/dev/null 2>&1 || fail "Could not stop $trigger" ;;
   esac
 done
+check_bootstrap_executors
 
 progress "Detecting hardware"
 gpu_vendor=none; gpu_name="GPU not found"; gpu_vram_mb=0; driver=unavailable; cuda=unavailable
@@ -465,7 +512,7 @@ if [[ "$DOWNLOAD_ORIGIN" == *"api.github.com"* ]]; then
     '.assets[] | select(.name == $name) | .browser_download_url') \
     || fail "GitHub release $tag has no $asset_name asset"
   bundle_tmp=$(mktemp); bundle_root=$(mktemp -d)
-  trap 'rm -f "$bundle_tmp"; rm -rf "$bundle_root"' EXIT
+  trap 'bootstrap_exit "$?"; rm -f "$bundle_tmp"; rm -rf "$bundle_root"' EXIT
   curl -fsSL "$bundle_url" -o "$bundle_tmp" || fail "Failed to download $asset_name"
   python3 - "$bundle_tmp" "$bundle_root" <<'PY'
 import pathlib, sys, tarfile
@@ -525,10 +572,10 @@ PY
   cp -a "$bundle_root"/. "$INSTALL_ROOT/"
   activate_installed_release "$bundle_root" "$version"
 else
-  manifest_tmp=$(mktemp); trap 'rm -f "$manifest_tmp"' EXIT
+  manifest_tmp=$(mktemp); trap 'bootstrap_exit "$?"; rm -f "$manifest_tmp"' EXIT
   curl -fsS "$DOWNLOAD_ORIGIN/v1/runtime/stable/manifest.json" -o "$manifest_tmp"
   public_key_tmp=$(mktemp); canonical_tmp=$(mktemp); signature_tmp=$(mktemp)
-  trap 'rm -f "$manifest_tmp" "$public_key_tmp" "$canonical_tmp" "$signature_tmp"' EXIT
+  trap 'bootstrap_exit "$?"; rm -f "$manifest_tmp" "$public_key_tmp" "$canonical_tmp" "$signature_tmp"' EXIT
   cat > "$public_key_tmp" <<'BOOTSTRAP_PUBLIC_KEY'
 -----BEGIN PUBLIC KEY-----
 MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAuCVLrHiR6yVAY+tTf1oK
@@ -568,7 +615,7 @@ PY
   if jq -e '.deployment.execution | type == "object"' "$manifest_tmp" >/dev/null; then
     mirror_root=$(mktemp -d)
     mirror_index=$(mktemp)
-    trap 'rm -rf "$mirror_root"; rm -f "$mirror_index" "$manifest_tmp" "$public_key_tmp" "$canonical_tmp" "$signature_tmp"' EXIT
+    trap 'bootstrap_exit "$?"; rm -rf "$mirror_root"; rm -f "$mirror_index" "$manifest_tmp" "$public_key_tmp" "$canonical_tmp" "$signature_tmp"' EXIT
     python3 - "$manifest_tmp" > "$mirror_index" <<'PYTHON'
 import json
 import re
@@ -1127,7 +1174,7 @@ chmod 0600 "$INSTALL_ROOT/tls/node-ca.key"
 if [[ ! -f "$INSTALL_ROOT/config/node-ca.crl" ]]; then
   install -d -m 0755 "$INSTALL_ROOT/config"
   crl_work=$(mktemp -d)
-  trap 'rm -rf "$crl_work"' RETURN
+  trap 'bootstrap_exit "$?"; rm -rf "$crl_work"' RETURN
   touch "$crl_work/index.txt"
   printf '01\n' > "$crl_work/crlnumber"
   cat > "$crl_work/ca.cnf" <<CAEOF

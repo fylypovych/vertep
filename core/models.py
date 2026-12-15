@@ -550,6 +550,9 @@ class TaskClaim(BaseModel):
     supported_workflows: list[str] = Field(default_factory=lambda: ["*"])
     capabilities: list[str] = Field(default_factory=lambda: ["image_generation"])
     voice_catalog: dict[str, Any] | None = None
+    # Opt in per claim: legacy publishers do not correlate receipts or ledger
+    # entries by the selected Brand channel ID.
+    publish_channel_id_contract: bool = False
     # Effective video-engine configuration and readiness of the claiming node
     # (Issue #122 P5/P7). Only non-secret snapshot fields are reported, so CORE can
     # refuse an attempt on a node whose engine, endpoint, revision or pinned upstream

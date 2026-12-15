@@ -59,7 +59,7 @@ interface StatusCounts {
   standalone: true,
   imports: [TPipe, CommonModule, RouterModule, LoadingStateComponent, ErrorStateComponent],
   template: `
-    <div class="dashboard-content space-y-6" data-testid="dashboard">
+    <div class="dashboard-content" data-testid="dashboard">
       @if (dashboardState.loading() && !dashboardState.data()) {
         <app-loading-state />
       } @else if (dashboardState.failed()) {
@@ -67,7 +67,7 @@ interface StatusCounts {
       } @else {
         <!-- Metric Cards -->
         <div class="dashboard-metrics grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div class="dashboard-metric dashboard-metric-success bg-card rounded-xl border border-border p-5" data-testid="stat-workers">
+          <div class="dashboard-metric dashboard-metric-success bg-card rounded-xl border border-border p-4" data-testid="stat-workers">
             <div class="dashboard-metric-body flex items-center justify-between">
               <div>
                 <p class="text-sm text-muted-foreground">{{ 'Воркери' | t }}</p>
@@ -79,7 +79,7 @@ interface StatusCounts {
               </div>
             </div>
           </div>
-          <a [routerLink]="jobsPath" [queryParams]="{group:'active'}" aria-label="{{ 'Відкрити активні завдання' | t }}" class="block dashboard-metric dashboard-metric-info bg-card rounded-xl border border-border p-5 hover:border-primary transition-colors" data-testid="stat-active-jobs">
+          <a [routerLink]="jobsPath" [queryParams]="{group:'active'}" aria-label="{{ 'Відкрити активні завдання' | t }}" class="block dashboard-metric dashboard-metric-info bg-card rounded-xl border border-border p-4 hover:border-primary transition-colors" data-testid="stat-active-jobs">
             <div class="dashboard-metric-body flex items-center justify-between">
               <div>
                 <p class="text-sm text-muted-foreground">{{ 'Активні завдання' | t }}</p>
@@ -91,7 +91,7 @@ interface StatusCounts {
               </div>
             </div>
           </a>
-          <a [routerLink]="jobsPath" [queryParams]="{group:'queued'}" aria-label="{{ 'Відкрити завдання у черзі' | t }}" class="block dashboard-metric dashboard-metric-warning bg-card rounded-xl border border-border p-5 hover:border-primary transition-colors" data-testid="stat-queued-jobs">
+          <a [routerLink]="jobsPath" [queryParams]="{group:'queued'}" aria-label="{{ 'Відкрити завдання у черзі' | t }}" class="block dashboard-metric dashboard-metric-warning bg-card rounded-xl border border-border p-4 hover:border-primary transition-colors" data-testid="stat-queued-jobs">
             <div class="dashboard-metric-body flex items-center justify-between">
               <div>
                 <p class="text-sm text-muted-foreground">{{ 'Завдань у черзі' | t }}</p>
@@ -103,7 +103,7 @@ interface StatusCounts {
               </div>
             </div>
           </a>
-          <div class="dashboard-metric dashboard-metric-destructive bg-card rounded-xl border border-border p-5" data-testid="stat-system-state">
+          <div class="dashboard-metric dashboard-metric-destructive bg-card rounded-xl border border-border p-4" data-testid="stat-system-state">
             <div class="dashboard-metric-body flex items-center justify-between">
               <div>
                 <p class="text-sm text-muted-foreground">{{ 'Стан системи' | t }}</p>
@@ -118,9 +118,9 @@ interface StatusCounts {
         </div>
 
         <!-- Architecture & Job Status Panels -->
-        <div class="dashboard-panels grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <div class="bg-card rounded-xl border border-border p-5">
-            <h3 class="text-lg font-semibold text-foreground mb-4">{{ 'Архітектура системи' | t }}</h3>
+        <div class="dashboard-panels grid grid-cols-1 xl:grid-cols-12">
+          <div class="bg-card rounded-xl border border-border p-4 xl:col-span-6">
+            <h3 class="text-sm font-semibold text-foreground mb-3">{{ 'Архітектура системи' | t }}</h3>
             <div class="space-y-2" data-testid="architecture">
               <div class="flex items-center gap-2">
                 <span class="px-3 py-1.5 bg-primary text-primary-foreground rounded-lg font-semibold text-sm">{{ 'CORE' }}</span>
@@ -144,8 +144,8 @@ interface StatusCounts {
               }
             </div>
           </div>
-          <div class="bg-card rounded-xl border border-border p-5">
-            <h3 class="text-lg font-semibold text-foreground mb-4">{{ 'Статуси завдань' | t }}</h3>
+          <div class="bg-card rounded-xl border border-border p-4 xl:col-span-6">
+            <h3 class="text-sm font-semibold text-foreground mb-3">{{ 'Статуси завдань' | t }}</h3>
             <div class="grid grid-cols-2 gap-4" data-testid="job-statuses">
               <div class="text-center p-3 rounded-lg bg-void-cyan/10">
                 <div class="text-3xl font-bold text-void-cyan">{{ metric(statusCounts.inProgress) }}</div>
@@ -182,8 +182,8 @@ interface StatusCounts {
         </div>
 
         <!-- Resources Panel -->
-        <div class="bg-card rounded-xl border border-border p-5" data-testid="resources">
-          <h3 class="text-lg font-semibold text-foreground mb-4">{{ 'Ресурси системи' | t }}</h3>
+        <div class="bg-card rounded-xl border border-border p-4" data-testid="resources">
+          <h3 class="text-sm font-semibold text-foreground mb-3">{{ 'Ресурси системи' | t }}</h3>
           @if (resourceRowsComputed.length > 0) {
             <div class="space-y-4">
               @for (resource of resourceRowsComputed; track resource.label) {
@@ -197,9 +197,9 @@ interface StatusCounts {
                       }
                     </span>
                   </div>
-                  <div class="w-full bg-muted rounded-full h-2 overflow-hidden">
+                  <div class="mc-dashboard-resource-track w-full rounded-full h-2 overflow-hidden" [ngClass]="resource.colorClass">
                     @if (resource.value != null) {
-                      <div class="h-full rounded-full progress-void-cyan" [style.width.%]="resource.value"></div>
+                      <div class="h-full rounded-full" [style.width.%]="resource.value"></div>
                     }
                   </div>
                 </div>

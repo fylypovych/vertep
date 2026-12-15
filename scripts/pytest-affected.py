@@ -20,29 +20,31 @@ import sys
 
 PYTEST = [sys.executable, "-m", "pytest", "-q", "-n", "8", "--dist", "loadgroup"]
 # Release bookkeeping and prose never change what a test executes.
-NEUTRAL_SUFFIXES = (".md", ".txt")
-NEUTRAL_FILES = {"VERSION", "CHANGELOG.md"}
+NEUTRAL_FILES = {"VERSION", "README.md", "CHANGELOG.md"}
+DOCUMENTATION_DIRS = ("docs/", "releases/")
 
 
 def changed_files() -> list[str]:
     """Modified, staged, deleted and untracked paths relative to HEAD."""
-    out = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"],
+    out = subprocess.run(["git", "status", "--porcelain", "-z", "--untracked-files=all"],
                          capture_output=True, text=True, check=True).stdout
+    items = iter(out.split("\0"))
     paths = []
-    for line in out.splitlines():
-        path = line[3:]
-        if " -> " in path:  # rename: both sides count
-            paths.extend(path.split(" -> "))
-        else:
-            paths.append(path)
-    return [path.strip('"') for path in paths if path]
+    for item in items:
+        if not item:
+            break
+        paths.append(item[3:])
+        if any(code in item[:2] for code in ("R", "C")):
+            paths.append(next(items))
+    return paths
+
 
 
 def needs_full_suite(paths: list[str]) -> list[str]:
     """Changed paths testmon cannot account for."""
     return [path for path in paths
             if not path.endswith(".py") and path not in NEUTRAL_FILES
-            and not path.endswith(NEUTRAL_SUFFIXES)]
+            and not (path.startswith(DOCUMENTATION_DIRS) and path.endswith((".md", ".txt")))]
 
 
 def main(argv: list[str]) -> int:

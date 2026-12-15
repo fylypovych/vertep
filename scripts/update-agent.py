@@ -450,60 +450,61 @@ def _record_system_state(state: dict, system_state, message: str, request_id: st
         state.setdefault("log", []).append(f"{now()} system state not updated: {error}")
 
 
-def recover_if_interrupted(root: Path, state_dir: Path) -> None:
-    """Rollback an apply interrupted by power loss; maintenance itself is safe to resume."""
-    status_path = state_dir / "status.json"
+def _apply_transaction(state_dir: Path) -> dict | None:
+    marker = state_dir / "apply-transaction.json"
     try:
-        state = json.loads(status_path.read_text(encoding="utf-8"))
+        if marker.is_symlink():
+            return None
+        record = json.loads(marker.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        # status.json is truncated or unreadable.  Check for durable evidence
-        # of an interrupted install (audit log entries, pending request files)
-        # before giving up silently.
-        if _has_interrupt_evidence(state_dir):
-            state = {"state": "RUNNING", "phase": "RECOVERING",
-                     "message": "status.json unreadable; recovery triggered by audit/request evidence",
-                     "request_id": "", "log": [], "updated_at": now()}
-            _recover_release(root, state_dir, state,
-                             "Interrupted update detected (unreadable status); restoring last good release")
-        return
-    if (state.get("state") != "RUNNING"
-            or state.get("phase") not in {"UPDATING", "RESTARTING", "VERIFYING", "RECOVERING"}):
-        return
-    _recover_release(root, state_dir, state, "Interrupted update detected; restoring last good release")
+        return None
+    if not isinstance(record, dict) or record.get("phase") != "APPLY":
+        return None
+    if not re.fullmatch(r"[a-f0-9]{32}", str(record.get("request_id", ""))):
+        return None
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){2,3}", str(record.get("target_version", ""))):
+        return None
+    return record
 
 
-def _recover_release(root: Path, state_dir: Path, state: dict, message: str) -> None:
-    """Roll back an interrupted apply under the live update lease and cancel fence.
+def _verify_apply_snapshot(root: Path, state_dir: Path, lease, record: dict) -> None:
+    if _apply_transaction(state_dir) != record:
+        raise RuntimeError("Update recovery evidence changed")
+    # The host independently verifies the current active release plus transaction
+    # ID, target version and checksums from inside the sealed last-good snapshot.
+    run_fenced(host_command(root, "verify-update-recovery", record["request_id"],
+                            record["target_version"]), root, state_dir, lease)
 
-    The lease is taken before anything is written: an apply that is still running holds
-    it, so a recovery started next to it (a second agent process after a service
-    restart) is refused without rewriting the live operation's status (#401 F2).
-    """
+
+def recover_if_interrupted(root: Path, state_dir: Path) -> bool:
+    """Discover recovery from an apply transaction, never from audit or queue history."""
     from core.update_lease import UpdateLease
-    with UpdateLease(state_dir, str(state.get("request_id") or "recovery")) as lease:
+    record = _apply_transaction(state_dir)
+    if record is None:
+        return False
+    request_id = record["request_id"]
+    with UpdateLease(state_dir, request_id) as lease:
         assert_mutation_allowed(state_dir, lease)
-        transition(state_dir, state, "RECOVERING", message)
-        _attempt_rollback(root, state_dir, state)
-
-
-def _has_interrupt_evidence(state_dir: Path) -> bool:
-    """Return True when durable evidence of a mid-flight update exists."""
-    audit_path = state_dir / "audit.jsonl"
-    if audit_path.exists():
         try:
-            content = audit_path.read_text(encoding="utf-8").strip()
-            if content:
-                return True
+            state = json.loads((state_dir / "status.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            pass
-    requests_dir = state_dir / "requests"
-    if requests_dir.is_dir():
+            state = None
+        if not isinstance(state, dict) or state.get("request_id") != request_id:
+            state = {"state": "RUNNING", "request_id": request_id, "action": "update", "log": []}
+        elif state.get("state") in {"SUCCEEDED", "ROLLED_BACK"}:
+            return False
         try:
-            if any(requests_dir.glob("*.json")):
-                return True
-        except OSError:
-            pass
-    return False
+            _verify_apply_snapshot(root, state_dir, lease, record)
+        except (OSError, RuntimeError) as error:
+            append_audit(state_dir, {"operation_id": request_id, "phase": "RECOVERY_REFUSED",
+                                    "action": "update", "message": str(error)})
+            return False
+        state.setdefault("log", [])
+        state["target_version"] = record["target_version"]
+        transition(state_dir, state, "RECOVERING", "Interrupted apply confirmed; restoring last good release")
+        _attempt_rollback(root, state_dir, state, lease)
+        (state_dir / "apply-transaction.json").unlink(missing_ok=True)
+        return state.get("state") == "ROLLED_BACK"
 
 
 def rollback_safe_flag(manifest: dict) -> str:
@@ -540,9 +541,9 @@ def verify_restored_release() -> None:
         time.sleep(float(os.getenv("UPDATE_ROLLBACK_HEALTH_POLL_SECONDS", "5")))
 
 
-def _attempt_rollback(root: Path, state_dir: Path, state: dict) -> None:
+def _attempt_rollback(root: Path, state_dir: Path, state: dict, lease) -> None:
     """Shared rollback logic for interrupted update recovery."""
-    output = run(host_command(root, "rollback"), root)
+    output = run_fenced(host_command(root, "rollback"), root, state_dir, lease)
     state["log"].extend(output.splitlines()[-100:])
     try:
         verify_restored_release()
@@ -730,35 +731,49 @@ def process_request(root: Path, state_dir: Path, request_path: Path,
                     wait_for_drain(state_dir, state, lease)
                 transition(state_dir, state, "UPDATING", "Backup and package installation started", 50)
                 assert_mutation_allowed(state_dir, lease)
+                record = {"phase": "APPLY", "request_id": request_id,
+                          "target_version": manifest["version"]}
+                atomic_json(state_dir / "apply-transaction.json", record)
                 output = run_fenced(host_command(root, "apply-update",
                                                 str(package), manifest["version"]),
                                     root, state_dir, lease,
                                     {"VERTEP_UPDATE_STATUS_FILE": str(state_dir / "status.json"),
-                                     "VERTEP_ROLLBACK_SAFE": rollback_safe_flag(manifest)})
+                                     "VERTEP_ROLLBACK_SAFE": rollback_safe_flag(manifest),
+                                     "VERTEP_UPDATE_TRANSACTION_ID": request_id})
                 if managed_runtime:
                     installed = run(host_command(root, "runtime-version"), root).strip()
                     if installed != manifest["version"]:
                         raise RuntimeError(f"Running runtime is {installed}; expected {manifest['version']}")
+                # Runtime version and apply health are confirmed; apply is no longer
+                # recoverable even if later best-effort retention fails.
+                (state_dir / "apply-transaction.json").unlink(missing_ok=True)
                 merge_runtime_progress(state_dir, state)
                 state.update({"current_version": manifest["version"], "update_available": False})
                 state["log"].extend(output.splitlines()[-200:])
                 retention = os.getenv("UPDATE_RELEASE_RETENTION", "3")
-                prune_output = run([sys.executable, str(root / "scripts" / "release-layout.py"),
-                                    "prune", str(root), retention], root)
-                state["log"].append(f"Immutable release retention: {prune_output}")
+                try:
+                    prune_output = run([sys.executable, str(root / "scripts" / "release-layout.py"),
+                                        "prune", str(root), retention], root)
+                    state["log"].append(f"Immutable release retention: {prune_output}")
+                except (OSError, RuntimeError) as error:
+                    state["log"].append(f"Immutable release retention warning: {error}")
             completed = "Update completed" if apply_requested else "Requested release is already running"
             state.update({"state": "SUCCEEDED", "phase": "NORMAL", "progress": 100,
                           "message": completed if action == "update" else "Update check completed",
                           "updated_at": now()})
-            set_system_state(SystemState.NORMAL, state["message"],
-                             None if action == "check" else request_id, state_dir)
+            # A read-only check never owns the global operating mode.
+            if action != "check":
+                set_system_state(SystemState.NORMAL, state["message"], request_id, state_dir)
             return True
         except Exception as error:
             state.setdefault("log", []).append(f"{now()} {error}")
-            if state.get("phase") == "UPDATING":
+            record = _apply_transaction(state_dir)
+            if (state.get("phase") == "UPDATING" and record
+                    and record["request_id"] == request_id):
                 try:
-                    transition(state_dir, state, "RECOVERING", "Health check failed; rolling back")
                     assert_mutation_allowed(state_dir, lease)
+                    _verify_apply_snapshot(root, state_dir, lease, record)
+                    transition(state_dir, state, "RECOVERING", "Health check failed; rolling back")
                     state["log"].extend(run_fenced(
                         host_command(root, "rollback"), root, state_dir, lease,
                         {"VERTEP_UPDATE_STATUS_FILE": str(state_dir / "status.json")}
@@ -769,6 +784,7 @@ def process_request(root: Path, state_dir: Path, request_path: Path,
                     state.update({"state": "ROLLED_BACK", "phase": "NORMAL", "progress": 100,
                                   "message": "Попередню версію відновлено автоматично"})
                     set_system_state(SystemState.NORMAL, "Automatic rollback completed", request_id, state_dir)
+                    (state_dir / "apply-transaction.json").unlink(missing_ok=True)
                 except Exception as rollback_error:
                     state.update({"state": "FAILED", "phase": "EMERGENCY"})
                     state["log"].append(f"{now()} rollback failed: {rollback_error}")
@@ -781,8 +797,9 @@ def process_request(root: Path, state_dir: Path, request_path: Path,
                                      request_id, state_dir)
             else:
                 state.update({"state": "FAILED", "phase": "NORMAL"})
-                _record_system_state(state, SystemState.NORMAL, "Update stopped before installation",
-                                     None if action == "check" else request_id, state_dir)
+                if action != "check":
+                    _record_system_state(state, SystemState.NORMAL, "Update stopped before installation",
+                                         request_id, state_dir)
             message = str(error)
             if state.get("phase") == "NORMAL" and state.get("state") == "FAILED" and action != "check":
                 message = f"Оновлення зупинено до встановлення, система працює на попередній версії. {message}"

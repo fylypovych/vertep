@@ -255,16 +255,33 @@
         });
 
         async function loadStats() {
-            const stats = await fetchJSON(`${API}/stats`);
-            document.getElementById('statNodes').textContent = stats.online_nodes || 0;
-            document.getElementById('statAlerts').textContent = stats.active_alerts || 0;
-            document.getElementById('statCritical').textContent = stats.critical_alerts || 0;
-            document.getElementById('statErrors').textContent = stats.recent_errors || 0;
+            const fields = {statNodes: 'online_nodes', statAlerts: 'active_alerts',
+                statCritical: 'critical_alerts', statErrors: 'recent_errors'};
+            try {
+                const stats = await fetchJSON(`${API}/stats`);
+                Object.entries(fields).forEach(([id, field]) => {
+                    const value = stats[field];
+                    document.getElementById(id).textContent = value == null ? 'Немає даних' :
+                        id === 'statNodes' && stats.online_nodes_status === 'stale' ? `${value} (застаріло)` : value;
+                });
+            } catch (_) {
+                Object.keys(fields).forEach(id => document.getElementById(id).textContent = 'Недоступно');
+            }
         }
 
         async function loadMetrics() {
-            const metrics = await fetchJSON(`${API}/metrics/latest`);
             const grid = document.getElementById('metricsGrid');
+            let metrics;
+            try {
+                metrics = await fetchJSON(`${API}/metrics/latest`);
+            } catch (_) {
+                grid.textContent = 'Джерело метрик недоступне';
+                return;
+            }
+            if (!metrics.length) {
+                grid.textContent = 'Немає даних';
+                return;
+            }
             const filter = document.getElementById('metricFilter');
             grid.innerHTML = '';
             
@@ -293,7 +310,7 @@
                 card.className = 'border border-slate-200 rounded-lg p-4 hover:shadow-md transition-shadow cursor-pointer';
                 card.innerHTML = `
                     <h3 class="font-semibold text-slate-900">${name}</h3>
-                    <p class="text-2xl font-bold text-emerald-600 mt-1">${latest.value}</p>
+                    <p class="text-2xl font-bold text-emerald-600 mt-1">${latest.value ?? "Немає даних"}${latest.sample_status === "stale" ? " (застаріло)" : ""}</p>
                     <p class="text-sm text-slate-500 mt-1">${latest.labels ? Object.entries(latest.labels).map(([k,v]) => `${k}=${v}`).join(', ') : 'без міток'}</p>
                     <p class="text-xs text-slate-400 mt-2">${latest.node_id || 'global'} • ${new Date(latest.timestamp).toLocaleString()}</p>
                 `;
@@ -404,7 +421,10 @@
         async function loadLogs() {
             const level = document.getElementById('logLevelFilter').value;
             const component = document.getElementById('logComponentFilter').value;
-            const logs = await fetchJSON(`${API}/logs${level ? '?level=' + level : ''}${component ? (level ? '&' : '?') + 'component=' + component : ''}&limit=200`);
+            const query = new URLSearchParams({limit: '200'});
+            if (level) query.set('level', level);
+            if (component) query.set('component', component);
+            const logs = await fetchJSON(`${API}/logs?${query}`);
             const list = document.getElementById('logsList');
             list.innerHTML = '';
             if (logs.length === 0) {
