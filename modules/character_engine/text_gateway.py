@@ -11,6 +11,12 @@ from __future__ import annotations
 
 import base64
 import binascii
+import json
+import re
+import time
+import urllib.request
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
 from dataclasses import replace
 from typing import Callable, Protocol
 from uuid import UUID
@@ -18,6 +24,7 @@ from uuid import UUID
 from .cognition import MAX_OUTPUT_BYTES, CognitionError, CognitionRun
 
 _TASK_PATH = "/api/modules/self/tasks"
+_PRIVATE_TASK_PATH = "/api/modules/self/character-engine/text-tasks"
 _MAX_TOPIC_BYTES = 64 * 1024
 _MAX_REQUEST_SECONDS = 15
 _MAX_WORKER_SECONDS = 120
@@ -28,6 +35,79 @@ class CoreTransport(Protocol):
     def __call__(
         self, method: str, path: str, payload: dict | None, timeout_seconds: int,
     ) -> dict: ...
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+class CoreTextTransport:
+    """Authenticated CORE Jobs transport for trusted in-process turn callers."""
+
+    def __init__(self, *, origin: str, module_token: bytes, private: bool = False):
+        parsed = urlsplit(origin)
+        if (parsed.scheme not in {"http", "https"} or not parsed.hostname
+                or parsed.username is not None or parsed.password is not None
+                or parsed.path not in {"", "/"} or parsed.query or parsed.fragment
+                or any(c.isspace() for c in origin)):
+            raise ValueError("invalid configured CORE origin")
+        if type(module_token) is not bytes or not re.fullmatch(rb"[!-~]{1,2048}", module_token):
+            raise ValueError("invalid configured module credential")
+        self._private = private is True
+        self._origin = origin.rstrip("/")
+        self._token = module_token.decode("ascii")
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+
+    def __call__(self, method: str, path: str, payload: dict | None, timeout_seconds: int) -> dict:
+        if type(timeout_seconds) is not int or not 1 <= timeout_seconds <= _MAX_REQUEST_SECONDS:
+            raise CognitionError("invalid CORE Text deadline")
+        if method == "POST" and path == _TASK_PATH and type(payload) is dict:
+            if self._private:
+                params = payload.get("input")
+                if (payload.get("capability") != "text_generation" or payload.get("task_type") != "text"
+                        or type(params) is not dict or set(params) != {"topic", "model", "stream", "timeout"}
+                        or params["stream"] is not False):
+                    raise CognitionError("unsupported private CORE Text request")
+                payload = {key: params[key] for key in ("topic", "model", "timeout")}
+            body = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
+            if len(body) > 2 * _MAX_TOPIC_BYTES:
+                raise CognitionError("CORE Text request too large")
+        elif method == "GET" and path.startswith(_TASK_PATH + "/") and payload is None:
+            _task_id(path[len(_TASK_PATH) + 1:])
+            body = None
+        else:
+            raise CognitionError("unsupported CORE Text request")
+        limit = 32 * 1024
+        deadline = time.monotonic() + timeout_seconds
+        actual_path = _PRIVATE_TASK_PATH + path[len(_TASK_PATH):] if self._private else path
+        request = urllib.request.Request(self._origin + actual_path, method=method, data=body, headers={
+            "x-vertep-module-token": self._token, "accept": "application/json",
+            "content-type": "application/json",
+        })
+        try:
+            with self._opener.open(request, timeout=timeout_seconds) as response:
+                if response.headers.get_content_type() != "application/json":
+                    raise ValueError("unexpected response content type")
+                data = bytearray()
+                while len(data) <= limit:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError()
+                    chunk = response.read1(min(4096, limit + 1 - len(data)))
+                    if not chunk:
+                        break
+                    data.extend(chunk)
+                if len(data) > limit or time.monotonic() >= deadline:
+                    raise ValueError("invalid response size or elapsed deadline")
+                result = json.loads(data)
+            if type(result) is not dict:
+                raise ValueError("invalid response")
+            return result
+        except HTTPError as error:
+            error.close()  # do not read provider error payloads
+            raise CognitionError("CORE Text response unavailable") from None
+        except (OSError, ValueError, RecursionError):
+            raise CognitionError("CORE Text response unavailable") from None
 
 
 def _task_id(value: object) -> str:

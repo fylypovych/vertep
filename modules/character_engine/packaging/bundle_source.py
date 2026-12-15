@@ -26,8 +26,14 @@ RUNTIME_MIGRATION_ID = "m002_ce5_turns"
 RUNTIME_SQL = f"migrations/{RUNTIME_MIGRATION_ID}.sql"
 SUPPORT_MIGRATION_ID = "m003_ce5_support"
 SUPPORT_SQL = f"migrations/{SUPPORT_MIGRATION_ID}.sql"
+DISPATCH_MIGRATION_ID = "m004_ce5_dispatch"
+DISPATCH_SQL = f"migrations/{DISPATCH_MIGRATION_ID}.sql"
+SESSION_MIGRATION_ID = "m005_session_history"
+SESSION_SQL = f"migrations/{SESSION_MIGRATION_ID}.sql"
+TEXT_REQUIREMENT = {"type": "capability", "name": "text_generation", "min_version": "1.0"}
 RUNTIME_ROUTE = "/ce5/{instance}/revision"
 CHARACTER_ROUTE = "/characters/{brand_id}/{character_id}/profile"
+PRIVATE_TEXT_PERMISSION = "character_engine.text.private"
 CHARACTER_PERMISSION = "character_engine.characters.read"
 REPOSITORY = "github.com/fylypovych/vertep"
 IMAGE_REF = re.compile(r"[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}")
@@ -55,6 +61,8 @@ class Qualification:
     runtime_migration_sha256: str | None = None
     support_migration_sha256: str | None = None
     character_profile: bool = False
+    dispatch_migration_sha256: str | None = None
+    session_migration_sha256: str | None = None
 
     def __post_init__(self):
         checks = (
@@ -70,6 +78,14 @@ class Qualification:
             if self.runtime_migration_sha256 is None:
                 raise ValueError("CE5 support requires the CE5 runtime migration")
             checks += ((self.support_migration_sha256, SHA256, "CE5 support migration digest"),)
+        if self.dispatch_migration_sha256 is not None:
+            if self.support_migration_sha256 is None:
+                raise ValueError("CE5 dispatch requires the CE5 support migration")
+            checks += ((self.dispatch_migration_sha256, SHA256, "CE5 dispatch migration digest"),)
+        if self.session_migration_sha256 is not None:
+            if self.dispatch_migration_sha256 is None:
+                raise ValueError("CE6 conversation history requires CE5 dispatch")
+            checks += ((self.session_migration_sha256, SHA256, "CE6 conversation migration digest"),)
         if type(self.character_profile) is not bool or (self.character_profile and self.runtime_migration_sha256 is None):
             raise ValueError("scoped character profile requires an explicitly qualified CE5 runtime")
         for value, expression, field in checks:
@@ -84,6 +100,10 @@ class Qualification:
             expected[RUNTIME_SQL] = self.runtime_migration_sha256
         if self.support_migration_sha256 is not None:
             expected[SUPPORT_SQL] = self.support_migration_sha256
+        if self.dispatch_migration_sha256 is not None:
+            expected[DISPATCH_SQL] = self.dispatch_migration_sha256
+        if self.session_migration_sha256 is not None:
+            expected[SESSION_SQL] = self.session_migration_sha256
         return expected
 
 
@@ -132,13 +152,17 @@ def _fields(value: object, fields: set[str], error: str) -> dict:
 
 def _verify_manifest(data: dict, qualified: Qualification) -> None:
     _fields(data, MANIFEST_FIELDS, "incomplete manifest or unexpected manifest fields")
+    permissions = [CHARACTER_PERMISSION] if qualified.character_profile else []
+    if qualified.dispatch_migration_sha256:
+        permissions.append(PRIVATE_TEXT_PERMISSION)
     if (
         data["schema_version"] != "2.0"
         or data["name"] != MODULE
         or data["module_id"] != MODULE
         or data["kind"] != "application"
-        or any(data[key] != [] for key in EMPTY if key != "permissions")
-        or data["permissions"] != ([CHARACTER_PERMISSION] if qualified.character_profile else [])
+        or any(data[key] != [] for key in EMPTY if key not in {"permissions", "requires"})
+        or data["requires"] != ([TEXT_REQUIREMENT] if qualified.dispatch_migration_sha256 else [])
+        or data["permissions"] != permissions
     ):
         raise ValueError("unexpected module identity, kind or privileges")
     desc, version = data["description"], data["version"]
@@ -172,6 +196,10 @@ def _verify_manifest(data: dict, qualified: Qualification) -> None:
         migrations.append({"id": RUNTIME_MIGRATION_ID, "version": version})
     if qualified.support_migration_sha256 is not None:
         migrations.append({"id": SUPPORT_MIGRATION_ID, "version": version})
+    if qualified.dispatch_migration_sha256 is not None:
+        migrations.append({"id": DISPATCH_MIGRATION_ID, "version": version})
+    if qualified.session_migration_sha256 is not None:
+        migrations.append({"id": SESSION_MIGRATION_ID, "version": version})
     if data["migrations"] != migrations:
         raise ValueError("unexpected migration list for candidate profile")
     if data["provenance"] != {"repository": REPOSITORY, "revision": qualified.source_revision}:
@@ -265,17 +293,22 @@ def main(argv: list[str] | None = None) -> int:
         cmd.add_argument("--migration-sha256", required=True)
         cmd.add_argument("--runtime-migration-sha256")
         cmd.add_argument("--support-migration-sha256")
+        cmd.add_argument("--dispatch-migration-sha256")
+        cmd.add_argument("--session-migration-sha256")
         cmd.add_argument("--character-profile", action="store_true")
     for field in ("manifest", "ui", "migration", "out"):
         build.add_argument(f"--{field}", required=True, type=Path)
     build.add_argument("--runtime-migration", type=Path)
     build.add_argument("--support-migration", type=Path)
+    build.add_argument("--dispatch-migration", type=Path)
+    build.add_argument("--session-migration", type=Path)
     check.add_argument("--bundle", required=True, type=Path)
     args = parser.parse_args(argv)
     try:
         qualified = Qualification(args.image, args.source_revision, args.core_version,
                                   args.ui_sha256, args.migration_sha256, args.runtime_migration_sha256,
-                                  args.support_migration_sha256, args.character_profile)
+                                  args.support_migration_sha256, args.character_profile,
+                                  args.dispatch_migration_sha256, args.session_migration_sha256)
         if args.command == "create":
             if not args.out.name.endswith(".unsigned.json"):
                 raise ValueError("output must end in .unsigned.json")
@@ -288,6 +321,14 @@ def main(argv: list[str] | None = None) -> int:
                 files[RUNTIME_SQL] = _read(args.runtime_migration, SQL_LIMIT)
             if args.support_migration is not None:
                 files[SUPPORT_SQL] = _read(args.support_migration, SQL_LIMIT)
+            if (args.dispatch_migration is None) != (qualified.dispatch_migration_sha256 is None):
+                raise ValueError("provide both the CE5 dispatch migration file and its qualified digest")
+            if args.dispatch_migration is not None:
+                files[DISPATCH_SQL] = _read(args.dispatch_migration, SQL_LIMIT)
+            if (args.session_migration is None) != (qualified.session_migration_sha256 is None):
+                raise ValueError("provide both the CE6 history migration file and its qualified digest")
+            if args.session_migration is not None:
+                files[SESSION_SQL] = _read(args.session_migration, SQL_LIMIT)
             raw = build_unsigned(_read(args.manifest, MANIFEST_LIMIT), files, qualified)
             with args.out.open("xb") as stream:
                 stream.write(raw)

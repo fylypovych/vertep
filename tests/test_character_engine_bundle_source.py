@@ -205,3 +205,26 @@ def test_character_profile_requires_explicit_opt_in_and_only_the_scoped_permissi
     manifest_data["permissions"].append("characters.write")
     with pytest.raises(ValueError, match="privileges"):
         bundle.build_unsigned(bundle.canonical(manifest_data), files, q_scoped)
+
+
+def test_dispatch_profile_can_only_declare_text_and_exact_migration():
+    root = Path(__file__).resolve().parents[1] / "modules/character_engine"
+    files = {**FIXTURE_FILES}
+    for path in (bundle.RUNTIME_SQL, bundle.SUPPORT_SQL, bundle.DISPATCH_SQL):
+        files[path] = (root / path).read_bytes()
+    digest = lambda path: hashlib.sha256(files[path]).hexdigest()
+    q = replace(qualification(), runtime_migration_sha256=digest(bundle.RUNTIME_SQL),
+                support_migration_sha256=digest(bundle.SUPPORT_SQL),
+                dispatch_migration_sha256=digest(bundle.DISPATCH_SQL))
+    data = manifest(q)
+    data["api"]["routes"].append(bundle.RUNTIME_ROUTE)
+    for migration in (bundle.RUNTIME_MIGRATION_ID, bundle.SUPPORT_MIGRATION_ID, bundle.DISPATCH_MIGRATION_ID):
+        data["migrations"].append({"id": migration, "version": data["version"]})
+    data["requires"] = [dict(bundle.TEXT_REQUIREMENT)]
+    data["permissions"] = [bundle.PRIVATE_TEXT_PERMISSION]
+    bundle.validate_unsigned(bundle.build_unsigned(bundle.canonical(data), files, q), q)
+    data["requires"].append({"type": "capability", "name": "voice_generation", "min_version": "1.0"})
+    with pytest.raises(ValueError, match="privileges"):
+        bundle.build_unsigned(bundle.canonical(data), files, q)
+    with pytest.raises(ValueError, match="requires the CE5 support"):
+        replace(q, support_migration_sha256=None)

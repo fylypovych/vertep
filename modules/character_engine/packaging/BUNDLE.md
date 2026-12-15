@@ -27,3 +27,21 @@ python -m modules.character_engine.packaging.bundle_source validate "${candidate
 `character_engine.characters.read`. Без прапорця дозвіл і маршрут відхиляються.
 CORE має окремо погодити цей дозвіл для встановленого модуля; жодна загальна
 залежність, модульний токен чи роль адміністратора не надають його автоматично.
+
+For the private Text candidate, add `--dispatch-migration migrations/m004_ce5_dispatch.sql`
+at build time and `--dispatch-migration-sha256` at build and validation time.
+The manifest appends `m004_ce5_dispatch`, declares only the
+`text_generation` capability (minimum `1.0`), and adds permission
+`character_engine.text.private` after any profile-read permission.
+CORE requires explicit approval for that permission. Only a READY Text
+module and compatible Worker opted in with `VERTEP_PRIVATE_CHARACTER_OLLAMA`
+can receive these requests. Set this only to a trusted local Ollama origin
+without request-body logging. Keep the port private and use trusted TLS
+across hosts. Private dispatch never falls back to the durable Jobs API.
+
+For the optional downstream conversation store, also pass
+`--session-migration migrations/m005_session_history.sql` at build time
+and `--session-migration-sha256` at build and validation time.
+Append `m005_session_history` to the migration list. This does not add
+permissions or HTTP routes; the consumer must first verify the currently
+authorized brand, character, interlocutor and context.

@@ -593,6 +593,59 @@ def module_task_status(task_id: str, request: Request):
     return {"task_id": task_id, "status": job["status"], "output": task.get("output"), "error": task.get("error")}
 
 
+# -- private Character Engine Text lane; deliberately not generic Tasks/Jobs -------
+
+def _private_character_text(request):
+    from . import character_engine_text as private
+    from core.workflow.runtime import workflow_runtime
+    registry = _registry()
+    caller = _caller_module(request, registry)
+    if request.query_params or not private.approved(registry, caller):
+        raise HTTPException(403, "Private Text unavailable", headers=private.NO_STORE)
+    runtime = workflow_runtime()
+    if runtime is None:
+        raise HTTPException(503, "Private Text unavailable", headers=private.NO_STORE)
+    return runtime, caller
+
+
+@router.post("/api/modules/self/character-engine/text-tasks")
+async def character_engine_text_submit(request: Request):
+    from . import character_engine_text as private
+    from core.system_state import dispatch_allowed
+    runtime, caller = _private_character_text(request)
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > 2 * private.MAX_TOPIC:
+            raise HTTPException(413, "Private Text input too large", headers=private.NO_STORE)
+        raw.extend(chunk)
+    try:
+        payload = private.inputs(json.loads(raw))
+    except (ValueError, RecursionError):
+        raise HTTPException(422, "Invalid private Text input", headers=private.NO_STORE) from None
+    with runtime._lock:
+        try:
+            if not dispatch_allowed():
+                raise RuntimeError()
+            runtime.tick()
+            job = runtime.private_text.submit(caller.node_id, payload)
+        except RuntimeError:
+            raise HTTPException(503, "No private Text Worker available", headers=private.NO_STORE) from None
+    return Response(json.dumps({"task_id": job}), media_type="application/json", headers=private.NO_STORE)
+
+
+@router.get("/api/modules/self/character-engine/text-tasks/{job}")
+def character_engine_text_status(job: str, request: Request):
+    from . import character_engine_text as private
+    runtime, caller = _private_character_text(request)
+    if not re.fullmatch(r"[a-f0-9-]{36}", job):
+        raise HTTPException(404, "Private Text task unavailable", headers=private.NO_STORE)
+    with runtime._lock:
+        result = runtime.private_text.status(job, caller.node_id)
+    if result is None:
+        raise HTTPException(404, "Private Text task unavailable", headers=private.NO_STORE)
+    return Response(json.dumps(result), media_type="application/json", headers=private.NO_STORE)
+
+
 # -- node assignments for Worker supervisors ---------------------------------------------
 
 @router.post("/api/modules/node-assignments")

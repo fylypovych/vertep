@@ -33,3 +33,23 @@ Character Engine створює внутрішній короткоживучи�
 Characters використовує звичайний доступ на читання в межах одного бренду.
 Дозвіл не передається браузеру, не надає доступу до prompt, знань, файлів,
 чужих брендів, інших маршрутів або операцій запису.
+
+### Private Text execution (optional #539 extension)
+
+The private turn adapter uses a distinct CORE route, never the ordinary
+durable Jobs endpoint. CORE accepts it only from a READY Character Engine
+module whose manifest declares Text and whose private Text permission the
+owner approved. The dispatcher selects an opted-in Worker with a READY Text
+instance under the existing capability and lease rules. A Worker calls its
+explicitly configured local Ollama origin, with no external-provider fallback,
+proxy, or request-body tracing. Use a private, trusted origin configured not
+to record prompts; use the protected Worker channel across hosts.
+
+The CORE exchange holds content transiently, not in the workflow database,
+checkpoint or task history. The caller receives a completed answer once.
+Expiry, revocation or process restart can lose the result and do not cause
+automatic replay. The module DB reserves each scoped operation before
+dispatch and stores only digests, revision and expiry in that reservation.
+This does not authorize creating a conversation or reading Characters memory;
+a live scoped turn authorizer is still required. The loopback contract tests
+use synthetic requests and an Ollama-compatible fixture, not a deployed model.

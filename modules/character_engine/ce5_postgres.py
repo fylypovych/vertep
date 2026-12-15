@@ -7,7 +7,7 @@ stored here, and a receipt is not a delivery instruction.
 
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timezone
 import json
 import re
 
@@ -64,10 +64,11 @@ class Snapshot:
 
 
 class TurnLedger:
-    def __init__(self, connect, *, brand_id, character_id, scope: Scope):
+    def __init__(self, connect, *, brand_id, character_id, scope: Scope, require_dispatch=False):
         if not isinstance(scope, Scope):
             raise ValueError("verified scope is required")
         self._connect = connect
+        self._require_dispatch = require_dispatch is True
         self._keys = (_identifier(brand_id), _identifier(character_id), _scope_key(scope))
         self._scope = (scope.instance_id, scope.timeline_id, scope.principal_id, scope.actor_id)
 
@@ -118,6 +119,35 @@ class TurnLedger:
         with self._transaction() as cursor:
             return self._read(cursor)
 
+    def reserve_dispatch(self, claim) -> bool:
+        """CAS and reserve before sending a task; expiry never enables a replay."""
+        from .turn_service import DispatchClaim
+
+        if (type(claim) is not DispatchClaim
+                or (claim.key.brand_id, claim.key.character_id, _scope_key(claim.key.scope)) != self._keys
+                or type(claim.request_digest) is not str or not _SHA.fullmatch(claim.request_digest)
+                or type(claim.deadline) is not int):
+            raise ValueError("invalid scoped dispatch claim")
+        op = _identifier(claim.key.operation_id)
+        before = _revision(claim.expected_revision)
+        policy = _revision(claim.expected_policy_revision)
+        deadline = datetime.fromtimestamp(claim.deadline, timezone.utc)
+        with self._transaction() as cursor:
+            current = self._read(cursor, lock=True)
+            if (current.revision, current.policy_revision) != (before, policy):
+                return False
+            cursor.execute("""INSERT INTO ce5_dispatch_claim
+                (brand_id,character_id,scope_digest,operation_id,expected_revision,
+                 expected_policy_revision,request_digest,deadline)
+                SELECT %s,%s,%s,%s,%s,%s,%s,%s
+                WHERE %s > clock_timestamp() AND NOT EXISTS (
+                    SELECT 1 FROM ce5_turn_receipt WHERE brand_id=%s AND character_id=%s
+                        AND scope_digest=%s AND operation_id=%s
+                )
+                ON CONFLICT (brand_id,character_id,scope_digest,operation_id) DO NOTHING""",
+                (*self._keys, op, before, policy, claim.request_digest, deadline, deadline, *self._keys, op))
+            return cursor.rowcount == 1
+
     def commit(self, plan: TurnProjection, *, budget_day: date, request_digest: str) -> Receipt:
         """CAS update state and receipt atomically; an exact retry returns a receipt only."""
         if (type(plan) is not TurnProjection or plan.scope_digest != self._keys[2]
@@ -142,6 +172,14 @@ class TurnLedger:
                 if old[0] != request_digest:
                     raise Conflict("operation_id_conflict")
                 return Receipt(op, old[2], old[1], True)
+            if self._require_dispatch:
+                cursor.execute("""SELECT 1 FROM ce5_dispatch_claim WHERE brand_id=%s AND character_id=%s
+                                  AND scope_digest=%s AND operation_id=%s AND request_digest=%s
+                                  AND expected_revision=%s AND expected_policy_revision=%s
+                                  AND deadline > clock_timestamp()""",
+                               (*self._keys, op, request_digest, before, policy))
+                if cursor.fetchone() is None:
+                    raise Conflict("dispatch_claim_required")
             if day < current.budget_day:
                 raise Conflict("budget_day_conflict")
             current_spent = current.spent if day == current.budget_day else {}

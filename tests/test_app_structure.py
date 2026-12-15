@@ -94,6 +94,8 @@ def test_all_method_path_contracts_match_the_before_extraction_snapshot():
         ["GET", "/api/modules/ui/{module_id}/{version}/{path:path}"],
         *[[method, "/api/modules/{namespace}/v{major}/{path:path}"] for method in ("GET", "POST", "PUT", "PATCH", "DELETE")],
         ["GET", "/api/modules/self/database"],  # #494 lifecycle, data and archives.
+        ["POST", "/api/modules/self/character-engine/text-tasks"],  # #539: transient Text.
+        ["GET", "/api/modules/self/character-engine/text-tasks/{job}"],
         ["GET", "/api/modules/self/character-engine/characters/{brand_id}/{character_id}/profile"],  # #539.
         ["GET", "/api/nodes/module-registry/lifecycle"],
         ["POST", "/api/nodes/module-registry/lifecycle/{action}"],

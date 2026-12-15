@@ -231,3 +231,11 @@ class TurnService:
         # model reply, observations, or model-suggested intents.
         return ledger.commit(replace(plan, reply="", observations=(), intents=(), changes=()),
                              budget_day=day, request_digest=attempt.request_digest)
+
+    def commit_reply(self, attempt: TurnAttempt) -> str | None:
+        """Only the live authorized caller can receive a first committed reply."""
+        receipt = self.commit(attempt)
+        if receipt.replayed or receipt.operation_id != attempt.key.operation_id:
+            return None
+        self._grant(attempt.key, attempt)
+        return attempt.run.result.reply if attempt.run.result is not None else None

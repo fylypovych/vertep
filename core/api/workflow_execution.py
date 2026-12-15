@@ -54,7 +54,12 @@ def claim_workflow(payload: WorkerMessage, request: Request):
     if worker.get("system_only") or not dispatch_allowed() or (worker.get("current_task") and not transport.active):
         return {"task": None}
     instance.tick()
-    task = transport.poll()
+    with instance._lock:
+        active = transport.active
+        if (active and active["request"].payload.get("private_character_text") is True
+                and worker.get("private_character_text") is not True):
+            instance.dispatcher.revoke_task(active["lease"]["task_id"])
+        task = transport.poll()
     if task is not None:
         worker.update(status="BUSY", current_task=task["task_id"], current_job=task["job_id"])
         store.save_worker(worker)
@@ -78,6 +83,21 @@ def result_workflow(payload: WorkerMessage, request: Request):
         if not active or active["lease"]["task_id"] != payload.task_id:
             raise HTTPException(409, "Stale workflow result")
         valid = instance.dispatcher.owns_lease(payload.task_id, payload.node_name, payload.lease_id)
+        if active["request"].payload.get("private_character_text") is True:
+            job = active["request"].payload["workflow_job_id"]
+            if active["lease"]["lease_id"] != payload.lease_id:
+                raise HTTPException(409, "Stale workflow lease")
+            accepted = valid and instance.private_text.finish(
+                job, node=payload.node_name, task=payload.task_id, lease=payload.lease_id,
+                output=payload.result, failed=payload.error is not None)
+            transport.result(payload.lease_id, None)
+            worker = store.workers[payload.node_name]
+            if worker.get("current_task") == payload.task_id:
+                worker.update(status="READY", current_task=None, current_job=None)
+                store.save_worker(worker)
+            if not accepted:
+                raise HTTPException(409, "Stale workflow result")
+            return {"accepted": True}
         if not transport.result(payload.lease_id, payload.result, payload.error):
             raise HTTPException(409, "Stale workflow lease")
         worker = store.workers[payload.node_name]
