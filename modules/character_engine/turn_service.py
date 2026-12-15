@@ -23,6 +23,7 @@ from .ce5_postgres import Receipt, Snapshot
 from .ce5_runtime import PreparedTurn, TurnProjection, _fingerprint, prepare_turn, project_turn
 from .cognition import CognitionError, CognitionRun, _identifier
 from .memory import Dataset, Scope, SourceRef
+from .modes import Mode
 from .text_gateway import CoreTransport, poll_text, submit_text
 
 MAX_GRANT_AGE = 15
@@ -64,6 +65,7 @@ class DispatchClaim:
     expected_revision: int
     expected_policy_revision: int
     deadline: int
+    mode: Mode | None = None
 
 
 class Ledger(Protocol):
@@ -81,6 +83,7 @@ class TurnAttempt:
     run: CognitionRun
     request_digest: str
     _owner: object
+    mode: Mode | None = None
 
     @property
     def status(self) -> str:
@@ -99,7 +102,7 @@ def _topic(prepared: PreparedTurn) -> str:
 class TurnService:
     def __init__(self, *, resolver: Callable[[TurnKey], LiveGrant | None],
                  ledger_for: Callable[[TurnKey], Ledger], claim: Callable[[DispatchClaim], bool],
-                 now: Callable[[], int], digest_key: bytes, transport: CoreTransport | None = None):
+                 now: Callable[[], int], digest_key: bytes, transport: CoreTransport | None = None, mode_for=None):
         if type(digest_key) is not bytes or len(digest_key) < 32:
             raise ValueError("a server-owned request digest key is required")
         self._resolver = resolver
@@ -109,6 +112,7 @@ class TurnService:
         self._digest_key = digest_key
         self._transport = transport
         self._owner = object()
+        self._mode_for = mode_for
 
     def _grant(self, key: TurnKey, attempt: TurnAttempt | None = None) -> tuple[LiveGrant, int]:
         grant = self._resolver(key)
@@ -120,6 +124,8 @@ class TurnService:
                 or type(grant.revoked_sources) is not frozenset):
             raise CognitionError("current scoped turn authorization required")
         if attempt is not None:
+            if self._mode_for is not None and self._mode_for(key) != attempt.mode:
+                raise CognitionError("character mode changed")
             pinned = attempt.prepared.operation.snapshot
             if (grant.model_id != pinned.model_id or grant.policy_revision != pinned.policy_revision
                     or not pinned.evidence_ids <= grant.allowed_evidence
@@ -141,6 +147,8 @@ class TurnService:
         if type(key) is not TurnKey or type(dataset) is not Dataset or dataset.scope != key.scope:
             raise CognitionError("invalid turn scope")
         grant, timestamp = self._grant(key)
+        mode = self._mode_for(key) if self._mode_for is not None else None
+        simple = mode is not None and mode.name == "simple"
         ledger = self._ledger_for(key)
         snapshot = ledger.snapshot()
         if snapshot.policy_revision != grant.policy_revision:
@@ -156,14 +164,14 @@ class TurnService:
                                 policy=policy, text=text, revoked_sources=grant.revoked_sources,
                                 context_limit=context_limit, output_reserve=output_reserve,
                                 safety_reserve=safety_reserve, count_tokens=count_tokens,
-                                observation_kinds=grant.observation_kinds,
-                                proposal_targets=grant.proposal_targets)
+                                observation_kinds=frozenset() if simple else grant.observation_kinds,
+                                proposal_targets=frozenset() if simple else grant.proposal_targets)
         digest_fields = [key.scope.instance_id, key.scope.timeline_id, key.scope.principal_id,
                          key.scope.actor_id, key.brand_id, key.character_id, key.operation_id, text]
         message = b"vertep-ce5-turn-v1\x00" + json.dumps(digest_fields, ensure_ascii=False,
                                                           separators=(",", ":")).encode("utf-8")
         digest = hmac.new(self._digest_key, message, hashlib.sha256).hexdigest()
-        return TurnAttempt(key, prepared, prepared.operation, digest, self._owner)
+        return TurnAttempt(key, prepared, prepared.operation, digest, self._owner, mode)
 
     def _transport_for(self, attempt: TurnAttempt) -> CoreTransport:
         transport = self._transport
@@ -194,7 +202,7 @@ class TurnService:
                 return False
             return self._claim(DispatchClaim(attempt.key, attempt.request_digest,
                                              original.snapshot.state_revision,
-                                             original.snapshot.policy_revision, original.deadline)) is True
+                                             original.snapshot.policy_revision, original.deadline, attempt.mode)) is True
 
         run = submit_text(attempt.run, topic=_topic(attempt.prepared), transport=transport,
                           claim_dispatch=claim, now=self._now)
@@ -229,7 +237,8 @@ class TurnService:
             raise CognitionError("turn commit grant changed")
         # The trusted ledger gets only transition data. Never persist the prompt,
         # model reply, observations, or model-suggested intents.
-        return ledger.commit(replace(plan, reply="", observations=(), intents=(), changes=()),
+        return ledger.commit(replace(plan, reply="", observations=(), intents=(), changes=(),
+                                     mode=attempt.mode),
                              budget_day=day, request_digest=attempt.request_digest)
 
     def commit_reply(self, attempt: TurnAttempt) -> str | None:

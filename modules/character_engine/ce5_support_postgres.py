@@ -6,7 +6,7 @@ permission to cache or dispatch it after a later authorization change.
 Simulation receipts contain drafts, never instructions to execute them.
 """
 
-from dataclasses import asdict, fields
+from dataclasses import asdict, fields, replace
 from datetime import datetime
 from decimal import Decimal
 import json
@@ -22,6 +22,7 @@ from .simulation_runtime import (
     SimulationReceipt, SimulationScopeNotFound,
 )
 from .store import Conflict
+from .modes import read_mode
 
 _KEYS = "brand_id=%s AND character_id=%s AND scope_digest=%s"
 _HISTORY_BATCHES = 16
@@ -79,9 +80,10 @@ def _receipt(scope, data):
 class SupportLedger(TurnLedger):
     """Scope-bound support operations; authorize entry before construction/use."""
 
-    def __init__(self, connect, *, brand_id, character_id, scope: memory.Scope):
+    def __init__(self, connect, *, brand_id, character_id, scope: memory.Scope, mode_aware=False):
         super().__init__(connect, brand_id=brand_id, character_id=character_id, scope=scope)
         self._memory_scope = scope
+        self._mode_aware = mode_aware is True
         self._simulation_scope = SimulationScope(brand_id, character_id, scope.timeline_id)
 
     def put_memory(self, record: memory.Memory, text: str) -> None:
@@ -141,10 +143,16 @@ class SupportLedger(TurnLedger):
         memory._utc(now)
         if not isinstance(query, str) or len(query) > memory._MAX_QUERY or type(limit) is not int or not 0 <= limit <= memory.MAX_HITS:
             raise ValueError("invalid query or retrieval limit")
+        if not limit:
+            return ()
+        dataset = self.load_memory_dataset(now=now)
+        return memory.retrieve(dataset, scope=self._memory_scope, query=query, now=now, limit=limit)
+
+    def load_memory_dataset(self, *, now: datetime):
+        """One private scoped projection; caller must recheck policy before dispatch."""
+        memory._utc(now)
         with self._transaction() as cursor:
             self._read(cursor, lock=True)
-            if not limit:
-                return ()
             cursor.execute("""SELECT m.memory_id,m.occurred_at,m.metadata::text,m.body
                 FROM ce5_memory m WHERE m.brand_id=%s AND m.character_id=%s AND m.scope_digest=%s
                 AND m.occurred_at <= %s AND NOT EXISTS (
@@ -164,8 +172,7 @@ class SupportLedger(TurnLedger):
                 records.append(memory.Memory(ident, self._memory_scope,
                     occurred_at=occurred.astimezone(now.tzinfo), **data))
                 bodies[ident] = body
-            dataset = memory.Dataset(self._memory_scope, tuple(records), lambda item: bodies[item.memory_id])
-            return memory.retrieve(dataset, scope=self._memory_scope, query=query, now=now, limit=limit)
+            return memory.Dataset(self._memory_scope, tuple(records), lambda item: bodies[item.memory_id])
 
     def _simulation(self, cursor):
         cursor.execute(f"""SELECT revision,initial_checkpoint::text,checkpoint::text,pending::text
@@ -177,11 +184,20 @@ class SupportLedger(TurnLedger):
         return rev, _checkpoint(json.loads(initial)), _checkpoint(json.loads(checkpoint)), (
             _pending(json.loads(pending)) if pending is not None else None)
 
+    def _active_mode(self, cursor):
+        if not self._mode_aware:
+            return None
+        mode = read_mode(cursor, *self._keys[:2], lock=True)
+        if mode.name != "advanced":
+            raise SimulationConflict("simple mode pauses simulation")
+        return mode
+
     def initialize_simulation(self, checkpoint: SimulationCheckpoint) -> SimulationJournalSnapshot:
         if not isinstance(checkpoint, SimulationCheckpoint):
             raise ValueError("a simulation checkpoint is required")
         encoded = _serialize(_wire(asdict(checkpoint)))
         with self._transaction() as cursor:
+            self._active_mode(cursor)
             self._read(cursor, lock=True)
             cursor.execute("""INSERT INTO ce5_simulation
                     (brand_id,character_id,scope_digest,initial_checkpoint,checkpoint)
@@ -190,6 +206,7 @@ class SupportLedger(TurnLedger):
             rev, initial, current, pending = self._simulation(cursor)
             if initial != checkpoint:
                 raise SimulationConflict("scope is already initialized")
+            # Leave default epoch on old records; their first tick rebases.
             return self._simulation_snapshot(cursor, rev, current, pending)
 
     def _simulation_snapshot(self, cursor, revision, current, pending):
@@ -213,6 +230,7 @@ class SupportLedger(TurnLedger):
             raise ValueError("a simulation command is required")
         _revision(command.expected_revision)
         with self._transaction() as cursor:
+            mode = self._active_mode(cursor)
             self._read(cursor, lock=True)
             revision, _, checkpoint, prior_pending = self._simulation(cursor)
             cursor.execute(f"""SELECT request::text,receipt::text FROM ce5_simulation_receipt
@@ -225,9 +243,26 @@ class SupportLedger(TurnLedger):
             if command.expected_revision != revision:
                 raise SimulationConflict("simulation revision is stale")
             scope = self._simulation_scope
+            rebase = False
+            if mode is not None:
+                cursor.execute(f"SELECT mode_epoch FROM ce5_simulation WHERE {_KEYS}", self._keys)
+                epoch, = cursor.fetchone()
+                rebase = epoch != mode.epoch
+                if rebase:
+                    floor = max(checkpoint.cursor, mode.advanced_since)
+                    if command.now < floor:
+                        raise SimulationConflict("simulation command predates mode resume")
+                    checkpoint = replace(checkpoint, cursor=floor, age_anchor_cursor=floor,
+                                         age_anchor_days=checkpoint.age_elapsed_days)
+                    if prior_pending is not None:
+                        prior_pending = replace(prior_pending, effective_at=max(floor, prior_pending.effective_at))
             change = None if command.aging_enabled is None else PendingAgingChange(
                 command.now, command.aging_enabled,
                 checkpoint.aging_rate if command.aging_rate is None else command.aging_rate, command.policy)
+            if rebase and prior_pending is not None and change is None:
+                if command.now < prior_pending.effective_at:
+                    raise SimulationConflict("pending aging change predates the next simulation command")
+                change = prior_pending
             if prior_pending is not None and change != prior_pending:
                 raise SimulationConflict("continue the pending aging change at its original effective time")
             plan = (plan_catch_up(scope, checkpoint, command.now, command.policy) if change is None else
@@ -238,7 +273,7 @@ class SupportLedger(TurnLedger):
                 raise SimulationConflict("simulation plan moved backwards")
             watermark = plan.after.cursor
             cycles = plan_due_cycles(scope, checkpoint.cursor, watermark, command.policy)
-            changed = int(plan.after != checkpoint or pending != prior_pending)
+            changed = int(rebase or plan.after != checkpoint or pending != prior_pending)
             receipt = SimulationReceipt(scope, command.request_id, revision + changed, checkpoint, plan.after,
                                         watermark, pending, plan.drafts, cycles, plan.has_more, plan.clock_rollback)
             cursor.execute(f"""UPDATE ce5_simulation SET revision=%s,checkpoint=%s::jsonb,pending=%s::jsonb
@@ -247,6 +282,8 @@ class SupportLedger(TurnLedger):
                  _serialize(_wire(asdict(pending))) if pending else None, *self._keys, revision))
             if cursor.rowcount != 1:
                 raise SimulationConflict("simulation revision is stale")
+            if rebase:
+                cursor.execute(f"UPDATE ce5_simulation SET mode_epoch=%s WHERE {_KEYS}", (mode.epoch, *self._keys))
             data = asdict(receipt)
             del data["scope"]
             cursor.execute("""INSERT INTO ce5_simulation_receipt

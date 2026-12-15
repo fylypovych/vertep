@@ -17,8 +17,10 @@ PREFIX = "modules/character_engine/"
 ADAPTER = PREFIX + "module_app.py"
 UI = PREFIX + "extension/index.html"
 RUNTIME_FILES = ("ce5_postgres.py", "ce5_runtime.py", "ce5_support_postgres.py", "characters_gateway.py", "cognition.py",
-                 "domain.py", "evolution.py", "memory.py", "package.py", "postgres_store.py", "simulation.py",
-                 "simulation_runtime.py", "store.py", "text_gateway.py", "sessions.py", "turn_service.py")
+                 "dbapi.py", "domain.py", "evolution.py", "memory.py", "modes.py", "package.py", "postgres_store.py",
+                 "session_postgres.py", "sessions.py", "simulation.py", "simulation_runtime.py", "store.py",
+                 "telegram_bot.py", "telegram_internal.py", "telegram_text.py", "text_gateway.py",
+                 "turn_runtime.py", "turn_service.py", "unified_memory.py")
 WHEELS = {
     "asn1crypto-1.5.1-py2.py3-none-any.whl": "db4e40728b728508912cbb3d44f19ce188f218e9eba635821bb4b68564f8fd67",
     "pg8000-1.31.6-py3-none-any.whl": "1ffe27af94fa5b37ce6885b98d591dc75562ff076859bf50ca7729af59345a80",

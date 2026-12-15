@@ -22,6 +22,8 @@ MIGRATIONS = {
     "1.0.0": ["m001_initial"],
     "0.0.4.18": ["m001_initial", "m002_knowledge_memory"],
     "0.0.4.22": ["m001_initial", "m002_knowledge_memory", "m003_epistemic_state"],
+    "0.0.4.23": ["m001_initial", "m002_knowledge_memory", "m003_epistemic_state"],
+    "0.0.4.24": ["m001_initial", "m002_knowledge_memory", "m003_epistemic_state", "m004_conversation_memory"],
 }
 
 
@@ -53,7 +55,9 @@ def package(version: str, pinned_image: str, private_key, signer: str, publisher
         "capabilities": ["characters_api"],
         "resource_requirements": {"min_vram_mb": 0, "min_cpu_cores": 1, "min_ram_mb": 512},
         "placement": {"target": "any", "scaling": "single_owner", "requires_gpu": False},
-        "provides": [{"type": "api", "name": "characters", "version": "1.0"}],
+        "provides": [{"type": "api", "name": "characters", "version": "1.0"}]
+                    + ([{"type": "api", "name": "characters_conversation_memory", "version": "1.0"}]
+                       if version == "0.0.4.24" else []),
         "requires": [],
         "api": {"namespace": "characters", "version": "1.0", "routes": [
             "/characters",

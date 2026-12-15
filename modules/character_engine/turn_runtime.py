@@ -11,7 +11,7 @@ from .text_gateway import CoreTextTransport
 from .turn_service import TurnKey, TurnService
 
 
-def connect_turn_service(*, connect, resolve_live_grant, digest_key, core_origin, module_token):
+def connect_turn_service(*, connect, resolve_live_grant, digest_key, core_origin, module_token, modes=None):
     if not callable(connect) or not callable(resolve_live_grant):
         raise ValueError("database and live turn authorization are required")
 
@@ -22,13 +22,14 @@ def connect_turn_service(*, connect, resolve_live_grant, digest_key, core_origin
     return TurnService(resolver=resolve_live_grant, ledger_for=ledger,
                        claim=lambda claim: ledger(claim.key).reserve_dispatch(claim),
                        now=lambda: int(time.time()), digest_key=digest_key,
+                       mode_for=(lambda key: modes.current(key.brand_id, key.character_id)) if modes else None,
                        transport=CoreTextTransport(origin=core_origin, module_token=module_token, private=True))
 
 
 def run_private_turn(service, key, *, wait=time.sleep, **turn_inputs):
     """Run one authorized turn; return a reply only after its first commit."""
     from .cognition import CognitionError
-    from .store import Conflict
+    from .store import Conflict, NotFound
 
     try:
         attempt = service.submit(service.prepare(key, **turn_inputs))
@@ -38,6 +39,6 @@ def run_private_turn(service, key, *, wait=time.sleep, **turn_inputs):
         if attempt.status != "result_ready":
             return None
         return service.commit_reply(attempt)
-    except (CognitionError, Conflict):
+    except (CognitionError, Conflict, NotFound, ValueError):
         # Known unavailable or fenced transitions are not delivered or retried.
         return None

@@ -163,6 +163,8 @@ async def lifespan(_app):
     # The polling service delivers the durable notifications that the
     # reconciliation above has queued, so it starts after the recovery.
     _start_telegram_polling()
+    from core.telegram.character_bot_polling import launch as launch_character_polling
+    stop_character_polling = launch_character_polling()
     crl_task = asyncio.create_task(_refresh_node_crl()) if mtls_required else None
     try:
         yield
@@ -171,6 +173,7 @@ async def lifespan(_app):
             crl_task.cancel()
         watchdog_task.cancel()
         module_setup_task.cancel()
+        stop_character_polling()
         _stop_telegram_polling()
         with suppress(asyncio.CancelledError):
             await watchdog_task

@@ -20,6 +20,9 @@ from urllib.parse import urlsplit
 from .ce5_runtime import _scope_key
 from .characters_gateway import CharactersGateway, CharactersUnavailable, GRANT_HEADER, PROFILE_ROUTE
 from .memory import Scope
+from .modes import CharacterModes, MODE_ROUTE
+from .store import Conflict, NotFound
+from .telegram_internal import MAX_BODY, PATH as BOT_PATH, SIGNATURE_HEADER, verified
 
 
 MODULE_ID = "character_engine"
@@ -81,8 +84,8 @@ def _db_connection(core_url, token):
 
 
 class Runtime:
-    def __init__(self, *, connect, resolve=None, characters=None):
-        self.connect, self.resolve, self.characters = connect, resolve, characters
+    def __init__(self, *, connect, resolve=None, characters=None, bot=None, modes=None):
+        self.connect, self.resolve, self.characters, self.bot, self.modes = connect, resolve, characters, bot, modes
 
     def revision(self, *, instance, actor, brands):
         if self.resolve is None:
@@ -247,9 +250,77 @@ class Handler(BaseHTTPRequestHandler):
         self.send_error(417)
         return False
 
+    def _bot_response(self):
+        raw_length = _one(self.headers, "content-length")
+        if (self.headers.get_all("transfer-encoding") or not raw_length
+                or not re.fullmatch(r"[0-9]{1,6}", raw_length) or not 1 <= int(raw_length) <= MAX_BODY):
+            return 400, JSON, FORBIDDEN
+        try:
+            raw = self.rfile.read(int(raw_length))
+        except OSError:
+            return 400, JSON, FORBIDDEN
+        signature = _one(self.headers, SIGNATURE_HEADER)
+        if len(raw) != int(raw_length) or not verified(self.server.module_token, signature, raw):
+            return 403, JSON, FORBIDDEN
+        runtime = self.server.runtime
+        if runtime is None or runtime.bot is None:
+            return 503, JSON, UNAVAILABLE
+        try:
+            from dataclasses import asdict
+            update = json.loads(raw)
+            grant = update.pop("x-vertep-engine-memory-grant", None)
+            result = runtime.bot.handle(update, memory_grant=grant)
+            return 200, JSON, json.dumps(asdict(result) if result else None, ensure_ascii=False).encode()
+        except Exception:
+            return 503, JSON, UNAVAILABLE
+
+    def _mode_response(self, brand, character):
+        supplied = _one(self.headers, "x-vertep-module-token")
+        if (supplied is None or not supplied.isascii()
+                or not hmac.compare_digest(supplied.encode("ascii"), self.server.module_token)):
+            return 401, JSON, UNAUTHORIZED
+        role, actor, brands = (_one(self.headers, k) for k in ("x-vertep-role", "x-vertep-user", "x-vertep-brands"))
+        if (role != "admin" or not actor or not actor.isprintable() or not brands or len(brands) > 4096
+                or (brands != "*" and brand not in brands.split(","))
+                or self.headers.get_all("x-vertep-caller") or self.headers.get_all("x-vertep-caller-module")):
+            return 403, JSON, FORBIDDEN
+        runtime = self.server.runtime
+        if runtime is None or runtime.modes is None:
+            return 503, JSON, UNAVAILABLE
+        try:
+            if self.command == "GET":
+                mode = runtime.modes.current(brand, character)
+            elif self.command == "PUT":
+                length = _one(self.headers, "content-length")
+                if (self.headers.get_all("transfer-encoding") or not length
+                        or not re.fullmatch(r"[0-9]{1,4}", length) or not 1 <= int(length) <= 1024):
+                    return 400, JSON, b'{"error":"invalid_mode_request"}'
+                data = json.loads(self.rfile.read(int(length)))
+                if type(data) is not dict or set(data) != {"mode", "expected_epoch"}:
+                    raise ValueError()
+                mode = runtime.modes.set(brand, character, data["mode"], expected_epoch=data["expected_epoch"])
+            else:
+                return 405, JSON, METHOD_NOT_ALLOWED
+        except (ValueError, RecursionError):
+            return 400, JSON, b'{"error":"invalid_mode_request"}'
+        except Conflict:
+            return 409, JSON, b'{"error":"mode_changed"}'
+        except NotFound:
+            return 404, JSON, NOT_FOUND
+        except Exception:
+            return 503, JSON, UNAVAILABLE
+        return 200, JSON, json.dumps({"mode": mode.name, "epoch": mode.epoch}).encode()
+
     def _respond(self) -> None:
-        status, content_type, body = dispatch(self.command, self.path, self.headers,
-                                              token=self.server.module_token, ui=self.server.ui_asset, runtime=self.server.runtime)
+        mode_route = MODE_ROUTE.fullmatch(self.path)
+        if self.command == "POST" and self.path == BOT_PATH:
+            status, content_type, body = self._bot_response()
+        elif mode_route is not None:
+            status, content_type, body = self._mode_response(*mode_route.groups())
+        else:
+            status, content_type, body = dispatch(
+                self.command, self.path, self.headers, token=self.server.module_token,
+                ui=self.server.ui_asset, runtime=self.server.runtime)
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
@@ -293,10 +364,18 @@ def main(argv: list[str] | None = None) -> None:
         parser.error(str(error))
     core = os.environ.get("VERTEP_CORE_URL")
     auth = token.encode("ascii")
-    params = {} if not core else {
-        "runtime": Runtime(connect=lambda: _db_connection(core, auth),
-                           characters=CharactersGateway(core_url=core, token=auth)),
-    }
+    params = {}
+    if core:
+        from .telegram_bot import CharacterTextBot
+        from .unified_memory import UnifiedMemory
+        connect = lambda: _db_connection(core, auth)
+        digest_key = hmac.new(auth, b"vertep-character-bot-request-digest-v1", hashlib.sha256).digest()
+        modes = CharacterModes(connect)
+        params["runtime"] = Runtime(connect=connect, characters=CharactersGateway(core_url=core, token=auth),
+                                    modes=modes, bot=CharacterTextBot(connect=connect, bot_scope="character-text",
+                                                         digest_key=digest_key, core_origin=core,
+                                                         module_token=auth, modes=modes,
+                                                         memory=UnifiedMemory(origin=core, module_token=auth)))
     # CORE only provisions module-role access after READY. Healthy is process/UI
     # liveness; the CE5 route remains unavailable without trusted delegation.
     with Server((bind, PORT), token=token.encode("ascii"), ui=ui, **params) as server:

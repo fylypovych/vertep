@@ -34,7 +34,7 @@ class Reply:
     text: str
 
 
-def parse_private_text(update: dict) -> Inbound | None:
+def parse_private_text(update: dict, *, allow_commands: bool = False) -> Inbound | None:
     """Reject groups, channels, bots, attachments, edits and non-text messages."""
     if type(update) is not dict or type(update.get("message")) is not dict:
         return None
@@ -55,7 +55,7 @@ def parse_private_text(update: dict) -> Inbound | None:
         text = _message(msg["text"])
     except SessionError:
         return None
-    if text.lstrip().startswith("/"):
+    if text.lstrip().startswith("/") and not allow_commands:
         return None  # commands and character selection belong to the bot shell
     return Inbound(sender_id, msg_id, text)
 

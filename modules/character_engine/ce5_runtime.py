@@ -15,6 +15,7 @@ from datetime import datetime
 from .cognition import CognitionError, CognitionRun, Intent, Observation, Snapshot
 from .evolution import reduce_proposals
 from .memory import Context, Dataset, Scope, pack_context, retrieve
+from .modes import Mode
 
 
 def _fingerprint(value: object) -> str:
@@ -49,6 +50,7 @@ class TurnProjection:
     reply: str
     observations: tuple[Observation, ...]
     intents: tuple[Intent, ...]
+    mode: Mode | None = None
 
 
 def prepare_turn(

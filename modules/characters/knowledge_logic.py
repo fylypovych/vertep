@@ -1363,11 +1363,14 @@ class CharacterKnowledgeStore:
         actor: str,
         actor_brand: str | None,
         actor_role: str,
+        use_cache: bool = True,
+        ensure_timeline: bool = True,
     ) -> dict[str, Any]:
         """Contract 1: Two-level authorized Context API with hybrid search, filters, budget,
         provenance, editorial live view vs immutable Job snapshot pinning."""
         self._require_read_access(character_id, actor_brand, actor_role)
-        self._ensure_main_timeline(character_id)
+        if ensure_timeline:
+            self._ensure_main_timeline(character_id)
 
         profile_name = str(payload.get("profile") or "script_agent").strip().lower()
         if profile_name not in CONTEXT_PROFILES:
@@ -1400,7 +1403,7 @@ class CharacterKnowledgeStore:
 
         # Check cache for editorial reads (revocation invalidates cache synchronously).
         cache_key = f"{character_id}:{profile_name}:{timeline_id}:{max_timeline_order}:{query_text}:{budget_tokens}:{','.join(allowed_layers)}:{include_shared_characters}"
-        if mode == "editorial" and query_embedding is None:
+        if use_cache and mode == "editorial" and query_embedding is None:
             with _CACHE_LOCK:
                 cached = _CONTEXT_CACHE.get(cache_key)
                 if cached is not None:
@@ -1583,7 +1586,7 @@ class CharacterKnowledgeStore:
             "items": selected,
             "snapshot": snapshot_info,
         }
-        if mode == "editorial" and query_embedding is None:
+        if use_cache and mode == "editorial" and query_embedding is None:
             with _CACHE_LOCK:
                 _CONTEXT_CACHE[cache_key] = dict(response)
         return response

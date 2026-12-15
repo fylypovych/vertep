@@ -228,3 +228,55 @@ def test_dispatch_profile_can_only_declare_text_and_exact_migration():
         bundle.build_unsigned(bundle.canonical(data), files, q)
     with pytest.raises(ValueError, match="requires the CE5 support"):
         replace(q, support_migration_sha256=None)
+
+
+def test_telegram_bundle_opt_in_does_not_expose_internal_route():
+    root = Path(__file__).resolve().parents[1] / "modules/character_engine"
+    files = {**FIXTURE_FILES}
+    optional = [(bundle.RUNTIME_SQL, bundle.RUNTIME_MIGRATION_ID), (bundle.SUPPORT_SQL, bundle.SUPPORT_MIGRATION_ID),
+                (bundle.DISPATCH_SQL, bundle.DISPATCH_MIGRATION_ID), (bundle.SESSION_SQL, bundle.SESSION_MIGRATION_ID),
+                (bundle.BOT_SQL, bundle.BOT_MIGRATION_ID)]
+    for path, _ in optional:
+        files[path] = (root / path).read_bytes()
+    checksums = [hashlib.sha256(files[path]).hexdigest() for path, _ in optional]
+    q = replace(qualification(), runtime_migration_sha256=checksums[0], support_migration_sha256=checksums[1],
+                dispatch_migration_sha256=checksums[2], session_migration_sha256=checksums[3],
+                bot_migration_sha256=checksums[4])
+    data = manifest(q)
+    data["api"]["routes"].append(bundle.RUNTIME_ROUTE)
+    data["migrations"] += [{"id": name, "version": data["version"]} for _, name in optional]
+    data["requires"] = [dict(bundle.TEXT_REQUIREMENT)]
+    data["permissions"] = [bundle.PRIVATE_TEXT_PERMISSION, bundle.BOT_PERMISSION]
+    bundle.validate_unsigned(bundle.build_unsigned(bundle.canonical(data), files, q), q)
+    data["api"]["routes"].append("/_internal/character-text/telegram-update")
+    with pytest.raises(ValueError, match="API routes"):
+        bundle.build_unsigned(bundle.canonical(data), files, q)
+
+
+def test_mode_candidate_declares_scoped_route_and_exact_migration():
+    root = Path(__file__).resolve().parents[1] / "modules/character_engine"
+    files = {**FIXTURE_FILES}
+    optional = [(bundle.RUNTIME_SQL, bundle.RUNTIME_MIGRATION_ID), (bundle.SUPPORT_SQL, bundle.SUPPORT_MIGRATION_ID),
+                (bundle.DISPATCH_SQL, bundle.DISPATCH_MIGRATION_ID), (bundle.SESSION_SQL, bundle.SESSION_MIGRATION_ID),
+                (bundle.BOT_SQL, bundle.BOT_MIGRATION_ID), (bundle.MODE_SQL, bundle.MODE_MIGRATION_ID)]
+    for path, _ in optional:
+        files[path] = (root / path).read_bytes()
+    checksums = [hashlib.sha256(files[path]).hexdigest() for path, _ in optional]
+    q = replace(qualification(), runtime_migration_sha256=checksums[0], support_migration_sha256=checksums[1],
+                dispatch_migration_sha256=checksums[2], session_migration_sha256=checksums[3],
+                bot_migration_sha256=checksums[4], mode_migration_sha256=checksums[5])
+    data = manifest(q)
+    data["api"]["routes"] += [bundle.RUNTIME_ROUTE, bundle.MODE_ROUTE]
+    data["migrations"] += [{"id": name, "version": data["version"]} for _, name in optional]
+    data["requires"] = [dict(bundle.TEXT_REQUIREMENT)]
+    data["permissions"] = [bundle.PRIVATE_TEXT_PERMISSION, bundle.BOT_PERMISSION]
+    bundle.validate_unsigned(bundle.build_unsigned(bundle.canonical(data), files, q), q)
+    unified = replace(q, unified_memory=True)
+    with pytest.raises(ValueError, match="privileges"):
+        bundle.build_unsigned(bundle.canonical(data), files, unified)
+    data["requires"].append(dict(bundle.MEMORY_REQUIREMENT))
+    data["permissions"].append(bundle.MEMORY_PERMISSION)
+    bundle.validate_unsigned(bundle.build_unsigned(bundle.canonical(data), files, unified), unified)
+    data["migrations"].pop()
+    with pytest.raises(ValueError, match="migration list"):
+        bundle.build_unsigned(bundle.canonical(data), files, unified)

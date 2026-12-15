@@ -755,6 +755,16 @@ def ui_asset(module_id: str, version: str, path: str):
                     headers={"Content-Security-Policy": UI_CSP, "X-Frame-Options": "SAMEORIGIN"})
 
 
+# -- separately approved private #506 operations ----------------------------------
+
+@router.post("/api/modules/self/character-engine/characters/{brand_id}/{character_id}/memory")
+async def character_engine_memory(brand_id: str, character_id: str, request: Request):
+    from .character_engine_memory import memory_request
+    registry = _registry()
+    caller = _caller_module(request, registry)
+    return await memory_request(registry, caller, request, brand_id, character_id)
+
+
 # -- scoped Character Engine profile delegation ------------------------------------
 
 @router.get("/api/modules/self/character-engine/characters/{brand_id}/{character_id}/profile")

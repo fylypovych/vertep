@@ -53,3 +53,31 @@ dispatch and stores only digests, revision and expiry in that reservation.
 This does not authorize creating a conversation or reading Characters memory;
 a live scoped turn authorizer is still required. The loopback contract tests
 use synthetic requests and an Ollama-compatible fixture, not a deployed model.
+
+### One Engine, two character modes
+
+Mode is stored by brand and character, shared by that character's private
+conversations. Simple is the default. The bot can remember explicit
+`/remember …` entries and recall scoped runtime memories, but cannot apply
+proposals or advance the simulator. The same runtime memory and history are
+kept in advanced mode. An administrator may switch mode using the module's
+mode endpoint; a mode epoch change invalidates pending writes. On resumption
+the simulator rebases its clocks without increasing age during the pause.
+Advanced mode permits the existing CE5 reducers and simulation under scoped
+evidence and budgets; it does not skip any per-character authorization.
+The canonical Characters #506 store is separate and is not copied into
+Engine memory. Its currently approved profile-only grant does not authorize
+reading or writing canonical knowledge.
+
+### One authority for memory in both modes
+
+The live text adapter now asks #506 for one bounded projection: approved
+canon and the selected dialogue's acquired memories, labelled by source.
+`/remember …` appends an immutable acquired entry in #506, not a local
+Engine copy, and cannot edit the canon or promote the entry. Dialogue history
+remains the transcript, not the knowledge source. CORE issues a short-lived,
+single-scope grant per trusted Telegram update; the bot may not use it to
+run arbitrary searches, borrow another dialogue, or write a different event.
+An unavailable or unapproved memory source is not replaced with the old
+Engine-local memory. Existing private memory is not moved without a separate
+migration decision.

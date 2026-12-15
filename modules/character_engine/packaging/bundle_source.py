@@ -30,6 +30,14 @@ DISPATCH_MIGRATION_ID = "m004_ce5_dispatch"
 DISPATCH_SQL = f"migrations/{DISPATCH_MIGRATION_ID}.sql"
 SESSION_MIGRATION_ID = "m005_session_history"
 SESSION_SQL = f"migrations/{SESSION_MIGRATION_ID}.sql"
+BOT_MIGRATION_ID = "m006_bot_directory"
+BOT_SQL = f"migrations/{BOT_MIGRATION_ID}.sql"
+MODE_MIGRATION_ID = "m007_character_modes"
+MODE_SQL = f"migrations/{MODE_MIGRATION_ID}.sql"
+MEMORY_PERMISSION = "character_engine.memory.unified"
+MEMORY_REQUIREMENT = {"type": "api", "name": "characters_conversation_memory", "min_version": "1.0", "max_version": "1.0"}
+MODE_ROUTE = "/modes/{brand_id}/{character_id}"
+BOT_PERMISSION = "character_engine.telegram.private"
 TEXT_REQUIREMENT = {"type": "capability", "name": "text_generation", "min_version": "1.0"}
 RUNTIME_ROUTE = "/ce5/{instance}/revision"
 CHARACTER_ROUTE = "/characters/{brand_id}/{character_id}/profile"
@@ -63,6 +71,9 @@ class Qualification:
     character_profile: bool = False
     dispatch_migration_sha256: str | None = None
     session_migration_sha256: str | None = None
+    bot_migration_sha256: str | None = None
+    mode_migration_sha256: str | None = None
+    unified_memory: bool = False
 
     def __post_init__(self):
         checks = (
@@ -86,6 +97,16 @@ class Qualification:
             if self.dispatch_migration_sha256 is None:
                 raise ValueError("CE6 conversation history requires CE5 dispatch")
             checks += ((self.session_migration_sha256, SHA256, "CE6 conversation migration digest"),)
+        if self.bot_migration_sha256 is not None:
+            if self.session_migration_sha256 is None:
+                raise ValueError("Telegram authorization requires the conversation store")
+            checks += ((self.bot_migration_sha256, SHA256, "Telegram directory migration digest"),)
+        if self.mode_migration_sha256 is not None:
+            if self.bot_migration_sha256 is None:
+                raise ValueError("the mode-aware package requires the full CE5/CE6 storage profile")
+            checks += ((self.mode_migration_sha256, SHA256, "character mode migration digest"),)
+        if type(self.unified_memory) is not bool or (self.unified_memory and not self.mode_migration_sha256):
+            raise ValueError("unified #506 memory requires the two-mode candidate")
         if type(self.character_profile) is not bool or (self.character_profile and self.runtime_migration_sha256 is None):
             raise ValueError("scoped character profile requires an explicitly qualified CE5 runtime")
         for value, expression, field in checks:
@@ -104,6 +125,10 @@ class Qualification:
             expected[DISPATCH_SQL] = self.dispatch_migration_sha256
         if self.session_migration_sha256 is not None:
             expected[SESSION_SQL] = self.session_migration_sha256
+        if self.bot_migration_sha256 is not None:
+            expected[BOT_SQL] = self.bot_migration_sha256
+        if self.mode_migration_sha256 is not None:
+            expected[MODE_SQL] = self.mode_migration_sha256
         return expected
 
 
@@ -155,13 +180,19 @@ def _verify_manifest(data: dict, qualified: Qualification) -> None:
     permissions = [CHARACTER_PERMISSION] if qualified.character_profile else []
     if qualified.dispatch_migration_sha256:
         permissions.append(PRIVATE_TEXT_PERMISSION)
+    if qualified.bot_migration_sha256:
+        permissions.append(BOT_PERMISSION)
+    requires = [TEXT_REQUIREMENT] if qualified.dispatch_migration_sha256 else []
+    if qualified.unified_memory:
+        permissions.append(MEMORY_PERMISSION)
+        requires.append(MEMORY_REQUIREMENT)
     if (
         data["schema_version"] != "2.0"
         or data["name"] != MODULE
         or data["module_id"] != MODULE
         or data["kind"] != "application"
         or any(data[key] != [] for key in EMPTY if key not in {"permissions", "requires"})
-        or data["requires"] != ([TEXT_REQUIREMENT] if qualified.dispatch_migration_sha256 else [])
+        or data["requires"] != requires
         or data["permissions"] != permissions
     ):
         raise ValueError("unexpected module identity, kind or privileges")
@@ -186,6 +217,8 @@ def _verify_manifest(data: dict, qualified: Qualification) -> None:
     routes = ["/status", RUNTIME_ROUTE] if runtime else ["/status"]
     if qualified.character_profile:
         routes.append(CHARACTER_ROUTE)
+    if qualified.mode_migration_sha256:
+        routes.append(MODE_ROUTE)
     if data["api"] != {"namespace": MODULE, "version": "1.0", "routes": routes}:
         raise ValueError("API routes do not match the explicitly qualified profile")
     health = _fields(data["health"], {"self_test", "timeout_seconds"}, "missing health contract")
@@ -200,6 +233,10 @@ def _verify_manifest(data: dict, qualified: Qualification) -> None:
         migrations.append({"id": DISPATCH_MIGRATION_ID, "version": version})
     if qualified.session_migration_sha256 is not None:
         migrations.append({"id": SESSION_MIGRATION_ID, "version": version})
+    if qualified.bot_migration_sha256 is not None:
+        migrations.append({"id": BOT_MIGRATION_ID, "version": version})
+    if qualified.mode_migration_sha256 is not None:
+        migrations.append({"id": MODE_MIGRATION_ID, "version": version})
     if data["migrations"] != migrations:
         raise ValueError("unexpected migration list for candidate profile")
     if data["provenance"] != {"repository": REPOSITORY, "revision": qualified.source_revision}:
@@ -295,20 +332,26 @@ def main(argv: list[str] | None = None) -> int:
         cmd.add_argument("--support-migration-sha256")
         cmd.add_argument("--dispatch-migration-sha256")
         cmd.add_argument("--session-migration-sha256")
+        cmd.add_argument("--bot-migration-sha256")
+        cmd.add_argument("--mode-migration-sha256")
         cmd.add_argument("--character-profile", action="store_true")
+        cmd.add_argument("--unified-memory", action="store_true")
     for field in ("manifest", "ui", "migration", "out"):
         build.add_argument(f"--{field}", required=True, type=Path)
     build.add_argument("--runtime-migration", type=Path)
     build.add_argument("--support-migration", type=Path)
     build.add_argument("--dispatch-migration", type=Path)
     build.add_argument("--session-migration", type=Path)
+    build.add_argument("--bot-migration", type=Path)
+    build.add_argument("--mode-migration", type=Path)
     check.add_argument("--bundle", required=True, type=Path)
     args = parser.parse_args(argv)
     try:
         qualified = Qualification(args.image, args.source_revision, args.core_version,
                                   args.ui_sha256, args.migration_sha256, args.runtime_migration_sha256,
                                   args.support_migration_sha256, args.character_profile,
-                                  args.dispatch_migration_sha256, args.session_migration_sha256)
+                                  args.dispatch_migration_sha256, args.session_migration_sha256,
+                                  args.bot_migration_sha256, args.mode_migration_sha256, args.unified_memory)
         if args.command == "create":
             if not args.out.name.endswith(".unsigned.json"):
                 raise ValueError("output must end in .unsigned.json")
@@ -329,6 +372,14 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError("provide both the CE6 history migration file and its qualified digest")
             if args.session_migration is not None:
                 files[SESSION_SQL] = _read(args.session_migration, SQL_LIMIT)
+            if (args.bot_migration is None) != (qualified.bot_migration_sha256 is None):
+                raise ValueError("provide both the Telegram directory migration file and its qualified digest")
+            if args.bot_migration is not None:
+                files[BOT_SQL] = _read(args.bot_migration, SQL_LIMIT)
+            if (args.mode_migration is None) != (qualified.mode_migration_sha256 is None):
+                raise ValueError("provide both the character mode migration file and its qualified digest")
+            if args.mode_migration is not None:
+                files[MODE_SQL] = _read(args.mode_migration, SQL_LIMIT)
             raw = build_unsigned(_read(args.manifest, MANIFEST_LIMIT), files, qualified)
             with args.out.open("xb") as stream:
                 stream.write(raw)

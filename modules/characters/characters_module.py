@@ -10,6 +10,7 @@ import base64
 import hmac
 import json
 import os
+import re
 import threading
 import urllib.error
 import urllib.request
@@ -425,6 +426,27 @@ class Handler(BaseHTTPRequestHandler):
         path_ = self._route()
         if not self._from_core():
             return self._send(403, {"error": "only through the CORE gateway"})
+
+        from . import conversation_memory as memory
+        if self.path == memory.PATH:
+            lengths = self.headers.get_all("content-length", [])
+            signatures = self.headers.get_all(memory.HEADER, [])
+            if (self.headers.get_all("transfer-encoding") or len(lengths) != 1
+                    or not re.fullmatch(r"[0-9]{1,5}", lengths[0]) or len(signatures) != 1
+                    or not 1 <= int(lengths[0]) <= memory.LIMIT):
+                return self._send(403, {"error": "private memory unavailable"})
+            try:
+                raw = self.rfile.read(int(lengths[0]))
+                if len(raw) != int(lengths[0]) or not memory.verified(TOKEN, signatures[0], raw):
+                    return self._send(403, {"error": "private memory unavailable"})
+                result = memory.execute(CharacterKnowledgeStore(), json.loads(raw))
+                return self._send(200, result)
+            except KnowledgeError as error:
+                return self._send(error.status, {"error": "private memory unavailable"})
+            except (ValueError, RecursionError):
+                return self._send(422, {"error": "invalid private memory request"})
+            except Exception:
+                return self._send(503, {"error": "private memory unavailable"})
 
         brand_id = self._get_brand()
         parts = [p for p in path_.split("/") if p]

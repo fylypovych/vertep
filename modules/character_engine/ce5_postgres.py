@@ -15,6 +15,7 @@ from .ce5_runtime import TurnProjection, _fingerprint, _scope_key
 from .evolution import reduce_proposals
 from .memory import Scope
 from .store import Conflict, NotFound
+from .modes import read_mode
 
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
 _SHA = re.compile(r"[0-9a-f]{64}")
@@ -133,6 +134,8 @@ class TurnLedger:
         policy = _revision(claim.expected_policy_revision)
         deadline = datetime.fromtimestamp(claim.deadline, timezone.utc)
         with self._transaction() as cursor:
+            if claim.mode is not None and read_mode(cursor, *self._keys[:2], lock=True) != claim.mode:
+                return False
             current = self._read(cursor, lock=True)
             if (current.revision, current.policy_revision) != (before, policy):
                 return False
@@ -163,7 +166,12 @@ class TurnLedger:
         reduce_proposals(plan.state, (), spent=plan.spent, evidence_ids=frozenset())
         fingerprint = _fingerprint([plan.state, plan.spent, policy, before + 1])
         with self._transaction() as cursor:
+            if plan.mode is not None and read_mode(cursor, *self._keys[:2], lock=True) != plan.mode:
+                raise Conflict("mode_changed")
             current = self._read(cursor, lock=True)
+            if plan.mode is not None and plan.mode.name == "simple" and (
+                    current.state != plan.state or (current.spent if day == current.budget_day else {}) != plan.spent):
+                raise Conflict("simple_mode_cannot_change_character")
             cursor.execute("""SELECT request_digest,result_digest,result_revision
                               FROM ce5_turn_receipt WHERE brand_id=%s AND character_id=%s
                               AND scope_digest=%s AND operation_id=%s""", (*self._keys, op))

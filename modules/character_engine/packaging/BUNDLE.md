@@ -45,3 +45,37 @@ and `--session-migration-sha256` at build and validation time.
 Append `m005_session_history` to the migration list. This does not add
 permissions or HTTP routes; the consumer must first verify the currently
 authorized brand, character, interlocutor and context.
+
+For the opt-in text-only Telegram bot, append `m006_bot_directory`, add
+`character_engine.telegram.private` after the private Text permission and
+supply `--bot-migration` plus `--bot-migration-sha256` for creation (digest
+only for validation). CORE passes authenticated polling updates by a signed
+request to the internal Engine route; it is not a public module API. The
+generic service bot is unchanged. Before an operator connects a separate bot,
+provision explicit enabled grants in the bot directory and their initial
+CE5 snapshots. No default grant, auto-link by username, or auto-start exists.
+
+CORE leaves the dedicated poller disabled by default. An operator can enable
+it with `VERTEP_CHARACTER_BOT_POLLING=1` and an explicitly mounted
+`VERTEP_CHARACTER_BOT_TOKEN_FILE`. The token must differ from the service
+bot token; the poller does not alter webhooks, fall back to another bot or
+open group chats. Use a single CORE polling owner and preserve its separate
+numeric offset file between restarts.
+
+For the two-mode build, append `m007_character_modes`, add the module route
+`/modes/{brand_id}/{character_id}`, and pass
+`--mode-migration modules/character_engine/migrations/m007_character_modes.sql`
+plus its `--mode-migration-sha256` for creation (digest only for validation).
+The route is authenticated through CORE and is unavailable to other modules
+or Telegram participants. Read with `GET`, then send
+`PUT {"mode":"advanced","expected_epoch":0}` with the epoch you received.
+`simple` is the default even when no settings row exists. Switching modes does
+not delete history or scoped memory and does not backfill paused simulation.
+
+Use `--unified-memory` for the #506 build. Also declare the API dependency
+`characters_conversation_memory` at 1.0 and explicitly approve only
+`character_engine.memory.unified` for the memory broker. The updated
+Characters package (candidate 0.0.4.24) owns both approved canon and
+dialogue-acquired items; it does not expose the private route through the
+generic Gateway. An existing Engine-local development memory table is not
+read or written by the bot in this profile. Nothing is migrated automatically.

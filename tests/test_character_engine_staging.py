@@ -284,7 +284,8 @@ def test_container_context_carries_all_private_runtime_imports(tmp_path):
         archive.extractall(target, filter="data")  # locally generated bounded context, not user archive
     subprocess.run([sys.executable, "-B", "-c", (
         "from modules.character_engine import module_app, ce5_postgres, "
-        "ce5_runtime, postgres_store, simulation_runtime, sessions, ce5_support_postgres, turn_service"
+        "ce5_runtime, postgres_store, simulation_runtime, sessions, ce5_support_postgres, turn_service, "
+        "telegram_bot, telegram_internal, telegram_text, session_postgres, turn_runtime"
     )], cwd=target, check=True, env={"PATH": os.environ.get("PATH", "")})
 
 
