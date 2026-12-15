@@ -1,3 +1,8 @@
+## ПРАВИЛЬНА НАЗВА: 0.0.5.67
+- У `core/health_checks.py` (`health_selection`) враховано проміжний вибір `selected_modules` у `setup-selection.json` до створення першого `deployment-plan.json` (зокрема порожній вибір модулів).
+- У `tests/conftest.py` та `tests/test_update_browser_e2e.py` оновлено тестовий update-agent (`verify-update-recovery`, збереження `transaction_id` і `previous_digest` у `.activation.json`) і сценарій відкату через `fail-migration` з повторним оновленням до `9.9.11`.
+- У `tests/test_media_browser_e2e.py` фікстуру `core` переведено на локальний каталог персонажів `_character_catalog` через `/api/modules/characters/v1/characters`.
+
 ## ПРАВИЛЬНА НАЗВА: 0.0.5.66
 - Для #610 додано оформлення Mission Control для деталей персонажа, брендів, входу й майстра першого запуску. Наявні дії, маршрути, перевірки доступу та етапи майстра збережено.
 - Версія компонента Web UI — 0.0.4.63. Тести й CI для цього пуша не запускали; візуальне приймання не підтверджено.

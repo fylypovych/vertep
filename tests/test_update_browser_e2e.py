@@ -49,6 +49,7 @@ except ImportError:  # pragma: no cover - dependency is required in CI
     pytest.skip("playwright is not installed", allow_module_level=True)
 TARGET_VERSION = "9.9.9"
 FAIL_TARGET_VERSION = "9.9.10"
+RETRY_VERSION = "9.9.11"
 CURRENT_VERSION = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
 
 
@@ -259,15 +260,17 @@ def test_update_center_browser_drives_real_core_and_host_executor(
 
         # 4) Negative path: the real executor fails, the real rollback runs and
         #    the Browser reports recovery instead of a fabricated success.
-        (root / "fail-apply").write_text("1", encoding="utf-8")
+        # Recovery requires the failed target to have been activated first.
+        (root / "fail-migration").write_text("1", encoding="utf-8")
         _finish_a_check(page, state_dir)
         with page.expect_response(
                 lambda response: "/api/system/update/run" in response.url) as failed:
             page.get_by_test_id("update-install").click()
             page.get_by_role("button", name="Підтвердити", exact=True).click()
         assert failed.value.ok, failed.value.text()
-        assert _run_host_agent(base, root, state_dir, monkeypatch, signed_update_server) is False
-        assert (root / "current" / "VERSION").read_text(encoding="utf-8").strip() == CURRENT_VERSION
+        assert _run_host_agent(base, root, state_dir, monkeypatch, signed_update_server,
+                               FAIL_TARGET_VERSION) is False
+        assert (root / "current" / "VERSION").read_text(encoding="utf-8").strip() == TARGET_VERSION
         status = httpx.get(f"{url}/api/system/update", auth=(ADMIN_USER, ADMIN_PASSWORD)).json()
         assert status["state"] == "ROLLED_BACK"
         page.reload()
@@ -276,7 +279,7 @@ def test_update_center_browser_drives_real_core_and_host_executor(
 
         # 5) Retry after the recovered failure: a new request, a new signed release
         #    and a correlated success.
-        (root / "fail-apply").unlink()
+        (root / "fail-migration").unlink()
         _finish_a_check(page, state_dir)
         with page.expect_response(
                 lambda response: "/api/system/update/run" in response.url) as retried:
@@ -285,8 +288,8 @@ def test_update_center_browser_drives_real_core_and_host_executor(
         assert retried.value.ok, retried.value.text()
         retry_request = retried.value.json()["request_id"]
         assert _run_host_agent(base, root, state_dir, monkeypatch, signed_update_server,
-                               FAIL_TARGET_VERSION) is True
-        assert (root / "current" / "VERSION").read_text(encoding="utf-8").strip() == FAIL_TARGET_VERSION
+                               RETRY_VERSION) is True
+        assert (root / "current" / "VERSION").read_text(encoding="utf-8").strip() == RETRY_VERSION
 
         # 6) After a CORE process restart the Browser still shows the terminal
         #    result of that exact operation from durable state alone.

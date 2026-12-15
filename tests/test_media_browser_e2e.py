@@ -5,8 +5,8 @@ so it cannot prove that a Web mutation reaches CORE and is persisted.  These
 scenarios serve the real FastAPI app and the production Angular build on a
 loopback socket and drive the real review endpoints through the Browser.
 
-Only the external generators/providers are substituted (LLM, GPU compute, TTS
-runtime, FFmpeg binary, publisher transport) through ``tests/media_harness.py``.
+External providers use ``tests/media_harness.py``. The Characters HTTP handler
+reads the same disposable profiles as the media workers instead of PostgreSQL.
 Jobs, the task queue, leases, review endpoints and artifact persistence stay
 real.  The disposable backend is a test API, not a production installation.
 
@@ -25,6 +25,8 @@ import re
 import socket
 import threading
 import time
+from contextlib import contextmanager
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 import httpx
@@ -81,6 +83,52 @@ def _wait_until(predicate, timeout=60, interval=0.2, message="condition", on_tim
     pytest.fail(f"Timed out waiting for {message}{detail}")
 
 
+@contextmanager
+def _character_catalog(base, monkeypatch):
+    """Expose the harness profiles through the real Gateway and Characters HTTP API."""
+    from core.api import resources
+    from core.module import gateway
+    from core.module.instances import ModuleInstance
+    from core.module.lifecycle import bundled_manifest
+    from core.module.manifest import ModuleManifest
+
+    token = gateway.issue_token("characters", harness.TEXT_NODE)
+    monkeypatch.setenv("VERTEP_CORE_URL", base)
+    monkeypatch.setenv("VERTEP_MODULE_TOKEN", token)
+    from modules.characters import characters_module
+
+    class FixtureCatalog:
+        characters_root = Path(os.environ["CHARACTERS_ROOT"])
+
+        def list_characters(self, brand_id):
+            assert brand_id is None
+            return resources.characters()
+
+        def check_generation_allowed(self, character_id, brand_id):
+            for profile in resources.characters():
+                if profile["id"] == character_id and profile["enabled"]:
+                    return True, []
+            return False, ["Missing or inactive fixture character"]
+
+    monkeypatch.setattr(characters_module, "TOKEN", token)
+    monkeypatch.setattr(characters_module, "CharactersModule", FixtureCatalog)
+    with ThreadingHTTPServer(("127.0.0.1", 0), characters_module.Handler) as server:
+        manifest = ModuleManifest.from_dict(bundled_manifest("characters"))
+        instance = ModuleInstance(harness.TEXT_NODE, manifest, True, state="READY",
+                                  endpoint=f"http://127.0.0.1:{server.server_port}")
+        registry = gateway._registry()
+        instances = registry.instances
+        monkeypatch.setattr(registry, "instances", lambda module_id=None: (
+            instances(module_id) + ([instance] if module_id in (None, "characters") else [])))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield
+        finally:
+            server.shutdown()
+            thread.join()
+
+
 @pytest.fixture
 def core(tmp_path, monkeypatch):
     """Disposable CORE on a loopback socket with controlled provider transports."""
@@ -125,11 +173,12 @@ def core(tmp_path, monkeypatch):
             harness.register_fleet(
                 api, characters_root=tmp_path / "characters",
                 character_id="browserchar", monkeypatch=monkeypatch)
-            listed = api.get("/api/characters")
-            listed.raise_for_status()
-            character_id = listed.json()[0]["id"]
-            yield {"url": base, "api": api, "auth": auth, "characters": tmp_path,
-                   "character_id": character_id, "monkeypatch": monkeypatch}
+            with _character_catalog(base, monkeypatch):
+                listed = api.get("/api/modules/characters/v1/characters")
+                listed.raise_for_status()
+                character_id = listed.json()[0]["id"]
+                yield {"url": base, "api": api, "auth": auth, "characters": tmp_path,
+                       "character_id": character_id, "monkeypatch": monkeypatch}
     finally:
         server.should_exit = True
         thread.join(timeout=10)
