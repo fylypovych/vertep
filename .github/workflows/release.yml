@@ -24,6 +24,7 @@ jobs:
     permissions:
       contents: read
     runs-on: ubuntu-24.04
+    # Full pytest can exceed the old 30-minute prepare limit.
     timeout-minutes: 60
     outputs:
       version: ${{ steps.version.outputs.version }}
