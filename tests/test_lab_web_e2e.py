@@ -37,6 +37,9 @@ from core import lab_identity
 from tests.lab_evidence_fixture import signed_contract_evidence
 from tests.test_lab_github_transport import _GitHub
 
+# All cases share one Angular build and its node_modules under --dist loadgroup.
+pytestmark = pytest.mark.xdist_group("lab_web_e2e")
+
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "deploy/lab/web/app"
 DIST = APP / "dist/vertep-lab-web/browser"

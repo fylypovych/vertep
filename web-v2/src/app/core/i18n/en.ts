@@ -1044,6 +1044,8 @@ export const EN: Record<string, string> = {
   "Логів не знайдено": "No logs found",
   "Логічне поле має містити true або false": "A boolean field must contain true or false",
   "Маніфест буде створено після перевірки налаштувань.": "The manifest is created after the settings are checked.",
+  "Закрити меню": "Close menu",
+  "Матеріали": "Materials",
   "Матеріали готові": "Materials ready",
   "Модель завантажено": "Model downloaded",
   "Моделі": "Models",
@@ -1809,7 +1811,7 @@ export const EN: Record<string, string> = {
   "На цій сторінці немає карток.": "There are no cards on this page.",
   "Призупинити": "Pause",
   "Перезапустити завдання": "Restart job",
-  "Стан завдання або доступ змінилися. Оновіть дошку й повторіть дію.": "The job status or access changed. Refresh the board and try again.",
+  "Стан завдання або доступ змінилися. Оновіть дошку й повторіть дію.": "The job status or access changed. Refresh the board and try again."
 };
 /** Texts built at run time: the values stay as they are. */
 export const EN_PATTERNS: [RegExp, string][] = [

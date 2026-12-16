@@ -54,7 +54,11 @@ def main():
                             result = {"engine": engine.engine_id, "sha256": hashlib.sha256(output.read_bytes()).hexdigest(), "output": str(output)}
                     except Exception as error:
                         result = {"error": type(error).__name__}
-                    (root / f"{command['id']}.json").write_text(json.dumps(result), encoding="utf-8")
+                    # The reader treats the final filename as a completion signal.
+                    result_path = root / f"{command['id']}.json"
+                    pending = result_path.with_suffix(".tmp")
+                    pending.write_text(json.dumps(result), encoding="utf-8")
+                    pending.replace(result_path)
                 temporary = root / "observation.tmp"
                 temporary.write_text(json.dumps(state), encoding="utf-8")
                 try:

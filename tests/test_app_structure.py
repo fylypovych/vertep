@@ -38,6 +38,9 @@ def test_all_method_path_contracts_match_the_before_extraction_snapshot():
     # #368 intentionally adds execution routes. Keep the #366 snapshot intact
     # and assert the exact union so removals and accidental additions still fail.
     execution = [
+        ["GET", "/api/monitoring/grafana-link"],
+        ["GET", "/api/session/profile/avatar"],
+        ["PUT", "/api/session/profile/avatar"],
         ["POST", "/api/tasks/claim/workflow"],
         ["POST", "/api/tasks/renew/workflow"],
         ["POST", "/api/tasks/result/workflow"],

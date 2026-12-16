@@ -127,7 +127,7 @@ async function asAdmin(page: Page) {
   }));
 }
 
-test('MC sidebar keeps one section open and marks the current page', async ({ page }) => {
+test('MC sidebar preserves expanded sections and marks the current page', async ({ page }) => {
   await asAdmin(page);
   await page.goto('/mc/settings?tab=providers');
   const menu = page.getByRole('navigation', { name: 'Навігація' });
@@ -139,10 +139,11 @@ test('MC sidebar keeps one section open and marks the current page', async ({ pa
 
   await models.click();
   await expect(models).toHaveAttribute('aria-expanded', 'true');
-  await expect(pipeline).toHaveAttribute('aria-expanded', 'false');
+  await expect(pipeline).toHaveAttribute('aria-expanded', 'true');
   await expect(page).toHaveURL(/tab=providers$/);
   await menu.getByRole('link', { name: 'Перевірка голосу' }).click();
   await expect(page).toHaveURL(/tab=voice$/);
+  await expect(pipeline).toHaveAttribute('aria-expanded', 'true');
   await expect(page.getByTestId('voice-preview')).toBeVisible();
   await expect(page.getByTestId('model-pull')).toHaveCount(0);
 
@@ -368,7 +369,7 @@ for (const role of ['admin', 'moderator'] as const) {
       json: { status: 'HEALTHY', service: 'core', checks: { queue: [true, 'ok'] } },
     }));
     await page.route('**/api/health/history**', route => route.fulfill({ json: { history: [] } }));
-    await page.route('**/api/metrics', route => route.fulfill({ json: { jobs_total: 12, jobs_by_status: {}, scenes_by_status: {} } }));
+    await page.route('**/api/metrics', route => route.fulfill({ json: { jobs_total: 12, queue_ready: 7, queue_inflight: 3, workers_online: 2 } }));
     await page.route('**/api/nodes/module-catalog', route => route.fulfill({
       json: { nodes: [], modules: [{
         module_id: 'fixture', label: 'Fixture Module', version: '1.0', kind: 'service',
@@ -382,7 +383,10 @@ for (const role of ['admin', 'moderator'] as const) {
     }));
     await page.goto('/mc/health');
     const health = page.locator('app-mc-health').getByTestId('health-page');
-    await expect(health.getByText('12')).toBeVisible();
+    for (const value of ['7', '3', '2']) {
+      await expect(health.getByText(value, { exact: true })).toBeVisible();
+    }
+    await expect(health.getByText('12', { exact: true })).toHaveCount(0);
     await expect(page.locator('app-mc-health app-health')).toHaveCount(0);
     await expect(page.locator('app-mc-health app-settings-integrations')).toHaveCount(role === 'admin' ? 1 : 0);
     await page.goto('/mc/modules');
