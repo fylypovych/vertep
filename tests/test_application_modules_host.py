@@ -325,3 +325,46 @@ def test_postgres_joined_under_the_core_name_by_an_older_release_is_reconnected(
     disconnect = ["docker", "network", "disconnect", "vertep-mod-brands", "id-postgres"]
     connect = ["docker", "network", "connect", "--alias", "module-postgres", "vertep-mod-brands", "id-postgres"]
     assert commands.index(disconnect) < commands.index(connect)
+
+
+@pytest.mark.parametrize("refusal", [
+    httpx.Response(403, json={"detail": "sensitive-response-body"}),
+    httpx.Response(200, json={"token": ""}),
+])
+def test_host_request_waits_for_every_module_token(monkeypatch, tmp_path, caplog, refusal):
+    from worker import application_supervisor as supervisor
+    monkeypatch.setenv("VERTEP_APPLICATION_REQUEST_DIR", str(tmp_path))
+    monkeypatch.setenv("VERTEP_APPLICATION_STATE", str(tmp_path / "worker-ports.json"))
+    monkeypatch.setattr(supervisor, "_host_state", lambda: {
+        "modules": {key: {"version": "0.0.4.15"} for key in ("brands", "monitoring")},
+        "requested": {key: "0.0.4.15" for key in ("brands", "monitoring")},
+    })
+    for name in ("brands", "monitoring"):
+        supervisor._save_token(name, f"old-{name}")
+    desired = {key: manifest(key) for key in ("brands", "monitoring")}
+    packages = {key: {"signed": key} for key in desired}
+
+    class Client:
+        refuse = True
+
+        def post(self, url, json):
+            name = json["module_id"]
+            if name == "monitoring" and self.refuse:
+                return refusal
+            return httpx.Response(200, json={"token": f"new-{name}"})
+
+    client = Client()
+    args = (client, "https://proxy:8443", "vertep", desired, packages)
+    inventory = {row["module_id"]: row for row in supervisor._reconcile_on_host(*args)}
+    assert not (tmp_path / "request.json").exists()
+    assert supervisor._tokens() == {key: f"old-{key}" for key in desired}
+    assert not inventory["monitoring"]["ready"]
+    assert "токен модуля monitoring" in inventory["monitoring"]["health_error"]
+    assert "sensitive-response-body" not in caplog.text
+    assert "new-brands" not in caplog.text
+
+    client.refuse = False
+    supervisor._reconcile_on_host(*args)
+    request = json.loads((tmp_path / "request.json").read_text())
+    assert [item["module_id"] for item in request["modules"]] == list(desired)
+    assert supervisor._tokens() == {key: f"new-{key}" for key in desired}

@@ -231,12 +231,27 @@ def _reconcile_on_host(client: httpx.Client, core_url: str, node_name: str, desi
         modules = []
         for module_id, manifest in sorted(desired.items()):
             response = client.post(f"{core_url}/api/modules/token", json={"node_name": node_name, "module_id": module_id})
-            if response.status_code != 200:
-                continue
-            token = response.json()["token"]
-            if (started.get(module_id) or {}).get("version") != manifest.version:
-                _save_token(module_id, token)  # the token the container about to start will accept
+            token = None
+            if response.status_code == 200:
+                try:
+                    token = response.json().get("token")
+                except (ValueError, AttributeError):
+                    pass
+            if not isinstance(token, str) or not token.strip():
+                # This request replaces the complete assignment. Never turn a
+                # token error into a request to stop the omitted containers.
+                detail = (f"CORE не видав токен модуля {module_id} (HTTP {response.status_code})"
+                          if response.status_code != 200 else f"CORE не повернув токен модуля {module_id}")
+                logger.warning("%s; запит запуску модулів не створено", detail)
+                for item in inventory:
+                    if item["module_id"] == module_id and not item["ready"]:
+                        item["health_error"] = detail
+                return inventory
             modules.append({"module_id": module_id, "package": packages[module_id], "token": token})
+        for item in modules:
+            module_id = item["module_id"]
+            if (started.get(module_id) or {}).get("version") != wanted[module_id]:
+                _save_token(module_id, item["token"])  # the token the container about to start will accept
         request_path.parent.mkdir(parents=True, exist_ok=True)
         temporary = request_path.with_name(".request.json.tmp")
         temporary.write_text(json.dumps({"node_name": node_name, "modules": modules}), encoding="utf-8")
