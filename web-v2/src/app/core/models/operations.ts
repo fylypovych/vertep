@@ -418,6 +418,7 @@ export interface SetupOfficialModule {
 
 export interface SetupStatus {
   selected_additional_roles?: string[];
+  deployment_signed_package_sha256?: Record<string, string>;
   deployment_modules?: string[];
   deployment_module_permissions?: Record<string, string[]>;
   selected_modules?: string[];

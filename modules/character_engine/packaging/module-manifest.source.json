@@ -1,0 +1,33 @@
+{
+  "status": "blocked_not_installable",
+  "contract_commit": "41c59596fa50acd76331b90a804075e5ab1d2826",
+  "manifest": {
+    "schema_version": "2.0",
+    "name": "character_engine",
+    "module_id": "character_engine",
+    "kind": "application",
+    "description": "Окремий модуль Character Engine для Vertep (#539).",
+    "version": null,
+    "core_compatibility": null,
+    "placement": {
+      "target": "any",
+      "scaling": "single_owner",
+      "requires_gpu": false
+    },
+    "resource_requirements": {"min_vram_mb": 0},
+    "capabilities": [],
+    "dependencies": [],
+    "provides": [],
+    "requires": [],
+    "api": null,
+    "ui": null,
+    "permissions": null,
+    "secret_refs": [],
+    "migrations": [],
+    "services": [],
+    "health": null,
+    "publisher": null,
+    "provenance": null,
+    "container": null
+  }
+}

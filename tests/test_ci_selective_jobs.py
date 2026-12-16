@@ -24,7 +24,7 @@ BOOTSTRAP = {"bootstrap-lifecycle-acceptance", "ubuntu-bootstrap-lifecycle"}
 SELECTIVE = FLEET | MONEYPRINTER | BOOTSTRAP | {
     "runtime-identity", "local-contracts", "web-ui-tests", "gpu-built-inventory",
     "postgres-backfill", "media-acceptance", "infrastructure-qualification",
-    "persistence-trust-acceptance",
+    "persistence-trust-acceptance", "character-engine-install-acceptance",
 }
 WEB = {"local-contracts", "web-ui-tests", "fleet-persistence-runtime-acceptance"}
 

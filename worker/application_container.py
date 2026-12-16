@@ -34,6 +34,15 @@ def resource_name(module_id: str) -> str:
     return "vertep-mod-" + re.sub(r"[^a-z0-9_.-]", "-", module_id.lower())
 
 
+def network_alias(module_id: str) -> str | None:
+    # Preserve the module ID and existing Docker network/data volume names.
+    return "vertep-mod-character-engine" if module_id == "character_engine" else None
+
+
+def host_endpoint(module_id: str, port: int) -> str:
+    return f"http://{network_alias(module_id) or resource_name(module_id)}:{int(port)}"
+
+
 def run_arguments(manifest: ModuleManifest, *, core_url: str, module_token: str, host_port: int | None,
                   bind_address: str = "127.0.0.1", command: list[str] | None = None) -> list[str]:
     """The complete ``docker run`` argument list for one application instance."""
@@ -54,6 +63,9 @@ def run_arguments(manifest: ModuleManifest, *, core_url: str, module_token: str,
         f"--env=VERTEP_CORE_URL={core_url}",
         f"--env=VERTEP_MODULE_TOKEN={module_token}",
     ]
+    alias = network_alias(manifest.module_id)
+    if alias:
+        arguments.insert(arguments.index(f"--network={name}") + 1, f"--network-alias={alias}")
     if host_port is not None:
         # Without a host port (host executor on CORE) the module is reached only on its own network.
         arguments.insert(arguments.index(f"--network={name}") + 1,

@@ -88,6 +88,25 @@ test('майстер проходить усі кроки, а ключ не по
   await expect(page).toHaveURL(url => url.pathname === '/');
 });
 
+test('Character Engine is an opt-in wizard choice with both dependencies', async ({ page }) => {
+  await page.route('**/api/setup', route => route.fulfill({ json: {
+    ...status, deployment_modules: ['character_engine', 'characters', 'text'], selected_modules: [],
+    deployment_signed_package_sha256: { character_engine: 'a'.repeat(64) },
+  } }));
+  await page.goto('/setup?token=abc');
+  const engine = page.locator('#setup-module-character_engine');
+  const characters = page.locator('#setup-module-characters');
+  const text = page.locator('#setup-module-text');
+  await expect(engine).toBeVisible();
+  await expect(engine).not.toBeChecked();
+  await engine.check();
+  await expect(characters).toBeChecked();
+  await expect(text).toBeChecked();
+  await text.uncheck();
+  await expect(engine).not.toBeChecked();
+  await expect(characters).toBeChecked();
+});
+
 test('завершений майстер відкриває панель навіть зі старою cookie сесії', async ({ page, context, baseURL }) => {
   await context.addCookies([{ name: 'vertep_session', value: 'expired', url: baseURL! }]);
   await page.route('**/api/setup', async route => {

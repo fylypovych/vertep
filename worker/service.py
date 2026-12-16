@@ -773,6 +773,14 @@ def worker_status(metrics: dict, require_gpu: bool, busy: bool = False) -> str:
     return "BUSY" if busy else "READY"
 
 def execute_task(adapter: ComputeProvider, task: dict, node_name: str) -> dict:
+    if task.get("architecture_workflow") and task.get("private_character_text") is True:
+        from worker.private_character_text import execute
+        result = {"job_id": task["job_id"], "task_id": task["task_id"], "node_name": node_name}
+        try:
+            return {**result, "success": True, "artifacts": execute(task)}
+        except Exception:
+            # Provider failures can carry request/answer bodies. Do not log them.
+            return {**result, "success": False, "error": "private Text failed"}
     try:
         if task.get("architecture_workflow"):
             from worker.workflow_inputs import prepare_workflow_task, require_published
@@ -912,7 +920,9 @@ def main() -> None:
     if synced_allowed is not None:
         capabilities = sorted(set(detected_capabilities) & set(synced_allowed))
         workload_enabled = bool(capabilities) and not system_worker_only()
-    payload = {"node_name": os.getenv("NODE_NAME", "gpu-01"),
+    from worker.private_character_text import configured_origin
+    payload = {"private_character_text": configured_origin() is not None,
+               "node_name": os.getenv("NODE_NAME", "gpu-01"),
                "runtime_instance_id": uuid.uuid4().hex, **metrics, **host_metrics(),
                "status": worker_status(metrics, require_gpu),
                "supported_tasks": supported_tasks if workload_enabled else [], "supported_workflows": supported_workflows,
@@ -1059,16 +1069,17 @@ def main() -> None:
                         # The running executor sees this on its own task dict and
                         # starts no further request (i.0.0.4.74).
                         active_task["cancelled"] = True
-                        from worker.gpu_routing import cancel as cancel_gpu_inference
-                        cancel_gpu_inference(active_task["task_id"])
-                        if active_task.get("task") == "assembly":
-                            # Issue #122 P6: the assembly attempt talks to an
-                            # external engine, so cancellation is forwarded to that
-                            # runtime instead of the local compute adapter.
-                            cancel_video_engine(active_task.get("submit_key"),
-                                                task_id=active_task["task_id"])
-                        else:
-                            adapter.cancel()
+                        if active_task.get("private_character_text") is not True:
+                            from worker.gpu_routing import cancel as cancel_gpu_inference
+                            cancel_gpu_inference(active_task["task_id"])
+                            if active_task.get("task") == "assembly":
+                                # Issue #122 P6: the assembly attempt talks to an
+                                # external engine, so cancellation is forwarded to that
+                                # runtime instead of the local compute adapter.
+                                cancel_video_engine(active_task.get("submit_key"),
+                                                    task_id=active_task["task_id"])
+                            else:
+                                adapter.cancel()
                 heartbeat_response = client.post(f"{core}/api/workers/heartbeat", json=payload)
                 if heartbeat_response.status_code == 409:
                     detail = None

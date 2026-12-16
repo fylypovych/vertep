@@ -1363,11 +1363,15 @@ class CharacterKnowledgeStore:
         actor: str,
         actor_brand: str | None,
         actor_role: str,
+        use_cache: bool = True,
+        ensure_timeline: bool = True,
+        include_source_label: bool = False,
     ) -> dict[str, Any]:
         """Contract 1: Two-level authorized Context API with hybrid search, filters, budget,
         provenance, editorial live view vs immutable Job snapshot pinning."""
         self._require_read_access(character_id, actor_brand, actor_role)
-        self._ensure_main_timeline(character_id)
+        if ensure_timeline:
+            self._ensure_main_timeline(character_id)
 
         profile_name = str(payload.get("profile") or "script_agent").strip().lower()
         if profile_name not in CONTEXT_PROFILES:
@@ -1400,7 +1404,7 @@ class CharacterKnowledgeStore:
 
         # Check cache for editorial reads (revocation invalidates cache synchronously).
         cache_key = f"{character_id}:{profile_name}:{timeline_id}:{max_timeline_order}:{query_text}:{budget_tokens}:{','.join(allowed_layers)}:{include_shared_characters}"
-        if mode == "editorial" and query_embedding is None:
+        if use_cache and not include_source_label and mode == "editorial" and query_embedding is None:
             with _CACHE_LOCK:
                 cached = _CONTEXT_CACHE.get(cache_key)
                 if cached is not None:
@@ -1443,7 +1447,7 @@ class CharacterKnowledgeStore:
                     "i.confidence, i.risk_level, i.status, i.version, i.timeline_id, i.timeline_order, "
                     "i.scene_id, i.job_id, i.safety_flags, i.approved_by, i.approved_at, "
                     "i.revoked_by, i.revoked_at, i.revocation_reason, i.legal_hold, i.created_by, "
-                    "i.created_at, i.updated_at, i.epistemic_state, s.rights_status "
+                    "i.created_at, i.updated_at, i.epistemic_state, s.rights_status, s.title, s.version "
                     "FROM character_knowledge_items i "
                     "LEFT JOIN character_knowledge_sources s "
                     "  ON s.source_id = i.source_id AND s.character_id = i.character_id "
@@ -1464,6 +1468,10 @@ class CharacterKnowledgeStore:
                         continue
                     if tl_cap is not None and item["timeline_order"] > tl_cap:
                         continue
+                    if include_source_label:
+                        item["source_label"] = {"title": row[31] or item["title"],
+                                                "page": item["page_number"],
+                                                "version": row[32] or item["version"]}
                     candidates.append(item)
 
         # Hybrid scoring (lexical token/stem overlap + trigram Jaccard + optional vector cosine + layer priority).
@@ -1520,6 +1528,7 @@ class CharacterKnowledgeStore:
                 "timeline_order": item["timeline_order"],
                 "score": score,
                 "provenance": item["provenance"],
+                **({"source_label": item["source_label"]} if include_source_label else {}),
             })
 
         # Latest published canon version on this timeline (if any).
@@ -1583,7 +1592,7 @@ class CharacterKnowledgeStore:
             "items": selected,
             "snapshot": snapshot_info,
         }
-        if mode == "editorial" and query_embedding is None:
+        if use_cache and not include_source_label and mode == "editorial" and query_embedding is None:
             with _CACHE_LOCK:
                 _CONTEXT_CACHE[cache_key] = dict(response)
         return response

@@ -61,6 +61,9 @@
                   [disabled]="(id === 'gpu' || id === 'image') && noGpu()"
                   (ngModelChange)="toggleModule(id, $event)">
                 {{ moduleLabel(id) | t }}
+                @if (id === 'character_engine') {
+                  <span class="text-xs text-slate-500">— {{ 'Простий режим за замовчуванням; потрібні «Персонажі» та «Текст і сценарії»' | t }}</span>
+                }
                 @if (deploymentModulePermissions()[id]?.length) {
                   <span class="text-xs text-slate-500">{{ 'Права' | t }}: {{ deploymentModulePermissions()[id].join(', ') }}</span>
                 }

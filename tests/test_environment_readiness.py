@@ -324,6 +324,37 @@ def test_setup_default_selects_all_application_modules(client, monkeypatch):
     assert set(status["selected_modules"]) == {"brands", "characters", "storyboard", "monitoring"}
 
 
+def test_character_engine_wizard_offer_is_opt_in_and_bound_to_signed_digest(client, monkeypatch):
+    from core import deployment_plan
+    from core.api import setup
+
+    api, root, _ = client
+    inventory = json.loads((ROOT / "config/deployment-services.json").read_text(encoding="utf-8"))
+    monkeypatch.setattr(deployment_plan, "deployment_services", lambda: inventory)
+    monkeypatch.setattr(setup, "_character_engine_offer", lambda: None)
+    assert "character_engine" not in api.get("/api/setup").json()["deployment_modules"]
+    offer = {"manifest": {"permissions": ["character_engine.characters.read"]}, "package_sha256": "a" * 64}
+    monkeypatch.setattr(setup, "_character_engine_offer", lambda: offer)
+    status = api.get("/api/setup").json()
+    assert "character_engine" in status["deployment_modules"]
+    assert "character_engine" not in status["selected_modules"]
+    assert status["deployment_module_permissions"]["character_engine"] == offer["manifest"]["permissions"]
+    digests = status["deployment_signed_package_sha256"]
+    selection = {"node_role": "core", "ai_backend": "skip", "selected_modules": ["character_engine"]}
+    assert api.post("/api/setup/selection", json=selection).status_code == 409
+    assert api.post("/api/setup/selection", json={**selection, "signed_package_sha256": digests}).status_code == 422
+    selection["selected_modules"] += ["characters", "text"]
+    assert api.post("/api/setup/selection", json={**selection, "signed_package_sha256": digests}).status_code == 200
+    saved = json.loads((root / "setup-selection.json").read_text())
+    assert saved["module_permissions"]["character_engine"] == offer["manifest"]["permissions"]
+    assert saved["signed_package_sha256"] == digests
+    assert "character_engine" not in saved["selected_modules"]  # not a compose service
+    assert "character_engine" in api.get("/api/setup").json()["selected_modules"]
+    offer["package_sha256"] = "b" * 64
+    assert "character_engine" not in api.get("/api/setup").json()["selected_modules"]
+    assert api.post("/api/setup/selection", json={**selection, "signed_package_sha256": digests}).status_code == 409
+
+
 def test_setup_keeps_saved_empty_application_module_choice(client, monkeypatch):
     """An explicit choice of no application modules survives reopening the wizard."""
     from core import deployment_plan

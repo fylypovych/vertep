@@ -1563,6 +1563,8 @@ export const EN: Record<string, string> = {
   "Вибрані модулі буде встановлено з указаними правами та активовано після перевірки готовності вузла.": "Selected modules will be installed with the listed permissions and activated after the node passes its readiness check.",
   "Встановлення після першого запуску триває": "First-run installation is in progress",
   "Не вдалося активувати модуль під час першого запуску": "The module could not be activated during first run",
+  "Рушій персонажа": "Character Engine",
+  "Простий режим за замовчуванням; потрібні «Персонажі» та «Текст і сценарії»": "Simple mode by default; requires Characters and Text",
   "Інші офіційні модулі": "Other official modules",
   "Доступний у каталозі модулів": "Available in the module catalog",
   "Встановлюється разом із CORE": "Installed with CORE",

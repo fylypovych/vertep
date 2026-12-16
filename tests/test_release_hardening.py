@@ -103,7 +103,10 @@ def test_release_workflow_checks_sha_publishes_sbom_and_marks_skipped_tests():
     assert "expected_sha:" in workflow
     assert 'test "$ACTUAL_SHA" = "$EXPECTED_SHA"' in workflow
     # SBOM is a separate release asset, covered by SHA256SUMS and the asset check.
-    assert workflow.count("sbom-$version.cdx.json") >= 4
+    assert '"update-manifest-$version.json" "sbom-$version.cdx.json" > "SHA256SUMS-$version"' in workflow
+    assert '"update-manifest-$version.json" "sbom-$version.cdx.json" "SHA256SUMS-$version")' in workflow
+    assert 'for name in "${assets[@]}"; do' in workflow
+    assert 'asset $name' in workflow
     assert 'SKIP_TESTS: ${{ inputs.skip_tests }}' in workflow
     assert "skip_tests" in workflow and '-F body=@"$body"' in workflow
 

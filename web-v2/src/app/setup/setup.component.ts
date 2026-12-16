@@ -75,6 +75,7 @@ export class SetupComponent implements OnInit, OnDestroy {
   selectedModules = signal<string[]>([]);
   deploymentModules = signal<string[] | null>(null);
   deploymentModulePermissions = signal<Record<string, string[]>>({});
+  deploymentSignedPackages = signal<Record<string, string>>({});
   otherOfficialModules = signal<SetupOfficialModule[]>([]);
   readonly moduleAvailability = {
     catalog: 'Доступний у каталозі модулів',
@@ -160,7 +161,7 @@ export class SetupComponent implements OnInit, OnDestroy {
     if (roleId === 'audio') roleId = 'voice';
     return ({ gpu: 'Зображення та відео (потрібен GPU)', text: 'Текст і сценарії', voice: 'Голос',
               publisher: 'Публікація', backup: 'Резервні копії', monitoring: 'Моніторинг',
-              brands: 'Бренди', characters: 'Персонажі', storyboard: 'Сторіборд' } as Record<string, string>)[roleId] || roleId;
+              brands: 'Бренди', characters: 'Персонажі', character_engine: 'Рушій персонажа', storyboard: 'Сторіборд' } as Record<string, string>)[roleId] || roleId;
   }
   installOption(roleId: string): string {
     if (roleId === 'worker') return 'Приєднати вузол';
@@ -246,6 +247,7 @@ export class SetupComponent implements OnInit, OnDestroy {
       this.deploymentModules.set(status.deployment_modules ?? null);
       this.deploymentModulePermissions.set(status.deployment_module_permissions ?? {});
       this.otherOfficialModules.set(status.other_official_modules ?? []);
+      this.deploymentSignedPackages.set(status.deployment_signed_package_sha256 ?? {});
       this.selectedModules.set(status.selected_modules ?? status.selected_additional_roles ?? []);
       if (status.selected_role && status.roles[status.selected_role]) {
         this.role.set(status.selected_role);
@@ -390,7 +392,10 @@ export class SetupComponent implements OnInit, OnDestroy {
   }
 
   toggleModule(id: string, enabled: boolean): void {
-    this.selectedModules.update(modules => enabled ? [...new Set([...modules, id])] : modules.filter(module => module !== id));
+    this.selectedModules.update(modules => {
+      if (enabled) return [...new Set([...modules, id, ...(id === 'character_engine' ? ['characters', 'text'] : [])])];
+      return modules.filter(module => module !== id && !(['characters', 'text'].includes(id) && module === 'character_engine'));
+    });
     this.selectionPrepared = false;
     this.healthReady.set(false);
   }
@@ -411,6 +416,8 @@ export class SetupComponent implements OnInit, OnDestroy {
         body: JSON.stringify({ node_role: this.role(), ai_backend: form.backend,
           [this.deploymentModules() ? 'selected_modules' : 'additional_roles']:
             this.role() === 'core' ? this.selectedModules() : [],
+          ...(this.role() === 'core' && this.selectedModules().includes('character_engine')
+            ? { signed_package_sha256: this.deploymentSignedPackages() } : {}),
           backend_url: form.backend_url || null, backend_model: this.effectiveBackendModel(),
           core_url: form.core_url || null }),
       });
@@ -494,7 +501,10 @@ export class SetupComponent implements OnInit, OnDestroy {
           node_role: this.role(), installation_name: form.name, web_domain: form.domain || null,
           core_url: form.core_url || null, core_certificate: form.core_certificate || null,
           registration_token: form.registration_token || null, username: form.username,
-          password: form.password, password_confirmation: form.confirmation,           ai_backend: form.backend,
+          password: form.password, password_confirmation: form.confirmation,
+          ai_backend: form.backend,
+          ...(this.role() === 'core' && this.selectedModules().includes('character_engine')
+            ? { signed_package_sha256: this.deploymentSignedPackages() } : {}),
           backend_url: form.backend_url || null, backend_model: this.effectiveBackendModel() || null,
           backend_api_key: form.backend_api_key || null, telegram_bot_token: form.telegram_token || null,
           telegram_admin_chat_ids: form.telegram_admins || null, telegram_allowed_chat_ids: form.telegram_allowed || null,

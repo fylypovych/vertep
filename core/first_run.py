@@ -537,6 +537,22 @@ def complete_setup(name: str, username: str, password: str, confirmation: str,
     additional_roles = sorted(selected_roles - {node_role})
     if node_role == "core" and backend == "ollama" and not backend_url:
         additional_roles.append("text")
+    selection = _read("setup-selection.json")
+    permissions = selection.get("module_permissions") or {}
+    signed_packages = {}
+    if "character_engine" in permissions:
+        from .module.first_run import CHARACTER_DEPENDENCIES, first_run_character_engine_offer
+
+        offers = selection.get("signed_package_sha256")
+        offer = first_run_character_engine_offer() if (
+            node_role == "core" and selection.get("role") == "core" and backend != "skip"
+            and set(CHARACTER_DEPENDENCIES) <= permissions.keys()
+            and isinstance(offers, dict)
+        ) else None
+        if (offer is None or offers.get("character_engine") != offer["package_sha256"]
+                or set(permissions["character_engine"]) != set(offer["manifest"].get("permissions", []))):
+            raise ValueError("Confirm the signed Character Engine package, Text with a configured backend, Characters and their permissions again")
+        signed_packages["character_engine"] = offer["package_sha256"]
     plan = create_plan(roles, node_role, version, additional_roles, inventory=deployment_services())
     if node_role != "worker":
         _write("deployment-plan.json", plan)
@@ -551,11 +567,10 @@ def complete_setup(name: str, username: str, password: str, confirmation: str,
              "worker_count": int(os.getenv("BOOTSTRAP_WORKER_COUNT", "0")),
              "ai_backend": {"type": backend, "url": backend_url, "model": backend_model},
              "administrator": {"username": username, "password_hash": password_hash(password), "role": "admin"}}
-    selection = _read("setup-selection.json")
-    if node_role == "core" and selection.get("role") == "core":
-        permissions = selection.get("module_permissions") or {}
-        if permissions:
-            value["initial_modules"] = {"deployment_request_id": deployment_request_id, "permissions": permissions}
+    if node_role == "core" and selection.get("role") == "core" and permissions:
+        value["initial_modules"] = {"deployment_request_id": deployment_request_id, "permissions": permissions}
+        if signed_packages:
+            value["initial_modules"]["signed_package_sha256"] = signed_packages
     if node_credentials:
         _write("node-credentials.json", node_credentials)
     _write("installation.json", value)

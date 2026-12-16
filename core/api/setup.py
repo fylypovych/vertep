@@ -72,6 +72,17 @@ async def _enroll_with_retry(core_url: str, body: dict, verify, attempts: int = 
 
 
 FIRST_RUN_APPLICATION_MODULES = frozenset({"brands", "characters", "storyboard", "monitoring"})
+FIRST_RUN_CHARACTER_ENGINE = "character_engine"
+
+
+def _character_engine_offer() -> dict | None:
+    from ..module.first_run import first_run_character_engine_offer
+
+    return first_run_character_engine_offer()
+
+
+def _first_run_application_options(offer: dict | None) -> frozenset[str]:
+    return FIRST_RUN_APPLICATION_MODULES | (frozenset({FIRST_RUN_CHARACTER_ENGINE}) if offer else frozenset())
 
 
 @router.get("/api/setup")
@@ -93,7 +104,9 @@ def first_run_status(request: Request = None):
         result["roles"] = {"core": result["roles"]["core"],
                            UNASSIGNED_NODE_ROLE: {"label": "Приєднати вузол", "capabilities": [],
                                                   "modules": [], "services": inventory["worker"]}}
-        result["deployment_modules"] = sorted(set(inventory["modules"]) | FIRST_RUN_APPLICATION_MODULES)
+        offer = _character_engine_offer() if "text" in inventory["modules"] else None
+        applications = _first_run_application_options(offer)
+        result["deployment_modules"] = sorted(set(inventory["modules"]) | applications)
         selection = _read("setup-selection.json")
         applied = _read("deployment-plan.json")
         selected = (set(selection.get("selected_modules", applied.get("selected_modules") or []))
@@ -101,13 +114,19 @@ def first_run_status(request: Request = None):
                     else {ROLE_MODULES.get(item, item) for item in roles - {role}})
         if selection.get("role") == "core" and "module_permissions" in selection:
             # A saved choice wins, including an explicit choice of no modules ({}).
-            selected.update(FIRST_RUN_APPLICATION_MODULES & set(selection["module_permissions"]))
+            selected.update(applications & set(selection["module_permissions"]))
         elif not selection or selection.get("role") == "core":
             selected.update(FIRST_RUN_APPLICATION_MODULES)  # clean install: all application modules on
+        if (not offer or (selection.get("signed_package_sha256") or {}).get(FIRST_RUN_CHARACTER_ENGINE)
+                != offer["package_sha256"]):
+            selected.discard(FIRST_RUN_CHARACTER_ENGINE)
         result["selected_modules"] = sorted(selected)
         result["deployment_module_permissions"] = {
             item: bundled_manifest(item).get("permissions", []) for item in result["deployment_modules"] if item in BUNDLED
         }
+        if offer:
+            result["deployment_module_permissions"][FIRST_RUN_CHARACTER_ENGINE] = offer["manifest"].get("permissions", [])
+            result["deployment_signed_package_sha256"] = {FIRST_RUN_CHARACTER_ENGINE: offer["package_sha256"]}
     selectable = (set(result["deployment_modules"]) if inventory is not None else
                   {ROLE_MODULES.get(item, item) for item in result["roles"] if item != "core"})
     result["other_official_modules"] = [
@@ -120,15 +139,19 @@ def first_run_status(request: Request = None):
     return result
 
 
-def _selected_deployment_modules(modules: object) -> list[str]:
+def _selected_deployment_modules(modules: object, *, offer: dict | None = None) -> list[str]:
     from ..deployment_plan import deployment_services
 
     inventory = deployment_services()
     if inventory is None or not isinstance(modules, list):
         raise HTTPException(422, "Непідтримуваний набір модулів")
-    selectable = set(inventory["modules"]) | FIRST_RUN_APPLICATION_MODULES
+    if FIRST_RUN_CHARACTER_ENGINE in modules and offer is None and "text" in inventory["modules"]:
+        offer = _character_engine_offer()
+    selectable = set(inventory["modules"]) | _first_run_application_options(offer)
     if any(not isinstance(item, str) or item not in selectable for item in modules):
         raise HTTPException(422, "Непідтримуваний набір модулів")
+    if FIRST_RUN_CHARACTER_ENGINE in modules and not {"characters", "text"}.issubset(modules):
+        raise HTTPException(422, "Рушій персонажа потребує модулів «Персонажі» та «Текст і сценарії»")
     return [item for item in modules if item in inventory["modules"]]
 
 
@@ -385,6 +408,18 @@ async def _complete_setup_request(payload: dict, request: Request):
                     raise ValueError("CORE повернув невідповідні облікові дані вузла")
                 await asyncio.to_thread(_persist_worker_certificate, credentials)
         backend = str(payload.get("ai_backend", "skip"))
+        if role == "core":
+            from ..first_run import _read
+
+            expected = (_read("setup-selection.json").get("signed_package_sha256") or {}).get(FIRST_RUN_CHARACTER_ENGINE)
+            if expected:
+                supplied = payload.get("signed_package_sha256")
+                offer = _character_engine_offer()
+                if (not isinstance(supplied, dict) or supplied.get(FIRST_RUN_CHARACTER_ENGINE) != expected
+                        or not offer or offer["package_sha256"] != expected):
+                    raise HTTPException(409, "Пакет рушія персонажа змінився. Оновіть сторінку майстра.")
+                if backend == "skip":
+                    raise HTTPException(422, "Для рушія персонажа налаштуйте текстову модель або зніміть вибір рушія.")
         backend_url = str(payload.get("backend_url") or "").rstrip("/") or None
         backend_model = str(payload.get("backend_model") or "").strip() or None
         backend_key = str(payload.get("backend_api_key") or "")
@@ -472,8 +507,16 @@ async def first_run_selection(request: Request):
         extras = set(previous_extras) if previous_role == role == "core" else set()
     if "selected_modules" in payload and "additional_roles" in payload:
         raise HTTPException(422, "Вкажіть один набір модулів")
+    signed_offer = None
+    requested = payload.get("selected_modules")
+    if isinstance(requested, list) and FIRST_RUN_CHARACTER_ENGINE in requested:
+        signed_offer = _character_engine_offer() if inventory is not None and "text" in inventory["modules"] else None
+        digests = payload.get("signed_package_sha256")
+        if (not signed_offer or not isinstance(digests, dict) or
+                digests.get(FIRST_RUN_CHARACTER_ENGINE) != signed_offer["package_sha256"]):
+            raise HTTPException(409, "Пакет рушія персонажа змінився або недоступний. Оновіть сторінку майстра.")
     if "selected_modules" in payload or "additional_roles" in payload:
-        chosen = (_selected_deployment_modules(payload["selected_modules"]) if "selected_modules" in payload
+        chosen = (_selected_deployment_modules(payload["selected_modules"], offer=signed_offer) if "selected_modules" in payload
                   else payload["additional_roles"])
         if (not isinstance(chosen, list)
                 or any(not isinstance(item, str) or item == "core" for item in chosen)
@@ -516,6 +559,9 @@ async def first_run_selection(request: Request):
             item: bundled_manifest(item).get("permissions", []) for item in sorted(set(payload["selected_modules"]))
             if item in BUNDLED
         }
+    if signed_offer:
+        selection["module_permissions"][FIRST_RUN_CHARACTER_ENGINE] = signed_offer["manifest"].get("permissions", [])
+        selection["signed_package_sha256"] = {FIRST_RUN_CHARACTER_ENGINE: signed_offer["package_sha256"]}
     _write("setup-selection.json", selection)
     if previous.get("sha256") != plan["sha256"] or previous_selection.get("ai_backend") != backend or not (config_root() / "runtime-inventory.json").exists():
         intent = {**deployment_request_fields(plan), "ai_backend": backend,

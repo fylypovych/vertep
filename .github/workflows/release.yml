@@ -167,8 +167,93 @@ jobs:
           path: module-image/*.json
           retention-days: 1
 
+  # First availability of #539. A later runtime must qualify a compatible
+  # Engine package before advertising it in that version's fresh-install wizard.
+  build-first-run-character-engine:
+    needs: [prepare, release-gate]
+    permissions:
+      contents: read
+      packages: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        if: needs.prepare.outputs.version == '0.0.5.79'
+      - uses: actions/setup-python@v7
+        if: needs.prepare.outputs.version == '0.0.5.79'
+        with:
+          python-version: "3.12"
+      - uses: docker/setup-qemu-action@v3
+        if: needs.prepare.outputs.version == '0.0.5.79'
+      - uses: docker/setup-buildx-action@v3
+        if: needs.prepare.outputs.version == '0.0.5.79'
+      - uses: docker/login-action@v3
+        if: needs.prepare.outputs.version == '0.0.5.79'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and verify Character Engine image
+        if: needs.prepare.outputs.version == '0.0.5.79'
+        id: engine
+        shell: bash
+        env:
+          RUNTIME_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          dir="$(mktemp -d)"
+          trap 'rm -rf "$dir"' EXIT
+          base="docker.io/library/python:3.12-slim-bookworm"
+          base_digest="$(docker buildx imagetools inspect "$base" | awk '/^Digest:/ { print $2; exit }')"
+          [[ "$base_digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          python -m pip download --only-binary=:all: --require-hashes \
+            -r modules/character_engine/packaging/runtime-requirements.txt --dest "$dir/wheels"
+          python -m modules.character_engine.packaging.image context \
+            --base-image "docker.io/library/python@$base_digest" --source-revision "$GITHUB_SHA" \
+            --wheelhouse "$dir/wheels" --output "$dir/context.tar" > "$dir/build-args.json"
+          args=()
+          for key in BASE_IMAGE SOURCE_REVISION ADAPTER_SHA256 UI_SHA256; do
+            args+=(--build-arg "$key=$(jq -er --arg key "$key" '.[$key]' "$dir/build-args.json")")
+          done
+          repo="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/vertep-module-character-engine"
+          docker buildx build --platform linux/amd64,linux/arm64 --network=none --push \
+            --tag "$repo:runtime-$RUNTIME_VERSION" --metadata-file "$dir/image.json" \
+            "${args[@]}" - < "$dir/context.tar"
+          digest="$(jq -er '."containerimage.digest"' "$dir/image.json")"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          image="$repo@$digest"
+          docker pull "$image"
+          python -m modules.character_engine.packaging.image preflight --image "$image" --source-revision "$GITHUB_SHA"
+          bash scripts/smoke-character-engine-image.sh "$image"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+      - name: Sign and verify the qualified first-run package
+        if: needs.prepare.outputs.version == '0.0.5.79'
+        shell: bash
+        env:
+          MODULE_SIGNING_PRIVATE_KEY: ${{ secrets.MODULE_SIGNING_PRIVATE_KEY }}
+          ENGINE_IMAGE: ${{ steps.engine.outputs.image }}
+          RUNTIME_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          python -m pip install -r requirements.txt
+          umask 077
+          key="$(mktemp)"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$MODULE_SIGNING_PRIVATE_KEY" > "$key"
+          mkdir -p first-run-package
+          python -m modules.character_engine.packaging.release_input \
+            --image "$ENGINE_IMAGE" --revision "$GITHUB_SHA" --core-version "$RUNTIME_VERSION" \
+            --signing-key "$key" --out first-run-package/character_engine.json
+      - uses: actions/upload-artifact@v7
+        if: needs.prepare.outputs.version == '0.0.5.79'
+        with:
+          name: first-run-character-engine
+          path: first-run-package/character_engine.json
+          if-no-files-found: error
+          retention-days: 1
+
   build-images:
-    needs: [prepare, release-gate, build-module-images]
+    needs: [prepare, release-gate, build-module-images, build-first-run-character-engine]
     permissions:
       contents: read
       packages: write
@@ -225,6 +310,11 @@ jobs:
           pattern: module-image-*
           path: ${{ runner.temp }}/module-images
           merge-multiple: true
+      - uses: actions/download-artifact@v8
+        if: matrix.name == 'core' && needs.prepare.outputs.version == '0.0.5.79'
+        with:
+          name: first-run-character-engine
+          path: config/first-run-packages
       - name: Pin module images into the CORE build context
         shell: bash
         run: |
@@ -323,6 +413,11 @@ jobs:
           pattern: module-image-*
           path: ${{ runner.temp }}/module-images
           merge-multiple: true
+      - uses: actions/download-artifact@v8
+        if: needs.prepare.outputs.version == '0.0.5.79'
+        with:
+          name: first-run-character-engine
+          path: ${{ runner.temp }}/character-engine-package
       - name: Pin module images into the runtime bundle
         # The host executor starts a module shipped inside the release only with these images.
         shell: bash
@@ -386,6 +481,10 @@ jobs:
           cd "${{ runner.temp }}"
           sha256sum "vertep-runtime-$version.tar.gz" "manifest-$version.json" \
             "update-manifest-$version.json" "sbom-$version.cdx.json" > "SHA256SUMS-$version"
+          if [ "$version" = "0.0.5.79" ]; then
+            cp "character-engine-package/character_engine.json" character-engine-0.0.0.1.package.json
+            sha256sum character-engine-0.0.0.1.package.json >> "SHA256SUMS-$version"
+          fi
       - name: Appliance release qualification
         shell: bash
         env:
@@ -464,19 +563,20 @@ jobs:
             -F body=@"$body" -F draft=true -F prerelease=false \
             --jq .id)"
           [ -n "$release_id" ] || { echo "Draft release $version was not created" >&2; exit 1; }
-          for file in "${{ runner.temp }}/vertep-runtime-$version.tar.gz" \
-                      "${{ runner.temp }}/manifest-$version.json" \
-                      "${{ runner.temp }}/update-manifest-$version.json" \
-                      "${{ runner.temp }}/sbom-$version.cdx.json" \
-                      "${{ runner.temp }}/SHA256SUMS-$version"; do
+          assets=("vertep-runtime-$version.tar.gz" "manifest-$version.json"
+                  "update-manifest-$version.json" "sbom-$version.cdx.json" "SHA256SUMS-$version")
+          if [ "$version" = "0.0.5.79" ]; then
+            assets+=(character-engine-0.0.0.1.package.json)
+          fi
+          for name in "${assets[@]}"; do
+            file="${{ runner.temp }}/$name"
             gh api -X POST \
               "https://uploads.github.com/repos/$repo/releases/$release_id/assets?name=$(basename "$file")" \
               -H "Content-Type: application/octet-stream" --input "$file" >/dev/null
           done
           uploaded="$(gh api "repos/$repo/releases/$release_id" \
             --jq '[.assets[] | select(.state=="uploaded") | .name] | join("\n")')"
-          for name in "vertep-runtime-$version.tar.gz" "manifest-$version.json" \
-                      "update-manifest-$version.json" "sbom-$version.cdx.json" "SHA256SUMS-$version"; do
+          for name in "${assets[@]}"; do
             printf '%s\n' "$uploaded" | grep -Fxq "$name" \
               || { echo "Draft release $version is missing asset $name" >&2; exit 1; }
           done

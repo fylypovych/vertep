@@ -1,3 +1,4 @@
+import { CharacterModeComponent } from '../../shared/character-mode.component';
 import { ChangeDetectionStrategy, Component, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
@@ -12,6 +13,7 @@ import { CharacterDetailController } from '../../v3/pages/character-detail.contr
   standalone: true,
   imports: [
     CommonModule,
+    CharacterModeComponent,
     FormsModule,
     RouterModule,
     TPipe,
@@ -49,6 +51,9 @@ import { CharacterDetailController } from '../../v3/pages/character-detail.contr
       } @else if (error()) {
         <app-error-state [message]="error()!" (retry)="reload()" />
       } @else {
+        @if (isEdit() && ownerBrandId && formId && policy.userRole() === 'admin') {
+          <app-character-mode [brand]="ownerBrandId" [character]="formId" />
+        }
         <div class="grid min-w-0 items-start gap-3 lg:grid-cols-12" [attr.data-testid]="tid('character-profile')">
           <aside class="min-w-0 space-y-3 lg:col-span-4">
             <section class="rounded-xl border border-border bg-card p-3 md:p-4" data-testid="v3-profile-identity-card">

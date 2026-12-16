@@ -46,7 +46,14 @@ class PollingWorkerTransport:
             request, lease = active["request"], active["lease"]
             task_type = {"text_generation": "script", "image_generation": "image", "video_generation": "video", "voice_synthesis": "voice", "speech_synthesis": "voice", "video_assembly": "assembly", "publishing": "publish"}.get(request.task_type, request.task_type)
             payload = {key: value for key, value in request.payload.items() if key != "module_targets"}
-            return {**payload.get("params", {}), **payload, "task_id": request.task_id,
+            if payload.get("private_character_text") is True:
+                # The worker gets the payload once. Retain only the lease and
+                # marker after delivery, even if its process goes away.
+                request.payload.pop("params", None)
+                params = payload.pop("params", {})
+            else:
+                params = payload.get("params", {})
+            return {**params, **payload, "task_id": request.task_id,
                     "job_id": request.payload["workflow_job_id"], "task": task_type,
                     "lease_id": lease["lease_id"], "protocol_version": "1.0.0", "architecture_workflow": True}
 
@@ -76,6 +83,8 @@ class WorkflowRuntime:
         # apart; several nodes may hold READY instances of one module.
         self.modules = ModuleInstanceRegistry({"core_runtime": (Path(__file__).resolve().parents[2] / "VERSION").read_text().strip()},
                                               PlacementStore(default_placement_path()))
+        from core.module.character_engine_text import PrivateTextLane
+        self.private_text = PrivateTextLane(self.dispatcher, self.modules)
         self._base_capabilities = {}
         self.discovery = ModuleDiscovery(self.modules)
         backend = os.getenv("WORKFLOW_STATE_BACKEND", "file")
@@ -134,6 +143,8 @@ class WorkflowRuntime:
                 info["last_heartbeat"] = datetime.min.replace(tzinfo=timezone.utc)
             active = self.transports[name].active
             info["resources"]["busy"] = bool(worker.get("current_task") and (not active or worker["current_task"] != active["lease"]["task_id"]))
+        with self._lock:
+            self.private_text.purge()
         self.engine.tick(allow_dispatch=dispatch_allowed())
 
     def observe_legacy_job(self, legacy):
@@ -212,7 +223,8 @@ class WorkflowRuntime:
         self.discovery.report_worker_capabilities(name, sorted(capabilities), worker)
         self.dispatcher.register_node(name, capabilities, {"vram_mb": worker.get("free_vram_mb") if worker.get("free_vram_mb") is not None else worker.get("vram_mb", 0),
             "cpu_cores": worker.get("cpu_cores") or 0, "ram_mb": worker.get("ram_mb") or 0,
-            "runtime_instance_id": current_instance, "module_versions": versions}, worker["role"], worker.get("protocol_version", "1.0.0"))
+            "runtime_instance_id": current_instance, "module_versions": versions,
+            "private_character_text": worker.get("private_character_text") is True}, worker["role"], worker.get("protocol_version", "1.0.0"))
         if name not in self.transports:
             self.transports[name] = PollingWorkerTransport()
             self.dispatcher.register_transport(name, self.transports[name])

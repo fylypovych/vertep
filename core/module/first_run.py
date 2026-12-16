@@ -1,17 +1,76 @@
 """Install the official modules authorized in the First Run Wizard."""
 
 import asyncio
+import hashlib
+import json
 import logging
+import re
+from pathlib import Path
 
 from core.first_run import _read, _write
 from core.logging_config import secret_redact
+from core.release_identity import load_release_identity
 
-from .lifecycle import BUNDLED, INSTALLED, LifecycleError, bundled_manifest
+from .lifecycle import BUNDLED, INSTALLED, LifecycleError, bundled_manifest, migration_sources
 
 
 PROGRESS_FILE = "first-run-modules.json"
 TERMINAL = {"complete", "skipped", "failed"}
 logger = logging.getLogger(__name__)
+
+
+CHARACTER_ENGINE = "character_engine"
+CHARACTER_DEPENDENCIES = ("text", "characters")
+CHARACTER_PACKAGE = Path(__file__).resolve().parents[2] / "config/first-run-packages/character_engine.json"
+MAX_OFFER_BYTES = 16 * 1024 * 1024
+
+
+def _package_digest(package: dict) -> str:
+    return hashlib.sha256(json.dumps(package, sort_keys=True, separators=(",", ":"),
+                                     ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def _character_engine_package(lifecycle):
+    """Read only the release-supplied path, using the current platform trust store."""
+    try:
+        with CHARACTER_PACKAGE.open("rb") as source:
+            raw = source.read(MAX_OFFER_BYTES + 1)
+        if len(raw) > MAX_OFFER_BYTES:
+            return None
+        package = json.loads(raw)
+        if not isinstance(package, dict) or set(package) != {"manifest", "files", "signature", "signer"}:
+            return None
+        manifest = lifecycle.verify(package)
+        identity = load_release_identity() or {}
+        release_sha = identity.get("commit_sha", "")
+        if not re.fullmatch(r"[a-f0-9]{40}", release_sha):
+            return None
+        if (manifest.module_id != CHARACTER_ENGINE or manifest.kind != "application"
+                or not manifest.core_compatible(lifecycle.system_versions.get("core_runtime"))
+                or manifest.placement["target"] == "isolated_lab"
+                or manifest.publisher != "vertep"
+                or (manifest.provenance or {}).get("repository", "").lower() != "github.com/fylypovych/vertep"
+                or (manifest.provenance or {}).get("revision") != release_sha
+                or (manifest.provenance or {}).get("forked_from")):
+            return None
+        migration_sources(package, manifest)
+        return package, manifest.to_dict(), _package_digest(package)
+    except (OSError, ValueError, LifecycleError, TypeError, KeyError, AttributeError):
+        return None
+
+
+def first_run_character_engine_offer() -> dict | None:
+    if not CHARACTER_PACKAGE.is_file():
+        return None
+    from core.workflow.runtime import module_runtime
+
+    result = _character_engine_package(module_runtime().lifecycle)
+    return {"manifest": result[1], "package_sha256": result[2]} if result else None
+
+
+def first_run_character_engine_manifest() -> dict | None:
+    offer = first_run_character_engine_offer()
+    return offer["manifest"] if offer else None
 
 
 def module_setup_progress() -> dict:
@@ -64,9 +123,9 @@ def reconcile_initial_modules() -> None:
         progress[name] = {"state": state, **({"error": error} if error else {})}
         _write(PROGRESS_FILE, {"installation_id": installation["installation_id"], "modules": progress})
 
-    for name, approved in permissions.items():
+    for name, approved in sorted(permissions.items(), key=lambda item: item[0] == CHARACTER_ENGINE):
         state = progress[name]["state"]
-        if state in TERMINAL or name not in BUNDLED or name == "web-ui":
+        if state in TERMINAL or (name not in BUNDLED and name != CHARACTER_ENGINE) or name == "web-ui":
             continue
         try:
             with lifecycle._lock(name):
@@ -76,29 +135,57 @@ def reconcile_initial_modules() -> None:
                 if record is None and (lifecycle._tombstones() / f"{name}.json").exists():
                     save(name, "skipped")
                     continue
-                if state != "pending" and record and record["state"] == "ACTIVE":
+                signed = name == CHARACTER_ENGINE
+                expected_digest = (selection.get("signed_package_sha256") or {}).get(name)
+                same_package = (not record or
+                                (_package_digest(record["package"]) == expected_digest if signed
+                                 else record["package"].get("bundled") == name))
+                if state != "pending" and record and record["state"] == "ACTIVE" and same_package:
+                    if signed:
+                        if placement != [node_id] or set(grants or []) != set(approved):
+                            save(name, "skipped")
+                            continue
+                        if not any(instance.node_id == node_id for instance in registry.ready_instances(name)):
+                            continue
                     save(name, "complete")
                     continue
                 if state == "pending" and (record or placement is not None or grants is not None):
                     save(name, "skipped")
                     continue
                 if state == "waiting" and (not record or record["state"] != INSTALLED
-                                           or placement != [node_id] or set(grants or []) != set(approved)):
+                                           or not same_package or placement != [node_id] or set(grants or []) != set(approved)):
                     save(name, "skipped")
                     continue
                 if state in {"installing", "installed"} and (placement not in (None, [node_id])
                                              or (grants is not None and set(grants) != set(approved))
                                              or (record and (record["state"] != INSTALLED
-                                                             or record["package"].get("bundled") != name))):
+                                                             or not same_package))):
                     save(name, "skipped")
                     continue
-                manifest = bundled_manifest(name)
+                if signed:
+                    if ((installation.get("ai_backend") or {}).get("type") == "skip"
+                            or not expected_digest or not set(CHARACTER_DEPENDENCIES) <= permissions.keys()):
+                        raise LifecycleError("Character Engine requires explicit Text and Characters selection")
+                    offered = _character_engine_package(lifecycle)
+                    if offered is None or offered[2] != expected_digest:
+                        raise LifecycleError("Підписаний пакет Character Engine змінився після вибору")
+                    package, manifest, _ = offered
+                    if any(progress[dep]["state"] in {"failed", "skipped"}
+                           and not registry.ready_instances(dep) for dep in CHARACTER_DEPENDENCIES):
+                        raise LifecycleError("Text or Characters could not be made ready")
+                    if not node_ready or not all(registry.ready_instances(dep) for dep in CHARACTER_DEPENDENCIES):
+                        continue
+                else:
+                    manifest = bundled_manifest(name)
                 if set(manifest.get("permissions", [])) != set(approved):
                     raise LifecycleError("Дозволи модуля змінилися після першого запуску")
                 if state == "pending":
                     save(name, "installing")
                 if record is None:
-                    lifecycle.install_bundled(name)
+                    if signed:
+                        lifecycle.install(package)
+                    else:
+                        lifecycle.install_bundled(name)
                 if not node_ready:
                     if state in {"pending", "installing"}:
                         save(name, "installed")
@@ -116,7 +203,8 @@ def reconcile_initial_modules() -> None:
                        and all(reason.startswith("lifecycle_") for reason in instance.reasons)
                        for instance in instances):
                     lifecycle.activate(name)
-                    save(name, "complete")
+                    if not signed or any(i.node_id == node_id for i in registry.ready_instances(name)):
+                        save(name, "complete")
                 else:
                     error = next((instance.health_error for instance in instances if instance.health_error), None)
                     if error != progress[name].get("error"):

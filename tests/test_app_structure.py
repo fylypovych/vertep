@@ -38,9 +38,6 @@ def test_all_method_path_contracts_match_the_before_extraction_snapshot():
     # #368 intentionally adds execution routes. Keep the #366 snapshot intact
     # and assert the exact union so removals and accidental additions still fail.
     execution = [
-        ["GET", "/api/monitoring/grafana-link"],
-        ["GET", "/api/session/profile/avatar"],
-        ["PUT", "/api/session/profile/avatar"],
         ["POST", "/api/tasks/claim/workflow"],
         ["POST", "/api/tasks/renew/workflow"],
         ["POST", "/api/tasks/result/workflow"],
@@ -66,6 +63,9 @@ def test_all_method_path_contracts_match_the_before_extraction_snapshot():
         ["POST", "/api/setup/selection"],  # #445 stages the wizard's selected services.
         ["GET", "/api/setup/module-progress"],
         ["GET", "/api/production/task-board"],  # #616: read-only Production board.
+        ["GET", "/api/monitoring/grafana-link"],
+        ["GET", "/api/session/profile/avatar"],
+        ["PUT", "/api/session/profile/avatar"],
         ["GET", "/api/real-tests/scenarios/{rt_id}/lab-confirmation"],
         ["GET", "/api/setup/models/catalog"],  # #573 Ollama model choice and pull in the wizard.
         ["GET", "/api/setup/models/installed"],
@@ -97,6 +97,10 @@ def test_all_method_path_contracts_match_the_before_extraction_snapshot():
         ["GET", "/api/modules/ui/{module_id}/{version}/{path:path}"],
         *[[method, "/api/modules/{namespace}/v{major}/{path:path}"] for method in ("GET", "POST", "PUT", "PATCH", "DELETE")],
         ["GET", "/api/modules/self/database"],  # #494 lifecycle, data and archives.
+        ["POST", "/api/modules/self/character-engine/text-tasks"],  # #539: transient Text.
+        ["GET", "/api/modules/self/character-engine/text-tasks/{job}"],
+        ["POST", "/api/modules/self/character-engine/characters/{brand_id}/{character_id}/memory"],
+        ["GET", "/api/modules/self/character-engine/characters/{brand_id}/{character_id}/profile"],  # #539.
         ["GET", "/api/nodes/module-registry/lifecycle"],
         ["POST", "/api/nodes/module-registry/lifecycle/{action}"],
         ["GET", "/api/nodes/module-registry/archives"],
