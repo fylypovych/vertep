@@ -147,36 +147,36 @@ interface StatusCounts {
           <div class="bg-card rounded-xl border border-border p-4 xl:col-span-6">
             <h3 class="text-sm font-semibold text-foreground mb-3">{{ 'Статуси завдань' | t }}</h3>
             <div class="grid grid-cols-2 gap-4" data-testid="job-statuses">
-              <div class="text-center p-3 rounded-lg bg-void-cyan/10">
+              <a [routerLink]="jobsPath" [queryParams]="{group: 'active'}" class="text-center p-3 rounded-lg bg-void-cyan/10 hover:ring-1 hover:ring-primary focus-visible:ring-2 focus-visible:ring-primary" data-testid="job-status-active">
                 <div class="text-3xl font-bold text-void-cyan">{{ metric(statusCounts.inProgress) }}</div>
                 <div class="text-sm text-muted-foreground">{{ 'В процесі' | t }}</div>
-              </div>
-              <div class="text-center p-3 rounded-lg bg-void-amber/10">
+              </a>
+              <a [routerLink]="jobsPath" [queryParams]="{group: 'queued'}" class="text-center p-3 rounded-lg bg-void-amber/10 hover:ring-1 hover:ring-primary focus-visible:ring-2 focus-visible:ring-primary" data-testid="job-status-queued">
                 <div class="text-3xl font-bold text-void-amber">{{ metric(statusCounts.queued) }}</div>
                 <div class="text-sm text-muted-foreground">{{ 'Очікують' | t }}</div>
-              </div>
-              <div class="text-center p-3 rounded-lg bg-void-mint/10">
+              </a>
+              <a [routerLink]="jobsPath" [queryParams]="{group: 'completed'}" class="text-center p-3 rounded-lg bg-void-mint/10 hover:ring-1 hover:ring-primary focus-visible:ring-2 focus-visible:ring-primary" data-testid="job-status-completed">
                 <div class="text-3xl font-bold text-void-mint">{{ metric(statusCounts.completed) }}</div>
                 <div class="text-sm text-muted-foreground">{{ 'Завершено' | t }}</div>
-              </div>
-              <div class="text-center p-3 rounded-lg bg-void-crimson/10">
+              </a>
+              <a [routerLink]="jobsPath" [queryParams]="{group: 'failed'}" class="text-center p-3 rounded-lg bg-void-crimson/10 hover:ring-1 hover:ring-primary focus-visible:ring-2 focus-visible:ring-primary" data-testid="job-status-failed">
                 <div class="text-3xl font-bold text-void-crimson">{{ metric(statusCounts.failed) }}</div>
                 <div class="text-sm text-muted-foreground">{{ 'Помилки' | t }}</div>
-              </div>
+              </a>
             </div>
             <div class="grid grid-cols-3 gap-4 mt-4">
-              <div class="text-center p-3 rounded-lg bg-muted">
+              <a [routerLink]="jobsPath" [queryParams]="{group: 'paused'}" class="text-center p-3 rounded-lg bg-muted hover:ring-1 hover:ring-primary focus-visible:ring-2 focus-visible:ring-primary" data-testid="job-status-paused">
                 <div class="text-2xl font-bold text-muted-foreground">{{ metric(statusCounts.paused) }}</div>
                 <div class="text-xs text-muted-foreground">{{ 'Призупинено' | t }}</div>
-              </div>
-              <div class="text-center p-3 rounded-lg bg-muted">
+              </a>
+              <a [routerLink]="jobsPath" [queryParams]="{group: 'cancelled'}" class="text-center p-3 rounded-lg bg-muted hover:ring-1 hover:ring-primary focus-visible:ring-2 focus-visible:ring-primary" data-testid="job-status-cancelled">
                 <div class="text-2xl font-bold text-muted-foreground">{{ metric(statusCounts.cancelled) }}</div>
                 <div class="text-xs text-muted-foreground">{{ 'Скасовано' | t }}</div>
-              </div>
-              <div class="text-center p-3 rounded-lg bg-muted">
+              </a>
+              <a [routerLink]="jobsPath" [queryParams]="{group: 'waiting'}" class="text-center p-3 rounded-lg bg-muted hover:ring-1 hover:ring-primary focus-visible:ring-2 focus-visible:ring-primary" data-testid="job-status-waiting">
                 <div class="text-2xl font-bold text-muted-foreground">{{ metric(statusCounts.waiting) }}</div>
                 <div class="text-xs text-muted-foreground">{{ 'Очікують систему' | t }}</div>
-              </div>
+              </a>
             </div>
           </div>
         </div>

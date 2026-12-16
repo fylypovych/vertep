@@ -85,9 +85,9 @@ import { mcSettingsPage } from '../mc-settings-tabs';
           </div>
         }
         @case ('telegram') { <app-settings-telegram /> }
-        @case ('secrets') { <app-settings-secrets /> }
+        @case ('secrets') { <app-settings-secrets [showPublishingHint]="false" /> }
         @case ('users') { <app-settings-users layout="mc" /> }
-        @case ('security') { <app-settings-security part="check" /> }
+        @case ('security') { <app-settings-security part="check" [showPublisherIntegrations]="false" /> }
         @case ('certificates') { <app-settings-security part="certificates" /> }
       }
     </div>

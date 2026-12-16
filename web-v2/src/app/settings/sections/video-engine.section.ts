@@ -9,7 +9,7 @@ import { PolicyService } from '../../core/services/policy.service';
 import { LoadingStateComponent } from '../../shared/loading-state.component';
 import { ErrorStateComponent } from '../../shared/error-state.component';
 
-/** Settings → Движок відео (Issue #122 P8).
+/** Settings → Рушій відеогенерації (Issue #122 P8).
 
     The section renders one engine choice for the operator: the user-facing names, the
     inputs an external engine still needs, its readiness, and which engine is actually
@@ -20,7 +20,7 @@ import { ErrorStateComponent } from '../../shared/error-state.component';
   standalone: true,
   imports: [TPipe, CommonModule, FormsModule, LoadingStateComponent, ErrorStateComponent],
   template: `<div class="bg-white rounded-xl border border-slate-200 p-5" data-testid="settings-video-engine">
-    <h3 class="text-lg font-semibold mb-1">{{ 'Движок відео' | t }}</h3>
+    <h3 class="text-lg font-semibold mb-1">{{ 'Рушій відеогенерації' | t }}</h3>
     <p class="text-sm text-slate-500 mb-4">{{ 'Движок, яким збирається фінальне відео. Зміна застосовується одразу з перевіркою готовності; невдале застосування повертає попередній движок.' | t }}</p>
     <app-loading-state *ngIf="loading()" />
     <app-error-state *ngIf="error()" [message]="error()!" />
@@ -289,7 +289,7 @@ export class VideoEngineSectionComponent implements OnInit, OnDestroy {
             `Застосування не підтверджено: рух залишився на «${this.labelOf(applied.effective)}».`,
           );
         } else {
-          this.toast.show(`Движок відео: ${this.labelOf(target)}`, 'success');
+          this.toast.show(`Рушій відеогенерації: ${this.labelOf(target)}`, 'success');
         }
         this.load(true);
       },

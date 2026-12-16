@@ -6,6 +6,12 @@ import { PolicyService } from '../../core/services/policy.service';
 import { QueueController } from '../../jobs/queue.controller';
 import { VertepDatePipe } from '../../shared/vertep-date.pipe';
 
+const TASK_LABELS = new Map([
+  ['image', 'Генерація зображення'], ['video', 'Генерація відео'],
+  ['script', 'Сценарій'], ['storyboard', 'Розкадрування'], ['text', 'Генерація тексту'],
+  ['voice', 'Синтез голосу'], ['publish', 'Публікація'], ['assembly', 'Монтаж'],
+]);
+
 @Component({
   selector: 'app-mc-queue',
   imports: [NgTemplateOutlet, RouterLink, TPipe, VertepDatePipe],
@@ -26,6 +32,8 @@ export class McQueueComponent implements OnInit {
   readonly policy = inject(PolicyService);
 
   ngOnInit(): void { this.queue.start(); }
+
+  taskLabel(kind: string): string { return TASK_LABELS.get(kind) ?? 'Тип завдання невідомий'; }
 
   retry(taskId: string): void {
     if (this.policy.can('retry_job').allowed) this.queue.retryTask(taskId);

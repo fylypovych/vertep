@@ -1,4 +1,4 @@
-import { Directive, OnInit, OnDestroy, inject } from '@angular/core';
+import { Directive, OnInit, OnDestroy, inject, signal } from '@angular/core';
 import { Router } from '@angular/router';
 import { panelRoutePrefix } from '../core/services/ui-version.service';
 import { PolicyService } from '../core/services/policy.service';
@@ -22,11 +22,17 @@ export abstract class HealthController implements OnInit, OnDestroy {
   });
   readonly historyState = new RemoteState<HealthHistoryEntry[]>([]);
 
+  readonly grafanaUrl = signal<string | null>(null);
+  private grafanaSubscription: Subscription | null = null;
   private pollTimer: Subscription | null = null;
 
   constructor(private systemApi: SystemApiService, readonly policy: PolicyService) {}
 
   ngOnInit(): void {
+    this.grafanaSubscription = this.systemApi.grafanaLink().subscribe({
+      next: ({ url }) => this.grafanaUrl.set(url || null),
+      error: () => this.grafanaUrl.set(null),
+    });
     this.loadHealth();
     this.loadHistory();
     this.pollTimer = timer(0, 10000).subscribe(() => {
@@ -36,6 +42,7 @@ export abstract class HealthController implements OnInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.grafanaSubscription?.unsubscribe();
     if (this.pollTimer) {
       this.pollTimer.unsubscribe();
     }
@@ -89,13 +96,6 @@ export abstract class HealthController implements OnInit, OnDestroy {
 
   healthOk(): boolean {
     return this.healthStatus() === 'HEALTHY' || this.healthStatus() === 'OK';
-  }
-
-  grafanaUrl(): string {
-    const envUrl = (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
-      ? 'http://localhost:3000'
-      : `https://${window.location.hostname}:3001`;
-    return envUrl;
   }
 
   jobsByStatus(): Array<{ status: string; count: number }> {

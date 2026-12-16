@@ -125,9 +125,9 @@ import { WorkflowsController } from '../../workflows/workflows.controller';
             <div>
               <label class="block text-sm font-medium text-foreground mb-1">{{ 'Тип' | t }}</label>
               <select [(ngModel)]="editorForm.kind" [disabled]="!!editingWf" class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary text-sm">
-                <option value="image">Image</option>
-                <option value="video">Video</option>
-                <option value="character">Character</option>
+                <option value="image">{{ 'Зображення' | t }}</option>
+                <option value="video">{{ 'Відео' | t }}</option>
+                <option value="character">{{ 'Персонаж' | t }}</option>
               </select>
             </div>
             <div>

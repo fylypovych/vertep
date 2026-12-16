@@ -14,7 +14,7 @@ import { VertepDatePipe } from '../../shared/vertep-date.pipe';
 import { LoadingStateComponent } from '../../shared/loading-state.component';
 import { ErrorStateComponent } from '../../shared/error-state.component';
 import { inStatusGroup, jobActionAllowed, statusLabel } from '../../core/presentation';
-import { Subscription, timer, forkJoin, map } from 'rxjs';
+import { Subscription, timer, forkJoin, map, finalize } from 'rxjs';
 import { PolicyService } from '../../core/services/policy.service';
 import { RemoteState } from '../../core/state/remote-state';
 
@@ -45,6 +45,7 @@ import { RemoteState } from '../../core/state/remote-state';
           <input [(ngModel)]="search" (ngModelChange)="onSearchChange()" data-testid="jobs-search" placeholder="{{ 'Пошук за ID або темою...' | t }}" class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm">
           <select [(ngModel)]="statusGroup" (ngModelChange)="onGroupChange()" data-testid="jobs-status-filter" class="px-3 py-2 border border-border rounded-lg text-sm">
             <option value="">{{ 'Усі стани' | t }}</option><option value="active">{{ 'Активні' | t }}</option><option value="queued">{{ 'У черзі' | t }}</option><option value="waiting">{{ 'Очікують' | t }}</option><option value="completed">{{ 'Завершені' | t }}</option><option value="failed">{{ 'З помилкою' | t }}</option>
+            <option value="paused">{{ 'Призупинено' | t }}</option><option value="cancelled">{{ 'Скасовано' | t }}</option>
           </select>
         </div>
 
@@ -87,6 +88,9 @@ import { RemoteState } from '../../core/state/remote-state';
                       }
                       @if (allowed('resume', job.status)) {
                         <button (click)="runJobAction(job.job_id, 'resume')" [disabled]="!policy.can('resume_job', job.brand_id).allowed" [title]="(policy.disabledReason('resume_job', job.brand_id) || 'Продовжити') | t" data-testid="list-resume-job" class="text-primary hover:text-emerald-700 text-sm font-medium mr-2 disabled:opacity-40 disabled:cursor-not-allowed">{{ 'Продовжити' | t }}</button>
+                      }
+                      @if (allowed('retry', job.status)) {
+                        <button (click)="restartJob(job)" [disabled]="restartingJobId() !== null || !policy.can('retry_job', job.brand_id).allowed" [title]="(policy.disabledReason('retry_job', job.brand_id) || 'Перезапустити') | t" data-testid="list-restart-job" class="text-primary hover:text-emerald-700 text-sm font-medium mr-2 disabled:opacity-40 disabled:cursor-not-allowed">{{ 'Перезапустити' | t }}</button>
                       }
                       @if (allowed('cancel', job.status)) {
                         <button (click)="cancelJob(job.job_id)" [disabled]="!policy.can('cancel_job', job.brand_id).allowed" [title]="(policy.disabledReason('cancel_job', job.brand_id) || 'Скасувати') | t" data-testid="list-cancel-job" class="text-muted-foreground hover:text-slate-800 text-sm font-medium mr-2 disabled:opacity-40 disabled:cursor-not-allowed">{{ 'Скасувати' | t }}</button>
@@ -383,6 +387,7 @@ export class McJobsComponent implements OnInit, OnDestroy {
   inflightCount = signal(0);
   deadLetterCount = signal(0);
   retrying = signal<string | null>(null);
+  restartingJobId = signal<string | null>(null);
   private queueSubs = new Subscription();
   private pollTimer: Subscription | null = null;
 
@@ -397,11 +402,13 @@ export class McJobsComponent implements OnInit, OnDestroy {
     this.queueSubs.add(this.route.queryParamMap.subscribe(params => {
       const isQueuePath = this.route.snapshot.url.some(s => s.path === 'queue');
       this.view.set(params.get('tab') === 'queue' || isQueuePath ? 'queue' : 'list');
-      this.statusGroup = params.get('group') || '';
+      const group = params.get('group') || '';
+      if (this.statusGroup !== group) this.page = 1;
+      this.statusGroup = group;
+      this.loadJobs();
       if (this.view() === 'queue') this.startQueuePolling();
       else this.stopQueuePolling();
     }));
-    this.loadJobs();
     this.loadCharacters();
     this.loadBrands();
     this.loadWorkflows();
@@ -612,6 +619,24 @@ export class McJobsComponent implements OnInit, OnDestroy {
     call.subscribe({
       next: () => { this.loadJobs(); this.toast.show(action === 'pause' ? 'Завдання призупинено' : action === 'resume' ? 'Завдання продовжено' : 'Завдання скасовано', 'success'); },
       error: (err) => this.toast.show(err.message || 'Помилка дії', 'error'),
+    });
+  }
+
+  restartJob(job: Job): void {
+    if (this.restartingJobId() !== null || !this.allowed('retry', job.status) || !this.policy.can('retry_job', job.brand_id).allowed) return;
+    this.restartingJobId.set(job.job_id);
+    this.confirm.confirm({ title: 'Повторити завдання', message: 'Спробувати виконати завдання ще раз?' }).subscribe((ok) => {
+      if (!ok || !this.policy.can('retry_job', job.brand_id).allowed) {
+        this.restartingJobId.set(null);
+        return;
+      }
+      this.jobsApi.retry(job.job_id).pipe(finalize(() => this.restartingJobId.set(null))).subscribe({
+        next: (updated) => {
+          this.loadJobs();
+          this.toast.show(updated.status === 'FAILED' ? 'Помилка дії' : 'Завдання передано на повтор', updated.status === 'FAILED' ? 'error' : 'success');
+        },
+        error: (err) => this.toast.show(err.message || 'Помилка дії', 'error'),
+      });
     });
   }
 

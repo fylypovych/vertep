@@ -432,6 +432,22 @@ def save_account_profile(user: str, updates: dict) -> dict | None:
     return updated
 
 
+def account_avatar_png(user: str) -> str | None:
+    """The avatar belongs to the account record, not the login name on disk."""
+    found = _account_record(user)
+    data = found[0].get("avatar_png") if found else None
+    return data if isinstance(data, str) else None
+
+
+def save_account_avatar_png(user: str, avatar_png: str) -> bool:
+    found = _account_record(user)
+    if not found:
+        return False
+    record, origin = found
+    _persist_account(user, {**record, "avatar_png": avatar_png}, origin)
+    return True
+
+
 def account_password_matches(user: str, password: str) -> bool:
     """Verify ``password`` against the stored hash of ``user``."""
     found = _account_record(user)

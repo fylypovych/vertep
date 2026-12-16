@@ -30,9 +30,9 @@ export interface SecretGroup {
   template: `
     <app-loading-state *ngIf="loading()" />
     <app-error-state *ngIf="error()" [message]="error()!" />
-    <div *ngIf="!loading() && !error()" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-      <section *ngFor="let group of groups" class="border border-slate-200 rounded-xl p-4 min-w-0" [attr.data-testid]="'secret-group-' + group.id">
-        <div class="flex items-center justify-between mb-2">
+    <div *ngIf="!loading() && !error()" [class]="inline ? '' : 'grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4'">
+      <section *ngFor="let group of groups" [class]="inline ? 'min-w-0' : 'border border-slate-200 rounded-xl p-4 min-w-0'" [attr.data-testid]="'secret-group-' + group.id">
+        <div *ngIf="!inline" class="flex items-center justify-between mb-2">
           <h4 class="font-semibold text-slate-900">{{ group.label | t }}</h4>
           <span *ngIf="group.names.length" class="text-xs text-slate-500">{{ savedCount(group.names) }}/{{ group.names.length }}</span>
         </div>
@@ -71,6 +71,7 @@ export class SecretGroupsComponent implements OnInit {
   private readonly router = inject(Router);
   get routePrefix(): string { return panelRoutePrefix(this.router.url); }
   @Input({ required: true }) groups: SecretGroup[] = [];
+  @Input() inline = false;
   secrets = signal<Record<string, boolean> | null>(null);
   loading = signal(false);
   error = signal<string | null>(null);

@@ -22,4 +22,12 @@ Legacy-роль Monitoring Node: Prometheus + Grafana + Loki (+ Promtail/collect
 
 ## Де дивитися
 
+Grafana в legacy-стеку слухає HTTP на порту 3000 лише в мережі Compose;
+Vertep не публікує її порт і не додає її до публічного проксі. Якщо
+адміністратор уже має HTTPS-адресу Grafana з потрібними обмеженнями доступу,
+вкажіть її (з підшляхом, якщо є) у `GRAFANA_PUBLIC_URL` у `.env` CORE
+та перестворіть контейнер CORE з оновленим оточенням. Без налаштування сторінка
+Health показує, що посилання недоступне; це не діагноз стану Grafana.
+Налаштування лише додає посилання і не змінює доступ чи автентифікацію Grafana.
+
 Web UI: Alerts / Logs / Health; метрики Jobs/Fleet/Dashboard узгоджені з backend. Недоступні дані показуються як unavailable/error, ніколи як фальшивий `0`.

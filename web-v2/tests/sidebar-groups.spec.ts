@@ -27,7 +27,7 @@ const menu = (page: any) => page.getByTestId('sidebar-nav').evaluate((nav: HTMLE
 
 const CONTENT = ['Завдання', 'Черга виконання', 'Опубліковане', 'Персонажі', 'Бренди', 'Шаблони обробки'];
 const SYSTEM = ['Стан системи', 'Логи', 'Стан підключень', 'Вузли', 'Модулі', 'Оновлення', 'Бекапи'];
-const SETTINGS = ['Загальне', 'Публікація', 'Telegram-бот', 'Моделі', 'Движок відео', 'Режим workflow', 'Брендинг',
+const SETTINGS = ['Загальне', 'Публікація', 'Telegram-бот', 'Моделі', 'Рушій відеогенерації', 'Режим workflow', 'Брендинг',
   'Ключі інтеграцій', 'Безпека', 'Користувачі'];
 
 test('#518: Дашборд першим, далі Контент, Система й Налаштування у погодженому порядку', async ({ page }) => {
@@ -40,8 +40,8 @@ test('#518: Дашборд першим, далі Контент, Система
   expect(groups['Система']).toEqual(SYSTEM);
   expect(groups['Налаштування']).toEqual(SETTINGS);
   const settings = groups['Налаштування'];
-  expect(settings.indexOf('Движок відео') - settings.indexOf('Моделі')).toBe(1);
-  expect(settings.indexOf('Режим workflow') - settings.indexOf('Движок відео')).toBe(1);
+  expect(settings.indexOf('Рушій відеогенерації') - settings.indexOf('Моделі')).toBe(1);
+  expect(settings.indexOf('Режим workflow') - settings.indexOf('Рушій відеогенерації')).toBe(1);
   expect(settings.indexOf('Користувачі') - settings.indexOf('Безпека')).toBe(1);
   const labels = Object.values(groups).flat();
   expect(new Set(labels).size).toBe(labels.length);

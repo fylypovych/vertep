@@ -3,6 +3,7 @@ import { TPipe } from '../../core/i18n/t.pipe';
 import { Component, Input, OnInit, signal, OnDestroy } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import { RouterLink } from '@angular/router';
 import { SettingsApiService, OperationState, ModelNodeInfo, ModelCatalogEntry, VoiceOption } from '../../core/api/settings.api';
 import { ToastService } from '../../core/services/toast.service';
 import { ConfirmService } from '../../core/services/confirm.service';
@@ -37,7 +38,7 @@ export function pullFailure(detail: string, status?: number): PullFailure {
   standalone: true,
   host: { '[attr.data-settings-layout]': 'layout' },
   styles: [MC_SETTINGS_LAYOUT],
-  imports: [TPipe, CommonModule, FormsModule, LoadingStateComponent, ErrorStateComponent],
+  imports: [TPipe, CommonModule, FormsModule, RouterLink, LoadingStateComponent, ErrorStateComponent],
   template: `<div class="mc-settings-surface bg-white rounded-xl border border-slate-200 p-5" data-testid="settings-models">
   <h3 class="text-lg font-semibold mb-4">{{ (part === 'voice' ? 'Перевірка голосу (TTS)' : 'Моделі (Ollama)') | t }}</h3>
   <div>
@@ -141,6 +142,16 @@ export function pullFailure(detail: string, status?: number): PullFailure {
     @if (part !== 'ollama') {
     <div [class]="part === 'all' ? 'mt-6 pt-4 border-t' : ''" data-testid="voice-preview">
       <h4 *ngIf="part === 'all'" class="text-sm font-semibold mb-2">{{ 'Перевірка голосу (TTS)' | t }}</h4>
+      <div class="text-sm mb-2" data-testid="voice-provider-status" role="status">
+        {{ providerStatusText() | t }}
+        @if (layout === 'mc' && providerStatus() !== 'configured') {
+          <a class="underline ml-1" routerLink="/mc/settings" [queryParams]="{tab: 'providers'}">{{ 'Відкрити налаштування провайдерів' | t }}</a>
+        }
+        @if (providerStatus() !== 'checking') {
+          <button type="button" class="underline ml-1" (click)="loadVoiceProvider()" data-testid="voice-provider-refresh">{{ 'Оновити стан провайдера' | t }}</button>
+        }
+      </div>
+      <p *ngIf="voices().length && providerStatus() !== 'configured'" class="text-xs text-muted-foreground mb-2">{{ 'Каталог показує встановлені голоси, але не підтверджує готовність TTS.' | t }}</p>
       <p *ngIf="voicesError()" class="text-sm text-amber-700 mb-2" data-testid="voice-catalog-error">{{ voicesError()! | t }}
         <button type="button" class="underline ml-1" (click)="loadVoices()" data-testid="voice-catalog-retry">{{ 'Повторити' | t }}</button></p>
       <div class="flex flex-wrap items-end gap-2 mb-2">
@@ -155,12 +166,12 @@ export function pullFailure(detail: string, status?: number): PullFailure {
         <label class="text-xs text-slate-600">{{ 'Швидкість, слів за хвилину' | t }}
           <input [(ngModel)]="previewSpeed" type="number" [min]="speedRange().min" [max]="speedRange().max" step="10"
                  class="mt-1 block w-28 border rounded px-2 py-2 text-sm" data-testid="voice-preview-speed"></label>
-        <button (click)="runPreview()" [disabled]="previewRunning() || !previewText.trim()"
+        <button (click)="runPreview()" [disabled]="!canPreviewVoice()"
                 class="px-4 py-2 bg-sky-600 text-white rounded disabled:opacity-50" data-testid="voice-preview-button">
           {{ (previewRunning() ? 'Синтез...' : 'Прослухати') | t }}
         </button>
       </div>
-      <p class="text-xs text-slate-500 mb-2" data-testid="voice-speed-hint">{{ 'Темп мовлення рушія espeak-ng: більше значення — швидше. Допустимо' | t }} {{ speedRange().min }}–{{ speedRange().max }}.</p>
+      <p *ngIf="voiceCatalogLoaded()" class="text-xs text-slate-500 mb-2" data-testid="voice-speed-hint">{{ 'Межі швидкості за даними голосового сервісу:' | t }} {{ speedRange().min }}–{{ speedRange().max }}.</p>
       <div *ngIf="previewError()" class="text-red-600 text-sm" data-testid="voice-preview-error" role="alert">{{ (previewError()) | t }}</div>
       <audio *ngIf="previewUrl()" [src]="previewUrl()" controls autoplay data-testid="voice-preview-audio"></audio>
     </div>
@@ -182,6 +193,8 @@ export class ModelsSectionComponent implements OnInit, OnDestroy {
   nodes = signal<ModelNodeInfo[]>([]);
   voices = signal<VoiceOption[]>([]);
   voicesError = signal<string | null>(null);
+  providerStatus = signal<'checking' | 'disabled' | 'incomplete' | 'unknown' | 'configured'>('checking');
+  voiceCatalogLoaded = signal(false);
   speedRange = signal<{ min: number; max: number }>({ min: 80, max: 450 });
   loading = signal(false);
   error = signal<string | null>(null);
@@ -218,7 +231,10 @@ export class ModelsSectionComponent implements OnInit, OnDestroy {
       this.loadNodes();
       this.loadCatalog();
     }
-    if (this.part !== 'ollama') this.loadVoices();
+    if (this.part !== 'ollama') {
+      this.loadVoiceProvider();
+      this.loadVoices();
+    }
   }
 
   loadCatalog(): void {
@@ -273,12 +289,46 @@ export class ModelsSectionComponent implements OnInit, OnDestroy {
     });
   }
 
+  providerStatusText(): string {
+    return {
+      checking: 'Перевіряємо налаштування TTS…',
+      disabled: 'TTS вимкнено: спершу увімкніть провайдера',
+      incomplete: 'Провайдер TTS налаштовано не повністю.',
+      unknown: 'Не вдалося перевірити налаштування TTS.',
+      configured: 'Провайдера TTS налаштовано. Прослуховування перевірить синтез голосу.',
+    }[this.providerStatus()];
+  }
+
+  loadVoiceProvider(): void {
+    this.clearAudio();
+    this.providerStatus.set('checking');
+    this.settings.providers().subscribe({
+      next: (data) => {
+        const tts = data?.matrix?.['tts'];
+        const backend = typeof tts?.backend === 'string' ? tts.backend.trim().toLowerCase() : null;
+        this.providerStatus.set(backend === null ? 'unknown'
+          : ['none', '', 'placeholder'].includes(backend) ? 'disabled'
+          : !['mock', 'piper', 'kokoro', 'espeak-ng'].includes(backend) ? 'unknown'
+          : tts?.configured === false ? 'incomplete'
+          : tts?.configured === true ? 'configured' : 'unknown');
+      },
+      error: () => this.providerStatus.set('unknown'),
+    });
+  }
+
+  canPreviewVoice(): boolean {
+    return this.providerStatus() === 'configured' && this.voiceCatalogLoaded() &&
+      !this.previewRunning() && !!this.previewText.trim();
+  }
+
   loadVoices(): void {
+    this.voiceCatalogLoaded.set(false);
     this.voicesError.set(null);
     this.settings.voices().subscribe({
       next: (data) => {
         this.voices.set(data.voices || []);
         if (data.speed_range) this.speedRange.set(data.speed_range);
+        this.voiceCatalogLoaded.set(true);
         if (!data.voices?.length) this.voicesError.set('Голосовий сервіс не повідомив жодного голосу');
       },
       // An unavailable catalog is shown, not replaced by a list that only looks valid.
@@ -341,7 +391,7 @@ export class ModelsSectionComponent implements OnInit, OnDestroy {
 
   runPreview(): void {
     const text = this.previewText.trim();
-    if (!text || this.previewRunning()) return;
+    if (!this.canPreviewVoice()) return;
     const speed = Number(this.previewSpeed);
     const { min, max } = this.speedRange();
     this.previewError.set(null);
@@ -361,6 +411,7 @@ export class ModelsSectionComponent implements OnInit, OnDestroy {
       error: (err) => {
         this.previewRunning.set(false);
         this.previewError.set(err?.error?.detail || err?.message || 'Не вдалося синтезувати голос');
+        if (err?.status === 409) this.loadVoiceProvider();
       },
     });
   }

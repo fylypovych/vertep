@@ -116,6 +116,14 @@ export class AuthApiService {
     );
   }
 
+  profileAvatarUrl(revision: number): string {
+    return `${this.baseUrl}/session/profile/avatar?v=${revision}`;
+  }
+
+  updateProfileAvatar(file: File): Observable<void> {
+    return this.http.put<void>(this.profileAvatarUrl(0), file, { headers: { ...this.getHeaders(), 'Content-Type': file.type } }).pipe(catchError(this.handleError));
+  }
+
   changePassword(payload: ChangePasswordRequest): Observable<ChangePasswordResponse> {
     return this.http.put<ChangePasswordResponse>(`${this.baseUrl}/session/password`, payload, { headers: this.getHeaders() }).pipe(catchError(this.handleError));
   }

@@ -46,7 +46,7 @@ import { RemoteState } from '../../core/state/remote-state';
                 <th role="columnheader" class="px-4 py-3">{{ 'Назва' | t }}</th>
                 <th role="columnheader" class="px-4 py-3">{{ 'Тип вузла' | t }}</th>
                 <th role="columnheader" class="px-4 py-3">{{ 'Можливості' | t }}</th>
-                <th role="columnheader" class="px-4 py-3">Runtime</th>
+                <th role="columnheader" class="px-4 py-3">{{ 'Середовище виконання' | t }}</th>
                 <th role="columnheader" class="px-4 py-3">{{ 'Статус' | t }}</th>
                 <th role="columnheader" class="px-4 py-3">{{ 'Навантаження' | t }}</th>
                 <th role="columnheader" class="px-4 py-3">{{ 'Дії' | t }}</th>
