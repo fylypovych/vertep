@@ -125,11 +125,10 @@ def test_selected_roles_and_backend_drive_api_gate(client, backend, extras, olla
 
 
 def test_wizard_selection_changes_and_preserves_additional_gpu(client, monkeypatch):
-    from core.deployment_plan import create_plan
-    from core.node_registry import node_roles
+    from core.deployment_plan import create_modular_plan, deployment_services
     api, root, _ = client
     monkeypatch.setenv('VERTEP_VERSION', '0.0.3.57')
-    plan = create_plan(node_roles(), 'core', '0.0.3.57', ['gpu'])
+    plan = create_modular_plan(deployment_services(), 'core', '0.0.3.57', ['image'])
     (root / 'deployment-plan.json').write_text(json.dumps(plan), encoding='utf-8')
     for backend in ['skip', 'ollama', 'external']:
         response = api.post('/api/setup/selection', json={'node_role': 'core', 'ai_backend': backend})
@@ -234,7 +233,7 @@ def test_wizard_selection_does_not_persist_backend_key(client):
 def test_gpu_worker_registration_and_self_test_remain_required_after_setup(client, monkeypatch):
     api, root, _ = client
     (root / 'installation.json').write_text(json.dumps({'completed_at': 'now'}))
-    monkeypatch.setenv('NODE_ADDITIONAL_ROLES', 'gpu')
+    _gpu_plan(root, monkeypatch)
     monkeypatch.setattr(hc, 'check_gpu_worker', lambda: (False, 'health_worker_not_ready'))
     report = api.get('/api/setup/health').json()
     assert not report['ready'] and report['details']['gpu_worker']['required']
@@ -525,9 +524,16 @@ def test_gpu_worker_gate_uses_local_enrollment_and_measured_self_test(monkeypatc
     assert hc.check_gpu_worker()[0] is (fault == 'none')
 
 
-def test_core_gpu_self_test_executes_gpu_workflow_not_just_http(monkeypatch):
+def _gpu_plan(root, monkeypatch, *other_modules):
+    from core.deployment_plan import create_modular_plan, deployment_services
+    plan = create_modular_plan(deployment_services(), 'core', '0.0.3.57', ['image', *other_modules])
+    (root / 'deployment-plan.json').write_text(json.dumps(plan), encoding='utf-8')
+    monkeypatch.setenv('NODE_CONFIG_PATH', str(root / 'node-credentials.json'))
+
+
+def test_core_gpu_self_test_executes_gpu_workflow_not_just_http(monkeypatch, tmp_path):
     from worker import service
-    monkeypatch.setenv('NODE_ADDITIONAL_ROLES', 'gpu')
+    _gpu_plan(tmp_path, monkeypatch)
     monkeypatch.setenv('DEMO_MODE', 'false')
     monkeypatch.setattr(service.httpx, 'get', lambda *a, **k: SimpleNamespace(raise_for_status=lambda: None))
     monkeypatch.setattr(service, 'verify_gpu_runtime_inventory', lambda: None)
@@ -549,7 +555,7 @@ def test_core_without_an_image_model_keeps_its_other_roles_ready(monkeypatch, tm
     functions wait for it, the CORE host's Text/Voice/... roles stay dispatchable."""
     from worker import service
     from core import node_registry
-    monkeypatch.setenv('NODE_ADDITIONAL_ROLES', 'gpu,text')
+    _gpu_plan(tmp_path, monkeypatch, 'text')
     monkeypatch.setenv('DEMO_MODE', 'false')
     monkeypatch.setattr(service.httpx, 'get', lambda *a, **k: SimpleNamespace(raise_for_status=lambda: None))
     monkeypatch.setattr(service, 'verify_gpu_runtime_inventory', lambda: None)
@@ -566,7 +572,6 @@ def test_core_without_an_image_model_keeps_its_other_roles_ready(monkeypatch, tm
     gpu = service.role_self_test('gpu', {'gpu_available': True}, Compute())
     assert gpu['status'] == 'FAILED' and gpu['not_ready'] == 'image_model_missing'
     # CORE keeps the capabilities other local roles provide (video_assembly is also Text's).
-    (tmp_path / 'deployment-plan.json').write_text(json.dumps({'additional_roles': ['gpu', 'text']}), encoding='utf-8')
     monkeypatch.setattr('core.first_run.config_root', lambda: tmp_path)
     gpu_only = node_registry.gpu_only_capabilities()
     assert 'image_generation' in gpu_only and 'video_assembly' not in gpu_only
@@ -685,11 +690,11 @@ def test_explicit_text_role_not_dropped_after_managed_text_selection(client):
     resp = api.post('/api/setup/selection', json={
         'node_role': 'core',
         'ai_backend': 'skip',
-        'additional_roles': ['backup', 'publisher', 'text', 'voice'],
+        'selected_modules': ['audio', 'backup', 'publisher', 'text'],
     })
     assert resp.status_code == 200
     saved = json.loads((root / 'setup-selection.json').read_text())
-    assert saved['additional_roles'] == ['backup', 'publisher', 'text', 'voice']
+    assert saved['selected_modules'] == ['audio', 'backup', 'publisher', 'text']
     req = json.loads((root / 'deployment-request.json').read_text())
     assert req['selected_modules'] == ['audio', 'backup', 'publisher', 'text']
 

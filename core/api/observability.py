@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from urllib.parse import urlsplit
 from fastapi import APIRouter, Body, HTTPException, Request
 from starlette.responses import Response
 from ..models import JobStatus, StageStatus, WorkerLogBatch, utc_now
@@ -19,6 +20,24 @@ from .job_helpers import _job_is_due
 from .workers import workers
 
 router = APIRouter()
+
+
+@router.get("/api/monitoring/grafana-link")
+def grafana_link() -> dict[str, str | None]:
+    """Return only the operator-configured Grafana HTTPS address; never probe it."""
+    url = os.getenv("GRAFANA_PUBLIC_URL", "").strip()
+    if not url or any(ord(char) < 33 or ord(char) == 127 for char in url) or any(
+        char in url for char in "\\?#"
+    ):
+        return {"url": None}
+    try:
+        parsed = urlsplit(url)
+        if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
+                or parsed.password is not None or parsed.port == 0):
+            return {"url": None}
+    except ValueError:
+        return {"url": None}
+    return {"url": url}
 
 
 @router.get("/api/health")

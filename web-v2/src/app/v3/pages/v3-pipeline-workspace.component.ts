@@ -42,7 +42,7 @@ export class V3PipelineWorkspaceComponent implements OnInit, OnDestroy {
     if (this.policy.userRole() === 'admin') {
       list.push(
         { id: 'models', label: 'Моделі' },
-        { id: 'video-engine', label: 'Движок відео' },
+        { id: 'video-engine', label: 'Рушій відеогенерації' },
         { id: 'workflow-mode', label: 'Режим workflow' },
       );
     }

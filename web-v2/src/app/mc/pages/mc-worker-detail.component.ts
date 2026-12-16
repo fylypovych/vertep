@@ -1,8 +1,9 @@
-import { Component, ChangeDetectionStrategy } from '@angular/core';
+import { Component, ChangeDetectionStrategy, computed } from '@angular/core';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { CommonModule } from '@angular/common';
 import { RouterModule } from '@angular/router';
 import { VertepDatePipe } from '../../shared/vertep-date.pipe';
+import { presentNodeSelfTest } from './mc-node-self-test';
 import { WorkerDetailController } from '../../worker-detail/worker-detail.controller';
 
 @Component({
@@ -100,8 +101,28 @@ import { WorkerDetailController } from '../../worker-detail/worker-detail.contro
 
             <div class="bg-card rounded-xl border border-border p-3 md:p-4">
               <h3 class="text-sm font-medium text-muted-foreground mb-3">{{ 'Самодіагностика (self-test)' | t }}</h3>
-              @if (selfTestStatus()) {
-                <pre class="text-xs text-foreground bg-secondary p-3 rounded overflow-x-auto">{{ (selfTestStatus()) | t }}</pre>
+              @if (selfTestReport(); as report) {
+                <div class="space-y-2 text-sm" data-testid="node-self-test-report">
+                  <p class="font-semibold">{{ report.label | t }}</p>
+                  @if (report.checkedAt) {
+                    <p class="text-xs text-muted-foreground">{{ 'Остання перевірка' | t }}: {{ report.checkedAt | vertepDate }}</p>
+                  }
+                  @if (report.reason) { <p>{{ report.reason | t }}</p> }
+                  <ul class="divide-y divide-border">
+                    @for (check of report.checks; track check.name) {
+                      <li class="py-2">
+                        <div class="flex flex-wrap justify-between gap-2"><span>{{ check.name | t }}</span><strong>{{ check.label | t }}</strong></div>
+                        @if (check.reason) { <p class="text-xs text-muted-foreground">{{ check.reason | t }}</p> }
+                      </li>
+                    } @empty {
+                      <li class="text-xs text-muted-foreground">{{ 'Окремі результати перевірок не надійшли' | t }}</li>
+                    }
+                  </ul>
+                  <details class="text-xs text-muted-foreground" data-testid="node-self-test-technical">
+                    <summary class="cursor-pointer">{{ 'Технічні деталі' | t }}</summary>
+                    <pre class="mt-2 overflow-x-auto rounded bg-secondary p-2">{{ report.technical | json }}</pre>
+                  </details>
+                </div>
               } @else {
                 <p class="text-sm text-muted-foreground">{{ 'Немає даних про самодіагностику' | t }}</p>
               }
@@ -143,10 +164,12 @@ import { WorkerDetailController } from '../../worker-detail/worker-detail.contro
 
             <div class="bg-card rounded-xl border border-border p-3 md:p-4">
               <h3 class="text-sm font-medium text-muted-foreground mb-3">{{ 'Стан оновлення' | t }}</h3>
-              <dl class="text-sm space-y-1">
-                <div><dt class="text-muted-foreground">{{ 'Бажаний стан' | t }}</dt><dd>{{ (node()!.update_state.desired_state ? nodeStatus(node()!.update_state.desired_state!) : 'Немає') | t }}</dd></div>
-                <div><dt class="text-muted-foreground">{{ 'Цільова версія' | t }}</dt><dd>{{ node()!.update_state.update_target_version || '—' }}</dd></div>
-                <div><dt class="text-muted-foreground">{{ 'Rollback версія' | t }}</dt><dd>{{ node()!.update_state.rollback_target_version || '—' }}</dd></div>
+              @let state = node()?.update_state;
+              @let desired = state?.desired_state;
+              <dl class="text-sm space-y-1" data-testid="node-update-state">
+                <div><dt class="text-muted-foreground">{{ 'Бажаний стан' | t }}</dt><dd>{{ (desired ? nodeStatus(desired) : 'Немає') | t }}</dd></div>
+                <div><dt class="text-muted-foreground">{{ 'Цільова версія' | t }}</dt><dd>{{ state?.update_target_version || '—' }}</dd></div>
+                <div><dt class="text-muted-foreground">{{ 'Rollback версія' | t }}</dt><dd>{{ state?.rollback_target_version || '—' }}</dd></div>
               </dl>
             </div>
 
@@ -164,4 +187,9 @@ import { WorkerDetailController } from '../../worker-detail/worker-detail.contro
     </div>
   `,
 })
-export class McWorkerDetailComponent extends WorkerDetailController {}
+export class McWorkerDetailComponent extends WorkerDetailController {
+  protected readonly selfTestReport = computed(() => {
+    const node = this.node();
+    return presentNodeSelfTest(node?.runtime?.self_test ?? node?.self_test, !!node?.update_state?.self_test_requested_at);
+  });
+}

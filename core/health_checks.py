@@ -47,7 +47,13 @@ def health_selection(role: str, backend: str | None = None,
     plan = document("deployment-plan.json")
     installation = document("installation.json")
     selection = {} if installation.get("completed_at") else document("setup-selection.json")
-    if selected_modules is not None or (plan.get("schema") == 2 and role in {"core", "worker"} and additional_roles is None):
+    # On a fresh host the Wizard can stage a modular selection before the
+    # first deployment plan exists. An explicit empty selection also counts.
+    staged_modules = selection.get("role") == role and "selected_modules" in selection
+    if selected_modules is not None or (
+        (plan.get("schema") == 2 or staged_modules)
+        and role in {"core", "worker"} and additional_roles is None
+    ):
         modules = set(selected_modules if selected_modules is not None else selection.get("selected_modules", plan.get("selected_modules") or []))
         if selected_modules is None and (document("hardware.json").get("gpu") or {}).get("vendor") == "none":
             modules.discard("image")

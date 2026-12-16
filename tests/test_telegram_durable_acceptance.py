@@ -349,6 +349,7 @@ class TestContentCallbackAcceptance:
                 "supported_tasks": ["publish"],
                 "supported_workflows": ["*"],
                 "capabilities": ["publishing"],
+                "publish_channel_id_contract": True,
             }, headers=acceptance.worker_headers())
             assert claim.status_code == 200, claim.text
             task = claim.json()["task"]
@@ -356,7 +357,7 @@ class TestContentCallbackAcceptance:
             assert task["channel"] == CHANNEL_TYPE
 
             receipt = {
-                "channel": CHANNEL_TYPE,
+                "channel": CHANNEL_TYPE, "channel_id": CHANNEL_ID,
                 "job_id": fixtures["job_id"], "task_id": task["task_id"],
                 "status": "PUBLISHED",
                 "remote_id": "controlled-remote-1",
@@ -379,7 +380,7 @@ class TestContentCallbackAcceptance:
 
             published = acceptance.job(fixtures["job_id"])
             assert published["status"] == "PUBLISHED"
-            assert published["publication_results"][CHANNEL_TYPE]["status"] == "PUBLISHED"
+            assert published["publication_results"][f"{CHANNEL_TYPE}:{CHANNEL_ID}"]["status"] == "PUBLISHED"
             assert CHANNEL_TYPE in published["published_to"]
         finally:
             acceptance.stop_core()
@@ -395,7 +396,7 @@ class TestContentCallbackAcceptance:
             job = acceptance.job(fixtures["job_id"])
             task_id = next(iter(job["publish_task_ids"]))
             receipt = {
-                "channel": CHANNEL_TYPE,
+                "channel": CHANNEL_TYPE, "channel_id": CHANNEL_ID,
                 "job_id": fixtures["job_id"], "task_id": task_id,
                 "status": "PUBLISHED",
                 "remote_id": "controlled-remote-2",
@@ -412,6 +413,7 @@ class TestContentCallbackAcceptance:
                 "supported_tasks": ["publish"],
                 "supported_workflows": ["*"],
                 "capabilities": ["publishing"],
+                "publish_channel_id_contract": True,
             }, headers=acceptance.worker_headers())
             task = claim.json()["task"]
             acceptance.post("/api/tasks/result", {
@@ -429,7 +431,7 @@ class TestContentCallbackAcceptance:
             # The duplicate callback must not enqueue a second publish task:
             # the completed receipt is the durable marker of the publication.
             assert repeated["publish_task_ids"] == {}
-            assert repeated["publication_results"][CHANNEL_TYPE]["remote_id"] == "controlled-remote-2"
+            assert repeated["publication_results"][f"{CHANNEL_TYPE}:{CHANNEL_ID}"]["remote_id"] == "controlled-remote-2"
         finally:
             acceptance.stop_core()
 

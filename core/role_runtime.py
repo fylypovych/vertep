@@ -126,7 +126,14 @@ def _additional_role_evidence(role: str) -> dict | None:
     if inventory is None:
         return None
     from .deployment_plan import deployment_services
-    module_services = (deployment_services() or {}).get("modules", {})
+    from .first_run import config_root
+
+    try:
+        plan = json.loads((config_root() / "deployment-plan.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        plan = {}
+    modular = isinstance(plan, dict) and plan.get("schema") == 2
+    module_services = (deployment_services() or {}).get("modules", {}) if modular else {}
     required = set(module_services.get(role, (node_roles().get(role) or {}).get("services") or []))
     containers = {item.get("service"): item for item in inventory.get("containers") or []}
     from .health_checks import run_checks, health_status

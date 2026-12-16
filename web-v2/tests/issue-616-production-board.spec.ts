@@ -23,7 +23,7 @@ test.beforeEach(async ({ page }) => {
 });
 
 for (const width of [1280, 390]) {
-  test(`Production board at ${width}px, exact filters and read-only details`, async ({ page }) => {
+  test(`Production board at ${width}px, exact filters and details`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     const recorded: string[][] = [];
     await page.route(`**${endpoint}?*`, route => {
@@ -66,7 +66,130 @@ for (const width of [1280, 390]) {
     await next.press('Enter');
     await expect(board.getByText(/Сторінка 2/)).toBeVisible();
     await expect.poll(() => recorded.at(-1)).toEqual(['GET', 'brand-a', 'SCRIPT_GENERATING', 'Репортаж', '20']);
-    await expect(board.getByRole('button', { name: /скасувати|повторити|схвалити|опублікувати/i })).toHaveCount(0);
+    await expect(board.getByRole('link', { name: 'Редагувати' })).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
   });
 }
+
+test('authorized user can edit, has keyboard controls and can only drag to supported transitions', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.route('**/api/session', route =>
+    route.fulfill({ json: { authenticated: true, user: 'operator', role: 'admin', brands: [] } }));
+  let state = 'SCRIPT_GENERATING';
+  const actions: string[] = [];
+  await page.route('**/api/jobs/P-42/*', route => {
+    const action = new URL(route.request().url()).pathname.split('/').at(-1)!;
+    actions.push(action);
+    expect(route.request().method()).toBe('POST');
+    state = ({ pause: 'PAUSED', resume: 'NEW', cancel: 'CANCELLED' } as Record<string, string>)[action] ?? state;
+    return route.fulfill({ json: { ...card, status: state } });
+  });
+  await page.route(`**${endpoint}?*`, route => {
+    const laneByStatus: Record<string, string> = { SCRIPT_GENERATING: 'active', PAUSED: 'decision', NEW: 'planned', CANCELLED: 'terminal' };
+    const currentLane = laneByStatus[state];
+    return route.fulfill({ json: {
+      lanes: ['planned', 'active', 'decision', 'terminal', 'failed'].map(id =>
+        ({ id, total: id === currentLane ? 1 : 0, cards: id === currentLane ? [{ ...card, status: state }] : [] })),
+      unknown: { total: 0, cards: [] },
+      brand_ids: ['brand-a'], statuses: [state],
+      observed_at: when, offset: 0, limit: 20,
+    } });
+  });
+  await page.goto('/mc/production-board');
+  const board = page.getByTestId('production-board');
+  const inLane = (id: string) => board.getByTestId('production-lane-' + id);
+  const edit = inLane('active').getByRole('link', { name: 'Редагувати' });
+  await expect(edit).toHaveAttribute('href', '/mc/jobs/P-42?edit=1');
+  const activeCard = inLane('active').locator('.board-card');
+  await activeCard.dragTo(inLane('failed'));
+  expect(actions).toEqual([]);
+  await activeCard.dragTo(inLane('decision'));
+  await expect(inLane('decision').getByText('PAUSED', { exact: true })).toBeVisible();
+  expect(actions).toEqual(['pause']);
+  const resume = inLane('decision').getByRole('button', { name: 'Продовжити' });
+  await resume.focus();
+  await resume.press('Enter');
+  await expect(inLane('planned').getByText('NEW', { exact: true })).toBeVisible();
+  const dialog = page.getByRole('dialog', { name: 'Скасувати завдання' });
+  const planned = inLane('planned').locator('.board-card');
+  await planned.dragTo(inLane('terminal'));
+  await expect(dialog).toBeVisible();
+  expect(actions).toEqual(['pause', 'resume']);
+  await dialog.getByRole('button', { name: 'Скасувати', exact: true }).click();
+  await expect(dialog).toBeHidden();
+  expect(actions).toEqual(['pause', 'resume']);
+  await planned.dragTo(inLane('terminal'));
+  await dialog.getByRole('button', { name: 'Підтвердити' }).click();
+  await expect(inLane('terminal').getByText('CANCELLED', { exact: true })).toBeVisible();
+  expect(actions).toEqual(['pause', 'resume', 'cancel']);
+  await expect(inLane('terminal').locator('.board-card')).not.toHaveAttribute('draggable', 'true');
+});
+
+test('read-only system policy blocks board writes, even for an administrator', async ({ page }) => {
+  await page.route('**/api/session', route =>
+    route.fulfill({ json: { authenticated: true, user: 'operator', role: 'admin', brands: [] } }));
+  await page.route('**/api/status', route => route.fulfill({ json: { system: { state: 'READ_ONLY' } } }));
+  await page.route(`**${endpoint}?*`, route => route.fulfill({ json: {
+    lanes: ['planned', 'active', 'decision', 'terminal', 'failed'].map(id =>
+      ({ id, total: id === 'active' ? 1 : 0, cards: id === 'active' ? [card] : [] })),
+    unknown: { total: 0, cards: [] }, brand_ids: ['brand-a'], statuses: [card.status],
+    observed_at: when, offset: 0, limit: 20,
+  } }));
+  const writes: string[] = [];
+  page.on('request', request => {
+    if (new URL(request.url()).pathname.startsWith('/api/jobs/') && request.method() !== 'GET') writes.push(request.url());
+  });
+  await page.goto('/mc/production-board');
+  const board = page.getByTestId('production-board');
+  const active = board.getByTestId('production-lane-active');
+  await expect(active.getByRole('link', { name: /P-42/ })).toBeVisible();
+  await expect(active.getByRole('link', { name: 'Редагувати' })).toHaveCount(0);
+  await expect(active.getByRole('button')).toHaveCount(0);
+  await expect(active.locator('.board-card')).not.toHaveAttribute('draggable', 'true');
+  await active.locator('.board-card').dragTo(board.getByTestId('production-lane-terminal'));
+  expect(writes).toEqual([]);
+});
+
+test('board headings, filters and card controls are localized in English', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('vertep_language', 'en'));
+  await page.route(`**${endpoint}?*`, route => route.fulfill({ json: {
+    lanes: ['planned', 'active', 'decision', 'terminal', 'failed'].map(id =>
+      ({ id, total: id === 'active' ? 1 : 0, cards: id === 'active' ? [card] : [] })),
+    unknown: { total: 0, cards: [] }, brand_ids: ['brand-a'], statuses: [card.status],
+    observed_at: when, offset: 0, limit: 20,
+  } }));
+  await page.goto('/mc/production-board');
+  const board = page.getByTestId('production-board');
+  await expect(board.getByRole('heading', { name: 'Task board · Production' })).toBeVisible();
+  await expect(board.getByRole('combobox', { name: 'Exact status' })).toBeVisible();
+  const active = board.getByTestId('production-lane-active');
+  await expect(active.getByRole('link', { name: /Open task P-42/ })).toBeVisible();
+  await expect(active.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
+});
+
+test('board shows confirmed task assignments, counted scene evidence and structured failure', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.route(`**${endpoint}?*`, route => route.fulfill({ json: {
+    lanes: ['planned', 'active', 'decision', 'terminal', 'failed'].map(id => ({
+      id, total: id === 'active' || id === 'failed' ? 1 : 0,
+      cards: id === 'active' ? [{ ...card, assignments: [{ task_id: 'task-22', node_name: 'worker-1' }],
+        progress: { stage: 'SCRIPT', attempt: 2, ready_scenes: 1, total_scenes: 2 } }]
+        : id === 'failed' ? [{ ...card, job_id: 'P-43', status: 'FAILED',
+          failure: { status: 'FAILED', at: when, summary: 'fixture timeout' } }] : [],
+    })),
+    unknown: { total: 0, cards: [] }, brand_ids: ['brand-a'], statuses: [card.status, 'FAILED'],
+    observed_at: when, offset: 0, limit: 20,
+  } }));
+  await page.goto('/mc/production-board');
+  const board = page.getByTestId('production-board');
+  const assignments = board.getByTestId('board-assignments');
+  await expect(assignments).toContainText('worker-1');
+  await expect(assignments).toContainText('task-22');
+  const progress = board.getByTestId('board-progress');
+  await expect(progress).toContainText('Етап: Сценарій');
+  await expect(progress).toContainText('Спроба: 2');
+  await expect(progress).toContainText('Готові сцени: 1/2');
+  await expect(progress).not.toContainText('%');
+  await expect(board.getByTestId('board-failure')).toContainText('fixture timeout');
+  await expect(board.getByRole('link', { name: /P-43/ })).toHaveAttribute('href', '/mc/jobs/P-43');
+});

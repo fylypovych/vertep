@@ -12,6 +12,23 @@ import pytest
 from worker import model_commands
 
 
+def test_production_compose_worker_guard_and_ollama_share_the_same_bind_source():
+    import yaml
+
+    compose = Path(__file__).resolve().parents[1] / "deploy/docker-compose.yml"
+    services = yaml.safe_load(compose.read_text())["services"]
+    worker = services["worker"]
+    target = Path(worker["environment"]["OLLAMA_MODELS_DIR"])
+    mappings = []
+    for mapping in worker["volumes"]:
+        source, destination, *_ = mapping.split(":")
+        if target.is_relative_to(destination):
+            mappings.append((Path(source), Path(destination)))
+    source, destination = max(mappings, key=lambda match: len(match[1].parts))
+    actual_source = source / target.relative_to(destination)
+    assert f"{actual_source}:/root/.ollama/models" in services["ollama"]["volumes"]
+
+
 def test_rejects_pull_before_http_on_ollama_models_filesystem(monkeypatch):
     mount = os.getenv("VERTEP_TEST_OLLAMA_MODELS_DIR")
     if not mount:

@@ -100,6 +100,23 @@ def test_job_list_status_group_filter_consistent_with_all():
     assert not grouped_ids & {job["job_id"] for job in finished}
 
 
+def test_job_list_paused_and_cancelled_dashboard_groups():
+    client = _client()
+    paused = client.post("/api/jobs", json={"topic": "Paused dashboard group"}).json()["job_id"]
+    cancelled = client.post("/api/jobs", json={"topic": "Cancelled dashboard group"}).json()["job_id"]
+    assert client.post(f"/api/jobs/{paused}/pause").status_code == 200
+    assert client.post(f"/api/jobs/{cancelled}/cancel").status_code == 200
+    for group, status, expected, other in (
+        ("paused", "PAUSED", paused, cancelled), ("cancelled", "CANCELLED", cancelled, paused),
+    ):
+        response = client.get("/api/jobs", params={"status_group": group, "page": 1})
+        assert response.status_code == 200
+        items = response.json()["items"]
+        ids = {job["job_id"] for job in items}
+        assert expected in ids and other not in ids
+        assert all(job["status"] == status for job in items)
+
+
 def test_job_list_search_filter():
     client = _client()
     jid = client.post("/api/jobs", json={"topic": "SearchableContract Topic"}).json()["job_id"]

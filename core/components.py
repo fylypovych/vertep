@@ -219,6 +219,9 @@ def impact(changed: list[str], registry: dict | None = None) -> Impact:
         # A module's own directory wins over a broader CORE pattern for the same file.
         modules = [c for c in owners if components[c]["kind"] == "module"]
         owners = modules or owners
+        # Shared Docker COPY inputs supplement owners; they must not suppress CORE.
+        owners.extend(c for c, spec in components.items() if c not in owners
+                      and path in spec.get("additional_image_inputs", ()))
         if not owners:
             result.full_suite = True
             result.reasons.setdefault("unknown", []).append(path)

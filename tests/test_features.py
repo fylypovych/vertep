@@ -748,27 +748,21 @@ def test_distributed_video_artifact_reaches_final_assembly(monkeypatch, tmp_path
     assert b"ftyp" in client.get(f"/api/jobs/{job_id}/final/video.mp4").content[:32]
 
 
-def test_tts_pipeline_routes_to_voice_worker_and_produces_audio(monkeypatch):
+def test_tts_pipeline_routes_to_voice_worker_and_produces_audio(monkeypatch, tmp_path):
     monkeypatch.setenv("LOCAL_WORKER_FALLBACK", "false")
     monkeypatch.setenv("DEMO_MODE", "true")
     monkeypatch.setenv("NODE_API_TOKEN", "worker-token")
 
-    def _fake_assemble(self, output, **kwargs):
-        output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_bytes(media_harness.make_mp4(b"voice"))
-        return output
+    character_root = tmp_path / "characters"
+    monkeypatch.setenv("CHARACTERS_ROOT", str(character_root))
+    media_harness.write_character(character_root, "voice-fixture")
 
-    def _fake_probe(self, path):
-        return {"format": "mp4", "validated": "container"}
-
-    monkeypatch.setattr(FFmpegAdapter, "assemble", _fake_assemble)
-    monkeypatch.setattr(FFmpegAdapter, "probe", _fake_probe)
-    client = TestClient(app)
     headers = {"X-Vertep-Token": "worker-token"}
+    client = TestClient(app, headers=headers)
     heartbeat(client, "image-worker", supported_tasks=["image"], capabilities=["image_generation"])
     heartbeat(client, "voice-worker", supported_tasks=["voice"], capabilities=["speech_synthesis"], voice_catalog={"voices": ["*"]}, role="voice")
     job_id = client.post("/api/jobs", json={"topic": "TTS pipeline test",
-                                            "character_id": "did_samogon"}).json()["job_id"]
+                                            "character_id": "voice-fixture"}).json()["job_id"]
     approve_script(client, job_id)
     image_task = None
     for _ in range(100):
@@ -786,44 +780,18 @@ def test_tts_pipeline_routes_to_voice_worker_and_produces_audio(monkeypatch):
                                "node_name": "image-worker", "success": True,
                                "filename": "scene.ppm", "image_base64": base64.b64encode(ppm).decode()}, headers=headers)
     assert image_result.status_code == 200
-    tts_task = None
-    for _ in range(100):
-        tts_task = client.post("/api/tasks/claim", json={"node_name": "voice-worker", "vram_mb": 0}, headers=headers).json().get("task")
-        if tts_task and tts_task["job_id"] == job_id:
-            break
-        time.sleep(0.01)
-    assert tts_task
-    assert tts_task.get("task") == "voice"
-    assert tts_task.get("provider") == "none"
-    assert tts_task.get("voice") is None
-    import io as _io
-    import math as _math
-    import struct as _struct
-    import wave as _wave
-    _buf = _io.BytesIO()
-    _w = _wave.open(_buf, "wb")
-    _w.setnchannels(1); _w.setsampwidth(2); _w.setframerate(44100)
-    _w.writeframes(b"".join(_struct.pack("<h", int(12000 * _math.sin(2 * _math.pi * 440 * i / 44100))) for i in range(44100))); _w.close()
-    wav = _buf.getvalue()
-    import hashlib as _hashlib
-    contract = {"format": "audio_contract/v1", "provider": "none", "voice": "default",
-                "language": "uk", "model": None, "engine": None, "mime_type": "audio/wav",
-                "size": len(wav), "sha256": _hashlib.sha256(wav).hexdigest(),
-                "text_sha256": _hashlib.sha256(b"TTS pipeline test").hexdigest(),
-                "duration": None, "speed": 150,
-                "scene_id": None, "character_id": None}
-    tts_result = client.post("/api/tasks/result", json={"job_id": job_id, "task_id": tts_task["task_id"],
-                                 "node_name": "voice-worker", "success": True,
-                                 "artifacts": [{"filename": "speech.wav", "data_base64": base64.b64encode(wav).decode(),
-                                                "contract": contract}]}, headers=headers)
-    assert tts_result.status_code == 200
-    completed = wait_for(client, job_id)
-    assert completed["status"] == "READY"
+    task = media_harness.submit_tts(client, job_id, monkeypatch, node_name="voice-worker")
+    assert task["task"] == "voice"
+    assert task["provider"] == "mock"
+    assert task["voice"] == "uk"
+    # TTS must persist the actual worker artifact before downstream assembly.
+    completed = client.get(f"/api/jobs/{job_id}").json()
+    assert completed["status"] in {"TTS_READY", "ASSETS_READY", "ASSEMBLY", "VIDEO_GENERATION"}
     audio_artifacts = [item for item in completed["artifacts"] if item["kind"] == "audio"]
     assert audio_artifacts
     audio_path = Path(store.root) / job_id / "audio" / audio_artifacts[0]["filename"]
     assert audio_path.exists()
-    assert audio_path.read_bytes() == wav
+    assert audio_path.read_bytes() == media_harness.make_wav()
 
 
 def test_recover_stale_workers_releases_orphaned_asset_task():

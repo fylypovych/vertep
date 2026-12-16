@@ -476,6 +476,14 @@ def _verify_apply_snapshot(root: Path, state_dir: Path, lease, record: dict) -> 
                             record["target_version"]), root, state_dir, lease)
 
 
+def _consume_recovered_apply(state_dir: Path, request_id: str) -> None:
+    # A process killed during apply never reaches process_request's cleanup.
+    # Consume its queue entry before clearing the proof, otherwise startup can
+    # immediately apply the very release it just rolled back.
+    (state_dir / "requests" / f"{request_id}.json").unlink(missing_ok=True)
+    (state_dir / "apply-transaction.json").unlink(missing_ok=True)
+
+
 def recover_if_interrupted(root: Path, state_dir: Path) -> bool:
     """Discover recovery from an apply transaction, never from audit or queue history."""
     from core.update_lease import UpdateLease
@@ -491,7 +499,12 @@ def recover_if_interrupted(root: Path, state_dir: Path) -> bool:
             state = None
         if not isinstance(state, dict) or state.get("request_id") != request_id:
             state = {"state": "RUNNING", "request_id": request_id, "action": "update", "log": []}
-        elif state.get("state") in {"SUCCEEDED", "ROLLED_BACK"}:
+        elif state.get("state") == "ROLLED_BACK":
+            # A second interruption may leave the terminal result but not
+            # complete its queue cleanup. No host mutation should be repeated.
+            _consume_recovered_apply(state_dir, request_id)
+            return True
+        elif state.get("state") == "SUCCEEDED":
             return False
         try:
             _verify_apply_snapshot(root, state_dir, lease, record)
@@ -503,7 +516,7 @@ def recover_if_interrupted(root: Path, state_dir: Path) -> bool:
         state["target_version"] = record["target_version"]
         transition(state_dir, state, "RECOVERING", "Interrupted apply confirmed; restoring last good release")
         _attempt_rollback(root, state_dir, state, lease)
-        (state_dir / "apply-transaction.json").unlink(missing_ok=True)
+        _consume_recovered_apply(state_dir, request_id)
         return state.get("state") == "ROLLED_BACK"
 
 
@@ -543,7 +556,8 @@ def verify_restored_release() -> None:
 
 def _attempt_rollback(root: Path, state_dir: Path, state: dict, lease) -> None:
     """Shared rollback logic for interrupted update recovery."""
-    output = run_fenced(host_command(root, "rollback"), root, state_dir, lease)
+    output = run_fenced(host_command(root, "rollback"), root, state_dir, lease,
+                       {"VERTEP_UPDATE_STATUS_FILE": str(state_dir / "status.json")})
     state["log"].extend(output.splitlines()[-100:])
     try:
         verify_restored_release()

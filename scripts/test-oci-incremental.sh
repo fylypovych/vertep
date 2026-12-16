@@ -10,7 +10,8 @@ web-code: change rendered title in web-v2/src/index.html; freeze identity
 dependency: add colorama==0.4.6 to root requirements.txt; freeze identity
 shared-contract: change copied core/logging_config.py; freeze identity
 base: replace only the Web UI nginx pin with a different digest; freeze identity
-A: baseline build and seed shared daemon; B: fresh builder imports A cache; pulls share daemon state.
+A: baseline build; B: fresh builder imports A cache. Per scenario × component: isolated warm A→B and isolated cold B Docker stores.
+Pull stores: provision locally with OCI_BENCH_PULL_PROVIDER (acquire/release protocol); Docker runtime and GHCR lifecycle remain separate gates.
 Software pins: CORE/Python, Web UI/Node and nginx A/B. No public push or production operation.
 PLAN
     exit 0
@@ -22,6 +23,8 @@ fi
 for tool in git docker jq curl python3; do command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 2; }; done
 [[ ${DOCKER_HOST:-unix:///var/run/docker.sock} == unix:///var/run/docker.sock && -z ${DOCKER_CONTEXT:-} ]]
 docker --context default info >/dev/null
+provider=${OCI_BENCH_PULL_PROVIDER:?Set OCI_BENCH_PULL_PROVIDER to an executable with acquire/release support}
+[[ $provider == /* && -x $provider ]]
 python_pin=${OCI_BENCH_PYTHON:?Set OCI_BENCH_PYTHON (python:3.12-slim@sha256:...)}
 node_pin=${OCI_BENCH_NODE:?Set OCI_BENCH_NODE (node:24-slim@sha256:...)}
 nginx_a=${OCI_BENCH_NGINX_A:?Set OCI_BENCH_NGINX_A (nginx:1.27-alpine@sha256:...)}
@@ -39,8 +42,16 @@ registry=""
 a=""
 b=""
 d=(docker --context default)
+declare -a active_stores=()
+declare -A used_ids=() used_roots=()
+build_id=$("${d[@]}" info --format '{{.ID}}')
+build_root=$("${d[@]}" info --format '{{.DockerRootDir}}')
+[[ -n $build_id && $build_root == /* ]]
+used_ids[$build_id]=1
+used_roots[$build_root]=1
 cleanup() {
-    local rc=$?
+    local rc=$? store
+    for store in "${active_stores[@]}"; do "$provider" release "$store" >/dev/null 2>&1 || true; done
     [[ -z $b ]] || "${d[@]}" buildx rm "$b" >/dev/null 2>&1 || true
     [[ -z $a ]] || "${d[@]}" buildx rm "$a" >/dev/null 2>&1 || true
     [[ -z $registry ]] || "${d[@]}" rm -f "$registry" >/dev/null 2>&1 || true
@@ -85,19 +96,52 @@ build() {
         "http://$host/v2/$component/manifests/$variant" > "$report/$component-$variant.manifest.json"
     jq -e '.layers | length > 0' "$report/$component-$variant.manifest.json" >/dev/null
 }
+acquire_store() {
+    local store=$1 identity store_id store_root
+    active_stores+=("$store")
+    socket=$("$provider" acquire "$store")
+    [[ $socket == /* && -S $socket && $socket != /var/run/docker.sock ]]
+    local -a isolated=(docker --host "unix://$socket")
+    identity=$("${isolated[@]}" info --format '{{.ID}} {{.DockerRootDir}}')
+    read -r store_id store_root <<< "$identity"
+    [[ -n $store_id && $store_root == /* && ! ${used_ids[$store_id]+seen} && ! ${used_roots[$store_root]+seen} ]]
+    [[ -z $("${isolated[@]}" image ls -aq) && -z $("${isolated[@]}" container ls -aq) ]]
+    used_ids[$store_id]=1
+    used_roots[$store_root]=1
+    printf '%s\t%s\t%s\n' "$store" "$store_id" "$store_root" >> "$report/pull-stores.tsv"
+}
+release_store() {
+    "$provider" release "$1"
+    unset "active_stores[${#active_stores[@]}-1]"
+}
 pull() {
-    local variant=$1 component=$2 started
+    local variant=$1 component=$2 stem=$3 started
     started=$(date -u +%FT%T.%NZ)
-    curl --fail-with-body --no-buffer --unix-socket /var/run/docker.sock -X POST -G \
+    curl --fail-with-body --no-buffer --unix-socket "$socket" -X POST -G \
         --data-urlencode "fromImage=$host/$component" --data-urlencode "tag=$variant" \
         --data-urlencode 'platform=linux/amd64' http://docker/images/create \
         | python3 -u -c 'import json,sys,time; failed=False
 for line in sys.stdin:
     row=json.loads(line); failed |= bool(row.get("error")); print(json.dumps({"observed_ns":time.monotonic_ns(),**row}))
-sys.exit(int(failed))' > "$report/$component-$variant.pull.ndjson"
-    "${d[@]}" logs --since "$started" "$registry" > "$report/$component-$variant.registry.log" 2>&1
+sys.exit(int(failed))' > "$report/$stem.pull.ndjson"
+    "${d[@]}" logs --since "$started" "$registry" > "$report/$stem.registry.log" 2>&1
+    docker --host "unix://$socket" image inspect "$host/$component:$variant" > "$report/$stem.inspect.json"
+    local digest
+    digest=$(awk 'tolower($1)=="docker-content-digest:" {gsub(/\r/, "", $2); print $2}' "$report/$component-$variant.headers")
+    [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]]
+    jq -e --arg ref "$host/$component@$digest" 'any(.[0].RepoDigests[]; . == $ref)' "$report/$stem.inspect.json" >/dev/null
 }
-for component in core web publisher; do build baseline "$component" "$a" "$scratch/base" "$version" "$commit"; pull baseline "$component"; done
+measure_pair() {
+    local variant=$1 component=$2 stem="$2-$1" warm="$id-$2-$1-warm" cold="$id-$2-$1-cold"
+    acquire_store "$warm"
+    pull baseline "$component" "$stem-seed"
+    pull "$variant" "$component" "$stem-warm"
+    release_store "$warm"
+    acquire_store "$cold"
+    pull "$variant" "$component" "$stem-cold"
+    release_store "$cold"
+}
+for component in core web publisher; do build baseline "$component" "$a" "$scratch/base" "$version" "$commit"; done
 for variant in identity web-code dependency shared-contract base; do
     src="$scratch/$variant"
     cp -a "$scratch/base" "$src"
@@ -112,11 +156,14 @@ for variant in identity web-code dependency shared-contract base; do
     esac
     diff -qr "$scratch/base" "$src" > "$report/$variant.inputs.diff" || [[ $? == 1 ]]
     # Each candidate receives a fresh builder; it has no local state from its siblings.
-    for component in core web publisher; do build "$variant" "$component" "$b" "$src" "$test_version" "$test_commit"; pull "$variant" "$component"; done
+    for component in core web publisher; do build "$variant" "$component" "$b" "$src" "$test_version" "$test_commit"; done
     if [[ $variant != base ]]; then
         "${d[@]}" buildx rm "$b" >/dev/null
         new_builder "$b"
     fi
+done
+for variant in identity web-code dependency shared-contract base; do
+    for component in core web publisher; do measure_pair "$variant" "$component"; done
 done
 python3 - "$report" <<'PY'
 import json
@@ -151,7 +198,11 @@ def registered_bytes(stem):
     successful_blobs = [line for line in lines if "http.request.method=GET" in line
                         and "/blobs/" in line and re.search(r"http.response.status=20[06]\b", line)]
     sizes = [re.search(r"http.response.written=(\d+)\b", line) for line in successful_blobs]
-    return None if any(size is None for size in sizes) else sum(int(size[1]) for size in sizes)
+    if any(size is None for size in sizes):
+        return None
+    total = sum(int(size[1]) for size in sizes)
+    # A fresh content store must transfer blobs. Zero bytes is valid only after seeding A.
+    return None if total == 0 and not stem.endswith("-warm") else total
 
 def bounds(stem, statuses):
     rows = [json.loads(line) for line in (p / f"{stem}.pull.ndjson").read_text().splitlines()]
@@ -172,12 +223,22 @@ for variant, changed in expected.items():
             manifest_before=before_digest, manifest_after=digest, matches_expected=matched,
             layers_before=before, layers_after=layers,
             predicted_new_compressed_layer_bytes=sum(size for key, size in layers.items() if key not in before),
-            observed_shared_daemon_baseline_blob_payload_bytes=registered_bytes(f"{component}-baseline"),
-            observed_shared_daemon_candidate_blob_payload_bytes=registered_bytes(stem),
-            observed_download_event_span_seconds=bounds(stem, {"Downloading", "Download complete"}),
-            observed_extract_event_span_seconds=bounds(stem, {"Extracting", "Pull complete"}),
+            observed_seed_a_blob_payload_bytes=registered_bytes(stem + "-seed"),
+            observed_warm_b_blob_payload_bytes=registered_bytes(stem + "-warm"),
+            observed_cold_b_blob_payload_bytes=registered_bytes(stem + "-cold"),
+            observed_warm_b_download_event_span_seconds=bounds(stem + "-warm", {"Downloading", "Download complete"}),
+            observed_warm_b_extract_event_span_seconds=bounds(stem + "-warm", {"Extracting", "Pull complete"}),
+            observed_cold_b_download_event_span_seconds=bounds(stem + "-cold", {"Downloading", "Download complete"}),
+            observed_cold_b_extract_event_span_seconds=bounds(stem + "-cold", {"Extracting", "Pull complete"}),
             buildkit_cached_log_steps=(p / f"{stem}.build.log").read_text().count(" CACHED"),
         ))
-(p / "result.json").write_text(json.dumps({"digest_expectations_matched": all_matched, "pull_measurement_scope": "shared-daemon cumulative; not scenario-isolated", "rows": rows}, indent=2) + "\n")
-sys.exit(0 if all_matched else 1)
+metrics_complete = all(all(r[k] is not None for k in ("observed_seed_a_blob_payload_bytes",
+    "observed_warm_b_blob_payload_bytes", "observed_cold_b_blob_payload_bytes")) for r in rows)
+status = "FAIL" if not all_matched else "PASS" if metrics_complete else "INCOMPLETE"
+(p / "result.json").write_text(json.dumps({"oci_measurement_status": status,
+    "digest_expectations_matched": all_matched, "pull_measurement_scope": "fresh stores per scenario/component; warm A→B and independent cold B",
+    "blob_metrics_complete": metrics_complete, "deployment_pull_recreate": "NOT_RUN",
+    "ghcr_inter_runner_cache": "NOT_RUN", "rows": rows}, indent=2) + "\n")
+# Keep the report, but do not report a green protocol exit without reliable bytes.
+sys.exit(1 if not all_matched else 0 if metrics_complete else 2)
 PY

@@ -212,6 +212,8 @@ services:
       COMFYUI_ROOT: /data/config/comfyui-runtime
       OLLAMA_URL: http://ollama:11434
       OLLAMA_MODEL: "${OLLAMA_MODEL:-}"
+      # The pull guard must measure the exact bind source used by Ollama below.
+      OLLAMA_MODELS_DIR: /vertep_share/models/ollama
       OLLAMA_HEALTH_URL: http://ollama:11434/api/tags
       TTS_URL: "${TTS_URL:-http://tts:8090}"
       TTS_HEALTH_URL: http://tts:8090/health

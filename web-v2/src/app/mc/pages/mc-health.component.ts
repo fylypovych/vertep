@@ -16,7 +16,11 @@ import { HealthController } from '../../health/health.controller';
     <div class="mc-health-grid grid gap-4" data-testid="health-page">
       <div class="flex items-center justify-between">
         <h3 class="text-lg font-semibold text-foreground">{{ 'Стан системи' | t }}</h3>
-        <a [href]="grafanaUrl()" target="_blank" class="text-sm text-success hover:text-foreground font-medium">Grafana</a>
+        @if (grafanaUrl(); as url) {
+          <a [href]="url" target="_blank" rel="noopener noreferrer" class="text-sm text-success hover:text-foreground font-medium">Grafana</a>
+        } @else {
+          <span class="text-sm text-muted-foreground">{{ 'Посилання на Grafana недоступне' | t }}</span>
+        }
       </div>
 
       @if (healthState.loading() && !healthState.data()) {
@@ -32,10 +36,6 @@ import { HealthController } from '../../health/health.controller';
           <div class="bg-card border border-border rounded-xl p-3">
             <p class="text-xs text-muted-foreground mb-1">{{ 'Сервіс' | t }}</p>
             <p class="text-sm font-medium text-foreground">{{ (service() === 'core' ? 'Основний вузол' : service()) | t }}</p>
-          </div>
-          <div class="bg-card border border-border rounded-xl p-3">
-            <p class="text-xs text-muted-foreground mb-1">{{ 'Активних завдань' | t }}</p>
-            <p class="text-sm font-medium text-foreground">{{ jobsCount() }}</p>
           </div>
         </div>
 
@@ -67,11 +67,7 @@ import { HealthController } from '../../health/health.controller';
 
         <div class="">
           <h4 class="text-sm font-medium text-foreground mb-2">{{ 'Метрики' | t }}</h4>
-          <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div class="bg-card border border-border rounded-xl p-3">
-              <p class="text-xs text-muted-foreground">{{ 'Всього завдань' | t }}</p>
-              <p class="text-xl font-bold text-foreground">{{ metrics()['jobs_total'] || 0 }}</p>
-            </div>
+          <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             <div class="bg-card border border-border rounded-xl p-3">
               <p class="text-xs text-muted-foreground">{{ 'Готові до виконання' | t }}</p>
               <p class="text-xl font-bold text-foreground">{{ metrics()['queue_ready'] || 0 }}</p>
@@ -85,25 +81,6 @@ import { HealthController } from '../../health/health.controller';
               <p class="text-xl font-bold text-foreground">{{ metrics()['workers_online'] || 0 }}</p>
             </div>
           </div>
-
-          @if (jobsByStatus().length > 0) {
-            <div class="mt-4">
-              <h5 class="text-xs font-medium text-muted-foreground mb-2">{{ 'Завдання за станом' | t }}</h5>
-              <div class="flex flex-wrap gap-2">
-                @for (item of jobsByStatus(); track item.status) {
-                  <span class="px-2 py-1 rounded-full text-xs"
-                        [class.mc-health-ok-surface]="item.count > 0 && ['READY', 'PUBLISHED'].includes(item.status)"
-                        [class.text-success]="item.count > 0 && ['READY', 'PUBLISHED'].includes(item.status)"
-                        [class.mc-health-error-surface]="item.count > 0 && ['FAILED', 'CANCELLED'].includes(item.status)"
-                        [class.text-destructive]="item.count > 0 && ['FAILED', 'CANCELLED'].includes(item.status)"
-                        [class.bg-secondary]="!['READY', 'PUBLISHED', 'FAILED', 'CANCELLED'].includes(item.status) || item.count === 0"
-                        [class.text-muted-foreground]="!['READY', 'PUBLISHED', 'FAILED', 'CANCELLED'].includes(item.status) || item.count === 0">
-                    {{ (item.status) | t }}: {{ item.count }}
-                  </span>
-                }
-              </div>
-            </div>
-          }
         </div>
 
         <div>

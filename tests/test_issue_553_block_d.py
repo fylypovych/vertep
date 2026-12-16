@@ -232,10 +232,10 @@ def test_d5_and_d17_backup_availability_publishing_and_catalog_polling(monkeypat
     assert 'data-testid="settings-publishing"' in pub_ts
     assert 'data-testid="publishing-public-url"' in pub_ts
 
-    mod_ts = (ROOT / "web-v2" / "src" / "app" / "modules" / "module-management.component.ts").read_text(
+    mod_ts = (ROOT / "web-v2" / "src" / "app" / "modules" / "module-management.controller.ts").read_text(
         encoding="utf-8"
     )
-    assert "this.api.catalog()" in mod_ts.split("refreshRuntime()", 1)[1].split("load(): void", 1)[0]
+    assert "this.api.catalog()" in mod_ts.split("private refreshRuntime(): void", 1)[1].split("load(): void", 1)[0]
 
     # Legacy backup role works via BACKUP_URL without backup module in ModuleLifecycle.
     class _Ok:

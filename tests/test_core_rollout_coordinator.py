@@ -14,6 +14,7 @@ import importlib.util
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tarfile
 import threading
@@ -61,9 +62,15 @@ def _prepare(root: Path, state_dir: Path, monkeypatch) -> None:
     monkeypatch.setenv("VERTEP_ROOT", str(root))
     monkeypatch.setenv("UPDATE_STATE_DIR", str(state_dir))
     monkeypatch.setenv("SYSTEM_STATE_BACKEND", "file")
-    # A real CORE self-test: the local "backup" role does a storage
-    # read-after-write check, so the bound self-test is genuinely executed.
-    monkeypatch.setenv("NODE_ADDITIONAL_ROLES", "backup")
+    # A real CORE self-test: select Backup through the applied deployment
+    # plan, then prove its local storage read/write path.
+    config = root / "config"
+    config.mkdir()
+    (config / "deployment-plan.json").write_text(json.dumps({
+        "schema": 2, "system_components": ["core", "worker"],
+        "selected_modules": ["backup"],
+    }), encoding="utf-8")
+    monkeypatch.setenv("NODE_CONFIG_PATH", str(config / "node-credentials.json"))
     monkeypatch.setenv("BACKUP_ROOT", str(state_dir / "backups"))
 
 
@@ -325,6 +332,28 @@ def test_cancel_during_active_restart_stops_consumer_without_delayed_restart(
     assert _health(root) == before, "a cancelled restart still replaced the runtime"
 
 
+_STOP_AGENT_BEFORE_APPLY_COMMIT = r'''
+import importlib.util
+import os
+import sys
+from pathlib import Path
+
+agent_path, root, state_dir, request = map(Path, sys.argv[1:])
+spec = importlib.util.spec_from_file_location("update_agent_interrupted", agent_path)
+agent = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(agent)
+unlink = Path.unlink
+
+def interrupt_at_commit(path, *args, **kwargs):
+    if path == state_dir / "apply-transaction.json":
+        os._exit(42)
+    return unlink(path, *args, **kwargs)
+
+Path.unlink = interrupt_at_commit
+agent.process_request(root, state_dir, request, skip_drain=True)
+'''
+
+
 def test_interrupted_apply_recovers_previous_runtime_instance_after_restart(
         agent, disposable_deployment, tmp_path, monkeypatch, signed_update_server):
     """A host apply interrupted by a restart is recovered by rolling the active
@@ -338,23 +367,35 @@ def test_interrupted_apply_recovers_previous_runtime_instance_after_restart(
     signed_update_server.publish("0.0.0.2", archive)
 
     request_file = requests / ("b" * 32 + ".json")
-    request_file.write_text(json.dumps({"request_id": "b" * 32, "action": "update",
+    operation_id = "b" * 32
+    request_file.write_text(json.dumps({"request_id": operation_id, "action": "update",
                                         "target_version": "0.0.0.2"}), encoding="utf-8")
-    assert agent.process_request(root, state_dir, request_file, skip_drain=True) is True
+    # Interrupt the process after the real host mutation but before the agent
+    # commits it. Durable evidence must come from the agent and host themselves.
+    child = subprocess.run(
+        [sys.executable, "-c", _STOP_AGENT_BEFORE_APPLY_COMMIT, str(ROOT / "scripts" / "update-agent.py"),
+         str(root), str(state_dir), str(request_file)],
+        capture_output=True, text=True, env={**os.environ, "PYTHONPATH": str(ROOT)}, timeout=90)
+    assert child.returncode == 42, (child.stdout, child.stderr)
     assert _active_version(root) == "0.0.0.2"
-
-    # The host agent died in the middle of the apply; the durable status is the
-    # only evidence the new agent has after the restart.
+    assert _health(root)["version"] == "0.0.0.2"
     status_path = state_dir / "status.json"
-    interrupted = json.loads(status_path.read_text(encoding="utf-8"))
-    interrupted.update({"state": "RUNNING", "phase": "UPDATING"})
-    status_path.write_text(json.dumps(interrupted), encoding="utf-8")
+    assert json.loads(status_path.read_text(encoding="utf-8"))["state"] == "RUNNING"
+    assert (state_dir / "apply-transaction.json").is_file()
+    assert request_file.is_file()
+    unrelated = requests / ("c" * 32 + ".json")
+    unrelated.write_text(json.dumps({"request_id": "c" * 32, "action": "check"}), encoding="utf-8")
 
-    agent.recover_if_interrupted(root, state_dir)
+    assert agent.recover_if_interrupted(root, state_dir) is True
 
     recovered = json.loads(status_path.read_text(encoding="utf-8"))
-    assert recovered["state"] == "ROLLED_BACK"
+    assert recovered["state"] == "ROLLED_BACK" and recovered["request_id"] == operation_id
     assert _active_version(root) == "0.0.0.1"
+    assert _health(root)["operation_id"] == operation_id
+    assert not (state_dir / "apply-transaction.json").exists()
+    assert not request_file.exists(), "startup must not silently replay a rolled-back request"
+    assert unrelated.is_file()
+    assert agent.recover_if_interrupted(root, state_dir) is False
     journal = _journal(state_dir)
     assert any(event.get("message") == "Previous release restored" for event in journal)
 

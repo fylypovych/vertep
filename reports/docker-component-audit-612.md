@@ -1,7 +1,7 @@
 # #612: аудит інкрементальної доставки
 
-Базовий commit: `11308e1d3dfb5c29749af8752573f095f5a41a74` (0.0.5.61).
-Огляд коду й автоматизований протокол, не результат фізичного OCI прогону.
+Історичний базовий commit: `11308e1d3dfb5c29749af8752573f095f5a41a74` (0.0.5.61).
+Повторна локальна звірка: main `1489ccb0b47169d8c09c5ef9c908331790a49134` (0.0.5.70). Далі описано нові перевірки поверх цього SHA, не результат фізичного OCI-прогону.
 [Попередня звірка](https://github.com/fylypovych/vertep/issues/612#issuecomment-7736864095).
 
 | Область | Що видно з коду | Що ще треба довести |
@@ -18,7 +18,10 @@
 - `scripts/test-oci-incremental.sh --disposable NEW_REPORT_DIRECTORY` на ізольованому Linux Docker з buildx і локальним socket. Передати чотири перевірені pins: `OCI_BENCH_PYTHON`, `OCI_BENCH_NODE`, `OCI_BENCH_NGINX_A`, `OCI_BENCH_NGINX_B`. Не використовувати daemon загального/бойового стенду: протокол залишає свої тестові image refs і використовує локальний cache.
 - Вхідний код — git archive точного HEAD, а не незакомічене дерево; A/B лишає SHA та версію незмінними, крім identity-сценарію. Зміни: rendered Web title, тільки root Python dependency, спільний CORE+Publisher input, інший nginx digest. Порівнюються стиснені registry layer digests і manifest digests, не Docker diff IDs.
 - У каталозі доказів: source SHA, pins, команди, input diffs, BuildKit logs, registry manifests, pull progress і registry access logs, summary JSON. Фактичні bytes — payload успішних blob GET у логах (не TLS/wire overhead). Download/extraction — observed phase event spans, не точна серверна тривалість; null за відсутності доказів. Зміна manifest є перевіркою вихідного артефакту, не підтвердженням відбору deploy/update.
-- Усі baseline і candidate pulls використовують спільний daemon із накопичувальним кешем, зокрема між компонентами й сценаріями. Ці байти є спостереженням для порядку запуску, не ізольованим A/B і не cold-cache доказом. Для приймання потрібен новий Docker data-root для кожної пари «сценарій × компонент»: лише A, потім відповідний B; окремий чистий B для cold comparison. Видалення image refs не еквівалентне очищенню content store.
+- Для кожної пари «сценарій × компонент» потрібні два одноразові root/data stores. **Warm**: чистий Docker daemon отримує A, потім B. **Cold**: інший чистий daemon отримує лише B. Скрипт відхиляє reuse Docker ID або DockerRootDir (включно з daemon збірки), непорожній перелік образів/контейнерів та неоднозначний digest image після pull. `pull-stores.tsv` реєструє ізоляцію. Відсутня метрика позначається `null`, а не нулем.
+- Provisioning: встановити `OCI_BENCH_PULL_PROVIDER=/absolute/path/to/operator-provider`. Виклик `acquire RUN_UNIQUE_STORE_ID` створює тимчасовий локальний daemon зі свіжим Docker root **та незалежним content-store**, зі спільною з registry loopback мережею; stdout містить тільки шлях до Unix socket. `release RUN_UNIQUE_STORE_ID` ідемпотентно видаляє лише цей вимірювальний daemon та його власний store. Скрипт не запускає privileged Docker-in-Docker сам і не видаляє образи звичайного daemon. Оператор забезпечує fresh content-store; порожній список образів сам по собі не доказ чистого content cache.
+- Результат вимірювання позначається `INCOMPLETE` і завершується кодом 2, якщо digest перевірено, але логи не доводять обсяг фактичної передачі. Нульовий трафік допустимий лише для прогрітого B.
+- Локальна перевірка відбору: зміна `web-v2/src/index.html` вибирає лише Web UI, а `core/logging_config.py` і `core/__init__.py` впливають на CORE та Publisher, який копіює їх під час збірки. Маніфести перевіряють артефакти, а не фактичний deploy; у JSON окремі gates `deployment_pull_recreate` і `ghcr_inter_runner_cache` лишаються `NOT_RUN`.
 - **Не виконано:** на доступному хмарному середовищі немає Docker CLI/daemon; нових OCI digests, measurements, build/cache PASS або стендового приймання не заявлено. Історичні 2,90 MB не перенесено на цей SHA.
 
 ## Підтвердження інших критеріїв

@@ -1,4 +1,6 @@
 """D1: real disposable PostgreSQL restart under live module HTTP handlers."""
+import io
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -10,6 +12,7 @@ import pytest
 from tests.module_postgres import _port, _wait
 from tests.test_brands_module_e2e import api, brands  # noqa: F401
 from tests.test_characters_lifecycle_e2e import _call, installed, complete_profile  # noqa: F401
+from tests.test_monitoring_ingest_e2e import monitoring, _place  # noqa: F401
 
 
 @pytest.fixture
@@ -69,6 +72,11 @@ def test_brands_api_recovers_after_real_postgres_restart(brands, restartable_pos
     connection = brands_module._state["connection"]
     stop()
     _liveness(brands["server"])  # Liveness is not a database availability claim.
+    assert brands["lifecycle"].record("brands")["state"] == "ACTIVE"
+    assert api.runtime.modules.ready_instances("brands")
+    unavailable = api.get("/api/brands")
+    assert unavailable.status_code == 503
+    assert unavailable.json()["detail"] == "Brands database is temporarily unavailable"
     start()
     read = api.get("/api/brands")
     assert read.status_code == 200 and read.json()[0]["id"] == record["id"], read.text
@@ -88,7 +96,58 @@ def test_characters_api_recovers_after_real_postgres_restart(installed, restarta
     assert _call(installed, "POST", "/characters?brand_id=brand-b", body=expected)[0] == 201
     stop()
     _liveness(installed["server"])
+    assert installed["lifecycle"].record("characters")["state"] == "ACTIVE"
+    assert installed["api"].runtime.modules.ready_instances("characters")
+    assert _call(installed, "GET", path)[0] == 503
     start()
     status, read = _call(installed, "GET", path)
     assert status == 200 and read["id"] == "restart-proof", (status, read)
     assert character_database_pool["connections"][0] is not installed["connection"]
+
+
+def test_monitoring_credential_route_remains_available_across_postgres_restart(
+        monitoring, restartable_postgres, monkeypatch):
+    from core import first_run
+    from core.module.gateway import TOKEN_KEY_NAME, secret_key
+    from core.module.service import DATABASE_SECRET
+
+    dsn, stop, start = restartable_postgres
+    _place(monitoring)
+    parsed = urlparse(dsn)
+    monkeypatch.setenv("VERTEP_MODULE_DATABASE_URL", dsn)
+    monkeypatch.delenv("VERTEP_MODULE_DATABASE_HOST", raising=False)
+    monkeypatch.delenv("VERTEP_MODULE_DATABASE_PORT", raising=False)
+    issued = monitoring["issued"]["monitoring"]
+    secret_path = secret_key("monitoring", DATABASE_SECRET)
+    records = {TOKEN_KEY_NAME: first_run.ensure_secret_store()[TOKEN_KEY_NAME],
+               secret_path: json.dumps(issued)}
+    monkeypatch.setattr(first_run, "ensure_secret_store", lambda: records)
+    calls = []
+
+    def loopback_core(request, timeout):
+        # Bridge the actual Monitoring request to CORE's ASGI app. Do not stub
+        # credential scope/authorization, or copy a browser session into it.
+        assert request.selector == "/api/modules/self/database"
+        assert timeout == 10
+        headers = dict(request.header_items())
+        response = monitoring["api"].get(request.selector, headers={**headers, "Authorization": ""})
+        calls.append(response.status_code)
+        assert response.status_code == 200
+        return io.BytesIO(response.content)
+
+    module = monitoring["module"]
+    monkeypatch.setattr(module, "CORE", "http://127.0.0.1")
+    monkeypatch.setattr(module.urllib.request, "urlopen", loopback_core)
+
+    def verify():
+        result = module._core_database()
+        assert result["role"] == issued["role"]
+        assert result["schema"] == issued["schema"]
+        assert result["host"] == parsed.hostname and result["port"] == parsed.port
+
+    verify()
+    stop()
+    verify()
+    start()
+    verify()
+    assert calls == [200, 200, 200]

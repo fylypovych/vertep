@@ -374,8 +374,11 @@ def _activate(version: str, previous) -> None:
     except OSError:
         _activate_by_copy(version)
     shutil.copyfile(ROOT / "current" / "VERSION", ROOT / "VERSION")
-    (ROOT / ".activation.json").write_text(
-        json.dumps({"current": version, "previous": previous}), encoding="utf-8")
+    activation = {"current": version, "previous": previous}
+    if previous:
+        activation["transaction_id"] = os.environ.get("VERTEP_UPDATE_TRANSACTION_ID")
+        activation["previous_digest"] = _layout().tree_digest(ROOT / "releases" / previous)
+    (ROOT / ".activation.json").write_text(json.dumps(activation), encoding="utf-8")
 
 
 def _runtime_record() -> dict:
@@ -474,6 +477,18 @@ def main() -> None:
         if (ROOT / "fail-migration").exists():
             raise SystemExit(9)
         _restart_runtime()
+    elif action == "verify-update-recovery":
+        transaction_id, target = sys.argv[2:]
+        activation = _activation()
+        previous = activation.get("previous")
+        if (not previous or not transaction_id or activation.get("transaction_id") != transaction_id
+                or activation.get("current") != target
+                or (ROOT / "current" / "VERSION").read_text().strip() != target):
+            raise SystemExit("Update recovery does not match the active transaction")
+        snapshot = ROOT / "releases" / previous
+        if (not (snapshot / "VERSION").is_file()
+                or _layout().tree_digest(snapshot) != activation.get("previous_digest")):
+            raise SystemExit("Previous release is missing or changed")
     elif action == "rollback":
         previous = _activation().get("previous")
         if not previous:

@@ -166,7 +166,7 @@
               </div>
               <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
-                  <label class="block text-sm font-medium text-foreground mb-1">Workflow</label>
+                  <label class="block text-sm font-medium text-foreground mb-1">{{ 'Робочий процес' | t }}</label>
                   <select [(ngModel)]="editForm.workflow" class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
                     <option value="">{{ 'Без workflow' | t }}</option>
                     @for (workflow of workflows(); track workflow.kind + '/' + workflow.name) {
@@ -278,7 +278,7 @@
         </div>
         @if (job()!.workflow) {
           <div class="bg-muted rounded-lg p-4 col-span-2">
-            <p class="text-xs text-muted-foreground mb-1">Workflow</p>
+            <p class="text-xs text-muted-foreground mb-1">{{ 'Робочий процес' | t }}</p>
             <p class="text-sm font-medium text-foreground font-mono">{{ job()!.workflow }}</p>
             @if (job()!.workflow!.endsWith('/demo.json')) {
               <p class="text-xs text-muted-foreground mt-1" data-testid="job-demo-workflow">{{ 'Workflow не вибрано — використано вбудований демонстраційний' | t }}</p>
@@ -519,7 +519,7 @@
 
       @if (hasTimeline()) {
         <div class="mt-6">
-          <h4 class="text-sm font-medium text-foreground mb-3">Timeline</h4>
+          <h4 class="text-sm font-medium text-foreground mb-3">{{ 'Хронологія' | t }}</h4>
           <div class="bg-muted rounded-lg p-4 space-y-4">
             @for (stageEntry of timelineStages(); track stageEntry.name) {
               <div class="flex gap-3">

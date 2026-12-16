@@ -50,13 +50,14 @@ class BackupRuntime(Runtime):
         self.snapshot = None
 
     def run(self, args, **kwargs):
-        if args[:3] == ["docker", "exec", "backup"] and "removal-snapshot" in args:
+        if args[:9] == ["docker", "exec", "-e", "BACKUP_REMOTE_CMD=", "backup",
+                        "python", "-m", "services.backup_service", "removal-snapshot"]:
             self.calls.append(args)
             if self.snapshot is None:
                 return SimpleNamespace(returncode=1, stdout="", stderr="pg_dump failed")
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
-                self.snapshot(args[args.index("removal-snapshot"):])
+                self.snapshot(args[8:])
             return SimpleNamespace(returncode=0, stdout=output.getvalue(), stderr="")
         return super().run(args, **kwargs)
 
@@ -124,30 +125,44 @@ def _main(args, capsys):
 def test_summary_shows_components_and_backup_choice_and_no_stops_without_changes(install, monkeypatch, capsys):
     host, runtime = install
     monkeypatch.setattr(r.sys.stdin, "isatty", lambda: True)
-    answers = iter(["db", "NO"])
+    answers = iter(["2", "db", "NO"])
     prompts = []
     monkeypatch.setattr("builtins.input", lambda prompt: prompts.append(prompt) or next(answers))
     code, output = _main(["--root", str(host.root)], capsys)
     assert code == 1 and "не підтверджене" in output
     assert "CORE 0.0.5.30" in output and "модуль brands 0.0.4.20 (active)" in output
     assert "full" in output and "db" in output and "none" in output
-    assert prompts == ["Оберіть копію [full/db/none]: ", "Підтвердити видалення за цим переліком? [YES/NO]: "]
+    assert prompts == ["Оберіть 1 або 2: ", "Оберіть копію [full/db/none]: ",
+                       "Підтвердити видалення за цим переліком? [YES/NO]: "]
     # The ordinary view lists neither files nor their hashes.
     assert "video.mp4" not in output and "sha256" not in output and "plan_sha256" not in output
     assert not any(call[:2] == ["docker", "exec"] for call in runtime.calls)
     assert not any("rm" in call or "disable" in call for call in runtime.calls)
     assert (host.root / "storage/video.mp4").exists()
     # --dry-run keeps the full inventory.
-    code, output = _main(["--root", str(host.root), "--dry-run"], capsys)
+    code, output = _main(["--root", str(host.root), "--dry-run", "--scope", "keep-backups"], capsys)
     assert code == 0 and "storage/video.mp4" in output and "plan_sha256" in output
 
 
-def test_non_interactive_removal_requires_an_explicit_backup_choice(install, capsys):
+def test_non_interactive_removal_requires_explicit_scope_and_backup_choice(install, capsys):
     host, runtime = install
-    sha = r.plan(host, True)["plan_sha256"]
+    sha = r.plan(host, True, "keep")["plan_sha256"]
     code, output = _main(["--root", str(host.root), "--confirm", sha], capsys)
+    assert code == 1 and "--scope delete-backups|keep-backups" in output
+    code, output = _main(["--root", str(host.root), "--scope", "keep-backups", "--confirm", sha], capsys)
     assert code == 1 and "--backup full|db|none" in output
     assert (host.root / "scripts/vertep").exists() and "own" in runtime.containers
+
+
+def test_confirmation_for_one_scope_does_not_authorize_the_other(install, capsys):
+    host, runtime = install
+    keep = r.plan(host, True, "keep")["plan_sha256"]
+    code, output = _main(["--root", str(host.root), "--scope", "delete-backups",
+                          "--backup", "none", "--confirm", keep], capsys)
+    assert code == 1 and "Видалення не підтверджене" in output
+    assert (host.root / "storage/video.mp4").read_bytes() == b"old video"
+    assert not (host.root / "config/removal-in-progress.json").exists()
+    assert not any(call[:2] in (["systemctl", "stop"], ["docker", "rm"]) for call in runtime.calls)
 
 
 @pytest.mark.parametrize("failure", ["service-down", "snapshot-fails", "unverified"])
@@ -157,8 +172,8 @@ def test_failed_backup_does_not_start_the_removal(install, capsys, monkeypatch, 
         runtime.containers["backup"]["State"]["Running"] = False
     elif failure == "unverified":
         runtime.snapshot = lambda argv: print(json.dumps({"snapshot_id": "x", "verified": False}))
-    sha = r.plan(host, True)["plan_sha256"]
-    code, output = _main(["--root", str(host.root), "--backup", "full", "--confirm", sha], capsys)
+    sha = r.plan(host, True, "keep")["plan_sha256"]
+    code, output = _main(["--root", str(host.root), "--scope", "keep-backups", "--backup", "full", "--confirm", sha], capsys)
     assert code == 1 and "видалення не починалося" in output
     assert (host.root / "storage/video.mp4").read_bytes() == b"old video"
     assert (host.root / "scripts/vertep").exists()
@@ -171,8 +186,8 @@ def test_confirmed_removal_without_backup_removes_everything_and_keeps_foreign(i
     host, runtime = install
     foreign = copy.deepcopy(runtime.containers["foreign"])
     runtime.volumes["shared"] = {"Name": "shared", "Labels": {}}  # not created by this installation
-    sha = r.plan(host, True)["plan_sha256"]
-    code, output = _main(["--root", str(host.root), "--backup", "none", "--confirm", sha], capsys)
+    sha = r.plan(host, True, "keep")["plan_sha256"]
+    code, output = _main(["--root", str(host.root), "--scope", "keep-backups", "--backup", "none", "--confirm", sha], capsys)
     assert code == 0 and "SUCCEEDED" in output
     assert not host.root.exists()  # DB volume, data, config, modules and software are gone
     assert runtime.containers == {"foreign": foreign}
@@ -182,7 +197,7 @@ def test_confirmed_removal_without_backup_removes_everything_and_keeps_foreign(i
 
 def test_partial_removal_reports_what_remained_and_the_journal(install, capsys, monkeypatch):
     host, runtime = install
-    sha = r.plan(host, True)["plan_sha256"]
+    sha = r.plan(host, True, "keep")["plan_sha256"]
     original = r._execute
 
     def late_write(*args):  # content written after the confirmation is not removed
@@ -190,7 +205,7 @@ def test_partial_removal_reports_what_remained_and_the_journal(install, capsys, 
         (host.root / "operator-notes.txt").write_text("not Vertep")
         return state
     monkeypatch.setattr(r, "_execute", late_write)
-    code, output = _main(["--root", str(host.root), "--backup", "none", "--confirm", sha], capsys)
+    code, output = _main(["--root", str(host.root), "--scope", "keep-backups", "--backup", "none", "--confirm", sha], capsys)
     assert code == 2 and "PARTIAL" in output and "state.json" in output
     assert "Лишилося" in output and str(host.root / "operator-notes.txt") in output
     assert (host.root / "operator-notes.txt").read_text() == "not Vertep"
@@ -212,8 +227,8 @@ def test_backup_survives_removal_and_restores_after_clean_reinstall(install, cap
     runtime.snapshot = backup_service._removal_snapshot
     before = json.loads((root / "config/removal-ownership.json").read_text())
 
-    sha = r.plan(host, True)["plan_sha256"]
-    code, output = _main(["--root", str(root), "--backup", scope, "--confirm", sha], capsys)
+    sha = r.plan(host, True, "keep")["plan_sha256"]
+    code, output = _main(["--root", str(root), "--scope", "keep-backups", "--backup", scope, "--confirm", sha], capsys)
     assert code == 0 and "SUCCEEDED" in output, output
     copies = list((host.system / r.BACKUP_BASE).iterdir())
     assert len(copies) == 1 and str(copies[0]) in output

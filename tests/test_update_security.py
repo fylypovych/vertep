@@ -276,9 +276,9 @@ def test_bootstrap_preflight_and_text_model_provisioning_contract():
     assert 'for service in "${role_services[@]}"' in bootstrap
     assert '[[ $service == migrate ]] && continue' in bootstrap
     assert 'ps --services --filter status=running | wc -l' not in bootstrap
-    assert "'.[$role].services[]'" in bootstrap
-    assert "'.roles.profiles[$role].services[]'" not in bootstrap
-    assert 'has($role)' in bootstrap
+    assert "'.[$kind].services[]'" in bootstrap  # legacy bundle fallback
+    assert "'.deployment.modules[$module][]'" in bootstrap
+    assert 'has($service)' in bootstrap  # signed service inventory
     assert "^[0-9a-f]{12}_vertep-" in bootstrap
     assert 'docker rm -f "$stale_id"' in bootstrap
     recovery_unit = (Path(__file__).parents[1] / "installer/vertep-startup-recovery.service").read_text()
@@ -308,7 +308,7 @@ def test_bootstrap_resume_updates_managed_env_and_preserves_unknown_settings():
     assert 'managed_keys = {line.split("=", 1)[0]' in bootstrap
     assert 'line.split("=", 1)[0] in managed_keys' in bootstrap
     assert 'mv -f "$env_tmp" "$INSTALL_ROOT/.env"' in bootstrap
-    assert 'existing_node_role=$(env_value NODE_ROLE)' in bootstrap
+    assert 'applied_plan="$INSTALL_ROOT/config/deployment-plan.json"' in bootstrap
     assert 'existing_web_domain=$(env_value WEB_DOMAIN)' in bootstrap
     assert 'installation_complete=true' in bootstrap
     assert 'ln -sfn "$INSTALL_ROOT/scripts/vertep" /usr/local/bin/vertep' in bootstrap
@@ -404,6 +404,27 @@ def test_recovery_rejects_unverified_snapshot(tmp_path, monkeypatch):
     monkeypatch.setattr(agent, "run_fenced", verify)
     assert not agent.recover_if_interrupted(tmp_path, tmp_path)
     assert len(commands) == 1 and commands[0][-3] == "verify-update-recovery"
+
+
+def test_recover_if_interrupted_unreadable_status_with_evidence(tmp_path, monkeypatch):
+    """Only a verified apply transaction can recover an unreadable status."""
+    agent = _load_agent()
+    request_id = "a" * 32
+    _write_apply_transaction(tmp_path)
+    (tmp_path / "status.json").write_bytes(b"{truncated")
+    commands = []
+    monkeypatch.setattr(agent, "verify_restored_release", lambda: None)
+    monkeypatch.setattr(agent, "run_fenced",
+                        lambda cmd, *_args, **_kwargs: commands.append(cmd) or "")
+
+    assert agent.recover_if_interrupted(tmp_path / "root", tmp_path)
+    assert len(commands) == 2
+    assert commands[0][-3:] == ["verify-update-recovery", request_id, "0.0.5.62"]
+    assert commands[1][-1] == "rollback"
+    status = json.loads((tmp_path / "status.json").read_text(encoding="utf-8"))
+    assert (status["request_id"], status["target_version"], status["state"], status["phase"]) == (
+        request_id, "0.0.5.62", "ROLLED_BACK", "NORMAL")
+    assert not (tmp_path / "apply-transaction.json").exists()
 
 
 def test_recover_if_interrupted_unreadable_status_no_evidence(tmp_path, monkeypatch):

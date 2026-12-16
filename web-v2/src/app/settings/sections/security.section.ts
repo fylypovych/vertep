@@ -5,7 +5,7 @@ import { CommonModule } from '@angular/common';
 import { KeyValuePipe } from '@angular/common';
 import { SecurityApiService } from '../../core/api/security.api';
 import { ToastService } from '../../core/services/toast.service';
-import { SecurityCheck, CertificatesResponse, SecurityEffectiveConfig } from '../../core/models';
+import { SecurityCheck, SecurityIntegrationStatus, CertificatesResponse, SecurityEffectiveConfig } from '../../core/models';
 import { LoadingStateComponent } from '../../shared/loading-state.component';
 import { ErrorStateComponent } from '../../shared/error-state.component';
 
@@ -43,12 +43,14 @@ import { ErrorStateComponent } from '../../shared/error-state.component';
             </li>
           </ul>
         </div>
-        <div class="border border-slate-200 rounded-xl p-4 min-w-0">
+        <div class="border border-slate-200 rounded-xl p-4 min-w-0" data-testid="security-integrations">
           <h4 class="text-sm font-semibold">{{ 'Інтеграції' | t }}</h4>
-          <p class="text-sm" *ngIf="!detail.integrations?.length">{{ 'Немає активних інтеграцій' | t }}</p>
-          <ul class="text-sm list-disc pl-5">
-            <li *ngFor="let item of detail.integrations">{{ item.name }}: {{ (label(item.status)) | t }}</li>
-          </ul>
+          @if (visibleIntegrations(detail.integrations); as integrations) {
+            <p class="text-sm" *ngIf="!integrations.length">{{ 'Немає активних інтеграцій' | t }}</p>
+            <ul class="text-sm list-disc pl-5">
+              <li *ngFor="let item of integrations">{{ item.name }}: {{ (label(item.status)) | t }}</li>
+            </ul>
+          }
         </div>
         <div *ngIf="detail.effective_config as effective" class="border border-slate-200 rounded-xl p-4" data-testid="security-effective-config">
           <h4 class="text-sm font-semibold">{{ 'Ефективна конфігурація' | t }}</h4>
@@ -89,6 +91,7 @@ import { ErrorStateComponent } from '../../shared/error-state.component';
 })
 export class SecuritySectionComponent implements OnInit {
   @Input() part: 'all' | 'check' | 'certificates' = 'all';
+  @Input() showPublisherIntegrations = true;
   secCheck = signal<SecurityCheck | null>(null);
   loading = signal(false);
   certificates = signal<CertificatesResponse | null>(null);
@@ -165,6 +168,12 @@ export class SecuritySectionComponent implements OnInit {
     if (credentials.state === 'missing') return 'Жодного облікового запису адміністратора не знайдено: ні з майстра першого запуску, ні у сховищі користувачів, ні в ADMIN_PASSWORD.';
     if (credentials.problems.length) return 'Частина записів адміністратора пошкоджена; вхід працює через інше джерело.';
     return null;
+  }
+
+  visibleIntegrations(items?: SecurityIntegrationStatus[]) {
+    const integrations = items ?? [];
+    return this.showPublisherIntegrations ? integrations : integrations.filter(item =>
+      item.name !== 'publisher' && !item.name.startsWith('publisher:'));
   }
 
   label(status: string): string {

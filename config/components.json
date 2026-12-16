@@ -92,6 +92,7 @@
       "image": {"name": "vertep-module-publisher", "context": ".", "file": "modules/publisher/app/Dockerfile"},
       "package_manifest": "modules/publisher/app/manifest.yaml",
       "paths": ["modules/publisher/**", "publishers/**"],
+      "additional_image_inputs": ["core/__init__.py", "core/logging_config.py"],
       "tests": ["tests/test_publisher_durable_reconciliation.py", "tests/test_publisher_http_boundary.py",
                 "tests/test_publisher_live_adapters.py", "tests/test_publisher_oauth_state.py",
                 "tests/test_publisher_module_container.py", "tests/test_publishing_module.py",

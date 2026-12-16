@@ -65,11 +65,11 @@ export interface JobStatistics {
 export function computeJobStatistics(jobs: Job[]): JobStatistics {
   const stats: JobStatistics = { total: jobs.length, active: 0, queued: 0, waiting: 0, completed: 0, failed: 0, paused: 0, cancelled: 0 };
   for (const job of jobs) {
-    if (inStatusGroup(job.status, 'active')) stats.active++;
+    if (inStatusGroup(job.status, 'active') || job.status === 'TTS_GENERATING') stats.active++;
     else if (inStatusGroup(job.status, 'queued')) stats.queued++;
     else if (inStatusGroup(job.status, 'waiting')) stats.waiting++;
-    else if (inStatusGroup(job.status, 'completed')) stats.completed++;
-    else if (inStatusGroup(job.status, 'failed')) stats.failed++;
+    else if (inStatusGroup(job.status, 'completed') || job.status === 'VIDEO_APPROVED') stats.completed++;
+    else if (inStatusGroup(job.status, 'failed') || job.status === 'VIDEO_FAILED') stats.failed++;
     else if (job.status === 'PAUSED') stats.paused++;
     else if (job.status === 'CANCELLED') stats.cancelled++;
   }

@@ -22,6 +22,7 @@ import { V3ProfileController } from '../../v3/pages/v3-profile.controller';
   template: `
     <app-mc-entity-profile
       [displayName]="displayName()"
+      [avatarUrl]="avatarUrl()"
       [subtitle]="'@' + (profile()?.user || 'user')"
       [description]="profile()?.email || ''"
       [statusLabel]="isAdmin() ? 'Адміністратор' : 'Модератор'"
@@ -45,6 +46,14 @@ import { V3ProfileController } from '../../v3/pages/v3-profile.controller';
 
       <!-- Right column: Account details -->
       <app-mc-profile-card id="account" title="Обліковий запис" subtitle="Відображуване ім'я та контактний email" eyebrow="Профіль" [headerDivider]="true">
+        <div class="space-y-2 pt-3">
+          <label for="mc-profile-avatar" class="block text-xs font-semibold">{{ 'Змінити зображення профілю' | t }}</label>
+          <input id="mc-profile-avatar" type="file" accept="image/png,image/jpeg,image/webp" data-testid="profile-avatar-file"
+                 [disabled]="!profile() || avatarSaving()" (change)="replaceAvatar($event)">
+          <p class="text-xs">{{ 'PNG, JPEG або WebP, до 2 МБ' | t }}</p>
+          @if (avatarError()) { <p role="alert" data-testid="profile-avatar-error">{{ avatarError()! | t }}</p> }
+          @if (avatarSaved()) { <p role="status">{{ 'Зображення профілю збережено' | t }}</p> }
+        </div>
         <form [formGroup]="accountForm" (ngSubmit)="saveAccount()" class="space-y-4 pt-3" [attr.data-testid]="tid('account-form')">
           <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
@@ -136,4 +145,41 @@ import { V3ProfileController } from '../../v3/pages/v3-profile.controller';
     </app-mc-entity-profile>
   `,
 })
-export class McProfileComponent extends V3ProfileController {}
+export class McProfileComponent extends V3ProfileController {
+  private readonly avatarApi = inject(AuthApiService);
+  private readonly avatarRevision = signal(0);
+  readonly avatarSaving = signal(false);
+  readonly avatarError = signal<string | null>(null);
+  readonly avatarSaved = signal(false);
+  readonly avatarUrl = computed(() => this.profile() ? this.avatarApi.profileAvatarUrl(this.avatarRevision()) : null);
+
+  replaceAvatar(event: Event): void {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file || this.avatarSaving()) return;
+    this.avatarError.set(null);
+    this.avatarSaved.set(false);
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+      this.avatarError.set('Не вдалося прочитати зображення профілю');
+      return;
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      this.avatarError.set('Зображення профілю має бути не більше 2 МБ');
+      return;
+    }
+    this.avatarSaving.set(true);
+    this.avatarApi.updateProfileAvatar(file).subscribe({
+      next: () => {
+        this.avatarRevision.update(value => value + 1);
+        this.avatarSaving.set(false);
+        this.avatarSaved.set(true);
+      },
+      error: err => {
+        this.avatarError.set(err?.status === 422 || err?.status === 415 ? 'Не вдалося прочитати зображення профілю' :
+          err?.status === 413 ? 'Зображення профілю має бути не більше 2 МБ' : 'Не вдалося зберегти зображення профілю');
+        this.avatarSaving.set(false);
+      },
+    });
+  }
+}

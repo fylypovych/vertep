@@ -1,86 +1,127 @@
 <section class="production-board" aria-labelledby="production-board-title" data-testid="production-board">
   <header>
-    <h1 id="production-board-title">Дошка завдань · Production</h1>
-    <p>Лише перегляд. Для повної історії відкрийте завдання.</p>
+    <h1 id="production-board-title">{{ 'Дошка завдань · Production' | t }}</h1>
+    <p>{{ 'Керуйте завданнями за доступними діями або перетягуйте картки в підсвічені колонки.' | t }}</p>
   </header>
 
-  <div class="board-filters" role="group" aria-label="Фільтри виробничої дошки">
-    <label>Бренд
+  <div class="board-filters" role="group" [attr.aria-label]="'Фільтри виробничої дошки' | t">
+    <label>{{ 'Бренд' | t }}
       <select (change)="setFilter('brand_id', $any($event.target).value)">
-        <option value="">Усі доступні бренди</option>
+        <option value="">{{ 'Усі доступні бренди' | t }}</option>
         @for (id of filters().brand_ids; track id) { <option [value]="id">{{ id }}</option> }
       </select>
     </label>
-    <label>Точний статус
+    <label>{{ 'Точний статус' | t }}
       <select (change)="setFilter('status', $any($event.target).value)">
-        <option value="">Усі статуси</option>
+        <option value="">{{ 'Усі статуси' | t }}</option>
         @for (state of filters().statuses; track state) {
-          <option [value]="state">{{ statusName(state) }} ({{ state }})</option>
+          <option [value]="state">{{ statusName(state) | t }} ({{ state }})</option>
         }
       </select>
     </label>
-    <label>Пошук за темою або ID
+    <label>{{ 'Пошук за темою або ID' | t }}
       <input type="search" maxlength="200" [value]="searchText()" (input)="search($any($event.target).value)">
     </label>
   </div>
 
+  @if (actionMessage()) { <p role="status">{{ actionMessage() | t }}</p> }
+  @if (actionError()) { <p role="alert">{{ actionError() | t }}</p> }
+
   @if (failed()) {
     <div class="board-error" role="alert">
-      @if (board()) { <span>Не вдалося оновити. Показано останні отримані дані.</span> }
-      @else { <span>Не вдалося завантажити дошку.</span> }
-      <button type="button" (click)="retry()">Оновити дані</button>
+      @if (board()) { <span>{{ 'Не вдалося оновити. Показано останні отримані дані.' | t }}</span> }
+      @else { <span>{{ 'Не вдалося завантажити дошку.' | t }}</span> }
+      <button type="button" (click)="retry()">{{ 'Оновити дані' | t }}</button>
     </div>
   }
 
   @if (board(); as data) {
-    <p class="board-freshness">Дані з CORE: <time [attr.datetime]="data.observed_at">{{ data.observed_at | date:'dd.MM.yyyy HH:mm:ss' }}</time></p>
-    <label class="board-lane-select">Колонка
+    <p class="board-freshness">{{ 'Дані з CORE:' | t }} <time [attr.datetime]="data.observed_at">{{ data.observed_at | date:'dd.MM.yyyy HH:mm:ss' }}</time></p>
+    <label class="board-lane-select">{{ 'Колонка' | t }}
       <select [value]="mobileLane()" (change)="mobileLane.set($any($event.target).value)">
         @for (lane of data.lanes; track lane.id) {
-          <option [value]="lane.id">{{ lanes[lane.id] }} ({{ lane.total }})</option>
+          <option [value]="lane.id">{{ lanes[lane.id] | t }} ({{ lane.total }})</option>
         }
       </select>
     </label>
     <div class="board-grid">
       @for (lane of data.lanes; track lane.id) {
         <section class="board-lane" [class.mobile-selected]="mobileLane() === lane.id"
-          [attr.data-testid]="'production-lane-' + lane.id" [attr.aria-labelledby]="'board-lane-' + lane.id">
-          <h2 [id]="'board-lane-' + lane.id">{{ lanes[lane.id] }} <span>{{ lane.total }}</span></h2>
-          <ng-container *ngTemplateOutlet="cardList; context: { $implicit: lane.cards, active: lane.id === 'active', unknown: false }" />
+          [attr.data-testid]="'production-lane-' + lane.id" [attr.aria-labelledby]="'board-lane-' + lane.id" [class.board-drop-target]="dropAction(lane.id)"
+          (dragover)="dragOver($event, lane.id)" (drop)="drop($event, lane.id)">
+          <h2 [id]="'board-lane-' + lane.id">{{ lanes[lane.id] | t }} <span>{{ lane.total }}</span></h2>
+          <ng-container *ngTemplateOutlet="cardList; context: { $implicit: lane.cards, lane: lane.id, unknown: false }" />
         </section>
       }
     </div>
     @if (data.unknown.total) {
       <section class="board-lane board-unknown" aria-labelledby="board-unknown">
-        <h2 id="board-unknown">Невідомий статус <span>{{ data.unknown.total }}</span></h2>
-        <p>Ці завдання не включені до п’яти підсумків.</p>
-        <ng-container *ngTemplateOutlet="cardList; context: { $implicit: data.unknown.cards, active: false, unknown: true }" />
+        <h2 id="board-unknown">{{ 'Невідомий статус' | t }} <span>{{ data.unknown.total }}</span></h2>
+        <p>{{ 'Ці завдання не включені до п’яти підсумків.' | t }}</p>
+        <ng-container *ngTemplateOutlet="cardList; context: { $implicit: data.unknown.cards, lane: null, unknown: true }" />
       </section>
     }
-    <nav class="board-pages" aria-label="Сторінки карток у колонках">
-      <button type="button" (click)="page(-1)" [disabled]="data.offset === 0">Попередня</button>
-      <span>Сторінка {{ data.offset / data.limit + 1 }} · до {{ data.limit }} карток на колонку</span>
-      <button type="button" (click)="page(1)" [disabled]="data.offset + data.limit >= maxTotal()">Наступна</button>
+    <nav class="board-pages" [attr.aria-label]="'Сторінки карток у колонках' | t">
+      <button type="button" (click)="page(-1)" [disabled]="data.offset === 0">{{ 'Попередня' | t }}</button>
+      <span>{{ 'Сторінка' | t }} {{ data.offset / data.limit + 1 }} · {{ 'до' | t }} {{ data.limit }} {{ 'карток на колонку' | t }}</span>
+      <button type="button" (click)="page(1)" [disabled]="data.offset + data.limit >= maxTotal()">{{ 'Наступна' | t }}</button>
     </nav>
   } @else if (!failed()) {
-    <p role="status">Завантаження дошки…</p>
+    <p role="status">{{ 'Завантаження дошки…' | t }}</p>
   }
 </section>
 
-<ng-template #cardList let-cards let-active="active" let-unknown="unknown">
+<ng-template #cardList let-cards let-lane="lane" let-unknown="unknown">
   <ul class="board-cards">
     @for (card of cards; track card.job_id) {
-      <li class="board-card">
-        <a [routerLink]="['/mc/jobs', card.job_id]" [attr.aria-label]="'Відкрити завдання ' + card.job_id + ': ' + card.topic">
+      <li class="board-card" [attr.draggable]="!unknown && !pending() && actions(card).length ? 'true' : null"
+        (dragstart)="startDrag($event, card, lane)" (dragend)="dragging.set(null)">
+        <a [routerLink]="['/mc/jobs', card.job_id]" [attr.aria-label]="('Відкрити завдання ' | t) + card.job_id + ': ' + card.topic">
           <strong>{{ card.job_id }}</strong> · {{ card.topic }}
         </a>
         <span>{{ card.brand_id }}</span>
-        <span>{{ unknown ? 'Невідомий статус' : statusName(card.status) }} <code>{{ card.status }}</code></span>
-        @if (active) { <span>Виконавець: {{ card.worker?.node_name || 'не підтверджено' }}</span> }
+        <span>{{ (unknown ? 'Невідомий статус' : statusName(card.status)) | t }} <code>{{ card.status }}</code></span>
+        @if (lane === 'active') {
+          @if (card.assignments?.length) {
+            <ul class="board-task-list" [attr.aria-label]="'Підтверджені виконавці' | t" data-testid="board-assignments">
+              @for (assignment of card.assignments; track assignment.task_id) {
+                <li>{{ 'Виконавець:' | t }} {{ assignment.node_name }} · {{ 'Підзадача:' | t }} {{ assignment.task_id }}</li>
+              }
+            </ul>
+          } @else {
+            <span>{{ 'Виконавець:' | t }} {{ card.worker?.node_name || ('не підтверджено' | t) }}</span>
+          }
+          @if (card.progress; as progress) {
+            <div data-testid="board-progress">
+              @if (progress.stage) {
+                <span>{{ 'Етап:' | t }} {{ stageName(progress.stage) | t }}</span>
+                @if (progress.attempt !== undefined) { <span> · {{ 'Спроба:' | t }} {{ progress.attempt }}</span> }
+              }
+              @if (progress.total_scenes !== undefined) {
+                <div>{{ 'Готові сцени:' | t }} {{ progress.ready_scenes }}/{{ progress.total_scenes }}</div>
+              }
+            </div>
+          }
+        }
+        @if (card.failure; as failure) {
+          <span data-testid="board-failure">
+            {{ 'Причина помилки:' | t }} {{ failure.summary || ('Дивіться деталі завдання' | t) }}
+          </span>
+        }
         <time [attr.datetime]="card.updated_at">{{ card.updated_at | date:'dd.MM HH:mm:ss' }}</time>
+        @if (!unknown) {
+          <div class="board-card-actions">
+            @if (editable(card)) {
+              <a [routerLink]="['/mc/jobs', card.job_id]" [queryParams]="{ edit: '1' }">{{ 'Редагувати' | t }}</a>
+            }
+            @for (action of actions(card); track action.id) {
+              <button type="button" [disabled]="pending()" (click)="run(card, action.id)">{{ action.label | t }}</button>
+            }
+          </div>
+        }
       </li>
     } @empty {
-      <li class="board-empty">На цій сторінці немає карток.</li>
+      <li class="board-empty">{{ 'На цій сторінці немає карток.' | t }}</li>
     }
   </ul>
 </ng-template>

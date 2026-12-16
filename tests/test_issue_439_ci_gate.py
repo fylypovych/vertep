@@ -1,9 +1,7 @@
-"""#439 (#413 AC9): every split fleet job can only pass the release gate by passing itself.
+"""#439: full CI runs all fleet shards; #611 selects relevant shards on pushes.
 
-The release gate accepts a SHA only when the whole ``CI`` workflow concluded success
-(``scripts/check-release-gate.py``, covered by ``tests/test_release.py``). A job lowers
-that conclusion unless it is skipped by a condition or allowed to fail, so neither may
-exist for the fleet jobs, and each matrix part must be one the criterion report reads.
+None of the selected shards may suppress its failures, and each matrix part must
+be visible to the criterion report for the exact SHA.
 """
 from pathlib import Path
 
@@ -19,10 +17,17 @@ def test_the_split_fleet_jobs_exist():
                           "fleet-cancel-path-acceptance"}
 
 
-def test_a_fleet_job_can_neither_be_skipped_nor_fail_quietly():
+def test_a_fleet_job_may_only_skip_unaffected_changes_and_never_fail_quietly():
     for name in FLEET:
         job = JOBS[name]
-        assert "if" not in job, f"{name} could be skipped and still leave CI green"
+        affected = {"core", "database", "infrastructure", "bootstrap"}
+        if name == "fleet-persistence-runtime-acceptance":
+            affected.add("web-ui")
+        assert job["needs"] == "changes"
+        assert set(job["if"].split(" || ")) == {
+            "github.event_name == 'workflow_dispatch'",
+            *(f"needs.changes.outputs.{component} == 'true'" for component in affected),
+        }
         assert not job.get("continue-on-error"), name
         assert job.get("strategy", {}).get("fail-fast", False) is False, name
         for step in job["steps"]:

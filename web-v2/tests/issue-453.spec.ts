@@ -101,3 +101,17 @@ test('статус Telegram-бота в інтеграціях v3 має кол�
   await page.reload();
   await expect(telegram.getByText('Налаштовано', { exact: true })).toHaveClass(/text-emerald-700/);
 });
+
+test('у ключах Mission Control немає підказки про публікацію, форми залишаються', async ({ page }) => {
+  await page.route(url => !['127.0.0.1', 'localhost'].includes(url.hostname), route => route.abort());
+  const writes: { method: string; name: string }[] = [];
+  await mockApi(page, {}, writes);
+  await page.route('**/api/setup', route => route.fulfill({ json: { configured: true } }));
+  await page.goto('/mc/settings?tab=secrets');
+  const keys = page.getByTestId('settings-secrets');
+  await expect(keys.getByRole('heading', { name: 'Ключі інтеграцій' })).toBeVisible();
+  await expect(keys.getByTestId('secrets-publishing-moved')).toHaveCount(0);
+  await expect(keys.getByTestId('secret-group-ai')).toBeVisible();
+  await expect(keys.locator('#new-secret-value')).toHaveAttribute('type', 'password');
+  expect(writes).toEqual([]);
+});

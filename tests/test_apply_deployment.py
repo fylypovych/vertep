@@ -236,7 +236,11 @@ def test_core_deployment_activates_selected_modules_and_discards_old_roles(tmp_p
             return Result()
         return None
     result = module().apply(root, runner=runner)
-    assert result["additional_roles"] == ["gpu", "text"]
+    assert result["selected_modules"] == ["image", "text"]
+    assert result["previous_selected_modules"] == []
+    assert {"role", "additional_roles", "previous_roles"}.isdisjoint(result)
+    from core.deployment_state import legacy_status_view
+    assert legacy_status_view(result)["additional_roles"] == ["gpu", "text"]
     assert {"core", "worker", "ollama"} <= set(result["services"])
     assert ("comfyui" in result["services"]) == (vendor == "nvidia")
     environment = (root / ".env").read_text(encoding="utf-8")

@@ -36,6 +36,15 @@ function mockApi(page: any, state: State) {
   });
 }
 
+for (const [locale, title] of [['uk', 'Рушій відеогенерації'], ['en', 'Video generation engine']]) {
+  test(`MC video generation engine has a localized heading (${locale})`, async ({ page }) => {
+    await page.addInitScript(lang => localStorage.setItem('vertep_language', lang), locale);
+    await mockApi(page, { config: engine(), switches: [], onSwitch: () => ({ status: 200, json: {} }) });
+    await page.goto('/mc/settings?tab=video-engine');
+    await expect(page.getByTestId('settings-video-engine').getByRole('heading', { name: title, exact: true })).toBeVisible();
+  });
+}
+
 test('Native: готовність стосується лише складання, режим NORMAL не видається за готовність генераторів', async ({ page }) => {
   await mockApi(page, { config: engine(), switches: [], onSwitch: () => ({ status: 200, json: {} }) });
   await page.goto('/settings?tab=video-engine');

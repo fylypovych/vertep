@@ -17,7 +17,9 @@ from core.state import store
 from core.system_state import SystemState, set_system_state, get_system_state, _path
 from tests.acceptance_provenance import acceptance_provenance
 from tests.test_system_state_mutation_matrix import actual_backend, PROBES, ADMIN_PASSWORD, MODERATOR_PASSWORD
-from tests.test_media_browser_e2e import _free_port, _wait_until, _web_dist, sync_playwright, expect
+from tests.test_media_browser_e2e import (
+    _character_catalog, _free_port, _wait_until, _web_dist, sync_playwright, expect,
+)
 from tests.test_queue_redis_contract import redis_url, redis_queue, _bind_queue
 
 
@@ -182,13 +184,24 @@ def test_unknown_backend_record_is_visible_and_does_not_grant_writes(access_back
         context.close()
 
 
-@pytest.mark.parametrize("mode", ["MAINTENANCE"])
-def test_browser_create_job_waits_without_dispatch(access_backend, mode):
-    ctx = access_backend
+@pytest.fixture
+def waiting_job_catalog(access_backend, monkeypatch):
     from tests.test_system_state_mutation_matrix import CHARACTER_BODY
-    from core.state import task_queue
+
+    ctx = access_backend
     response = ctx["client"].post("/api/characters", json=CHARACTER_BODY, headers=ctx["admin"])
     assert response.status_code == 200, response.text
+    # The current UI reads the READY module catalog, not the legacy file API.
+    # Expose the seeded directory through the real authenticated Gateway.
+    with _character_catalog(ctx["url"], monkeypatch):
+        yield ctx
+
+
+@pytest.mark.parametrize("mode", ["MAINTENANCE"])
+def test_browser_create_job_waits_without_dispatch(waiting_job_catalog, mode):
+    ctx = waiting_job_catalog
+    from core.state import task_queue
+
     set_system_state(mode, "Browser waiting acceptance")
     context, page = ctx["login"]("admin")
     try:
@@ -197,10 +210,10 @@ def test_browser_create_job_waits_without_dispatch(access_backend, mode):
         page.get_by_test_id("create-job-button").click()
         modal = page.get_by_test_id("create-job-modal")
         modal.get_by_test_id("job-topic-input").fill("Очікування відновлення системи")
-        modal.locator("select").first.select_option("matrix_char")
+        modal.get_by_test_id("job-character-select").select_option("matrix_char")
         before = task_queue.depth()
         with page.expect_response(lambda r: r.url.endswith("/api/jobs") and r.request.method == "POST") as created:
-            modal.get_by_role("button", name="Створити", exact=True).click()
+            modal.get_by_test_id("job-create-submit").click()
         assert created.value.status == 200, created.value.text()
         body = created.value.json()
         assert body["status"] == "WAITING_FOR_SYSTEM"

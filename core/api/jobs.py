@@ -58,6 +58,8 @@ STATUS_GROUPS: dict[str, set[str]] = {
     "completed": {"SCRIPT_READY", "SCRIPT_APPROVED", "STORYBOARD_APPROVED", "ASSETS_READY",
                   "VIDEO_READY", "VIDEO_APPROVED", "READY", "PUBLISHED"},
     "failed": {"FAILED", "SCRIPT_FAILED", "STORYBOARD_FAILED", "VIDEO_FAILED"},
+    "paused": {"PAUSED"},
+    "cancelled": {"CANCELLED"},
 }
 
 
@@ -482,7 +484,7 @@ def list_jobs(status: str | None = Query(default=None),
     """List jobs with optional server-side filters and pagination.
 
     Filters mirror the Web UI local groups (``active``/``queued``/``waiting``/
-    ``completed``/``failed``) plus an exact-status filter and a case-insensitive
+    ``completed``/``failed``/``paused``/``cancelled``) plus an exact-status filter and a case-insensitive
     search over topic and job id. When ``page`` is supplied a JSON envelope is
     returned: ``{items, total, page, per_page, pages, has_more}``. Without any
     query parameters the legacy plain-array contract is preserved so existing

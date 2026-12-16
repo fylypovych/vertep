@@ -73,10 +73,12 @@ import { CharactersController } from '../../characters/characters.controller';
                 <div class="min-w-0 flex-1">
                   <div class="flex items-start justify-between gap-2">
                     <a [routerLink]="[panel + '/characters', character.id]" class="text-base font-semibold truncate hover:underline">{{ character.name }}</a>
+                    @let active = isActive(character);
                     <span class="px-2 py-0.5 rounded-full text-[11px] font-medium flex-shrink-0"
-                          [style.background-color]="isActive(character) ? 'hsl(var(--accent))' : 'hsl(var(--secondary))'"
-                          [style.color]="isActive(character) ? 'hsl(var(--accent-foreground))' : 'hsl(var(--muted-foreground))'">
-                      {{ (isActive(character) ? 'Активний' : 'Неактивний') | t }}
+                          data-testid="character-card-status"
+                          [style.background-color]="active ? '#dcfce7' : '#fee2e2'"
+                          [style.color]="active ? '#14532d' : '#7f1d1d'">
+                      {{ (active ? 'Активний' : 'Неактивний') | t }}
                     </span>
                   </div>
                   <p class="text-xs font-mono truncate mt-0.5">{{ character.id }}</p>
@@ -173,7 +175,7 @@ import { CharactersController } from '../../characters/characters.controller';
                 </div>
 
               <div class="md:col-span-2">
-                <label class="block text-sm font-medium  mb-1">Workflow</label>
+                <label class="block text-sm font-medium  mb-1">{{ 'Робочий процес' | t }}</label>
                 <input [(ngModel)]="form.workflow" placeholder="workflows/image/demo.json" class="rounded-md border border-border bg-card px-2 py-1.5 text-sm">
               </div>
             </div>
@@ -315,7 +317,7 @@ import { CharactersController } from '../../characters/characters.controller';
                   <p class="text-sm opacity-70">{{ 'Співпраці немає' | t }}</p>
                 }
                 <div class="flex gap-2 mt-3">
-                  <input [(ngModel)]="newCollabBrandId" list="character-brand-options" placeholder="ID бренду-партнера" class="rounded-md border border-border bg-card px-2 py-1.5 text-sm flex-1">
+                  <input [(ngModel)]="newCollabBrandId" list="character-brand-options" [placeholder]="'ID бренду-партнера' | t" class="rounded-md border border-border bg-card px-2 py-1.5 text-sm flex-1">
                   <button (click)="addCollaboration()" class="rounded-md border border-border bg-secondary px-2 py-1.5 text-sm text-foreground">{{ 'Додати' | t }}</button>
                 </div>
               </div>
@@ -348,7 +350,7 @@ import { CharactersController } from '../../characters/characters.controller';
           }
         </div>
         <div class="flex gap-2 mt-4">
-          <input [(ngModel)]="newCollabBrandId" list="character-brand-options" placeholder="ID бренду-партнера" class="rounded-md border border-border bg-card px-2 py-1.5 text-sm flex-1">
+          <input [(ngModel)]="newCollabBrandId" list="character-brand-options" [placeholder]="'ID бренду-партнера' | t" class="rounded-md border border-border bg-card px-2 py-1.5 text-sm flex-1">
           <button (click)="addCollaboration()" class="rounded-md border border-border bg-secondary px-2 py-1.5 text-sm text-foreground">{{ 'Додати' | t }}</button>
         </div>
         <div class="flex justify-end mt-4">

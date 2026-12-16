@@ -278,9 +278,71 @@ export class V3BrandsComponent implements OnInit {
     state.run(() => this.resources.channels(brandId), 'Не вдалося завантажити канали');
   }
 
+  readonly rosterBrand = signal<string | null>(null);
+  readonly addingRosterCharacter = signal(false);
+  rosterCharacterId = '';
+
+  private rosterIds(brand?: Brand): string[] {
+    const ids = brand?.metadata?.['character_roster_ids'];
+    return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : [];
+  }
+
+  rosterCandidates(brand: Brand): Character[] {
+    const assigned = this.rosterIds(brand);
+    return this.characters().filter(c => !!c.id && c.owner_brand_id !== brand.id && !assigned.includes(c.id));
+  }
+
+  toggleRoster(brand: Brand): void {
+    if (this.addingRosterCharacter() || !this.policy.can('update_brand', brand.id).allowed) return;
+    this.rosterCharacterId = '';
+    this.rosterBrand.set(this.rosterBrand() === brand.id ? null : brand.id);
+  }
+
+  addRosterCharacter(brand: Brand): void {
+    const id = this.rosterCharacterId;
+    if (this.addingRosterCharacter() || this.rosterBrand() !== brand.id ||
+        !this.policy.can('update_brand', brand.id).allowed ||
+        !this.rosterCandidates(brand).some(c => c.id === id)) return;
+    this.addingRosterCharacter.set(true);
+    // Refresh the brand before editing existing metadata; this does not change ownership/access.
+    this.resources.brands().subscribe({
+      next: brands => {
+        const fresh = brands.find(b => b.id === brand.id);
+        if (!fresh || !this.policy.can('update_brand', brand.id).allowed) {
+          this.rosterSaveError();
+          return;
+        }
+        const ids = this.rosterIds(fresh);
+        if (ids.includes(id)) {
+          this.rosterSaved(fresh);
+          return;
+        }
+        const metadata = { ...fresh.metadata, character_roster_ids: [...ids, id] };
+        this.resources.updateBrand(fresh.id, { ...fresh, metadata }).subscribe({
+          next: updated => this.rosterSaved(updated),
+          error: () => this.rosterSaveError(),
+        });
+      },
+      error: () => this.rosterSaveError(),
+    });
+  }
+
+  private rosterSaved(brand: Brand): void {
+    this.brands.update(items => items.map(b => b.id === brand.id ? brand : b));
+    this.addingRosterCharacter.set(false);
+    this.rosterBrand.set(null);
+    this.rosterCharacterId = '';
+  }
+
+  private rosterSaveError(): void {
+    this.addingRosterCharacter.set(false);
+    this.toast.show('Помилка збереження', 'error');
+  }
+
   charactersForBrand(brandId: string): MemberListItem[] {
+    const roster = this.rosterIds(this.brands().find(b => b.id === brandId));
     return this.characters()
-      .filter(c => c.owner_brand_id === brandId)
+      .filter(c => c.owner_brand_id === brandId || (!!c.id && roster.includes(c.id)))
       .map(c => {
         const id = c.id || c.name;
         const reference = characterAvatarReference(c.references, c.visual?.primary_reference);

@@ -110,3 +110,59 @@ def test_update_check_waits_for_control_plane_readiness(tmp_path):
     assert unavailable.returncode == 1
     assert "CORE not ready" in unavailable.stderr
     assert retries.read_text().splitlines() == ["attempt"] * 60
+
+
+def test_update_check_unit_posts_once_only_after_delayed_readiness(tmp_path):
+    """Run the unit's real argument order with a local recorder, not a host service."""
+    import os
+    import shlex
+
+    entries = dict(line.split("=", 1) for line in
+                   (ROOT / "installer/vertep-update-check.service").read_text().splitlines()
+                   if "=" in line and not line.startswith("#"))
+    assert entries["Type"] == "oneshot"
+    assert entries["TimeoutStartSec"] == "8min"
+    assert entries["EnvironmentFile"] == "-@VERTEP_ROOT@/.env"
+    calls = tmp_path / "calls"
+    curl = tmp_path / "curl"
+    curl.write_text("""#!/bin/bash
+set -eu
+case "${!#}" in
+  https://127.0.0.1:8443/api/health/control)
+    [[ " $* " == *' --connect-timeout 1 --max-time 2 '* ]] || exit 3
+    echo health >> "$CALLS"
+    [[ $(grep -c '^health$' "$CALLS") -ge $READY_AFTER ]]
+    ;;
+  https://127.0.0.1:8443/api/system/update/check)
+    [[ " $* " == *' --retry-max-time 30 '* ]] || exit 4
+    [[ " $* " == *' -H X-Vertep-Internal-Key: local-fixture-only -X POST '* ]] || exit 5
+    echo update >> "$CALLS"
+    ;;
+  *) exit 6;;
+esac
+""")
+    curl.chmod(0o700)
+    shell = tmp_path / "fast-bash"
+    shell.write_text("sleep() { :; }\n")
+    env = dict(os.environ, PATH=f"{tmp_path}:{os.environ['PATH']}", BASH_ENV=str(shell), CALLS=str(calls))
+    pre = shlex.split(entries["ExecStartPre"])
+    start = shlex.split(entries["ExecStart"].replace("${INTERNAL_API_KEY}", "local-fixture-only"))
+    assert start[0] == "/usr/bin/curl"
+    start[0] = str(curl)
+
+    def simulate_oneshot(ready_after):
+        if calls.exists():
+            calls.write_text("")
+        e = dict(env, READY_AFTER=str(ready_after))
+        ready = subprocess.run(pre, env=e, capture_output=True, text=True, timeout=10)
+        # systemd skips ExecStart when ExecStartPre fails.
+        return (subprocess.run(start, env=e, capture_output=True, text=True, timeout=10)
+                if ready.returncode == 0 else ready)
+
+    completed = simulate_oneshot(4)
+    assert completed.returncode == 0, completed.stderr
+    assert calls.read_text().splitlines() == ["health"] * 4 + ["update"]
+    unavailable = simulate_oneshot(61)
+    assert unavailable.returncode == 1
+    assert "CORE not ready" in unavailable.stderr
+    assert calls.read_text().splitlines() == ["health"] * 60

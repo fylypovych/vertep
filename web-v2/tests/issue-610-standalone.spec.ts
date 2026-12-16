@@ -33,10 +33,17 @@ test.beforeEach(async ({ page }) => {
 for (const width of [1280, 390]) {
   test(`dedicated MC Worker detail, Characters and Storyboard at ${width}px`, async ({page}) => {
     await page.setViewportSize({width, height: 900});
+    const renderErrors: string[] = [];
+    page.on('pageerror', error => renderErrors.push(error.message));
+    page.on('console', message => {
+      if (message.type() === 'error' && message.text().includes('[GlobalErrorHandler]')) renderErrors.push(message.text());
+    });
     await page.goto('/mc/workers/fixture-worker');
     const worker = page.locator('app-mc-worker-detail').getByTestId('worker-detail-page');
     await expect(worker.getByRole('heading', { name: 'fixture-worker', exact: true })).toBeVisible();
     await expect(worker.getByTestId('node-capabilities-save')).toBeDisabled();
+    await expect(worker.getByTestId('node-update-state').locator('dd')).toHaveText(['Немає', '—', '—']);
+    expect(renderErrors).toEqual([]);
     await expect(page.locator('app-worker-detail')).toHaveCount(0);
     await page.goto('/mc/characters');
     const chars = page.locator('app-mc-characters').getByTestId('characters-page');

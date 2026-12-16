@@ -63,9 +63,13 @@ def test_service_applies_voice_requirements(monkeypatch):
     assert response.json()["worker"] is None
 
 
-def test_production_dispatcher_enforces_worker_self_test():
+def test_production_dispatcher_is_read_only_and_enforces_worker_self_test():
     compose = yaml.safe_load(Path("deploy/docker-compose.yml").read_text(encoding="utf-8"))
-    assert compose["services"]["dispatcher"]["environment"]["REQUIRE_WORKER_SELF_TEST"] == "true"
+    dispatcher = compose["services"]["dispatcher"]
+    assert dispatcher["environment"]["REQUIRE_WORKER_SELF_TEST"] == "true"
+    assert dispatcher["read_only"] is True
+    assert "services.dispatcher_service:app" in dispatcher["command"]
+    assert dispatcher["tmpfs"] == ["/tmp:rw,noexec,nosuid,size=16m"]
 
 
 @pytest.mark.parametrize("configured,sent", [("", ""), ("dispatch-key", ""), ("dispatch-key", "wrong")])

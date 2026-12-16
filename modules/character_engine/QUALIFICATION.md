@@ -20,6 +20,24 @@ deletes memory nor backfills paused state.
   VERTEP_TEST_DATABASE_URL fixture or PostgreSQL binaries. Never point
   these tests at a shared or production database.
 
+## Compatibility with Vertep 0.0.5.71
+
+Integration baseline: CORE `874cfac0bb8541300a01ed5df2e2a14428e048d0`
+and feature `dc759669734c5ad13573614b2c518e12dd3f632e`. The API route
+snapshot preserves both sets of routes, including the Production board,
+Grafana link, profile avatar and private Character Engine routes.
+The targeted Python suite (including disposable PostgreSQL and Production
+board) reported 223 passed and 3 opt-in checks skipped. The Angular build
+and both Chromium mode tests with mocked API responses passed.
+
+These results qualify source integration only. The stock .71 Characters
+package is 0.0.4.23; the unified #506 profile requires the Characters
+0.0.4.24 candidate and its `m004_conversation_memory` migration. Build
+and sign the actual artifacts for the integrated revision and qualify
+them on an isolated staging install before declaring deployment compatible.
+Keep the source manifest non-installable until packaging requirements
+have been met. No live Telegram or production deployment was tested.
+
 ## Gates for a full staging sign-off
 
 1. Build the actual worker and module images from the same commit, verify

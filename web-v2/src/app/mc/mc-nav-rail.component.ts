@@ -77,7 +77,7 @@ const NAV_ICONS: Record<string, string> = {
           <span aria-hidden="true">{{ compact() ? '›' : '‹' }}</span>
         </button>
         <button type="button" class="md:hidden text-xs text-muted-foreground hover:text-foreground"
-                (click)="closeMobile.emit()" aria-label="Закрити меню">✕</button>
+                (click)="closeMobile.emit()" [attr.aria-label]="'Закрити меню' | t">✕</button>
       </div>
       <nav id="mc-navigation" [attr.aria-label]="'Навігація' | t" class="flex-1 overflow-y-auto px-2 space-y-3 pb-3">
         @for (group of groups(); track group.label) {
@@ -93,16 +93,16 @@ const NAV_ICONS: Record<string, string> = {
             @if (compact() || !isCollapsed(group.label)) {
             @for (item of group.items; track item.label) {
               @if (item.children && !compact()) {
-                <button type="button" (click)="openSection.set(openSection() === item.label ? null : item.label)"
-                        [attr.aria-expanded]="openSection() === item.label"
+                <button type="button" (click)="toggleSection(item.label)"
+                        [attr.aria-expanded]="isSectionOpen(item.label)"
                         class="mc-nav-link flex w-full items-center gap-2 px-2 py-1.5 rounded-md text-sm text-left text-muted-foreground hover:text-foreground hover:bg-accent/50">
                   <svg class="size-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" [attr.d]="item.iconPath ?? icon(item.path)" />
                   </svg>
                   <span class="flex-1 truncate">{{ item.label | t }}</span>
-                  <span aria-hidden="true" class="transition-transform" [class.-rotate-90]="openSection() !== item.label">⌄</span>
+                  <span aria-hidden="true" class="transition-transform" [class.-rotate-90]="!isSectionOpen(item.label)">⌄</span>
                 </button>
-                @if (openSection() === item.label) {
+                @if (isSectionOpen(item.label)) {
                   @for (page of item.children; track page.label) {
                     <ng-container [ngTemplateOutlet]="navLink" [ngTemplateOutletContext]="{ $implicit: page, child: true }" />
                   }
@@ -144,7 +144,7 @@ const NAV_ICONS: Record<string, string> = {
       <a [routerLink]="item.path" [queryParams]="item.tab ? { tab: item.tab } : null" routerLinkActive="bg-accent text-accent-foreground"
          [routerLinkActiveOptions]="{ paths: item.path === '/mc' || item.path === '/mc/modules' ? 'exact' : 'subset', queryParams: item.tab ? 'exact' : 'ignored', fragment: 'ignored', matrixParams: 'ignored' }"
          ariaCurrentWhenActive="page" [attr.aria-label]="item.label | t" [title]="item.label | t"
-         (click)="closeMobile.emit()" [class.ml-6]="child" [attr.data-open]="!!item.children && openSection() === item.label"
+         (click)="closeMobile.emit()" [class.ml-6]="child" [attr.data-open]="!!item.children && isSectionOpen(item.label)"
          class="mc-nav-link flex items-center gap-2 px-2 py-1.5 rounded-md text-sm text-muted-foreground hover:text-foreground hover:bg-accent/50 data-[open=true]:bg-accent">
         @if (!child) {
           <svg class="size-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
@@ -184,8 +184,16 @@ export class McNavRailComponent {
       return [];
     }
   }
-  /** One section is open at a time; navigation opens the one that holds the current page. */
-  protected readonly openSection = signal<string | null>(null);
+  // Menu sections keep independent state for the lifetime of the rail.
+  private readonly sectionStates = signal(new Map<string, boolean>());
+
+  protected isSectionOpen(label: string): boolean {
+    return this.sectionStates().get(label) === true;
+  }
+
+  protected toggleSection(label: string): void {
+    this.sectionStates.update(states => new Map(states).set(label, states.get(label) !== true));
+  }
   protected readonly profile: NavItem = { label: 'Профіль', path: '/mc/profile' };
   protected readonly mobileItems = computed(() => this.groups()[0].items.flatMap(item => item.children ?? [item]));
   private readonly url = computed(() => { this.router.lastSuccessfulNavigation(); return this.router.url; });
@@ -228,7 +236,11 @@ export class McNavRailComponent {
       const tab = new URLSearchParams(query).get('tab');
       const current = this.groups().flatMap(group => group.items).find(item => item.children?.some(page =>
         page.tab ? path === page.path && tab === page.tab : path === page.path || path.startsWith(page.path + '/')));
-      this.openSection.set(current?.label ?? null);
+      if (current) {
+        this.sectionStates.update(states => states.has(current.label)
+          ? states
+          : new Map(states).set(current.label, true));
+      }
     });
   }
 

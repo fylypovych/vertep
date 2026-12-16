@@ -7,7 +7,7 @@ import { I18nService, Language } from '../core/i18n/i18n.service';
   selector: 'app-language-switch',
   standalone: true,
   template: `
-    <div class="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 text-xs overflow-hidden" role="group" aria-label="Мова / Language">
+    <div class="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 text-xs overflow-hidden" role="group" [attr.aria-label]="'Мова' | t">
       @for (option of options; track option.id) {
         <button type="button" class="px-2 py-1"
                 [class.bg-emerald-600]="i18n.language() === option.id"

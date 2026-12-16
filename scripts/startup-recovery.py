@@ -92,10 +92,18 @@ def selected_services(root: Path) -> list[str]:
     except (OSError, ValueError):
         plan = {}
     if isinstance(plan, dict) and isinstance(plan.get("services"), list):
+        try:
+            environment = (root / ".env").read_text(encoding="utf-8").splitlines()
+        except OSError:
+            environment = []
+        vendor = next((line.split("=", 1)[1].strip().strip("\"'") for line in reversed(environment)
+                       if line.startswith("GPU_VENDOR=")), "")
+        cpu_only = vendor == "none"
         services = sorted({
             str(service).strip()
             for service in plan["services"]
             if isinstance(service, str) and service.strip() and service.strip() != "migrate"
+            and not (cpu_only and service.strip() == "comfyui")
         })
         if services:
             return services

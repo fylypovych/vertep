@@ -74,10 +74,17 @@ def update(root_env: Path, manifest_path: Path, version: str) -> None:
         if not isinstance(reference, str) or not isinstance(digest, str):
             raise ValueError(f"invalid signed image metadata for {service}")
         updates[key] = f"{reference}@{digest}"
+    obsolete = {"NODE_ADDITIONAL_ROLES"}
+    try:
+        plan = json.loads((root_env.parent / "config" / "deployment-plan.json").read_text(encoding="utf-8"))
+        if isinstance(plan, dict) and plan.get("schema") == 2:
+            obsolete.add("NODE_ROLE")
+    except (OSError, ValueError):
+        pass
     output, seen = [], set()
     for line in lines:
         key = line.split("=", 1)[0] if "=" in line else None
-        if key == "NODE_ADDITIONAL_ROLES":
+        if key in obsolete:
             continue
         if key in updates:
             if key not in seen:

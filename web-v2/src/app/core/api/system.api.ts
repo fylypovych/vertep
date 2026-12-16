@@ -49,6 +49,9 @@ export class SystemApiService {
   acknowledgeBackupKey = (): Observable<PostSetupState> => this.http.post<PostSetupState>(`${this.base.url}/system/post-setup/backup-key/saved`, null, { headers: this.h() }).pipe(catchError(this.base.handleError));
   saveTelegramAccess = (allowed: string, admins: string): Observable<unknown> => this.http.post(`${this.base.url}/telegram/setup`, { allowed_chat_ids: allowed, admin_chat_ids: admins }, { headers: this.h() }).pipe(catchError(this.base.handleError));
   status = (): Observable<SystemStatus> => this.http.get<SystemStatus>(`${this.base.url}/status`, { headers: this.h() }).pipe(catchError(this.base.handleError));
+  grafanaLink = (): Observable<{ url: string | null }> =>
+    this.http.get<{ url: string | null }>(`${this.base.url}/monitoring/grafana-link`,
+      { headers: this.h(), context: new HttpContext().set(BACKGROUND_REQUEST, true) }).pipe(catchError(this.base.handleError));
   health = (): Observable<HealthCheck> => this.http.get<HealthCheck>(`${this.base.url}/health`, { headers: this.h() }).pipe(catchError(this.base.handleError));
   healthHistory = (limit = 100, changes = 0): Observable<HealthHistoryResponse> => this.http.get<HealthHistoryResponse>(`${this.base.url}/health/history?limit=${limit}${changes ? `&changes=${changes}` : ''}`, { headers: this.h() }).pipe(catchError(this.base.handleError));
   metrics = (): Observable<MetricsResponse> => this.http.get<MetricsResponse>(`${this.base.url}/metrics`, { headers: this.h() }).pipe(catchError(this.base.handleError));

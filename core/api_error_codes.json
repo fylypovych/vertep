@@ -244,5 +244,14 @@
  "Checkpoint storage is unavailable": "checkpoint_storage_unavailable",
  "Не вистачає вільного місця в /vertep_share/models/ollama": "shared_models_insufficient_space",
  "Checkpoint is not installed": "comfyui_checkpoint_not_installed",
- "Invalid checkpoint file name": "invalid_checkpoint_file_name"
+ "Invalid checkpoint file name": "invalid_checkpoint_file_name",
+  "Publication destination no longer available": "publication_destination_no_longer_available",
+  "Retry is only supported for scene tasks": "retry_is_only_supported_for_scene_tasks",
+  "Video scene result does not match the active task lease": "video_scene_result_does_not_match_the_active_task_lease",
+  "LAB connection is required": "lab_connection_is_required",
+  "Cannot identify the target CORE": "cannot_identify_the_target_core",
+  "Too many pending confirmations": "too_many_pending_confirmations",
+  "Confirm the current complete LAB test plan": "confirm_the_current_complete_lab_test_plan",
+  "LAB test plan confirmation expired or no longer matches": "lab_test_plan_confirmation_expired_or_no_longer_matches",
+  "Brand not allowed": "brand_not_allowed"
 }

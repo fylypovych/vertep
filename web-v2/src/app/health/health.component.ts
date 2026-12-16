@@ -15,7 +15,11 @@ import { HealthController } from './health.controller';
     <div class="panel-page space-y-6" data-testid="health-page">
       <div class="panel-page-heading flex items-center justify-between">
         <h3 class="text-lg font-semibold text-slate-900">{{ 'Стан системи' | t }}</h3>
-        <a [href]="grafanaUrl()" target="_blank" class="text-sm text-emerald-600 hover:text-emerald-700 font-medium">Grafana</a>
+        @if (grafanaUrl(); as url) {
+          <a [href]="url" target="_blank" rel="noopener noreferrer" class="text-sm text-emerald-600 hover:text-emerald-700 font-medium">Grafana</a>
+        } @else {
+          <span class="text-sm text-muted-foreground">{{ 'Посилання на Grafana недоступне' | t }}</span>
+        }
       </div>
 
       @if (healthState.loading() && !healthState.data()) {

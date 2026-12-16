@@ -108,8 +108,32 @@ import { V3BrandsComponent } from '../../v3/pages/v3-brands.component';
                       [embedded]="true"
                       [testId]="tid('brand-characters-' + brand.id)" />
                     }
-                    <a [routerLink]="[panel + '/characters', 'new']" [queryParams]="{ brand: brand.id }"
-                       class="mc-brand-secondary inline-block mt-3" [attr.data-testid]="tid('brand-new-character-' + brand.id)">+ {{ 'Новий персонаж' | t }}</a>
+                    <div class="mt-3 flex flex-wrap items-center gap-2">
+                      <button type="button" class="mc-brand-primary" [attr.data-testid]="tid('brand-add-character-' + brand.id)"
+                              [disabled]="!policy.can('update_brand', brand.id).allowed || charactersState.loading() || charactersState.failed() || addingRosterCharacter()"
+                              [attr.aria-expanded]="rosterBrand() === brand.id" (click)="toggleRoster(brand)">
+                        {{ 'Додати наявного персонажа' | t }}
+                      </button>
+                      <a [routerLink]="[panel + '/characters', 'new']" [queryParams]="{ brand: brand.id }"
+                         class="mc-brand-secondary inline-block" [attr.data-testid]="tid('brand-new-character-' + brand.id)">+ {{ 'Новий персонаж' | t }}</a>
+                    </div>
+                    @if (rosterBrand() === brand.id) {
+                      @if (rosterCandidates(brand).length) {
+                        <div class="mt-2 flex items-center gap-2">
+                          <select class="mc-brand-input" [(ngModel)]="rosterCharacterId" [disabled]="addingRosterCharacter()"
+                                  [attr.aria-label]="'Додати наявного персонажа' | t" [attr.data-testid]="tid('brand-character-picker-' + brand.id)">
+                            <option value="">{{ 'Оберіть персонажа' | t }}</option>
+                            @for (character of rosterCandidates(brand); track character.id) {
+                              <option [value]="character.id">{{ character.name }} ({{ character.id }})</option>
+                            }
+                          </select>
+                          <button type="button" class="mc-brand-primary" [disabled]="!rosterCharacterId || addingRosterCharacter()"
+                                  [attr.data-testid]="tid('brand-confirm-character-' + brand.id)" (click)="addRosterCharacter(brand)">{{ 'Додати' | t }}</button>
+                        </div>
+                      } @else {
+                        <p class="mt-2 text-sm text-muted-foreground">{{ 'Немає інших доступних персонажів' | t }}</p>
+                      }
+                    }
                   </div>
 
                   @if (isAdmin()) {

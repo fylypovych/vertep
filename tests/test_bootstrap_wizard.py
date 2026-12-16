@@ -134,9 +134,33 @@ class TestBootstrapManagedEnv:
         assert "existing_env_tmp=$(mktemp)" in bs
         assert 'managed_keys = {line.split("=", 1)[0]' in bs
 
-    def test_preserves_existing_node_role(self):
+    @pytest.mark.parametrize(("plan", "expected"), [
+        (None, "unassigned|"),
+        ({"schema": 1, "role": "worker"}, "worker|"),
+        ({"schema": 2, "system_components": ["core", "worker"],
+          "selected_modules": ["text", "voice"]}, "core|text voice"),
+        ({"schema": 2, "system_components": ["worker"],
+          "selected_modules": []}, "worker|"),
+        ({"schema": 2, "setup_pending": True, "system_components": ["core"],
+          "selected_modules": ["text"]}, "unassigned|"),
+    ])
+    def test_preserves_existing_node_role(self, tmp_path, plan, expected):
+        if not (shutil.which("bash") and shutil.which("jq")):
+            pytest.skip("bootstrap requires bash and jq")
         bs = (ROOT / "bootstrap.sh").read_text(encoding="utf-8")
-        assert "existing_node_role=$(env_value NODE_ROLE)" in bs
+        # Run the production role/selection block without executing the installer.
+        selection = bs[bs.index('applied_plan="$INSTALL_ROOT'):bs.index("signed_deployment=false")]
+        (tmp_path / ".env").write_text("NODE_ROLE=backup\n", encoding="utf-8")
+        if plan is not None:
+            (tmp_path / "config").mkdir()
+            (tmp_path / "config" / "deployment-plan.json").write_text(
+                json.dumps(plan), encoding="utf-8")
+        result = subprocess.run(
+            ["bash", "-c", 'INSTALL_ROOT=$1; fail() { echo "$*" >&2; exit 1; };\n'
+             + selection + 'printf "%s|%s" "$NODE_ROLE" "${selected_modules[*]}"', "_", str(tmp_path)],
+            capture_output=True, text=True, check=True,
+        )
+        assert result.stdout == expected
 
     def test_preserves_existing_web_domain(self):
         bs = (ROOT / "bootstrap.sh").read_text(encoding="utf-8")

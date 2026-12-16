@@ -13,7 +13,10 @@ import json
 import os
 import re
 import threading
+import urllib.error
 import urllib.request
+
+import pg8000.dbapi
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -49,7 +52,6 @@ def _connect():
                 except Exception:
                     pass
                 _state["connection"] = None
-        import pg8000.dbapi
         credentials = _core_database()
         connection = pg8000.dbapi.connect(user=credentials["role"], password=credentials["password"],
                                           host=credentials["host"], port=credentials["port"],
@@ -123,6 +125,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(403, {"error": "only through the CORE gateway"})
         try:
             result = self._route(method, path, parse_qs(urlparse(self.path).query))
+        except (pg8000.dbapi.InterfaceError, pg8000.dbapi.OperationalError, urllib.error.URLError, OSError):
+            # A PostgreSQL restart must return a bounded API error, not a dropped
+            # connection or internal endpoint details. The next request reconnects;
+            # never retry a potentially completed write within the failed request.
+            return self._send(503, {"error": "Brands database is temporarily unavailable"})
         except NotFound as error:
             return self._send(404, {"error": str(error)})
         except PermissionError as error:

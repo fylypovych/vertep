@@ -7,6 +7,8 @@ from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 
+from .restore_contract import RESTORE_ADMISSION_MARKER
+
 
 class SystemState(str, Enum):
     NORMAL = "NORMAL"
@@ -18,7 +20,6 @@ class SystemState(str, Enum):
 
 
 _lock = threading.RLock()
-RESTORE_ADMISSION_MARKER = "restore-admission.json"
 
 
 def _database_url() -> str | None:

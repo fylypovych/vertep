@@ -247,4 +247,13 @@ export const API_ERRORS: Record<string, { uk: string; en: string }> = {
   "invalid_safetensors_checkpoint": { uk: "Файл моделі safetensors пошкоджений або неповний", en: "Invalid or incomplete safetensors checkpoint" },
   "checkpoint_storage_unavailable": { uk: "Сховище файлів моделей недоступне", en: "Checkpoint storage is unavailable" },
   "shared_models_insufficient_space": { uk: "Не вистачає вільного місця в /vertep_share/models/ollama", en: "Not enough free space in /vertep_share/models/ollama" },
+  "publication_destination_no_longer_available": { uk: "Місце публікації більше недоступне", en: "Publication destination no longer available" },
+  "retry_is_only_supported_for_scene_tasks": { uk: "Повтор доступний лише для завдань сцени", en: "Retry is only supported for scene tasks" },
+  "video_scene_result_does_not_match_the_active_task_lease": { uk: "Результат відеосцени не відповідає активній оренді завдання", en: "Video scene result does not match the active task lease" },
+  "lab_connection_is_required": { uk: "Потрібне підключення LAB", en: "LAB connection is required" },
+  "cannot_identify_the_target_core": { uk: "Не вдалося визначити цільовий CORE", en: "Cannot identify the target CORE" },
+  "too_many_pending_confirmations": { uk: "Забагато підтверджень в очікуванні", en: "Too many pending confirmations" },
+  "confirm_the_current_complete_lab_test_plan": { uk: "Підтвердьте поточний повний план тестування LAB", en: "Confirm the current complete LAB test plan" },
+  "lab_test_plan_confirmation_expired_or_no_longer_matches": { uk: "Підтвердження плану тестування LAB прострочене або більше не відповідає плану", en: "LAB test plan confirmation expired or no longer matches" },
+  "brand_not_allowed": { uk: "Доступ до бренду заборонено", en: "Brand not allowed" },
 };

@@ -4,7 +4,7 @@ import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { SettingsApiService } from '../../core/api/settings.api';
 import { SystemApiService } from '../../core/api/system.api';
-import { TelegramStatus, TelegramBotInfo } from '../../core/models';
+import { TelegramStatus } from '../../core/models';
 import { ToastService } from '../../core/services/toast.service';
 import { PolicyService } from '../../core/services/policy.service';
 import { LoadingStateComponent } from '../../shared/loading-state.component';
@@ -23,8 +23,6 @@ import { SecretGroup, SecretGroupsComponent } from './secret-groups.component';
       <p class="border border-slate-200 rounded-xl p-4">{{ 'Статус:' | t }} <span class="font-medium" [class.text-emerald-700]="tgStatus()!.configured" [class.text-red-700]="!tgStatus()!.configured">{{ (tgStatus()!.configured ? 'Налаштовано' : 'Не налаштовано') | t }}</span></p>
       <p class="border border-slate-200 rounded-xl p-4">{{ 'Ім’я бота:' | t }} {{ tgStatus()!.bot_username || '-' }}</p>
       <p class="border border-slate-200 rounded-xl p-4">{{ 'Режим:' | t }} {{ (tgStatus()!.polling_enabled ? 'Опитування' : 'Вебхук') | t }}</p>
-      <p class="border border-slate-200 rounded-xl p-4">{{ 'Дозволені chat ID:' | t }} {{ tgStatus()!.allowed_chat_ids || '-' }}</p>
-      <p class="border border-slate-200 rounded-xl p-4">{{ 'Адміністративні chat ID:' | t }} {{ tgStatus()!.admin_chat_ids || '-' }}</p>
     </div>
 
     <div *ngIf="tgStatus()" class="mt-6 pt-4 border-t border-slate-200" data-testid="telegram-access-form">
@@ -58,14 +56,13 @@ import { SecretGroup, SecretGroupsComponent } from './secret-groups.component';
 
     <h4 class="text-base font-semibold mt-6 mb-1">{{ 'Токен бота' | t }}</h4>
     <p class="text-sm text-slate-500 mb-3">{{ 'Бот для запитів користувачів, керування Vertep і сповіщень. У канали він не публікує: канали публікації задаються в «Бренди → Канали».' | t }}</p>
-    <app-secret-groups [groups]="botGroups" data-testid="telegram-bot-token" />
+    <app-secret-groups [groups]="botGroups" [inline]="true" data-testid="telegram-bot-token" />
   </div>`,
 })
 export class TelegramSectionComponent implements OnInit {
   /** The management bot's token lives with its status here, not among the integration keys. */
   readonly botGroups: SecretGroup[] = [{ id: 'telegram', label: 'Telegram-бот', names: ['telegram_bot_token'] }];
   tgStatus = signal<TelegramStatus | null>(null);
-  tgBotInfo = signal<TelegramBotInfo | null>(null);
   loading = signal(false);
   error = signal<string | null>(null);
   savingAccess = signal(false);
@@ -85,10 +82,6 @@ export class TelegramSectionComponent implements OnInit {
 
   ngOnInit(): void {
     this.loadStatus();
-    this.settings.telegramBotInfo().subscribe({
-      next: (info) => this.tgBotInfo.set(info),
-      error: () => {},
-    });
   }
 
   loadStatus(): void {

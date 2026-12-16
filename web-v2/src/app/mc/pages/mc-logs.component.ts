@@ -30,7 +30,7 @@ import { RemoteState } from '../../core/state/remote-state';
         <form class="logs-filters grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5" (ngSubmit)="loadLogs()">
           <label class="text-xs text-muted-foreground">
             {{ 'Рівень' | t }}
-            <select [(ngModel)]="level" name="level" class="mt-1 w-full rounded-lg border border-border bg-card px-3 py-2 text-sm">
+            <select [ngModel]="level" (ngModelChange)="onLevelChange($event)" name="level" class="mt-1 w-full rounded-lg border border-border bg-card px-3 py-2 text-sm">
               <option value="">{{ 'Усі' | t }}</option>
               <option value="DEBUG">DEBUG</option>
               <option value="INFO">INFO</option>
@@ -170,6 +170,11 @@ export class McLogsComponent implements OnInit, OnDestroy {
   ngOnDestroy(): void {
     this.latestRequest?.unsubscribe();
     this.olderRequest?.unsubscribe();
+  }
+
+  onLevelChange(level: string): void {
+    this.level = level;
+    this.loadLogs();
   }
 
   loadLogs(): void {

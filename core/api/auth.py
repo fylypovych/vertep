@@ -6,6 +6,7 @@ from core.security import _authenticate_user
 from core.security import _remember_share_password
 from core.security import _session_token
 from core.security import _valid_session
+from core.security import account_avatar_png, save_account_avatar_png
 from core.security import account_password_matches
 from core.security import account_profile
 from core.security import password_policy
@@ -24,6 +25,9 @@ from datetime import datetime
 from datetime import timezone
 from fastapi.responses import JSONResponse
 from fastapi import Request
+from io import BytesIO
+from PIL import Image, ImageOps, UnidentifiedImageError
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import Response
 import base64
@@ -503,6 +507,59 @@ def update_profile(request: Request, payload: dict):
     if not save_account_profile(identity["user"], updates):
         return _json_error("User not found", 404)
     return account_profile(identity["user"], identity["role"])
+
+
+_AVATAR_MAX_BYTES = 2 * 1024 * 1024
+_AVATAR_MIME_FORMATS = {"image/png": "PNG", "image/jpeg": "JPEG", "image/webp": "WEBP"}
+_AVATAR_ERROR = "Не вдалося прочитати зображення профілю"
+
+
+def _normalize_avatar(data: bytes, expected_format: str) -> bytes:
+    with Image.open(BytesIO(data), formats=[expected_format]) as source:
+        if source.width > 4096 or source.height > 4096 or getattr(source, "is_animated", False):
+            raise ValueError("Invalid avatar dimensions or animation")
+        # Re-encode without original metadata, animation, or bytes after the image.
+        cleaned = ImageOps.exif_transpose(source)
+        cleaned.thumbnail((160, 160))
+        pixels = Image.new("RGBA", cleaned.size)
+        pixels.paste(cleaned.convert("RGBA"))
+        output = BytesIO()
+        pixels.save(output, "PNG")
+        return output.getvalue()
+
+
+@router.get("/api/session/profile/avatar")
+def read_profile_avatar(request: Request):
+    identity = _session_identity(request)
+    if isinstance(identity, Response):
+        return identity
+    encoded = account_avatar_png(identity["user"])
+    if not encoded:
+        return Response(status_code=404, headers={"Cache-Control": "private, no-store"})
+    return Response(base64.b64decode(encoded), media_type="image/png",
+                    headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+
+
+@router.put("/api/session/profile/avatar")
+async def update_profile_avatar(request: Request):
+    identity = _session_identity(request)
+    if isinstance(identity, Response):
+        return identity
+    expected = _AVATAR_MIME_FORMATS.get(request.headers.get("content-type", "").split(";", 1)[0].strip().lower())
+    if not expected:
+        return _json_error(_AVATAR_ERROR, 415)
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > _AVATAR_MAX_BYTES:
+            return _json_error("Зображення профілю має бути не більше 2 МБ", 413)
+        data.extend(chunk)
+    try:
+        png = await run_in_threadpool(_normalize_avatar, bytes(data), expected)
+    except (UnidentifiedImageError, OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        return _json_error(_AVATAR_ERROR, 422)
+    if not await run_in_threadpool(save_account_avatar_png, identity["user"], base64.b64encode(png).decode("ascii")):
+        return _json_error("User not found", 404)
+    return Response(status_code=204)
 
 
 @router.put("/api/session/password")

@@ -106,7 +106,10 @@ def test_other_requests_are_served_while_inference_is_pending(api, model_endpoin
     assert model_endpoint["received"].wait(timeout=10), "model endpoint was not called"
     started = time.monotonic()
     health = httpx.get(api["url"] + "/health", timeout=5)
-    assert health.status_code == 200 and health.json() == {"status": "HEALTHY"}
+    assert health.status_code == 200
+    assert health.json() == {
+        "status": "HEALTHY", "supported_task_kinds": ["audit", "report", "review"],
+    }
     rejected = httpx.post(api["url"] + "/invoke", json={}, timeout=5)
     assert rejected.status_code == 401, "auth still enforced on a concurrent request"
     assert time.monotonic() - started < 5

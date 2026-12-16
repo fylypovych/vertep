@@ -103,7 +103,7 @@ def test_health_is_unhealthy_when_only_the_service_fails(tmp_path, monkeypatch):
     assert health_checks.health_status(checks) == "UNHEALTHY"
 
 
-def test_tts_backend_none_fails_voice_readiness_and_strips_tested_capability(monkeypatch):
+def test_tts_backend_none_fails_voice_readiness_and_strips_tested_capability(tmp_path, monkeypatch):
     from datetime import datetime, timezone
     from fastapi.testclient import TestClient
     from core.app import app
@@ -124,7 +124,12 @@ def test_tts_backend_none_fails_voice_readiness_and_strips_tested_capability(mon
     core_test = role_self_test("core", {})
     assert "voice_disabled" not in core_test.get("evidence", {})  # no additional_roles=voice here
 
-    monkeypatch.setenv("NODE_ADDITIONAL_ROLES", "voice")
+    import json
+
+    monkeypatch.setenv("NODE_CONFIG_PATH", str(tmp_path / "node-credentials.json"))
+    (tmp_path / "deployment-plan.json").write_text(json.dumps({
+        "schema": 2, "system_components": ["core", "worker"], "selected_modules": ["audio"],
+    }), encoding="utf-8")
     core_voice_test = role_self_test("core", {})
     assert core_voice_test["status"] == "PASSED"
     assert "voice_disabled" in core_voice_test["evidence"]

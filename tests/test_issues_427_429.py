@@ -102,7 +102,11 @@ def test_killed_copy_is_private_and_swept_by_the_next_update(installation):
 
 def _rollback_check() -> str:
     script = _script()
-    return script[script.index('    backup=$(cat "$ROOT/.vertep-last-good")'):script.index('    python3 "$ROOT/scripts/release-layout.py" rollback "$ROOT"')]
+    # This proves the explicit rollback command can read an older copy; the
+    # separate automatic-recovery command must still require transaction proof.
+    start = script.index('  rollback)\n') + len('  rollback)\n')
+    end = script.index('    python3 "$ROOT/scripts/release-layout.py" rollback "$ROOT"', start)
+    return script[start:end]
 
 
 def _finished_copy(bash, root):

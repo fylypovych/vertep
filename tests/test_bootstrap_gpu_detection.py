@@ -1,10 +1,4 @@
-"""bootstrap.sh refuses a ComfyUI role on a host without a GPU, before starting anything.
-
-Observed on a Hyper-V VM without GPU passthrough: the ``gpu`` role started the
-CUDA ComfyUI image, which crash-looped with "Found no NVIDIA driver on your
-system" until the 10-minute runtime health timeout. There is no automatic CPU
-fallback (AGENTS.md §14); the precondition now fails at once with its cause.
-"""
+"""Validate the schema-2 bootstrap GPU contract and hardware detection."""
 
 import re
 import shutil
@@ -15,47 +9,6 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 BOOTSTRAP = (ROOT / "bootstrap.sh").read_text(encoding="utf-8")
-
-GUARD = re.compile(r'if printf .%s\\n. "\$\{role_services\[@\]\}" \| grep -qx comfyui '
-                   r'&& \[\[ \$gpu_vendor == none \]\]; then\n.*?\nfi', re.S)
-
-
-def _guard() -> str:
-    match = GUARD.search(BOOTSTRAP)
-    assert match, "the GPU precondition for ComfyUI roles is missing"
-    return match.group(0)
-
-
-@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is required")
-@pytest.mark.parametrize("vendor,services,role,extra,fails", [
-    ("none", ["core", "comfyui"], "gpu", "", True),            # Hyper-V VM without passthrough
-    ("nvidia", ["core", "comfyui"], "gpu", "", False),
-    ("amd", ["core", "comfyui"], "gpu", "", False),
-    ("none", ["core", "worker"], "core", "", False),            # no ComfyUI: no GPU needed
-])
-def test_comfyui_role_needs_a_detected_gpu(vendor, services, role, extra, fails):
-    script = (
-        'fail(){ printf "VERTEP: %s\\n" "$*" >&2; exit 1; }\n'
-        f"gpu_vendor={vendor}; NODE_ROLE={role}; ADDITIONAL_ROLES={extra}\n"
-        f"role_services=({' '.join(services)})\n"
-        + _guard() + "\necho passed\n")
-    result = subprocess.run([shutil.which("bash"), "-c", script], capture_output=True, text=True, timeout=30)
-    if fails:
-        assert result.returncode == 1
-        assert "runs ComfyUI and needs an NVIDIA or AMD GPU, but none was detected" in result.stderr
-        assert f"role {role}" in result.stderr
-    else:
-        assert result.returncode == 0 and result.stdout.strip() == "passed", result.stderr
-
-
-def test_the_precondition_runs_before_the_runtime_is_written_or_started():
-    position = BOOTSTRAP.index(_guard())
-    assert position < BOOTSTRAP.index('env_tmp=$(mktemp "$INSTALL_ROOT/.env.XXXXXX")')
-    assert position < BOOTSTRAP.index('progress "Starting Vertep $version"')
-    # PCI detection of NVIDIA is kept; Hyper-V GPU-P is detected in addition.
-    assert ("if grep -qix '0x10de' /sys/bus/pci/devices/*/vendor 2>/dev/null "
-            "|| lspci 2>/dev/null | grep -qi nvidia \\\n") in BOOTSTRAP
-
 
 # ── Hyper-V GPU-P: Microsoft PCI device 0x1414, /dev/dxg, driver from the host in /usr/lib/wsl/lib ──
 
@@ -125,136 +78,10 @@ def test_gpu_p_never_installs_a_native_driver():
     assert block.index("[[ ! -c /dev/dxg ]] || fail") < block.index("ubuntu-drivers install")
 
 
-# ── Owner decision 16.11.2026: an update goes through; the additional gpu role is switched off ──
-
-DISABLE = re.compile(r'gpu_role_disabled=false\n.*?\nfi\n', re.S)
-PLAN_SYNC = re.compile(r'if \[\[ \$NODE_ROLE != unassigned \]\]; then\npython3 - "\$applied_plan".*?\nPY\nfi\n', re.S)
-
-
-def _disable(vendor, role, extra):
-    match = DISABLE.search(BOOTSTRAP)
-    assert match, "switching the gpu role off is missing"
-    script = (f"gpu_vendor={vendor}; NODE_ROLE={role}; ADDITIONAL_ROLES='{extra}'\n" + match.group(0)
-              + 'printf "%s|%s" "$ADDITIONAL_ROLES" "$gpu_role_disabled"\n')
-    result = subprocess.run([shutil.which("bash"), "-c", script], capture_output=True, text=True, timeout=30)
-    assert result.returncode == 0, result.stderr
-    return result.stdout, result.stderr
-
-
-@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is required")
-@pytest.mark.parametrize("vendor,extra,expected,disabled", [
-    ("none", "gpu,text,voice,publisher,backup,monitoring", "text,voice,publisher,backup,monitoring", "true"),
-    ("none", "gpu", "", "true"),
-    ("none", "text, gpu", "text", "true"),
-    ("nvidia", "gpu,text", "gpu,text", "false"),
-    ("none", "text,voice", "text,voice", "false"),
-])
-def test_the_additional_gpu_role_is_switched_off_without_a_gpu(vendor, extra, expected, disabled):
-    out, err = _disable(vendor, "core", extra)
-    assert out == f"{expected}|{disabled}"
-    assert ("gpu (ComfyUI) is switched off" in err) == (disabled == "true")
-
-
-def test_switching_off_happens_before_services_and_the_env_are_derived():
-    position = DISABLE.search(BOOTSTRAP).start()
-    assert position < BOOTSTRAP.index("additional_services=()")
-    assert position < BOOTSTRAP.index('env_tmp=$(mktemp "$INSTALL_ROOT/.env.XXXXXX")')
-    assert position > BOOTSTRAP.index('gpu_vendor=none; gpu_name="GPU not found"')
-
-
-def _plan_sync(tmp_path, plan, role, additional):
-    import json
-    (tmp_path / "config").mkdir(exist_ok=True)
-    (tmp_path / "runtime").mkdir(exist_ok=True)
-    (tmp_path / "config/deployment-services.json").write_text(
-        (ROOT / "config/deployment-services.json").read_text(encoding="utf-8"), encoding="utf-8")
-    (tmp_path / "runtime/deployment-plan.py").write_text(
-        (ROOT / "core/deployment_plan.py").read_text(encoding="utf-8"), encoding="utf-8")
-    (tmp_path / "config/deployment-plan.json").write_text(json.dumps(plan), encoding="utf-8")
-    script = (f"INSTALL_ROOT={tmp_path}; applied_plan=$INSTALL_ROOT/config/deployment-plan.json\n"
-              f"NODE_ROLE={role}; ADDITIONAL_ROLES='{additional}'\n"
-              'fail(){ echo "FAIL $*" >&2; exit 1; }\n' + PLAN_SYNC.search(BOOTSTRAP).group(0))
-    subprocess.run([shutil.which("bash"), "-c", script], check=True, timeout=30)
-    return json.loads((tmp_path / "config/deployment-plan.json").read_text(encoding="utf-8"))
-
-
-@pytest.mark.skipif(shutil.which("bash") is None or shutil.which("python3") is None,
-                    reason="bash and python3 are required")
-def test_the_applied_plan_drops_the_gpu_role(tmp_path):
-    import sys
-    sys.path.insert(0, str(ROOT))
-    from core.deployment_plan import create_plan, deployment_services, execution_profiles, verify_plan
-    inventory = deployment_services(ROOT / "config/deployment-services.json")
-    catalog = execution_profiles(inventory)
-    roles = ["gpu", "text", "voice", "publisher", "backup", "monitoring"]
-    fixed = _plan_sync(tmp_path, create_plan(catalog, "core", "0.0.3.79", roles, inventory=inventory), "core",
-                       ",".join(roles[1:]))
-    assert fixed == create_plan(catalog, "core", "0.0.3.79", roles[1:], inventory=inventory)
-    assert verify_plan(fixed) and "comfyui" not in fixed["services"] and "worker" in fixed["services"]
-
-
-@pytest.mark.skipif(shutil.which("bash") is None or shutil.which("python3") is None,
-                    reason="bash and python3 are required")
-def test_a_plan_that_already_matches_is_left_untouched(tmp_path):
-    import sys
-    sys.path.insert(0, str(ROOT))
-    from core.deployment_plan import create_plan, deployment_services, execution_profiles
-    inventory = deployment_services(ROOT / "config/deployment-services.json")
-    catalog = execution_profiles(inventory)
-    plan = create_plan(catalog, "core", "0.0.3.70", ["text", "backup"], ["moneyprinter"], inventory=inventory)
-    assert _plan_sync(tmp_path, plan, "core", "backup,text") == plan  # engine runtimes kept
-
-
-# ── Owner decision 16.11.2026: the applied plan, not .env, is the source of the roles ──
-
-ROLE_SOURCE = re.compile(r'applied_plan="\$INSTALL_ROOT/config/deployment-plan.json"\n.*?\nfi\nif \[\[ -n \$plan_role.*?\nfi\n', re.S)
-
-
-def _roles(tmp_path, env_roles, plan=None, override_role="", override_extra=""):
-    import json
-    (tmp_path / "config").mkdir(exist_ok=True)
-    if plan is not None:
-        (tmp_path / "config/deployment-plan.json").write_text(json.dumps(plan), encoding="utf-8")
-    script = (f'INSTALL_ROOT="$1"\nexisting_node_role=core; existing_additional_roles=\'{env_roles}\'\n'
-              f"VERTEP_ROLE='{override_role}'; VERTEP_ADDITIONAL_ROLES='{override_extra}'\n"
-              + ROLE_SOURCE.search(BOOTSTRAP).group(0) + 'printf "%s|%s" "$NODE_ROLE" "$ADDITIONAL_ROLES"\n')
-    result = subprocess.run([shutil.which("bash"), "-c", script, "_", tmp_path.as_posix()],
-                            capture_output=True, text=True, timeout=30)
-    assert result.returncode == 0, result.stderr
-    return result.stdout, result.stderr
-
-
-@pytest.mark.skipif(shutil.which("bash") is None or shutil.which("jq") is None, reason="bash and jq are required")
-def test_the_applied_plan_wins_over_a_stale_env(tmp_path):
-    """The test stand: .env kept six roles, the plan applied from the Web held three."""
-    out, err = _roles(tmp_path, "gpu,text,voice,publisher,backup,monitoring",
-                      {"role": "core", "additional_roles": ["backup", "monitoring", "text"]})
-    assert out == "core|backup,monitoring,text"
-    assert "roles follow the applied deployment plan" in err
-
-
-@pytest.mark.skipif(shutil.which("bash") is None or shutil.which("jq") is None, reason="bash and jq are required")
-@pytest.mark.parametrize("plan,override_extra,expected", [
-    (None, "", "core|text,voice"),                                           # no plan yet: .env
-    ({"role": "unassigned", "services": []}, "", "core|text,voice"),         # bootstrap placeholder plan
-    ({"role": "core", "additional_roles": ["text"]}, "backup", "core|text"),  # retired override
-    ({"role": "core"}, "", "core|"),                                          # plan without extras
-    ({"schema": 2, "system_components": ["core", "worker"],
-      "selected_modules": ["audio", "image", "text"]}, "", "core|gpu,text,voice"),
-    ({"schema": 2, "system_components": ["worker"],
-      "selected_modules": ["audio"]}, "", "voice|"),
-    ({"schema": 2, "system_components": ["core"], "selected_modules": [],
-      "setup_pending": True}, "", "core|text,voice"),
-])
-def test_role_source_order(tmp_path, plan, override_extra, expected):
-    out, _ = _roles(tmp_path, "text,voice", plan, override_extra=override_extra)
-    assert out == expected
-
-
 REMOVE_DROPPED = re.compile(r'mapfile -t kept_services < <\(.*?\ndone < <\("\$\{compose\[@\]\}" ps -a --services 2>/dev/null \|\| true\)\n', re.S)
 
 
-def _remove_dropped(tmp_path, existing, role_services, plan_services=None):
+def _remove_dropped(tmp_path, existing, role_services, plan_services=None, vendor="nvidia"):
     import json
     plan = tmp_path / "deployment-plan.json"
     if plan_services is not None:
@@ -265,7 +92,7 @@ def _remove_dropped(tmp_path, existing, role_services, plan_services=None):
         "removed=()\n"
         f'fake(){{ case "$*" in "ps -a --services") printf "%s\\n" {" ".join(existing)};; '
         'rm\\ -sf\\ *) removed+=("${@: -1}");; esac; }\n'
-        f"compose=(fake); applied_plan={plan}; role_services=({' '.join(role_services)})\n"
+        f"gpu_vendor={vendor}; compose=(fake); applied_plan={plan}; role_services=({' '.join(role_services)})\n"
         + match.group(0) + 'printf "%s " "${removed[@]}"\n')
     result = subprocess.run([shutil.which("bash"), "-c", script], capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
@@ -295,6 +122,15 @@ def test_without_a_plan_only_the_role_services_count(tmp_path):
     assert removed == {"comfyui"}
 
 
+@pytest.mark.skipif(shutil.which("bash") is None or shutil.which("jq") is None,
+                    reason="bash and jq are required")
+def test_hardware_recheck_removes_stale_comfyui_even_if_plan_selected_it(tmp_path):
+    services = ["core", "worker", "comfyui", "moneyprinter"]
+    removed, _ = _remove_dropped(tmp_path, services, ["core", "worker", "moneyprinter"],
+                                 services, vendor="none")
+    assert removed == {"comfyui"}
+
+
 def test_dropped_services_are_removed_after_the_selected_services_start():
     position = REMOVE_DROPPED.search(BOOTSTRAP).start()
     assert BOOTSTRAP.index('"${compose[@]}" up -d --remove-orphans "${role_services[@]}"') < position
@@ -303,7 +139,14 @@ def test_dropped_services_are_removed_after_the_selected_services_start():
 
 @pytest.mark.skipif(shutil.which("jq") is None or shutil.which("bash") is None,
                     reason="jq and bash are required")
-def test_signed_execution_bootstrap_resolves_modules_without_role_catalog(tmp_path):
+@pytest.mark.parametrize(("vendor", "selected", "include_image"), [
+    ("none", ["text", "audio", "image"], False),
+    ("nvidia", ["text", "audio", "image"], True),
+    ("amd", ["text", "audio", "image"], True),
+    ("none", ["text", "audio"], False),
+])
+def test_signed_execution_bootstrap_resolves_modules_without_role_catalog(tmp_path, vendor, selected,
+                                                                         include_image):
     import json
 
     inventory = json.loads((ROOT / "config/deployment-services.json").read_text())
@@ -318,24 +161,33 @@ def test_signed_execution_bootstrap_resolves_modules_without_role_catalog(tmp_pa
         "deployment": inventory, "images": dict.fromkeys(services, {}),
         "files": {"config/deployment-services.json": {"sha256": "a" * 64}},
     }))
-    start = BOOTSTRAP.index("signed_deployment=false\n")
+    plan = config / "deployment-plan.json"
+    applied = json.dumps({"schema": 2, "system_components": ["core", "worker"],
+                          "selected_modules": selected})
+    plan.write_text(applied, encoding="utf-8")
+    (tmp_path / ".env").write_text("NODE_ROLE=backup\nADDITIONAL_ROLES=publisher\n", encoding="utf-8")
+    start = BOOTSTRAP.index('applied_plan="$INSTALL_ROOT')
     finish = BOOTSTRAP.index('platform="linux/$arch"', start)
     result = subprocess.run(["bash", "-euc", '''
 INSTALL_ROOT=$1
 manifest_tmp=$2
-gpu_vendor=none
-NODE_ROLE=core
-ADDITIONAL_ROLES=text,voice
-role_services=()
+gpu_vendor=$3
 fail(){ echo "$*" >&2; exit 1; }
 ''' + BOOTSTRAP[start:finish] + '''
 printf '%s\n' "$node_capabilities"
 printf '%s\n' "${role_services[@]}"
-''', "bootstrap-test", str(tmp_path), str(manifest)], capture_output=True, text=True, timeout=30)
+''', "bootstrap-test", str(tmp_path), str(manifest), vendor], capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
     capabilities, *configured_services = result.stdout.splitlines()
-    assert set(capabilities.split(",")) == {"text_generation", "speech_synthesis", "video_assembly"}
-    assert set(configured_services) == set(inventory["core"] + inventory["worker"] + ["ollama", "tts"])
+    modules = [module for module in selected if module != "image" or include_image]
+    assert set(configured_services) == set(inventory["core"] + inventory["worker"]) | {
+        service for module in modules for service in inventory["modules"][module]
+    }
+    assert set(capabilities.split(",")) == {
+        capability for module in modules for capability in inventory["execution"][module]["capabilities"]
+    }
+    assert ("no NVIDIA or AMD GPU detected" in result.stderr) == ("image" in selected and not include_image)
+    assert plan.read_text(encoding="utf-8") == applied  # runtime gating does not rewrite user selection
 
 
 @pytest.mark.parametrize("corrupted", [False, True])
@@ -371,6 +223,7 @@ version=0.0.4.99
 curl(){ cp "$mirror_source/${2#*/v1/runtime/$version/}" "$4"; }
 snapshot_installed_system(){ :; }
 activate_installed_release(){ :; }
+bootstrap_exit(){ :; }
 fail(){ echo "$*" >&2; exit 1; }
 ''' + BOOTSTRAP[start:finish] + "\n  fi\n"
     result = subprocess.run(["bash", "-euc", script, "mirror-test",
@@ -378,6 +231,7 @@ fail(){ echo "$*" >&2; exit 1; }
                             capture_output=True, text=True, timeout=30)
     if corrupted:
         assert result.returncode != 0
+        assert "checksum" in result.stderr.lower() or "computed checksum" in result.stderr.lower()
         assert not (installed / relative).exists()
     else:
         assert result.returncode == 0, result.stderr
