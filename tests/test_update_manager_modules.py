@@ -117,6 +117,24 @@ def test_every_check_must_pass_before_ready_and_a_failure_recovers(world, failed
     assert world["lifecycle"].record("a")["version"] == "0.0.0.1"
     node = next(n for s in result["steps"] if s["component"] == "c" for n in s["nodes"] if n["node"] == "n2")
     assert node["status"] == "FAILED" and node["checks"][failed_check] is False
+    failed = next(e for e in result["events"] if e["message"] == "module failed")
+    assert failed["checks"] == node["checks"]
+
+
+
+def test_rollback_does_not_claim_recovery_of_unhealthy_restored_version(world):
+    world["publish"]("c", "0.0.0.2")
+    world["state"]["health"][("c", "n1")] = {**OK, "api": False}
+    world["lifecycle"].self_test = lambda manifest: manifest.version == "0.0.0.2"
+    manager = world["manager"]
+    plan = manager.plan({"c": "0.0.0.2"})
+    manager.approve(plan["id"], "admin")
+    result = manager.execute(plan["id"])
+    assert result["status"] == "FAILED"
+    assert result["steps"][0]["status"] == "ROLLBACK_FAILED"
+    assert result["rolled_back"] == [] and result["rollback_failed"] == ["c"]
+    record = world["lifecycle"].record("c")
+    assert (record["version"], record["state"]) == ("0.0.0.1", "FAILED")
 
 
 def test_an_offline_node_is_deferred_and_rechecked_after_reconnect(world):

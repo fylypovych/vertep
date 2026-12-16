@@ -2,6 +2,7 @@ import { Component, OnDestroy, OnInit, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { HttpClient, HttpContext } from '@angular/common/http';
 import { BACKGROUND_REQUEST } from '../../core/interceptors/auth.interceptor';
+import { EMPTY, Subscription } from 'rxjs';
 import { catchError } from 'rxjs/operators';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { BaseApiService } from '../../core/api/base-api.service';
@@ -11,7 +12,7 @@ interface Recommendation {
   module_id: string; current: string; available: string | null; recommended: boolean; risk: string | null;
   profile?: string; current_profile?: string; urgent?: boolean; reasons: string[]; warnings?: string[];
 }
-interface PlanNode { node: string; status: string; }
+interface PlanNode { node: string; status: string; checks?: Record<string, boolean>; }
 interface PlanStep { kind: string; component: string; from: string; to: string; status: string; nodes?: PlanNode[]; stage?: number; new_permissions?: string[]; }
 interface Plan { id: string; status: string; steps: PlanStep[]; stages: string[][]; approved_by: string | null; }
 interface RollbackPoint { operation: string; version: string; created_at: number; compatible: boolean; package_available: boolean; database: boolean; }
@@ -55,7 +56,9 @@ interface LogEntry { timestamp?: string; message?: string; operation_id?: string
               </td></tr>
             }
           } @empty {
-            <tr><td colspan="5" class="py-2 text-slate-500">{{ 'Немає модулів із закріпленим джерелом' | t }}</td></tr>
+            <tr><td colspan="5" class="py-2 text-slate-500" aria-live="polite">
+              {{ (checking() ? 'Завантаження…' : 'Немає модулів із закріпленим джерелом') | t }}
+            </td></tr>
           }
         </tbody>
       </table>
@@ -68,12 +71,19 @@ interface LogEntry { timestamp?: string; message?: string; operation_id?: string
           </div>
           @for (step of plan.steps; track step.component) {
             <div class="text-xs py-1" [attr.data-testid]="'update-step-' + step.component">
-              <b>{{ step.component }}</b> {{ step.from }} → {{ step.to }} · {{ step.status | t }}
+              <b>{{ step.component }}</b> {{ step.from }} → {{ step.to }} · {{ (step.status === 'ROLLBACK_FAILED' ? 'Відкат не підтверджено' : step.status) | t }}
               @if (step.new_permissions?.length) {
                 <span class="ml-2 text-amber-700" [attr.data-testid]="'update-new-permissions-' + step.component">{{ 'Нові права (погоджуються разом із планом)' | t }}: {{ step.new_permissions!.join(', ') }}</span>
               }
               @for (node of step.nodes || []; track node.node) {
-                <span class="ml-2" [attr.data-testid]="'update-node-' + step.component + '-' + node.node">{{ node.node }}: {{ node.status | t }}</span>
+                <span class="ml-2" [attr.data-testid]="'update-node-' + step.component + '-' + node.node">
+                  {{ node.node }}: {{ node.status | t }}
+                  @for (check of healthChecks; track check.key) {
+                    @if (node.checks?.[check.key] === false) {
+                      <span class="ml-1 text-red-600">{{ check.label | t }}: {{ 'Не пройдено' | t }}</span>
+                    }
+                  }
+                </span>
               }
             </div>
           }
@@ -121,6 +131,12 @@ interface LogEntry { timestamp?: string; message?: string; operation_id?: string
   `,
 })
 export class ModuleUpdatesComponent implements OnInit, OnDestroy {
+  readonly healthChecks = [
+    { key: 'container', label: 'Контейнер модуля' },
+    { key: 'api', label: 'HTTP API' },
+    { key: 'database', label: 'База даних модуля' },
+    { key: 'dependencies', label: 'Залежності модуля' },
+  ];
   recommendations = signal<Recommendation[]>([]);
   plans = signal<Plan[]>([]);
   points = signal<RollbackPoint[]>([]);
@@ -131,8 +147,12 @@ export class ModuleUpdatesComponent implements OnInit, OnDestroy {
   /** UPDATE journal of the rollback just run (its own Update Manager operation, #515). */
   rollbackLog = signal<LogEntry[]>([]);
   error = signal<string | null>(null);
+  checking = signal(true);
   private timer?: ReturnType<typeof setInterval>;
   private recheck?: ReturnType<typeof setTimeout>;
+  private recommendationRequest?: Subscription;
+  private destroyed = false;
+  private plansLoaded = false;
 
   constructor(private http: HttpClient, private base: BaseApiService, private toast: ToastService) {}
 
@@ -151,6 +171,8 @@ export class ModuleUpdatesComponent implements OnInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.destroyed = true;
+    this.recommendationRequest?.unsubscribe();
     if (this.timer) clearInterval(this.timer);
     if (this.recheck) clearTimeout(this.recheck);
   }
@@ -162,20 +184,37 @@ export class ModuleUpdatesComponent implements OnInit, OnDestroy {
 
   /** #553 AC5: the GET returns the cached snapshot at once; while CORE refreshes it, ask again. */
   private loadRecommendations(retries: number): void {
+    if (this.destroyed) return;
     if (this.recheck) clearTimeout(this.recheck);
-    this.http.get<{ recommendations: Recommendation[]; refreshing?: boolean }>(`${this.api}/updates/recommendations`, this.background)
-      .pipe(catchError(this.fail)).subscribe((value) => {
-        const snapshot = value as { recommendations: Recommendation[]; refreshing?: boolean };
-        this.recommendations.set(snapshot.recommendations || []);
-        if (snapshot.refreshing && retries > 0) this.recheck = setTimeout(() => this.loadRecommendations(retries - 1), 1000);
-      });
+    this.recommendationRequest?.unsubscribe();
+    this.recommendationRequest = this.http.get<{ recommendations: Recommendation[]; refreshing?: boolean; stale?: boolean }>(
+      `${this.api}/updates/recommendations`, this.background,
+    ).pipe(catchError(error => {
+      this.fail(error);
+      this.checking.set(false);
+      return EMPTY;
+    })).subscribe(snapshot => {
+      this.recommendations.set(snapshot.recommendations || []);
+      const needsRecheck = Boolean(snapshot.refreshing || snapshot.stale);
+      this.checking.set(needsRecheck && retries > 0);
+      if (needsRecheck && retries > 0) this.recheck = setTimeout(() => this.loadRecommendations(retries - 1), 1000);
+    });
   }
 
   loadPlans(): void {
     this.http.get<{ plans: Plan[] }>(`${this.api}/updates`, this.background)
       .pipe(catchError(() => [])).subscribe((value) => {
         const plans = (value as { plans: Plan[] }).plans;
-        if (plans) this.plans.set([...plans].reverse());
+        if (!plans || this.destroyed) return;
+        const previous = new Map(this.plans().map(plan => [plan.id, plan.status]));
+        this.plans.set([...plans].reverse());
+        // A terminal transition can install or restore a different version. The
+        // journal remains historical; get the current inventory from CORE.
+        if (this.plansLoaded && plans.some(plan => previous.get(plan.id) !== plan.status
+          && ['DONE', 'FAILED', 'DEFERRED_NODES'].includes(plan.status))) {
+          this.loadRecommendations(30);
+        }
+        this.plansLoaded = true;
       });
     if (this.logPlan()) this.loadLog(this.logPlan()!);
   }

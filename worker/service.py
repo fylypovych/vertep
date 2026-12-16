@@ -976,14 +976,13 @@ def main() -> None:
                 payload.update(metrics)
                 payload.update(host_metrics())
                 payload["model_catalog"] = text_model_catalog()
-                from worker.module_runtime import inventory as module_inventory
+                from worker.module_runtime import inventory as module_inventory, merge_application_inventory
                 payload["module_inventory"] = module_inventory()
                 from worker import application_supervisor
                 if application_supervisor.enabled():
                     try:
-                        payload["module_inventory"] = [item for item in payload["module_inventory"]
-                                                       if item.get("kind") != "application"] + \
-                            application_supervisor.reconcile(client, core, payload["node_name"])
+                        applications = application_supervisor.reconcile(client, core, payload["node_name"])
+                        payload["module_inventory"] = merge_application_inventory(payload["module_inventory"], applications)
                     except (httpx.HTTPError, OSError, subprocess.SubprocessError) as error:
                         # Application containers never block the Worker's own heartbeat.
                         logger.warning("Application module reconcile failed", extra={"error": str(error)})

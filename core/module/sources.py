@@ -374,12 +374,16 @@ class ModuleSources:
         temporary.write_text(json.dumps({"module_id": module_id, "source": source.to_dict(), "version": version,
                                          "sha256": digest, "pinned_at": time.time()}, indent=2), encoding="utf-8")
         temporary.replace(path)
-        self._snapshot_state()["checked_at"] = None  # a new pin makes the recommendations out of date
+        state = self._snapshot_state()
+        with _SNAPSHOTS_LOCK:
+            state["pin_revision"] += 1
+            state["checked_at"] = None
 
     def _snapshot_state(self) -> dict:
         with _SNAPSHOTS_LOCK:
             return _SNAPSHOTS.setdefault(str(Path(self.lifecycle.root).resolve()),
-                                         {"recommendations": [], "checked_at": None, "refreshing": False})
+                                         {"recommendations": [], "checked_at": None, "refreshing": False,
+                                          "inventory": None, "job": 0, "pin_revision": 0})
 
     def _save_history(self, module_id: str, history: list[str]) -> None:
         path = self.pins / f"{module_id}.json"
@@ -479,11 +483,12 @@ class ModuleSources:
         return blocked
 
 
-    def recommendations(self) -> list[dict]:
+    def recommendations(self, records: dict[str, dict] | None = None) -> list[dict]:
         """#515: newer stable releases of modules with a pinned source, assessed with their risk."""
         from core.components import parse_version
         result = []
-        for module_id, record in sorted(self.lifecycle.records().items()):
+        installed = self.lifecycle.records() if records is None else records
+        for module_id, record in sorted(installed.items()):
             pin = self.pin(module_id)
             if pin is None:
                 continue
@@ -528,44 +533,59 @@ class ModuleSources:
                            "warnings": report["warnings"], "reasons": reasons})
         return result
 
-    def recommendations_snapshot(self, *, refresh: bool = False) -> dict:
-        """#553 AC5: an ordinary GET never waits for the pinned sources.
+    def _recommendation_inventory(self, records: dict[str, dict]) -> tuple:
+        return (self.core_version, tuple(
+            (module_id, record["version"], record.get("state"), "bundled" in (record.get("package") or {}))
+            for module_id, record in sorted(records.items())
+        ))
 
-        The last computed recommendations are returned at once (``stale`` once older than
-        ``VERTEP_RECOMMENDATIONS_TTL_SECONDS``, 300 by default). A cold or stale cache starts a
-        background refresh with the bounded source timeout; ``refresh=True`` computes and stores
-        the result synchronously.
+    def recommendations_snapshot(self, *, refresh: bool = False) -> dict:
+        """Serve the #553 cache without waiting for pinned sources on ordinary GETs.
+
+        A cached offer remains valid across the TTL only while it describes the
+        same installed inventory and pins. Lifecycle changes (including rollbacks)
+        invalidate it even when the previous scan is still running.
         """
         import os
         try:
             ttl = max(1.0, float(os.getenv("VERTEP_RECOMMENDATIONS_TTL_SECONDS", "300")))
         except ValueError:
             ttl = 300.0
-        lock = _SNAPSHOTS_LOCK
         state = self._snapshot_state()
+        records = self.lifecycle.records()
+        inventory = self._recommendation_inventory(records)
+
+        with _SNAPSHOTS_LOCK:
+            key = (inventory, state["pin_revision"])
+            checked_at = state["checked_at"]
+            stale = state["inventory"] != key or checked_at is None or time.time() - checked_at > ttl
+            start = refresh or (stale and not state["refreshing"])
+            if start:
+                state["job"] += 1
+                state["refreshing"] = True
+            job = state["job"]
 
         def compute() -> None:
             try:
-                items = self.recommendations()
-                with lock:
-                    state.update({"recommendations": items, "checked_at": time.time()})
+                items = self.recommendations(records)
+                current = self._recommendation_inventory(self.lifecycle.records())
+                with _SNAPSHOTS_LOCK:
+                    if state["job"] == job and key == (current, state["pin_revision"]):
+                        state.update(recommendations=items, inventory=key, checked_at=time.time())
             finally:
-                with lock:
-                    state["refreshing"] = False
+                with _SNAPSHOTS_LOCK:
+                    if state["job"] == job:
+                        state["refreshing"] = False
 
         if refresh:
-            with lock:
-                state["refreshing"] = True
             compute()
-        else:
-            with lock:
-                age = None if state["checked_at"] is None else time.time() - state["checked_at"]
-                start = (age is None or age > ttl) and not state["refreshing"]
-                if start:
-                    state["refreshing"] = True
-            if start:
-                threading.Thread(target=compute, name="module-recommendations", daemon=True).start()
-        with lock:
-            age = None if state["checked_at"] is None else time.time() - state["checked_at"]
-            return {"recommendations": list(state["recommendations"]), "checked_at": state["checked_at"],
-                    "stale": age is None or age > ttl, "refreshing": state["refreshing"]}
+        elif start:
+            threading.Thread(target=compute, name="module-recommendations", daemon=True).start()
+
+        current = self._recommendation_inventory(self.lifecycle.records())
+        with _SNAPSHOTS_LOCK:
+            valid = state["inventory"] == (current, state["pin_revision"])
+            checked_at = state["checked_at"] if valid else None
+            return {"recommendations": list(state["recommendations"]) if valid else [],
+                    "checked_at": checked_at, "stale": checked_at is None or time.time() - checked_at > ttl,
+                    "refreshing": state["refreshing"]}

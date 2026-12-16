@@ -168,8 +168,7 @@ test('MC settings show one topic per page', async ({ page }) => {
     ['bindings', 'dispatch-capability-nodes', 'turn-timeout'],
     ['security', 'settings-security', 'certificate-renew'],
     ['certificates', 'certificate-renew', 'security-check-state'],
-    ['update', 'update-check', 'module-updates'],
-    ['module-updates', 'module-updates', 'update-check'],
+    ['update', 'update-check', 'rolling-target-version'],
     ['rolling-update', 'rolling-target-version', 'update-check'],
     ['self-test', 'maintenance-self-test', 'maintenance-cleanup'],
     ['cleanup', 'maintenance-cleanup', 'maintenance-restart'],
@@ -184,12 +183,29 @@ test('MC settings show one topic per page', async ({ page }) => {
   }
 });
 
+test('unified updates show the node check that blocked a module rollback', async ({ page }) => {
+  await asAdmin(page);
+  await page.route('**/api/update/status', route => route.fulfill({ json: { state: 'SUCCEEDED', current_version: '0.0.5.74' } }));
+  await page.route('**/api/nodes/module-registry/updates', route => route.fulfill({ json: { plans: [{
+    id: 'publisher-update', status: 'FAILED', steps: [{
+      component: 'publisher', from: '0.0.3.98', to: '0.0.3.99', status: 'ROLLBACK_FAILED',
+      nodes: [{ node: 'vertep', status: 'FAILED', checks: { container: true, api: false, database: true, dependencies: true } }],
+    }],
+  }] } }));
+  await page.goto('/mc/settings?tab=update');
+  await expect(page.getByTestId('update-check')).toBeVisible();
+  await expect(page.getByTestId('module-updates')).toBeVisible();
+  await expect(page.getByTestId('update-step-publisher')).toContainText('Відкат не підтверджено');
+  await expect(page.getByTestId('update-node-publisher-vertep')).toContainText('HTTP API: Не пройдено');
+  await expect(page.locator('.mc-nav-rail [href$="tab=module-updates"]')).toHaveCount(0);
+});
+
 test('old MC settings links open the new pages', async ({ page }) => {
   await asAdmin(page);
   for (const [from, to] of [
     ['', 'publishing'], ['?tab=general', 'publishing'], ['?tab=pipeline', 'providers'], ['?tab=integrations', 'telegram'],
     ['?tab=access', 'users'], ['?tab=maintenance', 'update'], ['?tab=unknown', 'publishing'],
-    ['?tab=models#comfyui-checkpoint', 'comfyui'],
+    ['?tab=models#comfyui-checkpoint', 'comfyui'], ['?tab=module-updates', 'update'],
   ]) {
     await page.goto('/mc/settings' + from);
     await expect(page).toHaveURL(url => url.searchParams.get('tab') === to);

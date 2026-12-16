@@ -56,6 +56,15 @@ def inventory():
     return result
 
 
+
+def merge_application_inventory(local: list[dict], applications: list[dict]) -> list[dict]:
+    """When an application is assigned, it owns that ID even while starting."""
+    assigned = {item.get("module_id") or item["name"] for item in applications}
+    standalone = [item for item in local if item.get("kind") != "application"
+                  and (item.get("module_id") or item["name"]) not in assigned]
+    return standalone + applications
+
+
 def execute_module(name, task):
     from worker.migration import ROUTES, enabled, execute, inventory as builtin_inventory
     for role, (module_name, _, _) in ROUTES.items():

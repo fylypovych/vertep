@@ -82,9 +82,12 @@ class ModuleReadiness:
             seen = []
             for instance in self.registry.instances(manifest.module_id):
                 others = [r for r in instance.reasons if not r.startswith("lifecycle_")]
-                if instance.manifest.version == manifest.version and instance.reported_ready and not others:
+                if (instance.manifest.version == manifest.version
+                        and instance.manifest.kind == manifest.kind
+                        and (manifest.kind != "application" or bool(instance.endpoint))
+                        and instance.reported_ready and not others):
                     return True
-                seen.append(f"{instance.node_id}: {instance.manifest.version}, "
+                seen.append(f"{instance.node_id}: {instance.manifest.version} ({instance.manifest.kind}), "
                             f"{'ready' if instance.reported_ready else 'not ready'}{', ' + ', '.join(others) if others else ''}"
                             f"{': ' + instance.health_error if instance.health_error else ''}")
             left = deadline - time.monotonic()

@@ -22,8 +22,8 @@ def manifest(version, kind="application"):
                            health={"timeout_seconds": 15})
 
 
-def observation(version, ready, reasons=()):
-    return SimpleNamespace(node_id="vertep", manifest=manifest(version),
+def observation(version, ready, reasons=(), *, kind="application", endpoint="http://module:8080"):
+    return SimpleNamespace(node_id="vertep", manifest=manifest(version, kind), endpoint=endpoint,
                            reported_ready=ready, reasons=reasons,
                            health_error=None if ready else "host still starting")
 
@@ -72,6 +72,20 @@ def test_other_checks_and_synchronous_startup_keep_manifest_timeout(clock, kind,
     assert not check(manifest("0.0.4.19", kind))
     assert clock.now == 15
     assert "no online node" in check.reason
+
+
+
+def test_same_version_execution_role_cannot_attest_application_rollout(clock):
+    def instances(_):
+        if clock.now < 15:
+            return [observation("0.0.3.99", True, kind="execution", endpoint=None)]
+        if clock.now < 30:
+            return [observation("0.0.3.99", True, endpoint=None)]
+        return [observation("0.0.3.99", True)]
+
+    check = service.ModuleReadiness(SimpleNamespace(instances=instances))
+    assert check(manifest("0.0.3.99"))
+    assert clock.now == 30
 
 
 def test_real_lifecycle_restores_previous_version_after_delayed_worker_report(clock, tmp_path):
