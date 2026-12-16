@@ -403,3 +403,78 @@ def test_publisher_same_version_application_replaces_bundled_heartbeat(monkeypat
     assert {item.module_id for item in registry.instances()} == {item["name"] for item in local}
     registry.report_node("vertep", merge_application_inventory(local, []))
     assert registry.instances("publisher")[0].manifest.kind == "execution"
+
+
+def test_host_module_metadata_follows_active_release_across_upgrade_and_rollback(tmp_path, monkeypatch):
+    from core.module.trust import TrustStore
+    from worker import application_container as containers
+
+    apply = executor()
+    stale_runtime = tmp_path / "runtime"
+    stale_runtime.mkdir()
+    prefix = "ghcr.io/fylypovych/vertep-module-brands@sha256:"
+    (stale_runtime / "module-manifests.json").write_text(json.dumps({
+        "brands": _bundled(prefix + "0" * 64)["manifest"],
+    }))
+    (tmp_path / "config/application-modules").mkdir(parents=True)
+    for version, digit in (("0.0.5.74", "1"), ("0.0.5.75", "2")):
+        release = tmp_path / "releases" / version
+        (release / "runtime/module-trust").mkdir(parents=True)
+        (release / "runtime/module-trust/publishers.json").write_text("{}")
+        (release / "manifest.json").write_text("{}")
+        (release / "runtime/module-manifests.json").write_text(json.dumps({
+            "brands": _bundled(prefix + digit * 64)["manifest"],
+        }))
+
+    observed = []
+    trust_roots = []
+    monkeypatch.setattr(TrustStore, "from_root", lambda path: trust_roots.append(path))
+    monkeypatch.setattr(containers, "start", lambda manifest, **kwargs: observed.append(manifest.container["image"]))
+    monkeypatch.setattr(containers, "stop", lambda module: None)
+    runner = lambda command, **_: SimpleNamespace(stdout="", returncode=0)
+    current = tmp_path / "current"
+    for version in ("0.0.5.74", "0.0.5.75", "0.0.5.74"):
+        if current.is_symlink():
+            current.unlink()
+        current.symlink_to(f"releases/{version}", target_is_directory=True)
+        (tmp_path / apply.MODULE_REQUEST).write_text(json.dumps({"modules": [
+            {"module_id": "brands", "package": _bundled(prefix + "9" * 64), "token": "t"},
+        ]}))
+        assert apply.apply_modules(tmp_path, runner)["errors"] == {}
+    assert observed == [prefix + digit * 64 for digit in "121"]
+    assert trust_roots == [tmp_path / "releases" / version / "runtime/module-trust"
+                           for version in ("0.0.5.74", "0.0.5.75", "0.0.5.74")]
+
+
+def test_host_refuses_nonrelease_current_without_falling_back(tmp_path):
+    apply = executor()
+    external = tmp_path / "not-a-release"
+    external.mkdir()
+    (external / "manifest.json").write_text("{}")
+    (tmp_path / "current").symlink_to(external, target_is_directory=True)
+    import pytest
+    with pytest.raises(ValueError, match="встановлених пакетів"):
+        apply._module_metadata_root(tmp_path)
+
+
+def test_host_missing_active_module_metadata_does_not_use_stale_flat_copy(tmp_path):
+    import pytest
+    apply = executor()
+    package = _bundled("ghcr.io/fylypovych/vertep-module-brands@sha256:" + "1" * 64)
+    (tmp_path / "runtime").mkdir()
+    (tmp_path / "runtime/module-manifests.json").write_text(json.dumps({"brands": package["manifest"]}))
+    release = tmp_path / "releases/0.0.5.75"
+    (release / "runtime/module-trust").mkdir(parents=True)
+    (release / "runtime/module-trust/publishers.json").write_text("{}")
+    (release / "manifest.json").write_text("{}")
+    (tmp_path / "current").symlink_to("releases/0.0.5.75", target_is_directory=True)
+    (tmp_path / "config/application-modules").mkdir(parents=True)
+    (tmp_path / apply.MODULE_REQUEST).write_text(json.dumps({"modules": [
+        {"module_id": "brands", "package": package, "token": "t"},
+    ]}))
+
+    def no_docker(*args, **kwargs):
+        raise AssertionError("invalid active metadata must not change any Docker containers")
+
+    with pytest.raises(ValueError, match="маніфестів"):
+        apply.apply_modules(tmp_path, no_docker)

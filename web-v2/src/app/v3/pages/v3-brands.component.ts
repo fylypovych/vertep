@@ -8,7 +8,7 @@ import { map } from 'rxjs';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { characterAvatarReference } from '../../core/presentation';
 import { panelRoutePrefix, panelTestId } from '../../core/services/ui-version.service';
-import { ModuleCharacter, ResourcesApiService } from '../../core/api/resources.api';
+import { brandRosterIds, ModuleCharacter, ResourcesApiService } from '../../core/api/resources.api';
 import { BaseApiService } from '../../core/api/base-api.service';
 import { ToastService } from '../../core/services/toast.service';
 import { ConfirmService } from '../../core/services/confirm.service';
@@ -101,6 +101,8 @@ interface AccessUserSummary {
                       title="Персонажі бренду"
                       emptyText="До цього бренду ще не прив'язано персонажів"
                       [items]="charactersForBrand(brand.id)"
+                      [secondaryActionDisabled]="addingRosterCharacter()"
+                      (secondaryActionClick)="removeRosterCharacter(brand, $event.id)"
                       [embedded]="true"
                       [testId]="tid('brand-characters-' + brand.id)" />
                     }
@@ -282,13 +284,8 @@ export class V3BrandsComponent implements OnInit {
   readonly addingRosterCharacter = signal(false);
   rosterCharacterId = '';
 
-  private rosterIds(brand?: Brand): string[] {
-    const ids = brand?.metadata?.['character_roster_ids'];
-    return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : [];
-  }
-
   rosterCandidates(brand: Brand): Character[] {
-    const assigned = this.rosterIds(brand);
+    const assigned = brandRosterIds(brand);
     return this.characters().filter(c => !!c.id && c.owner_brand_id !== brand.id && !assigned.includes(c.id));
   }
 
@@ -304,25 +301,19 @@ export class V3BrandsComponent implements OnInit {
         !this.policy.can('update_brand', brand.id).allowed ||
         !this.rosterCandidates(brand).some(c => c.id === id)) return;
     this.addingRosterCharacter.set(true);
-    // Refresh the brand before editing existing metadata; this does not change ownership/access.
-    this.resources.brands().subscribe({
-      next: brands => {
-        const fresh = brands.find(b => b.id === brand.id);
-        if (!fresh || !this.policy.can('update_brand', brand.id).allowed) {
-          this.rosterSaveError();
-          return;
-        }
-        const ids = this.rosterIds(fresh);
-        if (ids.includes(id)) {
-          this.rosterSaved(fresh);
-          return;
-        }
-        const metadata = { ...fresh.metadata, character_roster_ids: [...ids, id] };
-        this.resources.updateBrand(fresh.id, { ...fresh, metadata }).subscribe({
-          next: updated => this.rosterSaved(updated),
-          error: () => this.rosterSaveError(),
-        });
-      },
+    this.resources.changeBrandRoster(brand.id, id, true).subscribe({
+      next: updated => this.rosterSaved(updated),
+      error: () => this.rosterSaveError(),
+    });
+  }
+
+  removeRosterCharacter(brand: Brand, id: string): void {
+    if (this.addingRosterCharacter() || !this.policy.can('update_brand', brand.id).allowed ||
+        !brandRosterIds(brand).includes(id) ||
+        this.characters().find(character => character.id === id)?.owner_brand_id === brand.id) return;
+    this.addingRosterCharacter.set(true);
+    this.resources.changeBrandRoster(brand.id, id, false).subscribe({
+      next: updated => this.rosterSaved(updated),
       error: () => this.rosterSaveError(),
     });
   }
@@ -340,7 +331,7 @@ export class V3BrandsComponent implements OnInit {
   }
 
   charactersForBrand(brandId: string): MemberListItem[] {
-    const roster = this.rosterIds(this.brands().find(b => b.id === brandId));
+    const roster = brandRosterIds(this.brands().find(b => b.id === brandId));
     return this.characters()
       .filter(c => c.owner_brand_id === brandId || (!!c.id && roster.includes(c.id)))
       .map(c => {
@@ -361,6 +352,9 @@ export class V3BrandsComponent implements OnInit {
           statusTone: active ? 'ok' : 'muted',
           route: [this.panel + '/characters', id],
           actionLabel: 'Профіль',
+          secondaryActionLabel: c.owner_brand_id !== brandId && roster.includes(id) &&
+            this.policy.can('update_brand', brandId).allowed ? 'Відв’язати' : undefined,
+
         };
       });
   }

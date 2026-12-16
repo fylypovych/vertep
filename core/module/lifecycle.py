@@ -481,13 +481,23 @@ class ModuleLifecycle:
             self._active_registry(exclude=module_id, extra=manifest)
             if self.registry is not None and not set(manifest.permissions) <= set(self.registry.placement.approvals.get(module_id, [])):
                 raise LifecycleError("Expanded permissions need administrator approval before update")
-            self._drain(record)
-            self._lock_writes(module_id)  # after drain: no writes while snapshot and migrations run
-            snapshot = self._snapshot(module_id, operation)
-            journal = dict(op="update", phase="snapshot_taken", snapshot=str(snapshot), operation=operation,
-                           from_version=record["version"], to_version=manifest.version, was_active=was_active,
-                           package=package, retries=_retry, at=time.time())
-            self._journal(module_id, **journal)
+            # Draining persists INACTIVE; remember the original state before that
+            # write. Until the verified snapshot is durable, package/data are unchanged.
+            preparing = dict(op="update", phase="preparing", operation=operation,
+                             from_version=record["version"], original_state=record["state"], at=time.time())
+            self._journal(module_id, **preparing)
+            try:
+                self._drain(record)
+                self._lock_writes(module_id)  # after drain: no writes while snapshot and migrations run
+                snapshot = self._snapshot(module_id, operation)
+                journal = dict(op="update", phase="snapshot_taken", snapshot=str(snapshot), operation=operation,
+                               from_version=record["version"], to_version=manifest.version, was_active=was_active,
+                               package=package, retries=_retry, at=time.time())
+                self._journal(module_id, **journal)
+            except Exception:
+                self._abort_update_preparation(module_id, preparing)
+                self._journal_path(module_id).unlink(missing_ok=True)
+                raise
             previous = {key: record[key] for key in ("version", "package")}
             try:
                 updated = {"module_id": module_id, "version": manifest.version, "state": INACTIVE,
@@ -552,6 +562,15 @@ class ModuleLifecycle:
                 state = ACTIVE
         self._save({**record, "state": state})
 
+    def _abort_update_preparation(self, module_id: str, journal: dict) -> None:
+        record = self.record(module_id)
+        if record is None or record["version"] != journal["from_version"]:
+            raise LifecycleError("Original module version is unavailable after interrupted update preparation")
+        # No package or data changed. Open the write fence before publishing
+        # the previous activation state; do not activate any other module.
+        self._unlock_writes(module_id)
+        self._save({**record, "state": journal["original_state"]})
+
     def recover(self) -> list[dict]:
         """After a restart: finish or undo every unfinished operation."""
         results = []
@@ -569,6 +588,9 @@ class ModuleLifecycle:
                         if record:
                             self._save({**record, "state": INACTIVE})
                         outcome = "uninstall_aborted"
+                elif journal["op"] == "update" and journal["phase"] == "preparing":
+                    self._abort_update_preparation(module_id, journal)
+                    outcome = "preparation_aborted"
                 elif journal["op"] == "update" and journal.get("package") is not None:
                     outcome = self._recover_update(module_id, journal, path)
                 else:

@@ -865,6 +865,23 @@ def _private_json(path: Path, value: dict, *, mode: int = 0o600) -> None:
     os.replace(temporary, path)
 
 
+def _module_metadata_root(root: Path) -> Path:
+    """The host must use the active bundle, not stale files left by the flat installer."""
+    current = root / "current"
+    if not current.is_symlink():
+        if current.exists():
+            raise ValueError("Активний реліз Vertep має бути посиланням")
+        return root / "runtime"  # legacy mutable installation
+    active = current.resolve(strict=True)
+    if (active.parent != root.resolve() / "releases"
+            or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}(?:[-+][A-Za-z0-9.-]+)?", active.name)
+            or not (active / "manifest.json").is_file()):
+        raise ValueError("Активний реліз Vertep не належить до встановлених пакетів")
+    # The update/rollback path verifies and switches this immutable directory.
+    # Do not silently fall back to the previous install's trust or module pins.
+    return active / "runtime"
+
+
 def apply_modules(root: Path, runner=subprocess.run) -> dict:
     """Run the application module containers the local Worker asked for.
 
@@ -884,10 +901,18 @@ def apply_modules(root: Path, runner=subprocess.run) -> dict:
         from worker import application_container as containers
 
         request = json.loads(original)
-        trust = TrustStore.from_root(root / "runtime/module-trust")
+        metadata_root = _module_metadata_root(root)
+        trust_root = metadata_root / "module-trust"
+        if metadata_root != root / "runtime" and not (trust_root / "publishers.json").is_file():
+            raise ValueError("Активний пакет Vertep не містить довірених видавців модулів")
+        trust = TrustStore.from_root(trust_root)
         try:  # manifests (with pinned images) of the modules shipped inside this signed release
-            release_manifests = json.loads((root / "runtime/module-manifests.json").read_text(encoding="utf-8"))
+            release_manifests = json.loads((metadata_root / "module-manifests.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
+            if (metadata_root != root / "runtime" and isinstance(request, dict)
+                    and any(isinstance(item, dict) and isinstance(item.get("package"), dict)
+                            and "bundled" in item["package"] for item in request.get("modules", []))):
+                raise ValueError("Активний пакет Vertep не містить придатних маніфестів вбудованих модулів")
             release_manifests = {}
         desired = {}
         for item in request.get("modules", []) if isinstance(request, dict) else []:

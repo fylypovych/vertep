@@ -200,6 +200,57 @@ test('unified updates show the node check that blocked a module rollback', async
   await expect(page.locator('.mc-nav-rail [href$="tab=module-updates"]')).toHaveCount(0);
 });
 
+
+for (const mode of ['unanswered', 'stale'] as const) {
+  test(`MC module recommendations leave loading and recover on retry: ${mode}`, async ({ page }) => {
+    await asAdmin(page);
+    await page.clock.install();
+    let recovery: 'none' | 'empty' | 'result' = 'none';
+    let originalRequests = 0;
+    let releaseOriginal!: () => void;
+    const waitForRelease = new Promise<void>(resolve => { releaseOriginal = resolve; });
+    const timerMs = mode === 'unanswered' ? 8_100 : 30_100;
+    const api = '**/api/nodes/module-registry/updates';
+    await page.route(api, route => route.fulfill({ json: { plans: [{ id: 'retain', status: 'DONE', steps: [] }] } }));
+    await page.route(api + '/recommendations', async route => {
+      if (recovery === 'result') {
+        return route.fulfill({ json: { recommendations: [{
+          module_id: 'monitoring', current: '1.0', available: '1.1', recommended: true, reasons: [],
+        }] } });
+      }
+      if (recovery === 'empty') return route.fulfill({ json: { recommendations: [] } });
+      originalRequests++;
+      if (mode === 'stale') return route.fulfill({ json: { recommendations: [], stale: true, refreshing: true } });
+      await waitForRelease;
+      // The timeout can cancel the browser request before we release the fixture.
+      await route.fulfill({ json: { recommendations: [] } }).catch(() => undefined);
+    });
+
+    try {
+      await page.goto('/mc/settings?tab=update');
+      await expect.poll(() => originalRequests).toBeGreaterThan(0);
+      await expect(page.getByTestId('module-recommendations-loading')).toBeVisible();
+      await expect(page.getByTestId('update-plan-card-retain')).toBeVisible();
+      await page.clock.fastForward(timerMs);
+      await expect(page.getByTestId('module-recommendations-error')).toContainText('не завершилася вчасно');
+      await expect(page.getByTestId('module-recommendations-loading')).toHaveCount(0);
+      await expect(page.getByTestId('update-plan-card-retain')).toBeVisible();
+
+      recovery = mode === 'unanswered' ? 'result' : 'empty';
+      await page.getByTestId('module-recommendations-retry').click();
+      await expect(page.getByTestId('module-recommendations-error')).toHaveCount(0);
+      if (mode === 'unanswered') {
+        await expect(page.getByTestId('update-recommendation-monitoring')).toContainText('1.1');
+        await expect(page.getByTestId('update-plan-monitoring')).toBeEnabled();
+      } else {
+        await expect(page.getByTestId('module-updates')).toContainText('Немає модулів із закріпленим джерелом');
+      }
+    } finally {
+      releaseOriginal();
+    }
+  });
+}
+
 test('old MC settings links open the new pages', async ({ page }) => {
   await asAdmin(page);
   for (const [from, to] of [

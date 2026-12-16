@@ -103,7 +103,8 @@ class SourceResolver:
             url_cache[url] = data
         return data
 
-    def releases(self, source: Source, module_id: str, *, _url_cache: dict[str, bytes] | None = None) -> list[dict]:
+    def releases(self, source: Source, module_id: str, *, _url_cache: dict[str, bytes] | None = None,
+                 _defer_checksums: bool = False) -> list[dict]:
         if source.type == "registry":
             index = json.loads(self._fetch_cached(source.location, _url_cache))
             entries = (index.get("modules") or {}).get(module_id) or []
@@ -137,14 +138,23 @@ class SourceResolver:
             package = assets.get("package.json")
             if not package:
                 continue
-            digest = None
-            if "package.json.sha256" in assets:
-                digest = self._fetch_cached(
-                    assets["package.json.sha256"]["browser_download_url"], _url_cache
-                ).decode().split()[0]
-            result.append({"version": match.group(1), "stable": not release.get("prerelease"),
-                           "package_url": package["browser_download_url"], "sha256": digest, "unsupported": False})
+            checksum = assets.get("package.json.sha256")
+            item = {"version": match.group(1), "stable": not release.get("prerelease"),
+                    "package_url": package["browser_download_url"], "sha256": None, "unsupported": False}
+            if checksum:
+                item["_checksum_url"] = checksum["browser_download_url"]
+            result.append(item if _defer_checksums else self._release_with_checksum(item, _url_cache))
         return result
+
+    def _release_with_checksum(self, release: dict, url_cache: dict[str, bytes] | None = None) -> dict:
+        if "_checksum_url" not in release:
+            return release
+        materialized = dict(release)
+        url = materialized.pop("_checksum_url")
+        raw = self._fetch_cached(url, url_cache).decode().split()
+        if not raw or not re.fullmatch(r"[a-fA-F0-9]{64}", raw[0]):
+            raise SourceError("Invalid published package checksum")
+        return {**materialized, "sha256": raw[0].lower()}
 
     def resolve(self, source: Source, module_id: str, version: str | None = None) -> dict:
         from core.components import parse_version
@@ -397,6 +407,10 @@ class ModuleSources:
 
     def _fetch(self, source: Source, module_id: str, version: str | None) -> tuple[dict, bytes, dict]:
         release = self.resolver.resolve(source, module_id, version)
+        return self._fetch_release(module_id, release)
+
+    def _fetch_release(self, module_id: str, release: dict) -> tuple[dict, bytes, dict]:
+        release = self.resolver._release_with_checksum(release)
         data = self.cache.get(module_id, release["version"], release.get("sha256"))
         if data is None:
             data = self.resolver.download(release)
@@ -488,6 +502,7 @@ class ModuleSources:
         from core.components import parse_version
         result = []
         installed = self.lifecycle.records() if records is None else records
+        url_cache: dict[str, bytes] = {}
         for module_id, record in sorted(installed.items()):
             pin = self.pin(module_id)
             if pin is None:
@@ -495,7 +510,9 @@ class ModuleSources:
             entry = {"module_id": module_id, "current": record["version"], "source": pin["source"],
                      "available": None, "recommended": False, "risk": None, "reasons": []}
             try:
-                releases = [r for r in self.resolver.releases(parse_source(pin["source"]), module_id) if r["stable"]]
+                source = parse_source(pin["source"])
+                releases = [r for r in self.resolver.releases(
+                    source, module_id, _url_cache=url_cache, _defer_checksums=True) if r["stable"]]
 
                 def key(item):
                     try:
@@ -510,7 +527,11 @@ class ModuleSources:
                     result.append({**entry, "reasons": ["Встановлено найновішу стабільну версію"]})
                     continue
                 target = max(newer, key=key)
-                report = self.assess(pin["source"], module_id, target["version"])
+                release, data, package = self._fetch_release(module_id, target)
+                report = assess(package, release, verify=self.lifecycle.verify, core_version=self.core_version,
+                                active=self._active(), advisories=self.advisories(), data=data)
+                if report["module_id"] not in (None, module_id):
+                    raise SourceError("Package is a different module")
             except (SourceError, OSError, ValueError) as error:
                 result.append({**entry, "risk": "unknown", "reasons": [f"Джерело недоступне: {error}"]})
                 continue

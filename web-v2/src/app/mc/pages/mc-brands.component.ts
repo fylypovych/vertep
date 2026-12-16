@@ -105,6 +105,8 @@ import { V3BrandsComponent } from '../../v3/pages/v3-brands.component';
                       title="Персонажі бренду"
                       emptyText="До цього бренду ще не прив'язано персонажів"
                       [items]="charactersForBrand(brand.id)"
+                      [secondaryActionDisabled]="addingRosterCharacter()"
+                      (secondaryActionClick)="removeRosterCharacter(brand, $event.id)"
                       [embedded]="true"
                       [testId]="tid('brand-characters-' + brand.id)" />
                     }

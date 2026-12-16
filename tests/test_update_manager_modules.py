@@ -291,3 +291,61 @@ def test_the_bundled_publisher_role_moves_into_its_container_of_the_same_version
     assert manager.execute(plan["id"])["status"] == "DONE"
     manifest = lifecycle._manifest(lifecycle.record("publisher"))
     assert manifest.kind == "application" and manifest.version == version
+
+
+def test_snapshot_failure_restores_activation_and_releases_write_fence(world, monkeypatch):
+    lifecycle = world["lifecycle"]
+    manager = world["manager"]
+    world["publish"]("c", "0.0.0.2")
+    fences = set()
+    monkeypatch.setattr(lifecycle, "_lock_writes", fences.add)
+    monkeypatch.setattr(lifecycle, "_unlock_writes", fences.discard)
+
+    def fail_snapshot(name, operation):
+        assert lifecycle.record(name)["state"] == "INACTIVE"
+        assert name in fences
+        raise OSError("snapshot unavailable")
+
+    monkeypatch.setattr(lifecycle, "_snapshot", fail_snapshot)
+    plan = manager.plan({"c": "0.0.0.2"})
+    manager.approve(plan["id"], "admin")
+    assert manager.execute(plan["id"])["status"] == "FAILED"
+    assert lifecycle.record("c")["version"] == "0.0.0.1"
+    assert lifecycle.record("c")["state"] == "ACTIVE"
+    assert not fences
+    assert not lifecycle._journal_path("c").exists()
+
+
+@pytest.mark.parametrize("initial_state", ["ACTIVE", "INACTIVE"])
+def test_restart_during_update_preparation_restores_previous_activation(world, monkeypatch, initial_state):
+    lifecycle = world["lifecycle"]
+    if initial_state == "INACTIVE":
+        lifecycle.deactivate("c")
+
+    class SimulatedProcessExit(BaseException):
+        pass
+
+    def stop_after_drain(name):
+        assert lifecycle.record(name)["state"] == "INACTIVE"
+        raise SimulatedProcessExit()
+
+    monkeypatch.setattr(lifecycle, "_lock_writes", stop_after_drain)
+    with pytest.raises(SimulatedProcessExit):
+        lifecycle.update(world["publish"]("c", "0.0.0.2"), confirmed=True)
+    restarted = ModuleLifecycle(lifecycle.root, lifecycle.verify)
+    assert restarted.recover() == [{"module_id": "c", "op": "update", "outcome": "preparation_aborted"}]
+    assert restarted.record("c")["state"] == initial_state
+    assert restarted.record("c")["version"] == "0.0.0.1"
+    assert restarted.recover() == []
+
+
+def test_successful_plan_keeps_a_manually_inactive_module_inactive(world):
+    lifecycle = world["lifecycle"]
+    manager = world["manager"]
+    lifecycle.deactivate("c")
+    world["publish"]("c", "0.0.0.2")
+    plan = manager.plan({"c": "0.0.0.2"})
+    manager.approve(plan["id"], "admin")
+    assert manager.execute(plan["id"])["status"] == "DONE"
+    assert lifecycle.record("c")["state"] == "INACTIVE"
+    assert lifecycle.record("c")["version"] == "0.0.0.2"

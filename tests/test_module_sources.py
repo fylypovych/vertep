@@ -299,3 +299,52 @@ def test_publisher_moves_from_its_role_into_its_container_through_the_official_u
     assert next(i for i in sources.recommendations() if i["module_id"] == "publisher")["available"] is None
     with pytest.raises(LifecycleError, match="already installed"):
         lifecycle.update(json.loads(data), confirmed=True)
+
+
+def test_recommendations_share_release_pages_and_download_only_selected_hashes(tmp_path):
+    from core import components
+
+    key = Ed25519PrivateKey.generate()
+    private = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                serialization.NoEncryption())
+    trust = TrustStore({"vertep": Publisher("vertep", {"vertep-modules-1": pem(key)},
+                                            ["github.com/fylypovych/vertep"])})
+    lifecycle = ModuleLifecycle(tmp_path / "lc", lambda p: verify_package(p, trust),
+                                system_versions={"core_runtime": "0.0.4.30"})
+    index = "https://api.github.com/repos/fylypovych/vertep/releases?per_page=100"
+    releases = []
+    calls = []
+    files = {}
+
+    def fetch(url):
+        calls.append(url)
+        return files[url]
+
+    expected = [index]
+    for module_id in ("brands", "monitoring"):
+        lifecycle.install_bundled(module_id)
+        for version in ("0.0.0.1", "0.0.9.1"):
+            tag = f"{module_id}.{version}"
+            package_url = f"https://github.com/fylypovych/vertep/releases/download/{tag}/package.json"
+            checksum_url = package_url + ".sha256"
+            releases.append({"tag_name": tag, "assets": [
+                {"name": "package.json", "browser_download_url": package_url},
+                {"name": "package.json.sha256", "browser_download_url": checksum_url},
+            ]})
+            if version == "0.0.9.1":
+                unsigned = components.build_package(module_id, image="ghcr.io/fylypovych/vertep-module-"
+                                                    f"{module_id}@sha256:" + "b" * 64)
+                unsigned["manifest"]["version"] = version
+                data = json.dumps(components.sign_package(unsigned, private, "vertep-modules-1")).encode()
+                files[package_url] = data
+                files[checksum_url] = f"{hashlib.sha256(data).hexdigest()}  package.json\n".encode()
+                expected.extend([checksum_url, package_url])
+    files[index] = json.dumps(releases).encode()
+
+    sources = ModuleSources(lifecycle, SourceResolver(fetch), core_version="0.0.4.30")
+    result = sources.recommendations()
+    assert [offer["module_id"] for offer in result] == ["brands", "monitoring"]
+    assert all(offer["recommended"] for offer in result), result
+    assert calls == expected
+    assert all({"hash", "signature"} <= {check["name"] for check in offer["checks"] if check["ok"]}
+               for offer in result)
