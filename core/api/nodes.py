@@ -355,10 +355,15 @@ def _update_manager():
 
     def health(module_id: str, node_id: str, version: str) -> dict:
         instance = next((i for i in registry.instances(module_id) if i.node_id == node_id), None)
-        checks = {"container": bool(instance and instance.reported_ready and instance.manifest.version == version)}
+        installed = lifecycle.record(module_id)
+        instance_matches = bool(instance and installed and installed["version"] == instance.manifest.version == version
+                                and instance.manifest.kind == lifecycle._manifest(installed).kind)
+        checks = {"container": bool(instance_matches and instance.reported_ready)}
         try:
-            checks["api"] = bool(instance and instance.endpoint
-                                 and httpx.get(f"{instance.endpoint}/health", timeout=5).status_code == 200)
+            # The claimed endpoint is on the internal node/module network, like the Worker probe.
+            checks["api"] = bool(instance_matches and instance.endpoint and httpx.get(
+                f"{instance.endpoint}/health", timeout=5, trust_env=False,
+            ).status_code == 200)
         except httpx.HTTPError:
             checks["api"] = False
         manifest = instance.manifest if instance else None

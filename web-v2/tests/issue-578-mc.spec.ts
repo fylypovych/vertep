@@ -127,7 +127,7 @@ async function asAdmin(page: Page) {
   }));
 }
 
-test('MC sidebar keeps one section open and marks the current page', async ({ page }) => {
+test('MC sidebar preserves expanded sections and marks the current page', async ({ page }) => {
   await asAdmin(page);
   await page.goto('/mc/settings?tab=providers');
   const menu = page.getByRole('navigation', { name: 'Навігація' });
@@ -139,10 +139,11 @@ test('MC sidebar keeps one section open and marks the current page', async ({ pa
 
   await models.click();
   await expect(models).toHaveAttribute('aria-expanded', 'true');
-  await expect(pipeline).toHaveAttribute('aria-expanded', 'false');
+  await expect(pipeline).toHaveAttribute('aria-expanded', 'true');
   await expect(page).toHaveURL(/tab=providers$/);
   await menu.getByRole('link', { name: 'Перевірка голосу' }).click();
   await expect(page).toHaveURL(/tab=voice$/);
+  await expect(pipeline).toHaveAttribute('aria-expanded', 'true');
   await expect(page.getByTestId('voice-preview')).toBeVisible();
   await expect(page.getByTestId('model-pull')).toHaveCount(0);
 
@@ -167,8 +168,7 @@ test('MC settings show one topic per page', async ({ page }) => {
     ['bindings', 'dispatch-capability-nodes', 'turn-timeout'],
     ['security', 'settings-security', 'certificate-renew'],
     ['certificates', 'certificate-renew', 'security-check-state'],
-    ['update', 'update-check', 'module-updates'],
-    ['module-updates', 'module-updates', 'update-check'],
+    ['update', 'update-check', 'rolling-target-version'],
     ['rolling-update', 'rolling-target-version', 'update-check'],
     ['self-test', 'maintenance-self-test', 'maintenance-cleanup'],
     ['cleanup', 'maintenance-cleanup', 'maintenance-restart'],
@@ -183,12 +183,80 @@ test('MC settings show one topic per page', async ({ page }) => {
   }
 });
 
+test('unified updates show the node check that blocked a module rollback', async ({ page }) => {
+  await asAdmin(page);
+  await page.route('**/api/update/status', route => route.fulfill({ json: { state: 'SUCCEEDED', current_version: '0.0.5.74' } }));
+  await page.route('**/api/nodes/module-registry/updates', route => route.fulfill({ json: { plans: [{
+    id: 'publisher-update', status: 'FAILED', steps: [{
+      component: 'publisher', from: '0.0.3.98', to: '0.0.3.99', status: 'ROLLBACK_FAILED',
+      nodes: [{ node: 'vertep', status: 'FAILED', checks: { container: true, api: false, database: true, dependencies: true } }],
+    }],
+  }] } }));
+  await page.goto('/mc/settings?tab=update');
+  await expect(page.getByTestId('update-check')).toBeVisible();
+  await expect(page.getByTestId('module-updates')).toBeVisible();
+  await expect(page.getByTestId('update-step-publisher')).toContainText('Відкат не підтверджено');
+  await expect(page.getByTestId('update-node-publisher-vertep')).toContainText('HTTP API: Не пройдено');
+  await expect(page.locator('.mc-nav-rail [href$="tab=module-updates"]')).toHaveCount(0);
+});
+
+
+for (const mode of ['unanswered', 'stale'] as const) {
+  test(`MC module recommendations leave loading and recover on retry: ${mode}`, async ({ page }) => {
+    await asAdmin(page);
+    await page.clock.install();
+    let recovery: 'none' | 'empty' | 'result' = 'none';
+    let originalRequests = 0;
+    let releaseOriginal!: () => void;
+    const waitForRelease = new Promise<void>(resolve => { releaseOriginal = resolve; });
+    const timerMs = mode === 'unanswered' ? 8_100 : 30_100;
+    const api = '**/api/nodes/module-registry/updates';
+    await page.route(api, route => route.fulfill({ json: { plans: [{ id: 'retain', status: 'DONE', steps: [] }] } }));
+    await page.route(api + '/recommendations', async route => {
+      if (recovery === 'result') {
+        return route.fulfill({ json: { recommendations: [{
+          module_id: 'monitoring', current: '1.0', available: '1.1', recommended: true, reasons: [],
+        }] } });
+      }
+      if (recovery === 'empty') return route.fulfill({ json: { recommendations: [] } });
+      originalRequests++;
+      if (mode === 'stale') return route.fulfill({ json: { recommendations: [], stale: true, refreshing: true } });
+      await waitForRelease;
+      // The timeout can cancel the browser request before we release the fixture.
+      await route.fulfill({ json: { recommendations: [] } }).catch(() => undefined);
+    });
+
+    try {
+      await page.goto('/mc/settings?tab=update');
+      await expect.poll(() => originalRequests).toBeGreaterThan(0);
+      await expect(page.getByTestId('module-recommendations-loading')).toBeVisible();
+      await expect(page.getByTestId('update-plan-card-retain')).toBeVisible();
+      await page.clock.fastForward(timerMs);
+      await expect(page.getByTestId('module-recommendations-error')).toContainText('не завершилася вчасно');
+      await expect(page.getByTestId('module-recommendations-loading')).toHaveCount(0);
+      await expect(page.getByTestId('update-plan-card-retain')).toBeVisible();
+
+      recovery = mode === 'unanswered' ? 'result' : 'empty';
+      await page.getByTestId('module-recommendations-retry').click();
+      await expect(page.getByTestId('module-recommendations-error')).toHaveCount(0);
+      if (mode === 'unanswered') {
+        await expect(page.getByTestId('update-recommendation-monitoring')).toContainText('1.1');
+        await expect(page.getByTestId('update-plan-monitoring')).toBeEnabled();
+      } else {
+        await expect(page.getByTestId('module-updates')).toContainText('Немає модулів із закріпленим джерелом');
+      }
+    } finally {
+      releaseOriginal();
+    }
+  });
+}
+
 test('old MC settings links open the new pages', async ({ page }) => {
   await asAdmin(page);
   for (const [from, to] of [
     ['', 'publishing'], ['?tab=general', 'publishing'], ['?tab=pipeline', 'providers'], ['?tab=integrations', 'telegram'],
     ['?tab=access', 'users'], ['?tab=maintenance', 'update'], ['?tab=unknown', 'publishing'],
-    ['?tab=models#comfyui-checkpoint', 'comfyui'],
+    ['?tab=models#comfyui-checkpoint', 'comfyui'], ['?tab=module-updates', 'update'],
   ]) {
     await page.goto('/mc/settings' + from);
     await expect(page).toHaveURL(url => url.searchParams.get('tab') === to);
@@ -368,7 +436,7 @@ for (const role of ['admin', 'moderator'] as const) {
       json: { status: 'HEALTHY', service: 'core', checks: { queue: [true, 'ok'] } },
     }));
     await page.route('**/api/health/history**', route => route.fulfill({ json: { history: [] } }));
-    await page.route('**/api/metrics', route => route.fulfill({ json: { jobs_total: 12, jobs_by_status: {}, scenes_by_status: {} } }));
+    await page.route('**/api/metrics', route => route.fulfill({ json: { jobs_total: 12, queue_ready: 7, queue_inflight: 3, workers_online: 2 } }));
     await page.route('**/api/nodes/module-catalog', route => route.fulfill({
       json: { nodes: [], modules: [{
         module_id: 'fixture', label: 'Fixture Module', version: '1.0', kind: 'service',
@@ -382,7 +450,10 @@ for (const role of ['admin', 'moderator'] as const) {
     }));
     await page.goto('/mc/health');
     const health = page.locator('app-mc-health').getByTestId('health-page');
-    await expect(health.getByText('12')).toBeVisible();
+    for (const value of ['7', '3', '2']) {
+      await expect(health.getByText(value, { exact: true })).toBeVisible();
+    }
+    await expect(health.getByText('12', { exact: true })).toHaveCount(0);
     await expect(page.locator('app-mc-health app-health')).toHaveCount(0);
     await expect(page.locator('app-mc-health app-settings-integrations')).toHaveCount(role === 'admin' ? 1 : 0);
     await page.goto('/mc/modules');

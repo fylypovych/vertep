@@ -112,13 +112,16 @@ def test_first_install_join_retry_module_placement_readiness_and_revoke(module_r
     assert accepted.status_code == 200, accepted.text
 
     # -- AC2/AC4: the administrator chooses module x node with honest compatibility ---
+    # The Wizard selected text. Wait for the first-run reconciler instead of
+    # racing its installation with a second install from the administrator.
+    wait(lambda: _entry(api, "text")["state"] == "INSTALLED", timeout=30)
     text = _entry(api, "text")
-    assert text["state"] == "NOT_INSTALLED" and _node(text, "cpu-node")["compatible_reasons"] == []
+    assert _node(text, "cpu-node")["compatible_reasons"] == []
     image = _entry(api, "image")
+    assert image["state"] == "NOT_INSTALLED"
     assert any("GPU" in reason for reason in _node(image, "cpu-node")["compatible_reasons"])
-    for module_id in ("text", "image"):
-        installed = api.post("/api/nodes/module-registry/lifecycle/install", json={"bundled": module_id})
-        assert installed.status_code == 200, installed.text
+    installed = api.post("/api/nodes/module-registry/lifecycle/install", json={"bundled": "image"})
+    assert installed.status_code == 200, installed.text
     refused = api.put("/api/nodes/module-registry/placement/image", json={"node_ids": ["cpu-node"]})
     assert refused.status_code == 422 and "GPU" in refused.json()["detail"]
     placed = api.put("/api/nodes/module-registry/placement/text", json={"node_ids": ["cpu-node"]})

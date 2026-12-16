@@ -15,7 +15,8 @@ from worker import application_supervisor as supervisor
 
 MODULE = "character_engine"
 NETWORK = "vertep-mod-character_engine"
-ENDPOINT = f"http://{NETWORK}:8080"
+ALIAS = "vertep-mod-character-engine"
+ENDPOINT = f"http://{ALIAS}:8080"
 IMAGE = "example.invalid/character-engine@sha256:" + "1" * 64
 CORE_URL = "http://core:8000"
 TOKEN = "synthetic-token-for-offline-worker-test-only"
@@ -41,7 +42,7 @@ class WorkerStagingTests(unittest.TestCase):
                              for value in argv))
         for value in (
             "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
-            "--user=65532:65532", f"--network={NETWORK}",
+            "--user=65532:65532", f"--network={NETWORK}", f"--network-alias={ALIAS}",
             f"--mount=type=volume,src={NETWORK}-data,dst=/data",
             f"--env=VERTEP_MODULE_ID={MODULE}", f"--env=VERTEP_MODULE_TOKEN={TOKEN}",
             f"--env=VERTEP_CORE_URL={CORE_URL}",

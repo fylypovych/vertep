@@ -56,6 +56,49 @@ def _notify_administrator(message: str, details: dict) -> None:
         pass
 
 
+# A host deployment can take 300 s in docker run (including a cold pull),
+# plus two default 15 s Worker reconciliation intervals and startup margin.
+# This is a rollout wait, not the timeout of a module's own /health request.
+APPLICATION_ROLLOUT_WAIT_SECONDS = 360
+
+
+class ModuleReadiness:
+    def __init__(self, registry, wait_for_rollout=lambda: True):
+        self.registry = registry
+        self.wait_for_rollout = wait_for_rollout
+        self._diagnostic = threading.local()
+
+    @property
+    def reason(self) -> str:
+        return getattr(self._diagnostic, "reason", "")
+
+    def __call__(self, manifest) -> bool:
+        timeout = manifest.health["timeout_seconds"]
+        if manifest.kind == "application" and self.wait_for_rollout():
+            timeout = max(timeout, APPLICATION_ROLLOUT_WAIT_SECONDS)
+        deadline = time.monotonic() + timeout
+        self._diagnostic.reason = ""
+        while True:
+            seen = []
+            for instance in self.registry.instances(manifest.module_id):
+                others = [r for r in instance.reasons if not r.startswith("lifecycle_")]
+                if (instance.manifest.version == manifest.version
+                        and instance.manifest.kind == manifest.kind
+                        and (manifest.kind != "application" or bool(instance.endpoint))
+                        and instance.reported_ready and not others):
+                    return True
+                seen.append(f"{instance.node_id}: {instance.manifest.version} ({instance.manifest.kind}), "
+                            f"{'ready' if instance.reported_ready else 'not ready'}{', ' + ', '.join(others) if others else ''}"
+                            f"{': ' + instance.health_error if instance.health_error else ''}")
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            time.sleep(min(0.5, left))
+        detail = "; ".join(seen) or "no online node reported this module (check the Worker and placement)"
+        self._diagnostic.reason = f"{detail} (waited {timeout}s for version {manifest.version})"
+        return False
+
+
 def attach(runtime) -> ModuleLifecycle:
     """Create the lifecycle for a WorkflowRuntime and recover unfinished operations."""
     from .data import ModuleDatabase
@@ -63,21 +106,10 @@ def attach(runtime) -> ModuleLifecycle:
     dsn = os.getenv("VERTEP_MODULE_DATABASE_URL") or os.getenv("DATABASE_URL")
     registry = runtime.modules
 
-    def self_test(manifest):
-        deadline, seen = time.monotonic() + manifest.health["timeout_seconds"], []
-        while time.monotonic() < deadline:
-            seen = []
-            for instance in registry.instances(manifest.module_id):
-                others = [r for r in instance.reasons if not r.startswith("lifecycle_")]
-                if instance.manifest.version == manifest.version and instance.reported_ready and not others:
-                    return True
-                seen.append(f"{instance.node_id}: {instance.manifest.version}, "
-                            f"{'ready' if instance.reported_ready else 'not ready'}{', ' + ', '.join(others) if others else ''}"
-                            f"{': ' + instance.health_error if instance.health_error else ''}")
-            time.sleep(0.5)
-        # #442: the administrator sees why, e.g. that no online node reported the module at all.
-        self_test.reason = "; ".join(seen) or "no online node reported this module (check the Worker and placement)"
-        return False
+    # During lazy runtime construction no node can finish a new registry
+    # exchange yet. Do not extend the synchronous recovery wait on that path.
+    recovering = True
+    self_test = ModuleReadiness(registry, lambda: not recovering)
 
     def running(module_id):
         engine = runtime.engine
@@ -102,6 +134,7 @@ def attach(runtime) -> ModuleLifecycle:
                                 drain_timeout=float(os.getenv("VERTEP_MODULE_DRAIN_SECONDS", "60")),
                                 notify=_notify_administrator)
     recovered = lifecycle.recover()
+    recovering = False
     if recovered:
         from .gateway import audit
         for item in recovered:

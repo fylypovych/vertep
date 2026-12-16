@@ -19,7 +19,6 @@ import { SecuritySectionComponent } from '../../settings/sections/security.secti
 import { UpdateSectionComponent } from '../../settings/sections/update.section';
 import { BackupSectionComponent } from '../../settings/sections/backup.section';
 import { MaintenanceSectionComponent } from '../../settings/sections/maintenance.section';
-import { ModuleUpdatesComponent } from '../../settings/sections/module-updates.component';
 import { mcSettingsPage } from '../mc-settings-tabs';
 
 /** One sidebar page per screen: `/mc/settings?tab=<id>`, ids are in MC_SECTIONS. */
@@ -44,7 +43,6 @@ import { mcSettingsPage } from '../mc-settings-tabs';
     UsersSectionComponent,
     SecuritySectionComponent,
     UpdateSectionComponent,
-    ModuleUpdatesComponent,
     BackupSectionComponent,
     MaintenanceSectionComponent,
   ],
@@ -52,9 +50,6 @@ import { mcSettingsPage } from '../mc-settings-tabs';
     <div class="mc-settings-page min-w-0 mx-auto w-full max-w-[74rem]" data-testid="settings-page">
       @switch (activeTab()) {
         @case ('update') { <app-settings-update part="system" /> }
-        @case ('module-updates') {
-          <div class="bg-card rounded-xl border border-border p-3 md:p-4"><app-module-updates /></div>
-        }
         @case ('rolling-update') { <app-settings-update part="rolling" /> }
         @case ('backup') { <app-settings-backup layout="mc" /> }
         @case ('self-test') { <app-settings-maintenance part="self-test" /> }

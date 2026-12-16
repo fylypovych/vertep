@@ -72,7 +72,9 @@ or Telegram participants. Read with `GET`, then send
 `simple` is the default even when no settings row exists. Switching modes does
 not delete history or scoped memory and does not backfill paused simulation.
 
-Use `--unified-memory` for the #506 build. Also declare the API dependency
+For the #506 build, pass `--unified-memory --characters-manifest modules/characters/manifest.yaml`
+to both create and validate. This checks the paired candidate version, memory API,
+migration and CORE compatibility, not the signature or installed state. Declare the API dependency
 `characters_conversation_memory` at 1.0 and explicitly approve only
 `character_engine.memory.unified` for the memory broker. The updated
 Characters package (candidate 0.0.4.24) owns both approved canon and

@@ -280,3 +280,40 @@ def test_mode_candidate_declares_scoped_route_and_exact_migration():
     data["migrations"].pop()
     with pytest.raises(ValueError, match="migration list"):
         bundle.build_unsigned(bundle.canonical(data), files, unified)
+
+def test_characters_source_pair_is_compatible_with_578():
+    import yaml
+
+    path = Path(__file__).resolve().parents[1] / "modules/characters/manifest.yaml"
+    raw = path.read_bytes()
+    bundle.validate_characters_dependency(raw, "0.0.5.78")
+    original = yaml.safe_load(raw)
+    for changes in (
+        {"version": "0.0.4.23"},
+        {"provides": [{"type": "api", "name": "characters", "version": "1.0"}]},
+        {"migrations": original["migrations"][:-1]},
+        {"core_compatibility": {"min": "0.0.5.79", "max": "0.0.9.99"}},
+    ):
+        paired = yaml.safe_dump({**original, **changes}).encode()
+        with pytest.raises(ValueError, match="unified memory requires"):
+            bundle.validate_characters_dependency(paired, "0.0.5.78")
+    with pytest.raises(ValueError, match="invalid Characters"):
+        bundle.validate_characters_dependency(b"null", "0.0.5.78")
+
+
+def test_bundle_cli_requires_paired_characters_manifest(tmp_path, capsys):
+    q = qualification()
+    opts = ["--image", q.image, "--source-revision", q.source_revision, "--core-version", "0.0.5.78",
+            "--ui-sha256", q.ui_sha256, "--migration-sha256", q.migration_sha256]
+    bundle_path = tmp_path / "candidate.unsigned.json"
+    old = tmp_path / "characters.yaml"
+    old.write_text("name: characters\nversion: '0.0.4.23'\n")
+    for args, message in (
+        (["--unified-memory"], "requires --characters-manifest"),
+        (["--characters-manifest", str(old)], "and vice versa"),
+        (["--unified-memory", "--characters-manifest", str(old)], "Characters"),
+    ):
+        with pytest.raises(SystemExit) as exc:
+            bundle.main(["validate", *opts, "--bundle", str(bundle_path), *args])
+        assert exc.value.code == 2
+        assert message in capsys.readouterr().err

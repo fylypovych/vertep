@@ -206,6 +206,38 @@ import { CharacterDetailController } from '../../v3/pages/character-detail.contr
                 } @else {
                   <input [(ngModel)]="ownerBrandId" [disabled]="isEdit()" [attr.data-testid]="tid('character-brand')" class="w-full rounded-md border border-border bg-card px-2.5 py-1.5 text-sm text-foreground disabled:opacity-60 font-mono" placeholder="vertep">
                 }
+                @if (isEdit()) {
+                  <div class="mt-3 space-y-2" [attr.data-testid]="tid('character-brand-roster')">
+                    <p class="text-sm font-semibold">{{ 'Прив’язки до брендів' | t }}</p>
+                    @for (brand of linkedBrands(); track brand.id) {
+                      <div class="flex flex-wrap items-center gap-2">
+                        <a class="text-sm underline" [routerLink]="[panel + '/brands']">{{ brand.name }}</a>
+                        @if (policy.can('update_brand', brand.id).allowed) {
+                          <button type="button" class="rounded border px-2 py-1 text-xs disabled:opacity-50"
+                                  [attr.data-testid]="tid('character-unlink-brand-' + brand.id)" [disabled]="savingBrandRoster()"
+                                  (click)="updateBrandRoster(brand.id, false)">{{ 'Відв’язати' | t }}</button>
+                        }
+                      </div>
+                    } @empty {
+                      <p class="text-xs">{{ 'До інших брендів не прив’язано' | t }}</p>
+                    }
+                    @if (availableRosterBrands().length) {
+                      <div class="flex flex-wrap gap-2">
+                        <select [(ngModel)]="rosterBrandId" [disabled]="savingBrandRoster()"
+                                [attr.aria-label]="'Оберіть бренд' | t" [attr.data-testid]="tid('character-brand-picker')"
+                                class="rounded border border-border bg-card px-2 py-1 text-sm">
+                          <option value="">{{ 'Оберіть бренд' | t }}</option>
+                          @for (brand of availableRosterBrands(); track brand.id) {
+                            <option [value]="brand.id">{{ brand.name }} ({{ brand.id }})</option>
+                          }
+                        </select>
+                        <button type="button" class="rounded border px-2 py-1 text-sm disabled:opacity-50"
+                                [disabled]="!rosterBrandId || savingBrandRoster()" [attr.data-testid]="tid('character-link-brand')"
+                                (click)="updateBrandRoster(rosterBrandId, true)">{{ 'Прив’язати до бренду' | t }}</button>
+                      </div>
+                    }
+                  </div>
+                }
               </div>
               <div class="flex items-end pb-2">
                 <label class="inline-flex items-center gap-2 text-sm cursor-pointer" style="color: hsl(var(--foreground))">

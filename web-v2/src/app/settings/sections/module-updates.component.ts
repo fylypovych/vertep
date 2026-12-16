@@ -2,7 +2,8 @@ import { Component, OnDestroy, OnInit, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { HttpClient, HttpContext } from '@angular/common/http';
 import { BACKGROUND_REQUEST } from '../../core/interceptors/auth.interceptor';
-import { catchError } from 'rxjs/operators';
+import { EMPTY, Subscription, TimeoutError } from 'rxjs';
+import { catchError, timeout } from 'rxjs/operators';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { BaseApiService } from '../../core/api/base-api.service';
 import { ToastService } from '../../core/services/toast.service';
@@ -11,7 +12,7 @@ interface Recommendation {
   module_id: string; current: string; available: string | null; recommended: boolean; risk: string | null;
   profile?: string; current_profile?: string; urgent?: boolean; reasons: string[]; warnings?: string[];
 }
-interface PlanNode { node: string; status: string; }
+interface PlanNode { node: string; status: string; checks?: Record<string, boolean>; }
 interface PlanStep { kind: string; component: string; from: string; to: string; status: string; nodes?: PlanNode[]; stage?: number; new_permissions?: string[]; }
 interface Plan { id: string; status: string; steps: PlanStep[]; stages: string[][]; approved_by: string | null; }
 interface RollbackPoint { operation: string; version: string; created_at: number; compatible: boolean; package_available: boolean; database: boolean; }
@@ -30,6 +31,14 @@ interface LogEntry { timestamp?: string; message?: string; operation_id?: string
     <div data-testid="module-updates">
       <h4 class="text-base font-semibold text-slate-900 mb-3">{{ 'Оновлення модулів' | t }}</h4>
       @if (error()) { <div class="text-sm text-red-600 mb-2" data-testid="module-updates-error">{{ error() }}</div> }
+      @if (recommendationError()) {
+        <div class="flex flex-wrap items-center gap-2 text-sm text-red-600 mb-2"
+             role="alert" data-testid="module-recommendations-error">
+          <span>{{ recommendationError()! | t }}</span>
+          <button type="button" class="rounded border px-2 py-1" (click)="retryRecommendations()"
+                  data-testid="module-recommendations-retry">{{ 'Спробувати ще раз' | t }}</button>
+        </div>
+      }
       <table class="w-full text-sm mb-4">
         <thead><tr class="text-left text-slate-500">
           <th>{{ 'Модуль' | t }}</th><th>{{ 'Встановлено' | t }}</th><th>{{ 'Доступно' | t }}</th><th>{{ 'Ризик' | t }}</th><th></th>
@@ -43,7 +52,7 @@ interface LogEntry { timestamp?: string; message?: string; operation_id?: string
               <td [attr.data-testid]="'update-risk-' + item.module_id">{{ (item.risk || '—') | t }}@if (item.urgent) { · {{ 'безпека' | t }} }</td>
               <td class="text-right">
                 @if (item.available && item.recommended) {
-                  <button class="px-3 py-1 text-xs bg-emerald-600 text-white rounded-lg" (click)="plan(item)"
+                  <button class="px-3 py-1 text-xs bg-emerald-600 text-white rounded-lg" (click)="plan(item)" [disabled]="checking() || !!recommendationError()"
                           [attr.data-testid]="'update-plan-' + item.module_id">{{ 'Запланувати' | t }}</button>
                 }
               </td>
@@ -55,7 +64,10 @@ interface LogEntry { timestamp?: string; message?: string; operation_id?: string
               </td></tr>
             }
           } @empty {
-            <tr><td colspan="5" class="py-2 text-slate-500">{{ 'Немає модулів із закріпленим джерелом' | t }}</td></tr>
+            <tr><td colspan="5" class="py-2 text-slate-500" aria-live="polite">
+              @if (checking()) { <span data-testid="module-recommendations-loading">{{ 'Завантаження…' | t }}</span> }
+              @else if (!recommendationError()) { {{ 'Немає модулів із закріпленим джерелом' | t }} }
+            </td></tr>
           }
         </tbody>
       </table>
@@ -68,12 +80,19 @@ interface LogEntry { timestamp?: string; message?: string; operation_id?: string
           </div>
           @for (step of plan.steps; track step.component) {
             <div class="text-xs py-1" [attr.data-testid]="'update-step-' + step.component">
-              <b>{{ step.component }}</b> {{ step.from }} → {{ step.to }} · {{ step.status | t }}
+              <b>{{ step.component }}</b> {{ step.from }} → {{ step.to }} · {{ (step.status === 'ROLLBACK_FAILED' ? 'Відкат не підтверджено' : step.status) | t }}
               @if (step.new_permissions?.length) {
                 <span class="ml-2 text-amber-700" [attr.data-testid]="'update-new-permissions-' + step.component">{{ 'Нові права (погоджуються разом із планом)' | t }}: {{ step.new_permissions!.join(', ') }}</span>
               }
               @for (node of step.nodes || []; track node.node) {
-                <span class="ml-2" [attr.data-testid]="'update-node-' + step.component + '-' + node.node">{{ node.node }}: {{ node.status | t }}</span>
+                <span class="ml-2" [attr.data-testid]="'update-node-' + step.component + '-' + node.node">
+                  {{ node.node }}: {{ node.status | t }}
+                  @for (check of healthChecks; track check.key) {
+                    @if (node.checks?.[check.key] === false) {
+                      <span class="ml-1 text-red-600">{{ check.label | t }}: {{ 'Не пройдено' | t }}</span>
+                    }
+                  }
+                </span>
               }
             </div>
           }
@@ -121,6 +140,12 @@ interface LogEntry { timestamp?: string; message?: string; operation_id?: string
   `,
 })
 export class ModuleUpdatesComponent implements OnInit, OnDestroy {
+  readonly healthChecks = [
+    { key: 'container', label: 'Контейнер модуля' },
+    { key: 'api', label: 'HTTP API' },
+    { key: 'database', label: 'База даних модуля' },
+    { key: 'dependencies', label: 'Залежності модуля' },
+  ];
   recommendations = signal<Recommendation[]>([]);
   plans = signal<Plan[]>([]);
   points = signal<RollbackPoint[]>([]);
@@ -131,8 +156,18 @@ export class ModuleUpdatesComponent implements OnInit, OnDestroy {
   /** UPDATE journal of the rollback just run (its own Update Manager operation, #515). */
   rollbackLog = signal<LogEntry[]>([]);
   error = signal<string | null>(null);
+  checking = signal(true);
+  recommendationError = signal<string | null>(null);
+  private readonly scanWindowMs = 30_000;
+  private readonly requestTimeoutMs = 8_000;
   private timer?: ReturnType<typeof setInterval>;
   private recheck?: ReturnType<typeof setTimeout>;
+  private recommendationRequest?: Subscription;
+  private plansRequest?: Subscription;
+  private logRequest?: Subscription;
+  private logRequestPlan?: string;
+  private destroyed = false;
+  private plansLoaded = false;
 
   constructor(private http: HttpClient, private base: BaseApiService, private toast: ToastService) {}
 
@@ -151,36 +186,86 @@ export class ModuleUpdatesComponent implements OnInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.destroyed = true;
+    this.recommendationRequest?.unsubscribe();
+    this.plansRequest?.unsubscribe();
+    this.logRequest?.unsubscribe();
     if (this.timer) clearInterval(this.timer);
     if (this.recheck) clearTimeout(this.recheck);
   }
 
   refresh(): void {
-    this.loadRecommendations(30);
+    this.retryRecommendations();
     this.loadPlans();
   }
 
-  /** #553 AC5: the GET returns the cached snapshot at once; while CORE refreshes it, ask again. */
-  private loadRecommendations(retries: number): void {
+  retryRecommendations(): void {
+    if (this.destroyed) return;
     if (this.recheck) clearTimeout(this.recheck);
-    this.http.get<{ recommendations: Recommendation[]; refreshing?: boolean }>(`${this.api}/updates/recommendations`, this.background)
-      .pipe(catchError(this.fail)).subscribe((value) => {
-        const snapshot = value as { recommendations: Recommendation[]; refreshing?: boolean };
-        this.recommendations.set(snapshot.recommendations || []);
-        if (snapshot.refreshing && retries > 0) this.recheck = setTimeout(() => this.loadRecommendations(retries - 1), 1000);
-      });
+    this.recommendationRequest?.unsubscribe();
+    this.recommendationError.set(null);
+    this.checking.set(true);
+    this.loadRecommendations(Date.now() + this.scanWindowMs);
+  }
+
+  /** #553 AC5: poll the cache without ever blocking indefinitely on a request or a stale scan. */
+  private loadRecommendations(deadline: number): void {
+    if (this.destroyed) return;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      this.failRecommendations('Перевірка оновлень модулів не завершилася вчасно');
+      return;
+    }
+    this.recommendationRequest = this.http.get<{ recommendations: Recommendation[]; refreshing?: boolean; stale?: boolean }>(
+      `${this.api}/updates/recommendations`, this.background,
+    ).pipe(timeout({ first: Math.min(this.requestTimeoutMs, remaining) })).subscribe({
+      next: snapshot => {
+        if (!Array.isArray(snapshot?.recommendations)) {
+          this.failRecommendations('Не вдалося завантажити оновлення модулів');
+          return;
+        }
+        // Keep the last usable snapshot visible but not actionable during an incomplete scan.
+        if (snapshot.recommendations.length || !(snapshot.refreshing || snapshot.stale)) {
+          this.recommendations.set(snapshot.recommendations);
+        }
+        if (snapshot.refreshing || snapshot.stale) {
+          this.recheck = setTimeout(() => this.loadRecommendations(deadline), Math.max(0, Math.min(1000, deadline - Date.now())));
+        } else {
+          this.checking.set(false);
+        }
+      },
+      error: error => this.failRecommendations(error instanceof TimeoutError
+        ? 'Перевірка оновлень модулів не завершилася вчасно'
+        : 'Не вдалося завантажити оновлення модулів'),
+    });
+  }
+
+  private failRecommendations(message: string): void {
+    this.checking.set(false);
+    this.recommendationError.set(message);
   }
 
   loadPlans(): void {
-    this.http.get<{ plans: Plan[] }>(`${this.api}/updates`, this.background)
-      .pipe(catchError(() => [])).subscribe((value) => {
-        const plans = (value as { plans: Plan[] }).plans;
-        if (plans) this.plans.set([...plans].reverse());
-      });
+    if (this.destroyed) return;
+    if (!this.plansRequest || this.plansRequest.closed) {
+      this.plansRequest = this.http.get<{ plans: Plan[] }>(`${this.api}/updates`, this.background)
+        .pipe(timeout({ first: this.requestTimeoutMs }), catchError(() => EMPTY)).subscribe(({ plans }) => {
+          if (!Array.isArray(plans) || this.destroyed) return;
+          const previous = new Map(this.plans().map(plan => [plan.id, plan.status]));
+          this.plans.set([...plans].reverse());
+          // A terminal transition can install or restore a different version.
+          if (this.plansLoaded && plans.some(plan => previous.get(plan.id) !== plan.status
+            && ['DONE', 'FAILED', 'DEFERRED_NODES'].includes(plan.status))) {
+            this.retryRecommendations();
+          }
+          this.plansLoaded = true;
+        });
+    }
     if (this.logPlan()) this.loadLog(this.logPlan()!);
   }
 
   plan(item: Recommendation): void {
+    if (this.checking() || this.recommendationError()) return;
     this.error.set(null);
     this.http.post<Plan>(`${this.api}/updates/plan`, { targets: { [item.module_id]: item.available } }, { headers: this.base.headers() })
       .pipe(catchError(this.fail)).subscribe(() => this.loadPlans());
@@ -202,8 +287,15 @@ export class ModuleUpdatesComponent implements OnInit, OnDestroy {
   }
 
   private loadLog(planId: string): void {
-    this.http.get<LogEntry[]>(`${this.base.url}/logs?category=UPDATE&operation_id=${encodeURIComponent(planId)}&limit=200`,
-      this.background).pipe(catchError(() => [])).subscribe((entries) => this.log.set((entries as LogEntry[]) || []));
+    if (this.destroyed) return;
+    if (this.logRequest && !this.logRequest.closed) {
+      if (this.logRequestPlan === planId) return;
+      this.logRequest.unsubscribe();
+    }
+    this.logRequestPlan = planId;
+    this.logRequest = this.http.get<LogEntry[]>(`${this.base.url}/logs?category=UPDATE&operation_id=${encodeURIComponent(planId)}&limit=200`,
+      this.background).pipe(timeout({ first: this.requestTimeoutMs }), catchError(() => EMPTY))
+      .subscribe(entries => this.log.set(Array.isArray(entries) ? entries : []));
   }
 
   loadPoints(moduleId: string): void {

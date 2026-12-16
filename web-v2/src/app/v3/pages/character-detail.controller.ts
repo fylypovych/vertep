@@ -3,7 +3,7 @@ import { ActivatedRoute, Router } from '@angular/router';
 import { forkJoin, Observable, of } from 'rxjs';
 import { catchError } from 'rxjs/operators';
 import { characterAvatarReference } from '../../core/presentation';
-import { CharacterReference, ResourcesApiService } from '../../core/api/resources.api';
+import { brandRosterIds, CharacterReference, ResourcesApiService } from '../../core/api/resources.api';
 import { ToastService } from '../../core/services/toast.service';
 import { ConfirmService } from '../../core/services/confirm.service';
 import { PolicyService } from '../../core/services/policy.service';
@@ -40,6 +40,37 @@ export abstract class CharacterDetailController implements OnInit, CanComponentD
   name = '';
   language = 'uk';
   ownerBrandId = '';
+  rosterBrandId = '';
+  readonly savingBrandRoster = signal(false);
+
+  linkedBrands(): Brand[] {
+    return this.brands().filter(brand => brand.id !== this.ownerBrandId && brandRosterIds(brand).includes(this.formId));
+  }
+
+  availableRosterBrands(): Brand[] {
+    return this.brands().filter(brand => brand.id !== this.ownerBrandId &&
+      !brandRosterIds(brand).includes(this.formId) && this.policy.can('update_brand', brand.id).allowed);
+  }
+
+  updateBrandRoster(brandId: string, linked: boolean): void {
+    const allowed = linked ? this.availableRosterBrands() : this.linkedBrands();
+    if (!this.isEdit() || !this.formId || this.savingBrandRoster() ||
+        !allowed.some(brand => brand.id === brandId) ||
+        !this.policy.can('update_brand', brandId).allowed) return;
+    this.savingBrandRoster.set(true);
+    this.resources.changeBrandRoster(brandId, this.formId, linked).subscribe({
+      next: brand => {
+        this.brands.update(items => items.map(item => item.id === brand.id ? brand : item));
+        this.rosterBrandId = '';
+        this.savingBrandRoster.set(false);
+      },
+      error: () => {
+        this.savingBrandRoster.set(false);
+        this.toast.show('Помилка збереження', 'error');
+      },
+    });
+  }
+
   enabled = true;
   /** Module activation status; the list card shows the same value. */
   active: boolean | undefined;

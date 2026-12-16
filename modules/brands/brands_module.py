@@ -74,6 +74,10 @@ ROUTE_POLICY = re.compile(r"/brands/([a-z0-9][a-z0-9_-]{1,63})/channels/([A-Za-z
 ROUTE_CHANNEL = re.compile(r"/channels/([A-Za-z0-9_-]{1,64})")
 
 
+class BrandAccessDenied(Exception):
+    """The authenticated caller lacks access to the requested brand."""
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args) -> None:
         pass
@@ -132,7 +136,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(503, {"error": "Brands database is temporarily unavailable"})
         except NotFound as error:
             return self._send(404, {"error": str(error)})
-        except PermissionError as error:
+        except BrandAccessDenied as error:
             return self._send(403, {"error": str(error)})
         except Conflict as error:
             return self._send(409, {"error": str(error)})
@@ -147,7 +151,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _require(self, allowed: bool) -> None:
         if not allowed:
-            raise PermissionError("administrator or moderator of this brand required")
+            raise BrandAccessDenied("administrator or moderator of this brand required")
 
     def _route(self, method: str, path: str, query: dict):
         data = store()

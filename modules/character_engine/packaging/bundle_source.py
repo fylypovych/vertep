@@ -362,6 +362,28 @@ def _read(path: Path, limit: int) -> bytes:
     return raw
 
 
+def validate_characters_dependency(raw: bytes, core_version: str) -> None:
+    """Check the paired source manifest, not its signature or installed state."""
+    import yaml
+
+    try:
+        data = yaml.safe_load(raw)
+        if not isinstance(data, dict):
+            raise ValueError("manifest must be a mapping")
+        provider = ModuleManifest.from_dict(data)
+    except (yaml.YAMLError, ValueError, TypeError, UnicodeError) as error:
+        raise ValueError("invalid Characters candidate manifest") from error
+    if not (
+        provider.module_id == "characters"
+        and provider.kind == "application"
+        and provider.version == "0.0.4.24"
+        and provider.core_compatible(core_version)
+        and {"type": "api", "name": MEMORY_REQUIREMENT["name"], "version": "1.0"} in provider.provides
+        and {"id": "m004_conversation_memory", "version": "0.0.4.24"} in provider.migrations
+    ):
+        raise ValueError("unified memory requires Characters 0.0.4.24 with API 1.0 and m004 on the tested CORE")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -384,6 +406,7 @@ def main(argv: list[str] | None = None) -> int:
         cmd.add_argument("--reflection-migration-sha256")
         cmd.add_argument("--character-profile", action="store_true")
         cmd.add_argument("--unified-memory", action="store_true")
+        cmd.add_argument("--characters-manifest", type=Path, help="Paired manifest required for unified memory")
     for field in ("manifest", "ui", "migration", "out"):
         build.add_argument(f"--{field}", required=True, type=Path)
     build.add_argument("--runtime-migration", type=Path)
@@ -399,6 +422,10 @@ def main(argv: list[str] | None = None) -> int:
     check.add_argument("--bundle", required=True, type=Path)
     args = parser.parse_args(argv)
     try:
+        if args.unified_memory != (args.characters_manifest is not None):
+            raise ValueError("--unified-memory requires --characters-manifest, and vice versa")
+        if args.characters_manifest is not None:
+            validate_characters_dependency(_read(args.characters_manifest, MANIFEST_LIMIT), args.core_version)
         qualified = Qualification(args.image, args.source_revision, args.core_version,
                                   args.ui_sha256, args.migration_sha256, args.runtime_migration_sha256,
                                   args.support_migration_sha256, args.character_profile,

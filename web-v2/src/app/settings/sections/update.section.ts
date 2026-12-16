@@ -195,7 +195,7 @@ import { ModuleUpdatesComponent } from './module-updates.component';
           </details>
         }
       }
-      @if (part === 'all') {
+      @if (part !== 'rolling') {
         <app-module-updates class="block mt-6 border-t border-slate-200 pt-4" />
       }
     </div>

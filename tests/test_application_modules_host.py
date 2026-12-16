@@ -327,6 +327,160 @@ def test_postgres_joined_under_the_core_name_by_an_older_release_is_reconnected(
     assert commands.index(disconnect) < commands.index(connect)
 
 
+@pytest.mark.parametrize("refusal", [
+    httpx.Response(403, json={"detail": "sensitive-response-body"}),
+    httpx.Response(200, json={"token": ""}),
+])
+def test_host_request_waits_for_every_module_token(monkeypatch, tmp_path, caplog, refusal):
+    from worker import application_supervisor as supervisor
+    monkeypatch.setenv("VERTEP_APPLICATION_REQUEST_DIR", str(tmp_path))
+    monkeypatch.setenv("VERTEP_APPLICATION_STATE", str(tmp_path / "worker-ports.json"))
+    monkeypatch.setattr(supervisor, "_host_state", lambda: {
+        "modules": {key: {"version": "0.0.4.15"} for key in ("brands", "monitoring")},
+        "requested": {key: "0.0.4.15" for key in ("brands", "monitoring")},
+    })
+    for name in ("brands", "monitoring"):
+        supervisor._save_token(name, f"old-{name}")
+    desired = {key: manifest(key) for key in ("brands", "monitoring")}
+    packages = {key: {"signed": key} for key in desired}
+
+    class Client:
+        refuse = True
+
+        def post(self, url, json):
+            name = json["module_id"]
+            if name == "monitoring" and self.refuse:
+                return refusal
+            return httpx.Response(200, json={"token": f"new-{name}"})
+
+    client = Client()
+    args = (client, "https://proxy:8443", "vertep", desired, packages)
+    inventory = {row["module_id"]: row for row in supervisor._reconcile_on_host(*args)}
+    assert not (tmp_path / "request.json").exists()
+    assert supervisor._tokens() == {key: f"old-{key}" for key in desired}
+    assert not inventory["monitoring"]["ready"]
+    assert "токен модуля monitoring" in inventory["monitoring"]["health_error"]
+    assert "sensitive-response-body" not in caplog.text
+    assert "new-brands" not in caplog.text
+
+    client.refuse = False
+    supervisor._reconcile_on_host(*args)
+    request = json.loads((tmp_path / "request.json").read_text())
+    assert [item["module_id"] for item in request["modules"]] == list(desired)
+    assert supervisor._tokens() == {key: f"new-{key}" for key in desired}
+
+
+def test_publisher_same_version_application_replaces_bundled_heartbeat(monkeypatch):
+    """Both real manifests have the same ID/version; CORE rejects a duplicate before replacing inventory."""
+    from pathlib import Path
+
+    import pytest
+    import yaml
+
+    from core.module.instances import ModuleInstanceRegistry
+    from core.module.manifest import ModuleManifest
+    from worker import migration, node_role
+    from worker.module_runtime import merge_application_inventory
+
+    monkeypatch.setattr(node_role, "execution_scope", lambda: ("worker", []))
+    monkeypatch.setattr(node_role, "modular_plan", lambda: None)
+    root = Path(__file__).resolve().parents[1]
+    local = migration.inventory()
+    role = next(item for item in local if item["name"] == "publisher")
+    app = yaml.safe_load((root / "modules/publisher/app/manifest.yaml").read_text(encoding="utf-8"))
+    app = {**app, "origin": "application", "ready": False, "endpoint": "http://vertep-module-publisher:8080"}
+    assert role["version"] == app["version"] and ModuleManifest.from_dict(role).kind == "execution"
+
+    registry = ModuleInstanceRegistry({"core_runtime": "0.0.5.74"})
+    registry.report_node("vertep", local)
+    with pytest.raises(ValueError, match="Duplicate module instance on node: publisher"):
+        registry.report_node("vertep", [*local, app])
+    assert registry.instances("publisher")[0].endpoint is None
+
+    registry.report_node("vertep", merge_application_inventory(local, [app]))
+    [reported] = registry.instances("publisher")
+    assert reported.manifest.kind == "application"
+    assert reported.endpoint == app["endpoint"] and not reported.reported_ready
+    assert {item.module_id for item in registry.instances()} == {item["name"] for item in local}
+    registry.report_node("vertep", merge_application_inventory(local, []))
+    assert registry.instances("publisher")[0].manifest.kind == "execution"
+
+
+def test_host_module_metadata_follows_active_release_across_upgrade_and_rollback(tmp_path, monkeypatch):
+    from core.module.trust import TrustStore
+    from worker import application_container as containers
+
+    apply = executor()
+    stale_runtime = tmp_path / "runtime"
+    stale_runtime.mkdir()
+    prefix = "ghcr.io/fylypovych/vertep-module-brands@sha256:"
+    (stale_runtime / "module-manifests.json").write_text(json.dumps({
+        "brands": _bundled(prefix + "0" * 64)["manifest"],
+    }))
+    (tmp_path / "config/application-modules").mkdir(parents=True)
+    for version, digit in (("0.0.5.74", "1"), ("0.0.5.75", "2")):
+        release = tmp_path / "releases" / version
+        (release / "runtime/module-trust").mkdir(parents=True)
+        (release / "runtime/module-trust/publishers.json").write_text("{}")
+        (release / "manifest.json").write_text("{}")
+        (release / "runtime/module-manifests.json").write_text(json.dumps({
+            "brands": _bundled(prefix + digit * 64)["manifest"],
+        }))
+
+    observed = []
+    trust_roots = []
+    monkeypatch.setattr(TrustStore, "from_root", lambda path: trust_roots.append(path))
+    monkeypatch.setattr(containers, "start", lambda manifest, **kwargs: observed.append(manifest.container["image"]))
+    monkeypatch.setattr(containers, "stop", lambda module: None)
+    runner = lambda command, **_: SimpleNamespace(stdout="", returncode=0)
+    current = tmp_path / "current"
+    for version in ("0.0.5.74", "0.0.5.75", "0.0.5.74"):
+        if current.is_symlink():
+            current.unlink()
+        current.symlink_to(f"releases/{version}", target_is_directory=True)
+        (tmp_path / apply.MODULE_REQUEST).write_text(json.dumps({"modules": [
+            {"module_id": "brands", "package": _bundled(prefix + "9" * 64), "token": "t"},
+        ]}))
+        assert apply.apply_modules(tmp_path, runner)["errors"] == {}
+    assert observed == [prefix + digit * 64 for digit in "121"]
+    assert trust_roots == [tmp_path / "releases" / version / "runtime/module-trust"
+                           for version in ("0.0.5.74", "0.0.5.75", "0.0.5.74")]
+
+
+def test_host_refuses_nonrelease_current_without_falling_back(tmp_path):
+    apply = executor()
+    external = tmp_path / "not-a-release"
+    external.mkdir()
+    (external / "manifest.json").write_text("{}")
+    (tmp_path / "current").symlink_to(external, target_is_directory=True)
+    import pytest
+    with pytest.raises(ValueError, match="встановлених пакетів"):
+        apply._module_metadata_root(tmp_path)
+
+
+def test_host_missing_active_module_metadata_does_not_use_stale_flat_copy(tmp_path):
+    import pytest
+    apply = executor()
+    package = _bundled("ghcr.io/fylypovych/vertep-module-brands@sha256:" + "1" * 64)
+    (tmp_path / "runtime").mkdir()
+    (tmp_path / "runtime/module-manifests.json").write_text(json.dumps({"brands": package["manifest"]}))
+    release = tmp_path / "releases/0.0.5.75"
+    (release / "runtime/module-trust").mkdir(parents=True)
+    (release / "runtime/module-trust/publishers.json").write_text("{}")
+    (release / "manifest.json").write_text("{}")
+    (tmp_path / "current").symlink_to("releases/0.0.5.75", target_is_directory=True)
+    (tmp_path / "config/application-modules").mkdir(parents=True)
+    (tmp_path / apply.MODULE_REQUEST).write_text(json.dumps({"modules": [
+        {"module_id": "brands", "package": package, "token": "t"},
+    ]}))
+
+    def no_docker(*args, **kwargs):
+        raise AssertionError("invalid active metadata must not change any Docker containers")
+
+    with pytest.raises(ValueError, match="маніфестів"):
+        apply.apply_modules(tmp_path, no_docker)
+
+
 def test_character_engine_host_uses_dns_alias_and_keeps_module_storage(monkeypatch, tmp_path):
     from datetime import datetime, timezone
 
@@ -374,22 +528,36 @@ def test_character_engine_host_uses_dns_alias_and_keeps_module_storage(monkeypat
     monkeypatch.setattr(supervisor, "_health_error", health)
 
     class Client:
+        refuse = True
+
         def post(self, url, json):
-            return SimpleNamespace(status_code=200, json=lambda: {"token": "test-token"})
+            if self.refuse:
+                return httpx.Response(403)
+            return httpx.Response(200, json={"token": "test-token"})
+
+    client = Client()
+    supervisor._save_token(module.module_id, "old-test-token")
 
     def runner(command, **options):
         return SimpleNamespace(stdout="character_engine 1.0.0\n", returncode=0)
 
     def reconcile():
         return supervisor._reconcile_on_host(
-            Client(), "http://core:8080", "vertep", {module.module_id: module},
+            client, "http://core:8080", "vertep", {module.module_id: module},
             {module.module_id: {"signature": "fixture"}},
         )
+
+    refused, = reconcile()
+    assert not refused["ready"] and "HTTP 403" in refused["health_error"]
+    assert not (tmp_path / apply.MODULE_REQUEST).exists()
+    assert supervisor._tokens() == {module.module_id: "old-test-token"}
+    client.refuse = False
 
     pending, = reconcile()
     assert pending["endpoint"] == endpoint and not pending["ready"]
     assert calls == []  # never probe or advertise the old address as ready
     assert (tmp_path / apply.MODULE_REQUEST).is_file()
+    assert supervisor._tokens() == {module.module_id: "test-token"}
     state = apply.apply_modules(tmp_path, runner)
     assert state["modules"][module.module_id]["endpoint"] == endpoint
     ready, = reconcile()

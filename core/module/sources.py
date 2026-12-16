@@ -103,7 +103,8 @@ class SourceResolver:
             url_cache[url] = data
         return data
 
-    def releases(self, source: Source, module_id: str, *, _url_cache: dict[str, bytes] | None = None) -> list[dict]:
+    def releases(self, source: Source, module_id: str, *, _url_cache: dict[str, bytes] | None = None,
+                 _defer_checksums: bool = False) -> list[dict]:
         if source.type == "registry":
             index = json.loads(self._fetch_cached(source.location, _url_cache))
             entries = (index.get("modules") or {}).get(module_id) or []
@@ -137,14 +138,23 @@ class SourceResolver:
             package = assets.get("package.json")
             if not package:
                 continue
-            digest = None
-            if "package.json.sha256" in assets:
-                digest = self._fetch_cached(
-                    assets["package.json.sha256"]["browser_download_url"], _url_cache
-                ).decode().split()[0]
-            result.append({"version": match.group(1), "stable": not release.get("prerelease"),
-                           "package_url": package["browser_download_url"], "sha256": digest, "unsupported": False})
+            checksum = assets.get("package.json.sha256")
+            item = {"version": match.group(1), "stable": not release.get("prerelease"),
+                    "package_url": package["browser_download_url"], "sha256": None, "unsupported": False}
+            if checksum:
+                item["_checksum_url"] = checksum["browser_download_url"]
+            result.append(item if _defer_checksums else self._release_with_checksum(item, _url_cache))
         return result
+
+    def _release_with_checksum(self, release: dict, url_cache: dict[str, bytes] | None = None) -> dict:
+        if "_checksum_url" not in release:
+            return release
+        materialized = dict(release)
+        url = materialized.pop("_checksum_url")
+        raw = self._fetch_cached(url, url_cache).decode().split()
+        if not raw or not re.fullmatch(r"[a-fA-F0-9]{64}", raw[0]):
+            raise SourceError("Invalid published package checksum")
+        return {**materialized, "sha256": raw[0].lower()}
 
     def resolve(self, source: Source, module_id: str, version: str | None = None) -> dict:
         from core.components import parse_version
@@ -374,12 +384,16 @@ class ModuleSources:
         temporary.write_text(json.dumps({"module_id": module_id, "source": source.to_dict(), "version": version,
                                          "sha256": digest, "pinned_at": time.time()}, indent=2), encoding="utf-8")
         temporary.replace(path)
-        self._snapshot_state()["checked_at"] = None  # a new pin makes the recommendations out of date
+        state = self._snapshot_state()
+        with _SNAPSHOTS_LOCK:
+            state["pin_revision"] += 1
+            state["checked_at"] = None
 
     def _snapshot_state(self) -> dict:
         with _SNAPSHOTS_LOCK:
             return _SNAPSHOTS.setdefault(str(Path(self.lifecycle.root).resolve()),
-                                         {"recommendations": [], "checked_at": None, "refreshing": False})
+                                         {"recommendations": [], "checked_at": None, "refreshing": False,
+                                          "inventory": None, "job": 0, "pin_revision": 0})
 
     def _save_history(self, module_id: str, history: list[str]) -> None:
         path = self.pins / f"{module_id}.json"
@@ -393,6 +407,10 @@ class ModuleSources:
 
     def _fetch(self, source: Source, module_id: str, version: str | None) -> tuple[dict, bytes, dict]:
         release = self.resolver.resolve(source, module_id, version)
+        return self._fetch_release(module_id, release)
+
+    def _fetch_release(self, module_id: str, release: dict) -> tuple[dict, bytes, dict]:
+        release = self.resolver._release_with_checksum(release)
         data = self.cache.get(module_id, release["version"], release.get("sha256"))
         if data is None:
             data = self.resolver.download(release)
@@ -479,18 +497,22 @@ class ModuleSources:
         return blocked
 
 
-    def recommendations(self) -> list[dict]:
+    def recommendations(self, records: dict[str, dict] | None = None) -> list[dict]:
         """#515: newer stable releases of modules with a pinned source, assessed with their risk."""
         from core.components import parse_version
         result = []
-        for module_id, record in sorted(self.lifecycle.records().items()):
+        installed = self.lifecycle.records() if records is None else records
+        url_cache: dict[str, bytes] = {}
+        for module_id, record in sorted(installed.items()):
             pin = self.pin(module_id)
             if pin is None:
                 continue
             entry = {"module_id": module_id, "current": record["version"], "source": pin["source"],
                      "available": None, "recommended": False, "risk": None, "reasons": []}
             try:
-                releases = [r for r in self.resolver.releases(parse_source(pin["source"]), module_id) if r["stable"]]
+                source = parse_source(pin["source"])
+                releases = [r for r in self.resolver.releases(
+                    source, module_id, _url_cache=url_cache, _defer_checksums=True) if r["stable"]]
 
                 def key(item):
                     try:
@@ -505,7 +527,11 @@ class ModuleSources:
                     result.append({**entry, "reasons": ["Встановлено найновішу стабільну версію"]})
                     continue
                 target = max(newer, key=key)
-                report = self.assess(pin["source"], module_id, target["version"])
+                release, data, package = self._fetch_release(module_id, target)
+                report = assess(package, release, verify=self.lifecycle.verify, core_version=self.core_version,
+                                active=self._active(), advisories=self.advisories(), data=data)
+                if report["module_id"] not in (None, module_id):
+                    raise SourceError("Package is a different module")
             except (SourceError, OSError, ValueError) as error:
                 result.append({**entry, "risk": "unknown", "reasons": [f"Джерело недоступне: {error}"]})
                 continue
@@ -528,44 +554,59 @@ class ModuleSources:
                            "warnings": report["warnings"], "reasons": reasons})
         return result
 
-    def recommendations_snapshot(self, *, refresh: bool = False) -> dict:
-        """#553 AC5: an ordinary GET never waits for the pinned sources.
+    def _recommendation_inventory(self, records: dict[str, dict]) -> tuple:
+        return (self.core_version, tuple(
+            (module_id, record["version"], record.get("state"), "bundled" in (record.get("package") or {}))
+            for module_id, record in sorted(records.items())
+        ))
 
-        The last computed recommendations are returned at once (``stale`` once older than
-        ``VERTEP_RECOMMENDATIONS_TTL_SECONDS``, 300 by default). A cold or stale cache starts a
-        background refresh with the bounded source timeout; ``refresh=True`` computes and stores
-        the result synchronously.
+    def recommendations_snapshot(self, *, refresh: bool = False) -> dict:
+        """Serve the #553 cache without waiting for pinned sources on ordinary GETs.
+
+        A cached offer remains valid across the TTL only while it describes the
+        same installed inventory and pins. Lifecycle changes (including rollbacks)
+        invalidate it even when the previous scan is still running.
         """
         import os
         try:
             ttl = max(1.0, float(os.getenv("VERTEP_RECOMMENDATIONS_TTL_SECONDS", "300")))
         except ValueError:
             ttl = 300.0
-        lock = _SNAPSHOTS_LOCK
         state = self._snapshot_state()
+        records = self.lifecycle.records()
+        inventory = self._recommendation_inventory(records)
+
+        with _SNAPSHOTS_LOCK:
+            key = (inventory, state["pin_revision"])
+            checked_at = state["checked_at"]
+            stale = state["inventory"] != key or checked_at is None or time.time() - checked_at > ttl
+            start = refresh or (stale and not state["refreshing"])
+            if start:
+                state["job"] += 1
+                state["refreshing"] = True
+            job = state["job"]
 
         def compute() -> None:
             try:
-                items = self.recommendations()
-                with lock:
-                    state.update({"recommendations": items, "checked_at": time.time()})
+                items = self.recommendations(records)
+                current = self._recommendation_inventory(self.lifecycle.records())
+                with _SNAPSHOTS_LOCK:
+                    if state["job"] == job and key == (current, state["pin_revision"]):
+                        state.update(recommendations=items, inventory=key, checked_at=time.time())
             finally:
-                with lock:
-                    state["refreshing"] = False
+                with _SNAPSHOTS_LOCK:
+                    if state["job"] == job:
+                        state["refreshing"] = False
 
         if refresh:
-            with lock:
-                state["refreshing"] = True
             compute()
-        else:
-            with lock:
-                age = None if state["checked_at"] is None else time.time() - state["checked_at"]
-                start = (age is None or age > ttl) and not state["refreshing"]
-                if start:
-                    state["refreshing"] = True
-            if start:
-                threading.Thread(target=compute, name="module-recommendations", daemon=True).start()
-        with lock:
-            age = None if state["checked_at"] is None else time.time() - state["checked_at"]
-            return {"recommendations": list(state["recommendations"]), "checked_at": state["checked_at"],
-                    "stale": age is None or age > ttl, "refreshing": state["refreshing"]}
+        elif start:
+            threading.Thread(target=compute, name="module-recommendations", daemon=True).start()
+
+        current = self._recommendation_inventory(self.lifecycle.records())
+        with _SNAPSHOTS_LOCK:
+            valid = state["inventory"] == (current, state["pin_revision"])
+            checked_at = state["checked_at"] if valid else None
+            return {"recommendations": list(state["recommendations"]) if valid else [],
+                    "checked_at": checked_at, "stale": checked_at is None or time.time() - checked_at > ttl,
+                    "refreshing": state["refreshing"]}

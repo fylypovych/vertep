@@ -36,6 +36,10 @@ class Health(BaseHTTPRequestHandler):
 
 def test_recommend_approve_run_progress_journal_and_rollback_in_the_panel(core, browser, monkeypatch, tmp_path):  # noqa: F811
     import core.module.sources as sources
+
+    # The disposable node reports every 0.3s; exercise a real unready
+    # rollback without waiting out the production cold-pull window.
+    monkeypatch.setattr("core.module.service.APPLICATION_ROLLOUT_WAIT_SECONDS", 8)
     key = Ed25519PrivateKey.generate()
     trust = tmp_path / "trust"
     trust.mkdir()
@@ -114,7 +118,10 @@ def test_recommend_approve_run_progress_journal_and_rollback_in_the_panel(core, 
         publish("0.0.0.1", "0.0.0.2")  # a newer stable release appears in the pinned source
 
         page = browser["page"]
-        page.goto(f"{url}/settings?tab=update")
+        page.goto(f"{url}/mc/settings?tab=module-updates")
+        expect(page).to_have_url(f"{url}/mc/settings?tab=update")
+        expect(page.get_by_test_id("update-check")).to_be_visible()
+        expect(page.locator('.mc-nav-rail [href$="tab=module-updates"]')).to_have_count(0)
         row = page.get_by_test_id("update-recommendation-notes")
         expect(row).to_contain_text("0.0.0.1")
         expect(row).to_contain_text("0.0.0.2")
@@ -128,6 +135,10 @@ def test_recommend_approve_run_progress_journal_and_rollback_in_the_panel(core, 
         page.get_by_test_id("update-execute").click()
         expect(page.get_by_test_id("update-plan-status").first).to_have_text("DONE", timeout=60_000)
         expect(page.get_by_test_id("update-node-notes-n1")).to_contain_text("DONE")
+        # No reload: observe the installed version and disappearance of the offer.
+        expect(row.locator("td").nth(1)).to_have_text("0.0.0.2")
+        expect(row.locator("td").nth(2)).to_have_text("—")
+        expect(page.get_by_test_id("update-plan-notes")).to_have_count(0)
         page.get_by_test_id("update-show-log").first.click()
         journal = page.get_by_test_id("update-log")
         # /api/logs reads the whole journal directory; under a parallel suite it can be slow.

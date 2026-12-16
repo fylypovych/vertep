@@ -358,7 +358,7 @@ class UpdateManager:
                     continue
                 if not self._release_node(plan, step, node):
                     step["status"] = "FAILED"
-                    self._event(plan, "module failed", module=module_id, node=node["node"])
+                    self._event(plan, "module failed", module=module_id, node=node["node"], checks=node["checks"])
                     return False
             step["status"] = "DONE"
             self._event(plan, "module ready", module=module_id, version=version)
@@ -399,17 +399,30 @@ class UpdateManager:
                     dependents.add(step["component"])
                     changed = True
         rolled_back = []
+        rollback_failed = []
         for step in reversed(plan["steps"]):
             if step["kind"] != "module" or step["component"] not in dependents:
                 continue
             record = self.lifecycle.record(step["component"])
+            module_id = step["component"]
             if _applied(step, record) and record.get("previous"):
-                self.lifecycle.rollback(step["component"])
-                rolled_back.append(step["component"])
-            self.gates.close(step["component"])
-            step["status"] = "ROLLED_BACK" if step["component"] in rolled_back else step["status"]
-        plan.update(status=FAILED, rollback_set=sorted(dependents), rolled_back=rolled_back)
-        self._event(plan, "recovery finished", rolled_back=rolled_back)
+                try:
+                    restored = self.lifecycle.rollback(module_id)
+                except Exception as error:  # noqa: BLE001 - record failure and recover other modules
+                    restored = {"state": FAILED, "version": None, "error_type": type(error).__name__}
+                if restored.get("state") == FAILED:
+                    step["status"] = "ROLLBACK_FAILED"
+                    rollback_failed.append(module_id)
+                    self._event(plan, "module rollback failed", module=module_id,
+                                version=restored.get("version"), error="Rollback not verified",
+                                error_type=restored.get("error_type"))
+                else:
+                    step["status"] = "ROLLED_BACK"
+                    rolled_back.append(module_id)
+            self.gates.close(module_id)
+        plan.update(status=FAILED, rollback_set=sorted(dependents), rolled_back=rolled_back,
+                    rollback_failed=rollback_failed)
+        self._event(plan, "recovery finished", rolled_back=rolled_back, rollback_failed=rollback_failed)
         return plan
 
     # -- reconnect -------------------------------------------------------------------------

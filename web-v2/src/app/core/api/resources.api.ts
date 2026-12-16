@@ -1,7 +1,7 @@
 import { Injectable } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
-import { Observable, throwError } from 'rxjs';
-import { catchError, map } from 'rxjs/operators';
+import { Observable, of, throwError } from 'rxjs';
+import { catchError, map, switchMap } from 'rxjs/operators';
 import { BaseApiService } from './base-api.service';
 import { Character, Brand, Channel, Workflow, BrandCreateDTO, BrandUpdateDTO, ChannelCreateDTO, ChannelUpdateDTO, WorkflowSaveResponse, WorkflowDeleteResponse } from '../models';
 
@@ -399,6 +399,19 @@ export class ResourcesApiService {
 
   brands = (): Observable<Brand[]> => this.http.get<Brand[]>(`${this.base.url}/brands`, { headers: this.h() }).pipe(catchError(this.base.handleError));
   createBrand = (p: BrandCreateDTO): Observable<Brand> => this.http.post<Brand>(`${this.base.url}/brands`, p, { headers: this.h() }).pipe(catchError(this.base.handleError));
+  changeBrandRoster(brandId: string, characterId: string, linked: boolean): Observable<Brand> {
+    return this.brands().pipe(switchMap(brands => {
+      const current = brands.find(brand => brand.id === brandId);
+      if (!current) return throwError(() => new Error('Brand not found'));
+      const ids = brandRosterIds(current);
+      if (ids.includes(characterId) === linked) return of(current);
+      return this.updateBrand(brandId, { ...current, metadata: {
+        ...current.metadata,
+        character_roster_ids: linked ? [...ids, characterId] : ids.filter(id => id !== characterId),
+      } });
+    }));
+  }
+
   updateBrand = (id: string, p: BrandUpdateDTO): Observable<Brand> => this.http.put<Brand>(`${this.base.url}/brands/${this.base.enc(id)}`, p, { headers: this.h() }).pipe(catchError(this.base.handleError));
   deleteBrand = (id: string): Observable<{ deleted: string }> => this.http.delete<{ deleted: string }>(`${this.base.url}/brands/${this.base.enc(id)}`, { headers: this.h() }).pipe(catchError(this.base.handleError));
   channels = (brandId: string): Observable<Channel[]> => this.http.get<Channel[]>(`${this.base.url}/brands/${this.base.enc(brandId)}/channels`, { headers: this.h() }).pipe(catchError(this.base.handleError));
@@ -437,4 +450,9 @@ export interface SharedContentItem {
   sha256: string | null;
   owners: Record<string, 'pending' | 'approved' | 'rejected' | 'revoked'>;
   history: { owner_brand: string; version: number; sha256: string; decision: string; actor: string; at: string }[];
+}
+
+export function brandRosterIds(brand?: Brand): string[] {
+  const ids = brand?.metadata?.['character_roster_ids'];
+  return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : [];
 }

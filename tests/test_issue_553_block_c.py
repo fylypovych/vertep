@@ -127,7 +127,8 @@ def test_c14_update_manager_fetches_signed_package_for_same_version_bundled_modu
     ("core", "web-ui"),
     ("worker", "worker"),
 ])
-def test_c15_vertep_rollback_resolves_all_dedicated_roles_and_full_core(tmp_path, role, expected_service):
+def test_c15_vertep_rollback_resolves_all_dedicated_roles_and_full_core(tmp_path, role, expected_service, monkeypatch):
+    monkeypatch.setenv("GPU_VENDOR", "nvidia" if role == "gpu" else "none")
     if shutil.which("bash") is None:
         pytest.skip("requires POSIX bash")
     vertep = (ROOT / "scripts" / "vertep").read_text(encoding="utf-8")

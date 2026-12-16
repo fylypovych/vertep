@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-test('MC brand adds a visible existing character to its roster without changing ownership', async ({ page }) => {
+test('MC brand adds a visible existing character to its roster and unlinks it from both screens without changing ownership', async ({ page }) => {
   let brand = { id: 'target', name: 'Target Brand', enabled: true, publication_policy: 'automatic', publishing: { enabled: true },
     metadata: { watermark: '/example.png', character_roster_ids: ['already-pinned'] } };
   let updates = 0;
@@ -15,10 +15,12 @@ test('MC brand adds a visible existing character to its roster without changing 
       case '/api/brands': return route.fulfill({ json: [brand] });
       case '/api/brands/target':
         expect(route.request().method()).toBe('PUT');
-        expect(route.request().postDataJSON()).toEqual({
-          ...brand, metadata: { watermark: '/example.png', character_roster_ids: ['already-pinned', 'candidate'] },
-        });
-        brand = route.request().postDataJSON();
+        const body = route.request().postDataJSON();
+        expect(body).toEqual({ ...brand, metadata: {
+          watermark: '/example.png',
+          character_roster_ids: updates % 2 === 0 ? ['already-pinned', 'candidate'] : ['already-pinned'],
+        } });
+        brand = { ...brand, ...body };
         updates++;
         return route.fulfill({ json: brand });
       case '/api/modules/characters/v1/characters': return route.fulfill({ json: [
@@ -26,6 +28,10 @@ test('MC brand adds a visible existing character to its roster without changing 
         { id: 'already-pinned', name: 'Pinned Character', owner_brand_id: 'other' },
         { id: 'candidate', name: 'Existing Character', owner_brand_id: 'other' },
       ] });
+      case '/api/modules/characters/v1/characters/candidate':
+      case '/api/characters/candidate':
+        expect(route.request().method()).toBe('GET');
+        return route.fulfill({ json: { id: 'candidate', name: 'Existing Character', owner_brand_id: 'other' } });
       default: return route.fulfill({ json: [] });
     }
   });
@@ -40,4 +46,21 @@ test('MC brand adds a visible existing character to its roster without changing 
   expect(updates).toBe(1);
   await page.reload();
   await expect(page.getByTestId('brand-characters-target')).toContainText('Existing Character');
+  await expect(page.getByTestId('roster-unlink-owner')).toHaveCount(0);
+  await page.getByTestId('roster-unlink-candidate').click();
+  await expect(page.getByTestId('brand-characters-target')).not.toContainText('Existing Character');
+  await expect(page.getByTestId('brand-characters-target')).toContainText('Owned Character');
+
+  await page.goto('/mc/characters/candidate');
+  await expect(page.getByTestId('character-brand')).toHaveValue('other');
+  await expect(page.getByTestId('character-brand')).toBeDisabled();
+  await page.getByTestId('character-brand-picker').selectOption('target');
+  await page.getByTestId('character-link-brand').click();
+  await expect(page.getByTestId('character-brand-roster').getByRole('link', { name: 'Target Brand' })).toBeVisible();
+  await page.reload();
+  await expect(page.getByTestId('character-brand-roster').getByRole('link', { name: 'Target Brand' })).toBeVisible();
+  await page.getByTestId('character-unlink-brand-target').click();
+  await expect(page.getByTestId('character-unlink-brand-target')).toHaveCount(0);
+  await expect(page.getByTestId('character-brand')).toHaveValue('other');
+  expect(updates).toBe(4);
 });

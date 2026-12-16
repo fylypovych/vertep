@@ -15,6 +15,7 @@ export interface MemberListItem {
   route?: string | string[];
   queryParams?: Record<string, string>;
   actionLabel?: string;
+  secondaryActionLabel?: string;
 }
 
 /**
@@ -88,7 +89,12 @@ export interface MemberListItem {
                 </div>
               </div>
 
-              <div class="flex-shrink-0">
+              <div class="flex shrink-0 flex-wrap gap-1">
+                @if (item.secondaryActionLabel) {
+                  <button type="button" class="rounded-full border px-2.5 py-1 text-xs disabled:opacity-50"
+                          [disabled]="secondaryActionDisabled" [attr.data-testid]="'roster-unlink-' + item.id"
+                          (click)="secondaryActionClick.emit(item)">{{ item.secondaryActionLabel | t }}</button>
+                }
                 @if (item.route && item.actionLabel) {
                   <a [routerLink]="item.route"
                      [queryParams]="item.queryParams"
@@ -118,6 +124,8 @@ export class MembersListCardComponent {
   @Input() items: MemberListItem[] = [];
   @Input() embedded = false;
   @Input() testId = '';
+  @Input() secondaryActionDisabled = false;
+  @Output() secondaryActionClick = new EventEmitter<MemberListItem>();
   @Output() actionClick = new EventEmitter<MemberListItem>();
 
   failedAvatars = new Set<string>();
