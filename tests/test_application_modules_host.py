@@ -325,3 +325,76 @@ def test_postgres_joined_under_the_core_name_by_an_older_release_is_reconnected(
     disconnect = ["docker", "network", "disconnect", "vertep-mod-brands", "id-postgres"]
     connect = ["docker", "network", "connect", "--alias", "module-postgres", "vertep-mod-brands", "id-postgres"]
     assert commands.index(disconnect) < commands.index(connect)
+
+
+def test_character_engine_host_uses_dns_alias_and_keeps_module_storage(monkeypatch, tmp_path):
+    from datetime import datetime, timezone
+
+    from core.module import packages, trust
+    from core.module.instances import ModuleInstanceRegistry
+    from core.module.manifest import ModuleManifest
+    from worker import application_container as containers, application_supervisor as supervisor
+
+    apply = executor()
+    module = ModuleManifest.from_dict({
+        "schema_version": "2.0", "kind": "application", "name": "character_engine",
+        "version": "1.0.0", "capabilities": [], "publisher": "acme",
+        "provenance": {"repository": "github.com/acme/engine"},
+        "container": {"image": "ghcr.io/acme/engine@sha256:" + "0" * 64, "port": 8080},
+    })
+    endpoint = "http://vertep-mod-character-engine:8080"
+    state_path = tmp_path / apply.MODULE_STATE
+    state_path.parent.mkdir(parents=True)
+    state_path.write_text(json.dumps({
+        "modules": {module.module_id: {"version": module.version, "endpoint": "http://vertep-mod-character_engine:8080"}},
+        "requested": {module.module_id: module.version}, "updated_at": datetime.now(timezone.utc).isoformat(),
+    }))
+    monkeypatch.setenv("VERTEP_APPLICATION_REQUEST_DIR", str(state_path.parent))
+    monkeypatch.setenv("VERTEP_APPLICATION_STATE", str(tmp_path / "worker-ports.json"))
+    monkeypatch.setattr(trust.TrustStore, "from_root", classmethod(lambda cls, root: None))
+    monkeypatch.setattr(packages, "verify_package", lambda package, store: module)
+    calls = []
+
+    def start(manifest, **options):
+        arguments = containers.run_arguments(manifest, **options)
+        assert "--network-alias=vertep-mod-character-engine" in arguments
+        assert "--network=vertep-mod-character_engine" in arguments
+        assert "--mount=type=volume,src=vertep-mod-character_engine-data,dst=/data" in arguments
+        assert "--env=VERTEP_MODULE_ID=character_engine" in arguments
+        calls.append(("start", manifest.module_id))
+
+    monkeypatch.setattr(containers, "start", start)
+    monkeypatch.setattr(containers, "stop", lambda module_id: calls.append(("stop", module_id)))
+    monkeypatch.setattr(apply, "_attach_module_network", lambda *args, **kwargs: None)
+
+    def health(address):
+        assert address == endpoint
+        calls.append(("probe", address))
+
+    monkeypatch.setattr(supervisor, "_health_error", health)
+
+    class Client:
+        def post(self, url, json):
+            return SimpleNamespace(status_code=200, json=lambda: {"token": "test-token"})
+
+    def runner(command, **options):
+        return SimpleNamespace(stdout="character_engine 1.0.0\n", returncode=0)
+
+    def reconcile():
+        return supervisor._reconcile_on_host(
+            Client(), "http://core:8080", "vertep", {module.module_id: module},
+            {module.module_id: {"signature": "fixture"}},
+        )
+
+    pending, = reconcile()
+    assert pending["endpoint"] == endpoint and not pending["ready"]
+    assert calls == []  # never probe or advertise the old address as ready
+    assert (tmp_path / apply.MODULE_REQUEST).is_file()
+    state = apply.apply_modules(tmp_path, runner)
+    assert state["modules"][module.module_id]["endpoint"] == endpoint
+    ready, = reconcile()
+    registry = ModuleInstanceRegistry()
+    instance, = registry.report_node("vertep", [ready])
+    assert instance.reported_ready and instance.endpoint == endpoint
+    assert instance.manifest.module_id == "character_engine"
+    assert calls == [("stop", module.module_id), ("start", module.module_id), ("probe", endpoint)]

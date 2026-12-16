@@ -211,10 +211,15 @@ def _reconcile_on_host(client: httpx.Client, core_url: str, node_name: str, desi
     errors = state.get("errors", {}) if isinstance(state.get("errors"), dict) else {}
     wanted = {module_id: manifest.version for module_id, manifest in desired.items()}
     inventory = []
+    needs_alias = set()
     for module_id, manifest in sorted(desired.items()):
         info = started.get(module_id) or {}
-        endpoint = info.get("endpoint") or f"http://{containers.resource_name(module_id)}:{int(manifest.container['port'])}"
-        if info.get("version") == manifest.version:
+        expected_endpoint = containers.host_endpoint(module_id, manifest.container["port"])
+        alias = containers.network_alias(module_id)
+        endpoint = expected_endpoint if alias else info.get("endpoint") or expected_endpoint
+        if alias and info and info.get("endpoint") != expected_endpoint:
+            needs_alias.add(module_id)
+        if info.get("version") == manifest.version and module_id not in needs_alias:
             error = _health_error(endpoint)
         else:
             error = errors.get(module_id) or errors.get("*") or "Виконавець ще не підтвердив запуск модуля"
@@ -224,7 +229,7 @@ def _reconcile_on_host(client: httpx.Client, core_url: str, node_name: str, desi
         age = time.time() - datetime.fromisoformat(state["updated_at"]).timestamp()
     except (KeyError, TypeError, ValueError):
         age = float("inf")
-    changed = wanted != state.get("requested") or set(started) - set(wanted)
+    changed = wanted != state.get("requested") or set(started) - set(wanted) or needs_alias
     stale = age >= HOST_RETRY_SECONDS and not all(item["ready"] for item in inventory)
     request_path = _host_dir() / "request.json"
     if (changed or stale) and not request_path.exists():
@@ -234,7 +239,7 @@ def _reconcile_on_host(client: httpx.Client, core_url: str, node_name: str, desi
             if response.status_code != 200:
                 continue
             token = response.json()["token"]
-            if (started.get(module_id) or {}).get("version") != manifest.version:
+            if (started.get(module_id) or {}).get("version") != manifest.version or module_id in needs_alias:
                 _save_token(module_id, token)  # the token the container about to start will accept
             modules.append({"module_id": module_id, "package": packages[module_id], "token": token})
         request_path.parent.mkdir(parents=True, exist_ok=True)

@@ -889,6 +889,12 @@ def apply_modules(root: Path, runner=subprocess.run) -> dict:
             release_manifests = json.loads((root / "runtime/module-manifests.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             release_manifests = {}
+        try:
+            previous_modules = json.loads((root / MODULE_STATE).read_text(encoding="utf-8")).get("modules", {})
+        except (OSError, ValueError, AttributeError):
+            previous_modules = {}
+        if not isinstance(previous_modules, dict):
+            previous_modules = {}
         desired = {}
         for item in request.get("modules", []) if isinstance(request, dict) else []:
             module_id = str(item.get("module_id", "")) if isinstance(item, dict) else ""
@@ -918,7 +924,11 @@ def apply_modules(root: Path, runner=subprocess.run) -> dict:
             containers.stop(module_id)
         for module_id, (manifest, token) in sorted(desired.items()):
             try:
-                if running.get(module_id) != manifest.version:
+                endpoint = containers.host_endpoint(module_id, manifest.container["port"])
+                previous = previous_modules.get(module_id)
+                needs_alias = containers.network_alias(module_id) and (
+                    not isinstance(previous, dict) or previous.get("endpoint") != endpoint)
+                if running.get(module_id) != manifest.version or needs_alias:
                     containers.stop(module_id)
                     containers.start(manifest, core_url=MODULE_CORE_URL, module_token=token, host_port=None)
                 _attach_module_network(root, module_id, runner, database=bool(manifest.migrations))
@@ -933,7 +943,7 @@ def apply_modules(root: Path, runner=subprocess.run) -> dict:
                 continue
             state["modules"][module_id] = {
                 "version": manifest.version, "database": bool(manifest.migrations),
-                "endpoint": f"http://{containers.resource_name(module_id)}:{int(manifest.container['port'])}"}
+                "endpoint": endpoint}
         return state
     except Exception as error:
         detail = type(error).__name__ if isinstance(error, subprocess.SubprocessError) else str(error)
