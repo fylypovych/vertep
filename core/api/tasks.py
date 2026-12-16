@@ -307,8 +307,12 @@ def _claim_task(payload: TaskClaim):
                 # Keep the pending send retryable during a verification outage.
                 held_tasks.append(task["task_id"])
                 continue
+            # Worker selection may call Dispatcher over HTTP. Do it before
+            # taking the lock shared with approval revocation.
+            worker = _select_worker([worker_data], job, task_type="publish", min_vram_mb=0)
             with store.lock:
-                if job.status != JobStatus.PUBLISHING or job.publish_task_ids.get(task["task_id"]) != channel:
+                if (store.jobs.get(job.job_id) is not job or job.status != JobStatus.PUBLISHING
+                        or job.publish_task_ids.get(task["task_id"]) != channel):
                     task_queue.ack(task["task_id"])
                     continue
                 allowed, reason = publication_allowed(job, store.root)
@@ -328,25 +332,22 @@ def _claim_task(payload: TaskClaim):
                     if not job.publish_task_ids:
                         store.update(job, JobStatus.READY, f"PUBLISHING STOPPED: {reason}")
                     continue
-            worker = _select_worker(
-                [worker_data],
-                job,
-                task_type="publish",
-                min_vram_mb=0) if job else None
-            if not worker:
-                held_tasks.append(task["task_id"])
-                continue
+                if not worker:
+                    held_tasks.append(task["task_id"])
+                    continue
+                # Commit the send claim while the same lock still protects
+                # the final approval check. Revocation can only precede both
+                # or follow both, never fall between them.
+                store.workers[payload.node_name] = worker_data
+                store.workers[payload.node_name]["status"] = "BUSY"
+                store.workers[payload.node_name]["current_job"] = job.job_id
+                store.workers[payload.node_name]["current_task"] = task["task_id"]
+                store.save_worker(store.workers[payload.node_name])
+                store.event(job, f"{payload.node_name} PUBLISH CLAIMED {task['task_id']} for {channel}")
+                store.repository.record_task(task, "CLAIMED", payload.node_name)
             for held_task_id in held_tasks:
                 task_queue.release(held_task_id)
             held_tasks.clear()
-            store.workers[payload.node_name] = worker_data
-            store.workers[payload.node_name]["status"] = "BUSY"
-            store.workers[payload.node_name]["current_job"] = job.job_id
-            store.workers[payload.node_name]["current_task"] = task["task_id"]
-            store.save_worker(store.workers[payload.node_name])
-            store.event(
-                job, f"{payload.node_name} PUBLISH CLAIMED {task['task_id']} for {channel}")
-            store.repository.record_task(task, "CLAIMED", payload.node_name)
             return {"task": task}
         if task.get("task") == "assembly":
             version = job.assembly_task_ids.get(
