@@ -1,5 +1,13 @@
 // English text by its Ukrainian source; a missing entry shows Ukrainian (#433, #434).
 export const EN: Record<string, string> = {
+  "Підтверджені виконавці": "Confirmed workers",
+  "Підзадача:": "Subtask:",
+  "Готові сцени:": "Ready scenes:",
+  "Причина помилки:": "Failure reason:",
+  "Дивіться деталі завдання": "See job details",
+  "Етап:": "Stage:",
+  "Спроба:": "Attempt:",
+  "Складання відео": "Video assembly",
   "Розпізнавання мовлення (STT)": "Speech recognition (STT)",
   "Синхронізація губ": "Lip sync",
   "На цьому екрані лише перегляд": "Read-only on this screen",

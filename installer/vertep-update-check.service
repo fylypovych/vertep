@@ -4,8 +4,9 @@ After=network-online.target vertep-update.path
 
 [Service]
 Type=oneshot
+TimeoutStartSec=8min
 EnvironmentFile=-@VERTEP_ROOT@/.env
-ExecStartPre=/bin/bash -c 'for i in {1..60}; do if curl --silent --fail --insecure https://127.0.0.1:8443/api/health/control >/dev/null 2>&1; then exit 0; fi; sleep 5; done; echo "CORE not ready after 5 minutes" >&2; exit 1'
-ExecStart=/usr/bin/curl --fail --silent --show-error --insecure --retry 5 --retry-delay 5 --retry-all-errors -H "X-Vertep-Internal-Key: ${INTERNAL_API_KEY}" -X POST https://127.0.0.1:8443/api/system/update/check
+ExecStartPre=/bin/bash -c 'for i in {1..60}; do if curl --silent --fail --insecure --connect-timeout 1 --max-time 2 https://127.0.0.1:8443/api/health/control >/dev/null 2>&1; then exit 0; fi; sleep 5; done; echo "CORE not ready after 60 readiness checks" >&2; exit 1'
+ExecStart=/usr/bin/curl --fail --silent --show-error --insecure --connect-timeout 2 --max-time 8 --retry 5 --retry-delay 5 --retry-max-time 30 --retry-all-errors -H "X-Vertep-Internal-Key: ${INTERNAL_API_KEY}" -X POST https://127.0.0.1:8443/api/system/update/check
 PrivateTmp=true
 NoNewPrivileges=true

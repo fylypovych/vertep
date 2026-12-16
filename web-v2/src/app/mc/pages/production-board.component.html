@@ -56,7 +56,7 @@
     </div>
     @if (data.unknown.total) {
       <section class="board-lane board-unknown" aria-labelledby="board-unknown">
-        <h2 id="board-unknown">Невідомий статус <span>{{ data.unknown.total }}</span></h2>
+        <h2 id="board-unknown">{{ 'Невідомий статус' | t }} <span>{{ data.unknown.total }}</span></h2>
         <p>{{ 'Ці завдання не включені до п’яти підсумків.' | t }}</p>
         <ng-container *ngTemplateOutlet="cardList; context: { $implicit: data.unknown.cards, lane: null, unknown: true }" />
       </section>
@@ -81,7 +81,33 @@
         </a>
         <span>{{ card.brand_id }}</span>
         <span>{{ (unknown ? 'Невідомий статус' : statusName(card.status)) | t }} <code>{{ card.status }}</code></span>
-        @if (lane === 'active') { <span>{{ 'Виконавець:' | t }} {{ card.worker?.node_name || ('не підтверджено' | t) }}</span> }
+        @if (lane === 'active') {
+          @if (card.assignments?.length) {
+            <ul class="board-task-list" [attr.aria-label]="'Підтверджені виконавці' | t" data-testid="board-assignments">
+              @for (assignment of card.assignments; track assignment.task_id) {
+                <li>{{ 'Виконавець:' | t }} {{ assignment.node_name }} · {{ 'Підзадача:' | t }} {{ assignment.task_id }}</li>
+              }
+            </ul>
+          } @else {
+            <span>{{ 'Виконавець:' | t }} {{ card.worker?.node_name || ('не підтверджено' | t) }}</span>
+          }
+          @if (card.progress; as progress) {
+            <div data-testid="board-progress">
+              @if (progress.stage) {
+                <span>{{ 'Етап:' | t }} {{ stageName(progress.stage) | t }}</span>
+                @if (progress.attempt !== undefined) { <span> · {{ 'Спроба:' | t }} {{ progress.attempt }}</span> }
+              }
+              @if (progress.total_scenes !== undefined) {
+                <div>{{ 'Готові сцени:' | t }} {{ progress.ready_scenes }}/{{ progress.total_scenes }}</div>
+              }
+            </div>
+          }
+        }
+        @if (card.failure; as failure) {
+          <span data-testid="board-failure">
+            {{ 'Причина помилки:' | t }} {{ failure.summary || ('Дивіться деталі завдання' | t) }}
+          </span>
+        }
         <time [attr.datetime]="card.updated_at">{{ card.updated_at | date:'dd.MM HH:mm:ss' }}</time>
         @if (!unknown) {
           <div class="board-card-actions">

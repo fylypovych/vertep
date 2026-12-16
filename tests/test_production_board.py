@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from core import security
 from core.api import auth, production_board as board
-from core.models import Job, JobStatus
+from core.models import AttemptRecord, Job, JobEvent, JobStatus, SceneRecord, StageName, StageRecord, StageStatus
 
 
 URL = "/api/production/task-board"
@@ -83,7 +83,7 @@ def test_stale_mismatched_completed_and_ambiguous_workers_never_report_progress(
     client, store = harness
     moment = datetime.now(timezone.utc)
     a = job("A", "Завдання", "brand-a", JobStatus.ASSET_GENERATION, "a-task")
-    a.active_task_ids["one"] = "completed"
+    a.active_task_ids["completed"] = "scene-one"
     a.completed_task_ids = ["completed"]
     store.jobs = {"A": a}
     def worker(name, task="a-task", timestamp=moment):
@@ -111,3 +111,58 @@ def test_stable_page_tie_break_and_unknown_not_counted_in_five_lanes(harness):
     assert first.json()["unknown"]["cards"][0]["status"] == "FUTURE_STATE"
     assert sum(value["total"] for value in lanes(first).values()) == 3
     assert [route.methods for route in board.router.routes] == [{"GET"}]
+
+
+def test_parallel_worker_assignments_use_task_keys_and_only_confirmed_current_rows(harness):
+    client, store = harness
+    now = datetime.now(timezone.utc).isoformat()
+    value = job("A", "Work", "brand-a", JobStatus.ASSET_GENERATION)
+    value.active_task_ids = {"task-a": "scene-a", "one-completed": "scene-old"}
+    value.tts_active_task_ids = {"task-b": "scene-b"}
+    value.publish_task_ids = {"task-c": "youtube"}
+    value.completed_task_ids = ["one-completed"]
+    value.scenes = [
+        SceneRecord(scene_id="scene-a", index=1, prompt="a", status=StageStatus.READY),
+        SceneRecord(scene_id="scene-b", index=2, prompt="b", status=StageStatus.RUNNING),
+    ]
+    value.stages = {
+        StageName.ASSETS.value: StageRecord(name=StageName.ASSETS, status=StageStatus.RUNNING, attempts=[
+            AttemptRecord(attempt=2, status="RUNNING", started_at=now),
+        ]),
+    }
+    store.jobs = {"A": value}
+    store.workers = [
+        {"node_name": name, "status": "BUSY", "current_job": "A", "current_task": task, "last_seen": now}
+        for name, task in (("worker-a", "task-a"), ("worker-b", "task-b"), ("worker-c", "task-c"),
+                           ("wrong-scene", "scene-b"), ("wrong-channel", "youtube"),
+                           ("complete", "one-completed"), ("conflicting", "task-c"))
+    ]
+    card = lanes(read(client, "alice"))["active"]["cards"][0]
+    assert card["worker"] is None  # more than one verified worker, no arbitrary single winner
+    assert card["assignments"] == [{"node_name": "worker-a", "task_id": "task-a"},
+                                   {"node_name": "worker-b", "task_id": "task-b"}]
+    assert card["progress"] == {"stage": "ASSETS", "attempt": 2, "ready_scenes": 1, "total_scenes": 2}
+    assert "percent" not in repr(card["progress"])
+
+
+def test_current_structured_failure_is_brand_scoped_and_secret_redacted(harness):
+    client, store = harness
+    a = job("A", "Failed work", "brand-a", JobStatus.SCRIPT_FAILED)
+    b = job("B", "Other brand", "brand-b", JobStatus.FAILED)
+    now = datetime.now(timezone.utc).isoformat()
+    a.event_log = [
+        JobEvent(type="status", state="SCRIPT_FAILED", timestamp=now, message="not parsed",
+                 error="Rendering timed out; api_key=synthetic-secret", attempt=2),
+        JobEvent(type="info", message="Not a lifecycle transition"),
+    ]
+    b.event_log = [JobEvent(type="status", state="FAILED", message="secret other brand", error="Other cause")]
+    store.jobs = {"A": a, "B": b}
+    response = read(client, "alice")
+    card = lanes(response)["failed"]["cards"][0]
+    assert card["failure"] == {
+        "status": "SCRIPT_FAILED", "at": now, "attempt": 2,
+        "summary": "Rendering timed out; api_key=[REDACTED]",
+    }
+    assert all(value not in response.text for value in ("synthetic-secret", "Other cause", "not parsed"))
+    a.event_log.append(JobEvent(type="status", state="NEW", message="Retry started"))
+    assert "failure" not in lanes(read(client, "alice"))["failed"]["cards"][0]

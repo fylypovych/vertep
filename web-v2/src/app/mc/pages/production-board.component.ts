@@ -27,7 +27,11 @@ const ACTIONS: ReadonlyArray<{ id: Action; label: string; lane: LaneId }> = [
   { id: 'cancel', label: 'Скасувати', lane: 'terminal' },
 ];
 type Card = { job_id: string; topic: string; brand_id: string; status: string;
-  updated_at: string; worker: { node_name: string } | null };
+  updated_at: string; worker: { node_name: string } | null;
+  assignments?: { task_id: string; node_name: string }[];
+  progress?: { stage?: string; attempt?: number; ready_scenes?: number; total_scenes?: number };
+  failure?: { status: string; at: string; attempt?: number; summary?: string };
+};
 type CardPage = { cards: Card[]; total: number };
 type Lane = CardPage & { id: LaneId };
 type Board = { lanes: Lane[]; unknown: CardPage; brand_ids: string[]; statuses: string[];
@@ -174,6 +178,13 @@ export class ProductionBoardComponent {
     if (this.failed() || !this.allowed(card, action)) return false;
     return this.board()?.lanes.some(lane => lane.cards.some(now =>
       now.job_id === card.job_id && now.brand_id === card.brand_id && now.status === card.status)) ?? false;
+  }
+
+  protected stageName(stage: string): string {
+    return ({
+      SCRIPT: 'Сценарій', ASSETS: 'Матеріали', TTS: 'Озвучення',
+      ASSEMBLY: 'Складання відео', PUBLISH: 'Публікація',
+    } as Record<string, string>)[stage] || stage;
   }
 
   protected statusName(status: string): string {

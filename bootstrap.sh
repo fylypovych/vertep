@@ -1288,7 +1288,7 @@ while read -r running_service; do
   if [[ $running_service != comfyui || $gpu_vendor != none ]]; then
     printf '%s\n' "${kept_services[@]}" | grep -qx "$running_service" && continue
   fi
-  printf 'VERTEP: removing service %s; no selected role runs it\n' "$running_service" >&2
+  printf 'VERTEP: removing service %s; not selected by the deployment plan\n' "$running_service" >&2
   "${compose[@]}" rm -sf "$running_service" >/dev/null
 done < <("${compose[@]}" ps -a --services 2>/dev/null || true)
 if [[ $NODE_ROLE != worker ]]; then

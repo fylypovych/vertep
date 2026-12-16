@@ -2,8 +2,8 @@
 
 Tests the SMB share served by the Samba container against the /vertep_share tree.
 Coverage (owner decisions 04.12.2026, 12.12.2026):
-1. Admin reads entire share, writes only inbox/
-2. Moderator reads only library/ + assets/brands/<own-brands>/, no write
+1. Admin reads and writes permitted share folders (owner 12.12.2026)
+2. Moderator reads only own library folders + brands/<own-brands>/ projection, no write
 3. Deny: foreign brands, work/, models/, .vertep/, anonymous access
 4. Dynamic access updates on role/brand change and new brand folder creation
 """
@@ -15,6 +15,8 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
+from unittest.mock import patch
+from uuid import uuid4
 
 import pytest
 
@@ -22,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 pytestmark = pytest.mark.smb_integration
 SAMBA_DOCKERFILE = ROOT / "docker" / "samba" / "Dockerfile"
-SAMBA_IMAGE_TAG = "vertep-samba-test"
+SAMBA_IMAGE_TAG = f"vertep-samba-test:{uuid4().hex}"
 
 
 def run(*args, check=True, **kwargs):
@@ -40,12 +42,11 @@ def docker(*args, check=True, **kwargs):
 def smbclient(host, share, user, password, command, port=445, input_data=None):
     """Run smbclient command and return (returncode, stdout, stderr)."""
     env = os.environ.copy()
-    # smbclient reads password from PASSWD env var when -U user%password is used
-    # But we can also pass it directly in the -U argument
+    env["PASSWD"] = password  # synthetic fixture only; keep it out of process arguments
     cmd = [
         "smbclient",
         f"//{host}/{share}",
-        "-U", f"{user}%{password}",
+        "-U", user,
         "-p", str(port),
         "-c", command,
     ]
@@ -91,13 +92,13 @@ def samba_image(docker_available):
 @pytest.fixture(scope="module")
 def test_network(samba_image):
     """Create a dedicated Docker network for the test."""
-    network_name = f"vertep-smb-test-{int(time.time())}"
+    network_name = f"vertep-smb-test-{uuid4().hex}"
     docker("network", "create", network_name)
     yield network_name
     docker("network", "rm", network_name, check=False)
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def share_root(tmp_path_factory):
     """Create a temporary share root with the Vertep layout."""
     root = tmp_path_factory.mktemp("vertep_share")
@@ -122,6 +123,10 @@ def share_root(tmp_path_factory):
 
     # Add some test content
     (root / "library" / "test-video.mp4").write_bytes(b"library-content")
+    for brand in ("brand-a", "brand-b"):
+        folder = root / "library" / brand
+        folder.mkdir()
+        (folder / "test-video.mp4").write_bytes(brand.encode("ascii"))
     (root / "inbox" / "incoming.txt").write_text("inbox-content")
     (root / "assets" / "brands" / "brand-a" / "logo.png").write_bytes(b"brand-a-logo")
     (root / "assets" / "brands" / "brand-b" / "logo.png").write_bytes(b"brand-b-logo")
@@ -132,7 +137,7 @@ def share_root(tmp_path_factory):
     return root
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def samba_config_root(tmp_path_factory):
     """Create a temporary config root for Samba settings."""
     root = tmp_path_factory.mktemp("samba_config")
@@ -200,18 +205,14 @@ def setup_test_users(samba_dir, users):
             "brands": brands,
         }
 
-    # Build views properly
-    brand_folders = json.loads((samba_dir / "brand-folders.json").read_text())
-    for login, item in accounts.items():
-        role = item["role"]
-        unix = item["unix"]
-        if role == "admin":
-            views_lines.append(f"{unix} . .")
-        elif role == "moderator":
-            for brand in sorted(item["brands"]):
-                for folder in sorted(brand_folders.get(brand, [])):
-                    views_lines.append(f"{unix} library/{folder} library/{folder}")
-                views_lines.append(f"{unix} brands/{brand} assets/brands/{brand}")
+    # Use the same projection generator CORE uses, substituting only the
+    # temporary fixture's identities and brand-folder registry.
+    from core import share_settings
+    with patch.object(share_settings, "samba_root", return_value=samba_dir), patch(
+        "core.security.user_brands", side_effect=lambda login, role: set(accounts[login]["brands"]),
+    ):
+        for login, item in accounts.items():
+            views_lines.extend(share_settings._view_lines(login, item).splitlines())
 
     # Write files
     (samba_dir / "smbpasswd").write_text("\n".join(smbpasswd_lines) + "\n")
@@ -235,7 +236,7 @@ def write_test_file(content: bytes) -> str:
         return f.name
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def samba_container(smbclient_available, samba_image, test_network, share_root, samba_config_root):
     """Start the Samba container with test configuration."""
     # Set up test users
@@ -269,73 +270,53 @@ def samba_container(smbclient_available, samba_image, test_network, share_root, 
     samba_dir = write_samba_config(samba_config_root, share_root)
     setup_test_users(samba_dir, users)
 
-    container_name = f"vertep-smb-test-{int(time.time())}"
+    container_name = f"vertep-smb-test-{uuid4().hex}"
 
     # Start container
     cmd = [
         "docker", "run", "-d",
         "--name", container_name,
         "--network", test_network,
-        "-p", "1445:445",
+        "-p", "127.0.0.1::445",
         "-v", f"{share_root}:/share",
-        "-v", f"{samba_config_root}:/data/config",
-        "-e", "SMB_HOSTS_ALLOW=0.0.0.0/0",
+        "-v", f"{samba_config_root}:/data/config:ro",
         SAMBA_IMAGE_TAG,
     ]
-    result = run(*cmd)
+    result = run(*cmd, check=False)
     if result.returncode != 0:
         pytest.fail(f"Failed to start Samba container: {result.stderr}")
 
     container_id = result.stdout.strip()
 
-    # Wait for Samba to be ready
-    deadline = time.monotonic() + 60
-    while time.monotonic() < deadline:
-        try:
-            result = docker("exec", container_name, "test", "-f", "/tmp/vertep-samba.alive")
-            if result.returncode == 0:
+    try:
+        port = int(docker("port", container_name, "445/tcp").stdout.strip().removeprefix("127.0.0.1:"))
+        admin = users[0]
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            rc, out, _ = smbclient("127.0.0.1", "vertep_share", admin["login"], admin["password"], "ls", port)
+            if rc == 0 and "library" in out:
                 break
-        except Exception:
-            pass
-        time.sleep(1)
-    else:
-        logs = docker("logs", container_name).stdout
-        pytest.fail(f"Samba container did not become ready in time. Logs: {logs}")
-
-    yield {
-        "container_name": container_name,
-        "container_id": container_id,
-        "host": "127.0.0.1",
-        "port": 1445,
-        "share": "vertep_share",
-        "users": users,
-        "samba_config_root": samba_config_root,
-        "share_root": share_root,
-    }
-
-    # Cleanup
-    docker("rm", "-f", container_name, check=False)
+            time.sleep(1)
+        else:
+            pytest.fail("Disposable Samba share did not become ready")
+        yield {
+            "container_name": container_name, "container_id": container_id, "host": "127.0.0.1",
+            "port": port, "share": "vertep_share", "users": users,
+            "samba_config_root": samba_config_root, "share_root": share_root,
+        }
+    finally:
+        docker("rm", "-f", container_name, check=False)
 
 
-def wait_for_samba_reload(container_name, timeout=15):
-    """Wait for Samba to reload configuration by checking the alive file timestamp."""
+def wait_for_samba_view(host, share, account, port, command, expected, timeout=20):
+    """Wait for the observable access view, not an unrelated heartbeat."""
     deadline = time.monotonic() + timeout
-    # Get initial mtime
-    result = docker("exec", container_name, "stat", "-c", "%Y", "/tmp/vertep-samba.alive", check=False)
-    if result.returncode != 0:
-        time.sleep(5)
-        return
-    initial_mtime = int(result.stdout.strip())
-
     while time.monotonic() < deadline:
-        result = docker("exec", container_name, "stat", "-c", "%Y", "/tmp/vertep-samba.alive", check=False)
-        if result.returncode == 0:
-            current_mtime = int(result.stdout.strip())
-            if current_mtime > initial_mtime:
-                # Config was reloaded
-                time.sleep(1)  # Give it a moment to fully apply
-                return
+        rc, output, _ = smbclient(host, share, account["login"], account["password"], command, port)
+        if rc == 0 and expected in output:
+            return
         time.sleep(1)
+    pytest.fail(f"Disposable Samba view did not expose fixture entry {expected!r}")
 
 
 def test_admin_reads_entire_share(samba_container):
@@ -409,7 +390,7 @@ def test_admin_writes_inbox(samba_container):
 
 
 def test_moderator_reads_own_brands_only(samba_container):
-    """Moderator reads only library/ + assets/brands/<own-brands>/, no write."""
+    """Moderator reads only own library folders + brands/<own-brands>/ projection, no write."""
     host = samba_container["host"]
     port = samba_container["port"]
     share = samba_container["share"]
@@ -431,19 +412,19 @@ def test_moderator_reads_own_brands_only(samba_container):
     assert "models" not in out
 
     # List brands directory - should only see brand-a
-    rc, out, err = smbclient(host, share, mod_a["login"], mod_a["password"], "ls brands", port)
+    rc, out, err = smbclient(host, share, mod_a["login"], mod_a["password"], "cd brands; ls", port)
     assert rc == 0
     assert "brand-a" in out
     assert "brand-b" not in out
 
-    # Read from assets/brands/brand-a (own brand)
+    # The moderator sees the own-brand asset projection as brands/brand-a.
     rc, out, err = smbclient(host, share, mod_a["login"], mod_a["password"],
-                             "get assets/brands/brand-a/logo.png -", port)
+                             "get brands/brand-a/logo.png -", port)
     assert rc == 0, f"Moderator cannot read own brand assets: {err}"
 
     # Try to read from assets/brands/brand-b - should fail (not in view)
     rc, out, err = smbclient(host, share, mod_a["login"], mod_a["password"],
-                             "get assets/brands/brand-b/logo.png -", port)
+                             "get brands/brand-b/logo.png -", port)
     assert rc != 0, "Moderator should not access foreign brand"
 
     # Try to write anywhere - should fail (moderators are read-only)
@@ -471,13 +452,13 @@ def test_deny_foreign_brands_work_models_vertep_anonymous(samba_container):
 
     # Foreign brand (brand-b) - should not be visible/accessible
     rc, out, err = smbclient(host, share, mod_a["login"], mod_a["password"],
-                             "ls brands", port)
+                             "cd brands; ls", port)
     assert rc == 0
     assert "brand-b" not in out, "Foreign brand should not be visible"
 
     # Try to access brand-b directly
     rc, out, err = smbclient(host, share, mod_a["login"], mod_a["password"],
-                             "get assets/brands/brand-b/logo.png -", port)
+                             "get brands/brand-b/logo.png -", port)
     assert rc != 0, "Foreign brand assets should be denied"
 
     # work/ - should not be visible
@@ -506,12 +487,11 @@ def test_dynamic_access_updates_on_role_change(samba_container):
     host = samba_container["host"]
     port = samba_container["port"]
     share = samba_container["share"]
-    container_name = samba_container["container_name"]
     mod_a = samba_container["users"][1]
     samba_config_root = samba_container["samba_config_root"]
 
     # Initially moderator can only see brand-a
-    rc, out, err = smbclient(host, share, mod_a["login"], mod_a["password"], "ls brands", port)
+    rc, out, err = smbclient(host, share, mod_a["login"], mod_a["password"], "cd brands; ls", port)
     assert rc == 0
     assert "brand-a" in out
     assert "brand-b" not in out
@@ -548,7 +528,7 @@ def test_dynamic_access_updates_on_role_change(samba_container):
     setup_test_users(samba_dir, users)
 
     # Wait for Samba to reload (watch loop runs every 5 seconds)
-    wait_for_samba_reload(container_name)
+    wait_for_samba_view(host, share, mod_a, port, "ls", "inbox")
 
     # Now moderator (promoted to admin) should see everything
     rc, out, err = smbclient(host, share, mod_a["login"], mod_a["password"], "ls", port)
@@ -572,12 +552,11 @@ def test_dynamic_access_updates_on_brand_change(samba_container):
     host = samba_container["host"]
     port = samba_container["port"]
     share = samba_container["share"]
-    container_name = samba_container["container_name"]
     mod_a = samba_container["users"][1]  # brand-a moderator
     samba_config_root = samba_container["samba_config_root"]
 
     # Initially moderator sees only brand-a
-    rc, out, err = smbclient(host, share, mod_a["login"], mod_a["password"], "ls brands", port)
+    rc, out, err = smbclient(host, share, mod_a["login"], mod_a["password"], "cd brands; ls", port)
     assert rc == 0
     assert "brand-a" in out
     assert "brand-b" not in out
@@ -614,17 +593,17 @@ def test_dynamic_access_updates_on_brand_change(samba_container):
     setup_test_users(samba_dir, users)
 
     # Wait for Samba to reload
-    wait_for_samba_reload(container_name)
+    wait_for_samba_view(host, share, mod_a, port, "cd brands; ls", "brand-b")
 
     # Now moderator should see both brands
-    rc, out, err = smbclient(host, share, mod_a["login"], mod_a["password"], "ls brands", port)
+    rc, out, err = smbclient(host, share, mod_a["login"], mod_a["password"], "cd brands; ls", port)
     assert rc == 0
     assert "brand-a" in out
     assert "brand-b" in out, "Moderator should see newly assigned brand-b"
 
     # And access brand-b assets
     rc, out, err = smbclient(host, share, mod_a["login"], mod_a["password"],
-                             "get assets/brands/brand-b/logo.png -", port)
+                             "get brands/brand-b/logo.png -", port)
     assert rc == 0, "Moderator should access newly assigned brand-b assets"
 
 
@@ -633,20 +612,19 @@ def test_new_brand_folder_creation(samba_container):
     host = samba_container["host"]
     port = samba_container["port"]
     share = samba_container["share"]
-    container_name = samba_container["container_name"]
     mod_a = samba_container["users"][1]  # brand-a moderator
     samba_config_root = samba_container["samba_config_root"]
     share_root = samba_container["share_root"]
 
     # Initially moderator sees only brand-a in brands/
-    rc, out, err = smbclient(host, share, mod_a["login"], mod_a["password"], "ls brands", port)
+    rc, out, err = smbclient(host, share, mod_a["login"], mod_a["password"], "cd brands; ls", port)
     assert rc == 0
     assert "brand-a" in out
     assert "brand-c" not in out
 
-    # Create a new brand folder in the share (simulating CORE creating it)
-    (share_root / "assets" / "brands" / "brand-c").mkdir(parents=True)
-    (share_root / "assets" / "brands" / "brand-c" / "logo.png").write_bytes(b"brand-c-logo")
+    # Add a new library folder owned by brand-a; the brand assignment stays unchanged.
+    (share_root / "library" / "brand-c").mkdir()
+    (share_root / "library" / "brand-c" / "video.mp4").write_bytes(b"library-alias")
 
     # Update brand-folders.json to include brand-c for brand-a moderator
     samba_dir = samba_config_root / "samba"
@@ -687,16 +665,16 @@ def test_new_brand_folder_creation(samba_container):
     setup_test_users(samba_dir, users)
 
     # Wait for Samba to reload
-    wait_for_samba_reload(container_name)
+    wait_for_samba_view(host, share, mod_a, port, "cd library; ls", "brand-c")
 
-    # Now moderator should see brand-c (since brand-a owns brand-c folder)
-    rc, out, err = smbclient(host, share, mod_a["login"], mod_a["password"], "ls brands", port)
+    # The new library folder becomes visible after CORE regenerates the projection.
+    rc, out, err = smbclient(host, share, mod_a["login"], mod_a["password"], "cd library; ls", port)
     assert rc == 0
     assert "brand-c" in out, "New brand folder should be visible"
 
     # And access it
     rc, out, err = smbclient(host, share, mod_a["login"], mod_a["password"],
-                             "get assets/brands/brand-c/logo.png -", port)
+                             "get library/brand-c/video.mp4 -", port)
     assert rc == 0, "Should access new brand folder"
 
 

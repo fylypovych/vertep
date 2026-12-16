@@ -18,37 +18,17 @@ This requires:
 
 Set `VERTEP_REQUIRE_SMB_INTEGRATION_TESTS=1` to fail instead of skip when dependencies are missing.
 
-### Option 2: Using Docker Compose
-
-```bash
-# From the project root
-docker compose -f tests/docker-compose.smb-test.yml up --build --abort-on-container-exit
-```
-
-This runs everything in containers (no host dependencies except Docker).
-
-### Option 3: Manual testing with smbclient
-
-```bash
-# Start the Samba container manually
-docker build -f docker/samba/Dockerfile -t vertep-samba-test .
-docker run -d --name vertep-smb-test \
-  -p 1445:445 \
-  -v /path/to/share:/share \
-  -v /path/to/config:/data/config \
-  -e SMB_HOSTS_ALLOW=0.0.0.0/0 \
-  vertep-samba-test
-
-# Test with smbclient
-smbclient //127.0.0.1/vertep_share -U "admin@vertep%AdminPass123" -p 1445 -c "ls"
-```
+The pytest matrix is the acceptance path. It creates unique temporary containers,
+configuration and shares, binds SMB to an ephemeral loopback port, and never needs
+real shares or credentials. The older Compose/shell smoke helper does not exercise
+role and brand updates and is not acceptance evidence.
 
 ## Test Coverage
 
 The tests verify the role-based permission matrix:
 
-1. **Admin** - Reads entire share, writes to inbox/
-2. **Moderator** - Reads only library/ + assets/brands/<own-brands>/, no write
+1. **Admin** - Reads and writes allowed share folders (including inbox/ and library/)
+2. **Moderator** - Reads only own library/ folders + brands/<own-brands>/ (projection of assets/brands/), no write
 3. **Deny** - Foreign brands, work/, models/, .vertep/, anonymous access
 4. **Dynamic updates** - Role changes, brand assignment changes, new brand folders
 

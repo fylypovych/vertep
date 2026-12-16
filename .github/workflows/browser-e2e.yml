@@ -177,6 +177,7 @@ jobs:
           tests/test_provider_process_acceptance.py tests/test_node_process_acceptance.py
           tests/test_install_join_modules_e2e.py tests/test_characters_browser_rbac.py
           tests/test_first_run_root_browser_e2e.py
+          tests/test_first_run_module_reconcile_browser_e2e.py
           tests/test_environment_readiness.py::test_setup_activates_all_selected_application_modules_only_after_the_local_worker_is_ready
           tests/test_system_state_mutation_matrix.py tests/test_api_client_contracts.py
           tests/test_media_review_acceptance.py

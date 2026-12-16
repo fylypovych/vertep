@@ -39,6 +39,9 @@ for (const width of [1280, 390]) {
     const queue = page.getByTestId('queue-page');
     await expect(queue.getByRole('heading', { name: 'Черга виконання', exact: true })).toBeVisible();
     await expect(queue.getByText('Репортаж Production')).toBeVisible();
+    await expect(queue.getByText('Не вдалося виконати завдання', { exact: true })).toBeVisible();
+    await expect(queue.getByText('model unavailable')).not.toBeVisible();
+    await queue.getByText('Технічні подробиці', { exact: true }).click();
     await expect(queue.getByText('model unavailable')).toBeVisible();
     await expect(queue.getByText(/ready-a/)).toBeVisible();
     await expect(queue.getByText(/work-b/)).toBeVisible();

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Застосування вибраної у Web Wizard ролі на appliance-хості."""
+"""Застосування плану розгортання на appliance-хості."""
 
 import argparse
 import contextlib
@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from adapters.comfyui_runtime import (build_expected_inventory, write_expected_inventory)
 from core.deployment_plan import ENGINE_RUNTIME_SERVICES, ENGINE_RUNTIMES, create_modular_plan, create_plan, deployment_request_fields, deployment_services, execution_profiles, plan_scope
+from core.deployment_state import previous_selection_fields, selection_fields
 from core.persistent_data import (
     LEGACY_EPHEMERAL_ROOTS,
     ensure_persistent_user_data_legacy_migration,
@@ -433,7 +434,7 @@ def _consume_request(root: Path, runner=subprocess.run) -> dict:
         if (status.get("state") != "FAILED" or status.get("request_id") != request.get("request_id")
                 or status.get("error") != str(error)):
             atomic_json(status_path, {"state": "FAILED", "phase": "VALIDATING",
-                "request_id": request.get("request_id"), "additional_roles": request.get("additional_roles", []),
+                "request_id": request.get("request_id"), **selection_fields(request),
                 "plan_sha256": request.get("plan_sha256"),
                 # The version the failed request was made for: after an update CORE treats a
                 # failure of an older version as history, not as the current state.
@@ -499,6 +500,7 @@ def _apply(root: Path, runner=subprocess.run) -> dict:
     if modular_request and any(request.get(key) != value for key, value in deployment_request_fields(plan).items()):
         raise RuntimeError("Запит на розгортання не відповідає підписаному плану")
     if request.get("plan_sha256") != plan["sha256"]:
+        # Schema-1 clients still correlate this legacy diagnostic.
         raise RuntimeError("Запит на розгортання не відповідає підписаному каталогу ролей")
     core_url = request.get("core_url") or ""
     if role != "core":
@@ -507,7 +509,7 @@ def _apply(root: Path, runner=subprocess.run) -> dict:
         if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
                 or (role == "worker" and not re.fullmatch(
                     r"https://(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?", core_url))):
-            raise ValueError("Non-Core роль потребує коректний HTTPS Core URL")
+            raise ValueError("Вузол Worker потребує коректний HTTPS CORE URL")
     worker_env = {}
     if role == "worker":
         credentials = json.loads((root / "config/node-credentials.json").read_text(encoding="utf-8"))
@@ -524,19 +526,20 @@ def _apply(root: Path, runner=subprocess.run) -> dict:
     plan_path = root / "config/deployment-plan.json"
     previous_env = env_path.read_text(encoding="utf-8") if env_path.exists() else ""
     previous_plan = plan_path.read_text(encoding="utf-8") if plan_path.exists() else ""
-    previous_services = set()
-    if plan_path.exists():
-        try:
-            previous_services = set(json.loads(plan_path.read_text(encoding="utf-8")).get("services", []))
-        except (OSError, ValueError):
-            previous_services = set()
+    try:
+        applied = json.loads(previous_plan) if previous_plan else {}
+        applied = applied if isinstance(applied, dict) else {}
+    except ValueError:
+        applied = {}
+    previous_services = set(applied.get("services") or [])
     new_services = set(plan["services"])
     if environment_value(env_path, "GPU_VENDOR") == "none":
+        previous_services.discard("comfyui")
         new_services.discard("comfyui")
-    status = {"state": "APPLYING", "phase": "PREPARING", "role": role, "version": version,
+    status = {"state": "APPLYING", "phase": "PREPARING", "version": version,
               "request_id": request.get("request_id"), "plan_sha256": plan["sha256"],
-              "previous_roles": plan_scope(json.loads(previous_plan))[1] if previous_plan else [],
-              "additional_roles": plan_scope(plan)[1], "services": sorted(new_services),
+              **selection_fields(plan if modular_request else request),
+              **previous_selection_fields(applied, modular_request), "services": sorted(new_services),
               "updated_at": datetime.now(timezone.utc).isoformat()}
 
     def phase(name):

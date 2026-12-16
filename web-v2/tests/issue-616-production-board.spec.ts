@@ -166,3 +166,30 @@ test('board headings, filters and card controls are localized in English', async
   await expect(active.getByRole('link', { name: /Open task P-42/ })).toBeVisible();
   await expect(active.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
 });
+
+test('board shows confirmed task assignments, counted scene evidence and structured failure', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.route(`**${endpoint}?*`, route => route.fulfill({ json: {
+    lanes: ['planned', 'active', 'decision', 'terminal', 'failed'].map(id => ({
+      id, total: id === 'active' || id === 'failed' ? 1 : 0,
+      cards: id === 'active' ? [{ ...card, assignments: [{ task_id: 'task-22', node_name: 'worker-1' }],
+        progress: { stage: 'SCRIPT', attempt: 2, ready_scenes: 1, total_scenes: 2 } }]
+        : id === 'failed' ? [{ ...card, job_id: 'P-43', status: 'FAILED',
+          failure: { status: 'FAILED', at: when, summary: 'fixture timeout' } }] : [],
+    })),
+    unknown: { total: 0, cards: [] }, brand_ids: ['brand-a'], statuses: [card.status, 'FAILED'],
+    observed_at: when, offset: 0, limit: 20,
+  } }));
+  await page.goto('/mc/production-board');
+  const board = page.getByTestId('production-board');
+  const assignments = board.getByTestId('board-assignments');
+  await expect(assignments).toContainText('worker-1');
+  await expect(assignments).toContainText('task-22');
+  const progress = board.getByTestId('board-progress');
+  await expect(progress).toContainText('Етап: Сценарій');
+  await expect(progress).toContainText('Спроба: 2');
+  await expect(progress).toContainText('Готові сцени: 1/2');
+  await expect(progress).not.toContainText('%');
+  await expect(board.getByTestId('board-failure')).toContainText('fixture timeout');
+  await expect(board.getByRole('link', { name: /P-43/ })).toHaveAttribute('href', '/mc/jobs/P-43');
+});

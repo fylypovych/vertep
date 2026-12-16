@@ -164,10 +164,12 @@ import { WorkerDetailController } from '../../worker-detail/worker-detail.contro
 
             <div class="bg-card rounded-xl border border-border p-3 md:p-4">
               <h3 class="text-sm font-medium text-muted-foreground mb-3">{{ 'Стан оновлення' | t }}</h3>
-              <dl class="text-sm space-y-1">
-                <div><dt class="text-muted-foreground">{{ 'Бажаний стан' | t }}</dt><dd>{{ (node()!.update_state.desired_state ? nodeStatus(node()!.update_state.desired_state!) : 'Немає') | t }}</dd></div>
-                <div><dt class="text-muted-foreground">{{ 'Цільова версія' | t }}</dt><dd>{{ node()!.update_state.update_target_version || '—' }}</dd></div>
-                <div><dt class="text-muted-foreground">{{ 'Rollback версія' | t }}</dt><dd>{{ node()!.update_state.rollback_target_version || '—' }}</dd></div>
+              @let state = node()?.update_state;
+              @let desired = state?.desired_state;
+              <dl class="text-sm space-y-1" data-testid="node-update-state">
+                <div><dt class="text-muted-foreground">{{ 'Бажаний стан' | t }}</dt><dd>{{ (desired ? nodeStatus(desired) : 'Немає') | t }}</dd></div>
+                <div><dt class="text-muted-foreground">{{ 'Цільова версія' | t }}</dt><dd>{{ state?.update_target_version || '—' }}</dd></div>
+                <div><dt class="text-muted-foreground">{{ 'Rollback версія' | t }}</dt><dd>{{ state?.rollback_target_version || '—' }}</dd></div>
               </dl>
             </div>
 

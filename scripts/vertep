@@ -198,7 +198,7 @@ stage_update_payload(){
     || { echo "Package VERSION does not match manifest" >&2; exit 1; }
 }
 rollback_runtime_services(){
-  python3 - "$ROOT/config/deployment-plan.json" "$ROOT/config/node_roles.json" "${1:-}" <<'PY'
+  python3 - "$ROOT/config/deployment-plan.json" "$ROOT/config/node_roles.json" "${1:-}" "${GPU_VENDOR:-none}" <<'PY'
 import json, sys
 from pathlib import Path
 
@@ -231,7 +231,8 @@ if not services and role:
 if not services and role in defaults:
     services = list(defaults[role])
 for service in services:
-    print(service)
+    if not (service == "comfyui" and sys.argv[4] == "none"):
+        print(service)
 PY
 }
 # i.0.0.4.16: the pre-update copy holds .env, config and a database dump. openssl enc has
@@ -865,7 +866,7 @@ sys.exit(0 if core_ok and not non_gpu_failed else 1)
       for service in "${planned_services[@]}"; do
         printf '%s\n' "${defined_services[@]}" | grep -qx "$service" && rollback_services+=("$service")
       done
-      [[ ${#rollback_services[@]} -gt 0 ]] || { echo "Unknown node role in /etc/vertep/node.conf" >&2; exit 1; }
+      [[ ${#rollback_services[@]} -gt 0 ]] || { echo "No runnable services found in the restored deployment plan" >&2; exit 1; }
       "${compose[@]}" up -d "${rollback_services[@]}"
     fi
     check_core_ready=false

@@ -119,10 +119,10 @@ def local_roles_status():
     plan = _read_optional_json(config_root() / "deployment-plan.json")
     deployment = _read_optional_json(config_root() / "deployment-status.json")
     request = _read_optional_json(config_root() / "deployment-request.json")
-    from ..deployment_state import operation_state, stale_failure
+    from ..deployment_state import legacy_status_view, operation_state, stale_failure
     if not request and stale_failure(deployment):
         deployment = {}
-    deployment = operation_state(request, deployment, config_root() / "deployment-request.json")
+    deployment = legacy_status_view(operation_state(request, deployment, config_root() / "deployment-request.json"))
     applied_role, active = plan_scope(plan)
     node_role = applied_role or installation().get("node_role") or "core"
     if deployment.get("state") == "APPLYING":
