@@ -16,7 +16,7 @@ interface PlanNode { node: string; status: string; checks?: Record<string, boole
 interface PlanStep { kind: string; component: string; from: string; to: string; status: string; nodes?: PlanNode[]; stage?: number; new_permissions?: string[]; }
 interface Plan { id: string; status: string; steps: PlanStep[]; stages: string[][]; approved_by: string | null; }
 interface RollbackPoint { operation: string; version: string; created_at: number; compatible: boolean; package_available: boolean; database: boolean; }
-interface LogEntry { timestamp?: string; message?: string; operation_id?: string; component?: string; }
+interface LogEntry { timestamp?: string; message?: string; operation_id?: string; component?: string; error?: string; }
 
 /**
  * #515 Updates panel for modules: recommendations, approval, execution through the Update
@@ -107,7 +107,12 @@ interface LogEntry { timestamp?: string; message?: string; operation_id?: string
           </div>
           @if (logPlan() === plan.id) {
             <div class="mt-2 text-xs text-slate-600" data-testid="update-log">
-              @for (entry of log(); track $index) { <div>{{ entry.timestamp }} · {{ entry.message }}@if (entry.component) { · {{ entry.component }} }</div> }
+              @for (entry of log(); track $index) {
+                <div>
+                  {{ entry.timestamp }} · {{ entry.message }}@if (entry.component) { · {{ entry.component }} }
+                  @if (entry.error) { <div class="text-red-600 break-words" data-testid="update-log-error">{{ entry.error }}</div> }
+                </div>
+              }
             </div>
           }
         </div>

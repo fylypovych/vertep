@@ -369,10 +369,24 @@ class ModuleSources:
         from core.components import load_registry
         from .lifecycle import BUNDLED
         record = self.lifecycle.record(module_id)
-        if module_id not in BUNDLED or record is None:
+        if record is None:
             return None
         registry = load_registry()
-        if not (registry["components"].get(module_id) or {}).get("image"):
+        if module_id == "character_engine":
+            # The first-run wizard installs the signed package directly, without
+            # persisting a ModuleSources pin. Infer the official source only
+            # from a package the current trust store still accepts.
+            package = record.get("package")
+            if not isinstance(package, dict) or package.get("signer") != "vertep-modules-1":
+                return None
+            try:
+                manifest = self.lifecycle.verify(package)
+            except ValueError:
+                return None
+            if (manifest.module_id != module_id or manifest.version != record["version"]
+                    or (manifest.provenance or {}).get("repository") != "github.com/" + registry["source_repository"]):
+                return None
+        elif module_id not in BUNDLED or not (registry["components"].get(module_id) or {}).get("image"):
             return None
         return {"module_id": module_id, "source": {"type": "github", "location": registry["source_repository"]},
                 "version": record["version"], "official": True}

@@ -414,7 +414,9 @@ def module_update_recommendations(request: Request, refresh: bool = False, probe
 @router.get("/api/nodes/module-registry/updates")
 def module_update_plans(request: Request):
     _require_admin(request)
-    return {"plans": _update_manager().plans()}
+    plans = _update_manager().plans()
+    # The Web UI reverses this chronological list to display the newest plan first.
+    return {"plans": sorted(plans, key=lambda plan: (plan.get("created_at") or 0, plan["id"]))}
 
 
 @router.post("/api/nodes/module-registry/updates/{plan_id}/{action}")

@@ -349,3 +349,19 @@ def test_successful_plan_keeps_a_manually_inactive_module_inactive(world):
     assert manager.execute(plan["id"])["status"] == "DONE"
     assert lifecycle.record("c")["state"] == "INACTIVE"
     assert lifecycle.record("c")["version"] == "0.0.0.2"
+
+
+def test_update_plan_list_orders_by_creation_time_not_uuid(world, monkeypatch):
+    from core.api import nodes
+
+    manager = world["manager"]
+    for plan_id, created, status in (
+        ("a0f2a228", 200, "FAILED"),
+        ("b0000000", 200, "DONE"),
+        ("f8615af5", 100, "DONE"),
+    ):
+        manager._save({"id": plan_id, "created_at": created, "status": status})
+    monkeypatch.setattr(nodes, "_update_manager", lambda: manager)
+    monkeypatch.setattr(nodes, "_require_admin", lambda request: None)
+    plans = nodes.module_update_plans(object())["plans"]
+    assert [plan["id"] for plan in plans] == ["f8615af5", "a0f2a228", "b0000000"]

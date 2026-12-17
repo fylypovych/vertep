@@ -463,3 +463,23 @@ for (const role of ['admin', 'moderator'] as const) {
     await expect(modules.getByTestId('install-fixture')).toHaveCount(role === 'admin' ? 1 : 0);
   });
 }
+
+test('unified updates show the journal error as plain text', async ({ page }) => {
+  await asAdmin(page);
+  await page.route('**/api/update/status', route => route.fulfill({ json: { state: 'SUCCEEDED', current_version: '0.0.5.99' } }));
+  await page.route('**/api/nodes/module-registry/updates', route => route.fulfill({ json: { plans: [{
+    id: 'a0f2a228', status: 'FAILED', steps: [{
+      component: 'publisher', from: '0.0.3.99', to: '0.0.3.99', status: 'FAILED',
+      nodes: [{ node: 'vertep', status: 'PENDING' }],
+    }],
+  }] } }));
+  const detail = '<script>bad</script> character_engine@0.0.0.1 (incompatible with CORE 0.0.5.99)';
+  await page.route('**/api/logs?*', route => route.fulfill({
+    json: [{ message: 'UPDATE module failed', component: 'publisher', error: detail }],
+  }));
+  await page.goto('/mc/settings?tab=update');
+  await page.getByTestId('update-show-log').click();
+  const error = page.getByTestId('update-log-error');
+  await expect(error).toHaveText(detail);
+  await expect(error.locator('script')).toHaveCount(0);
+});

@@ -348,3 +348,38 @@ def test_recommendations_share_release_pages_and_download_only_selected_hashes(t
     assert calls == expected
     assert all({"hash", "signature"} <= {check["name"] for check in offer["checks"] if check["ok"]}
                for offer in result)
+
+
+def test_character_engine_direct_install_only_infers_verified_official_pin(tmp_path):
+    from core import components as c
+
+    signing = Ed25519PrivateKey.generate()
+    private = signing.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                    serialization.NoEncryption())
+    official = "github.com/fylypovych/vertep"
+    other = "github.com/example/fork"
+    trust = TrustStore({"vertep": Publisher("vertep", {"vertep-modules-1": pem(signing)}, [official, other])})
+    lifecycle = ModuleLifecycle(tmp_path / "lc", lambda p: verify_package(p, trust), drain_timeout=0.1,
+                                system_versions={"core_runtime": "0.0.5.95"})
+    network = Network()
+    network.files["https://api.github.com/repos/fylypovych/vertep/releases?per_page=100"] = b"[]"
+    sources = ModuleSources(lifecycle, SourceResolver(network), core_version="0.0.5.95")
+    assert sources.pin("character_engine") is None
+    unsigned = json.loads(package(signing, "0.0.0.1", repository=official, name="character_engine"))
+    unsigned["manifest"]["publisher"] = "vertep"
+    unsigned = {p: unsigned[p] for p in ("manifest", "files")}
+    lifecycle.install(c.sign_package(unsigned, private, "vertep-modules-1"))
+    assert not sources.pins.exists()
+    assert sources.pin("character_engine")["official"] is True
+    assert sources.pin("character_engine")["source"] == {"type": "github", "location": "fylypovych/vertep"}
+    [entry] = sources.recommendations()
+    assert entry["module_id"] == "character_engine" and entry["available"] is None
+    assert not sources.pins.exists()
+
+    record = lifecycle.record("character_engine")
+    record["package"]["signature"] = "invalid"
+    lifecycle.record = lambda _: record
+    assert sources.pin("character_engine") is None
+    unsigned["manifest"]["provenance"]["repository"] = other
+    record["package"] = c.sign_package(unsigned, private, "vertep-modules-1")
+    assert sources.pin("character_engine") is None

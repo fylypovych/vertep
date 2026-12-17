@@ -458,3 +458,26 @@ def test_a_refused_activation_says_why_the_self_test_failed(tmp_path, key, modul
     lifecycle.install(package(key))
     with pytest.raises(LifecycleError, match="Module self-test failed: no online node reported this module"):
         lifecycle.activate("notes")
+
+
+def test_same_version_publisher_update_names_incompatible_active_module(tmp_path, key):
+    trust = TrustStore({"acme": Publisher("acme", {"acme-k1": pem(key)}, ["github.com/acme/notes"])})
+    lifecycle = ModuleLifecycle(tmp_path, lambda bundle: verify_package(bundle, trust),
+                                system_versions={"core_runtime": "0.0.5.99"})
+    lifecycle.install_bundled("publisher")
+    lifecycle.activate("publisher")
+    old = lifecycle.record("publisher")
+    target = package(key, name="publisher", version=old["version"], migrations={})
+    engine = package(key, name="character-engine", migrations={},
+                     core_compatibility={"max": "0.0.5.99"})
+    lifecycle.install(engine)
+    lifecycle.activate("character-engine")
+    lifecycle.system_versions["core_runtime"] = "0.0.6.0"
+    with pytest.raises(LifecycleError, match=r"character-engine@1\.0\.0 \(incompatible with CORE 0\.0\.6\.0\)"):
+        lifecycle.update(target, confirmed=True)
+    assert lifecycle.record("publisher") == old
+    lifecycle.update(package(key, name="character-engine", version="1.0.1", migrations={},
+                             core_compatibility={"max": "0.0.6.0"}), confirmed=True)
+    result = lifecycle.update(target, confirmed=True)
+    assert result["version"] == old["version"] and result["state"] == "ACTIVE"
+    assert lifecycle._manifest(lifecycle.record("publisher")).kind == "application"

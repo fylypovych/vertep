@@ -217,7 +217,15 @@ class ModuleLifecycle:
         while pending:
             loaded = [key for key, manifest in pending.items() if registry.register_module(manifest, force=True)]
             if not loaded:
-                raise LifecycleError("Module dependencies, interfaces or CORE compatibility are not satisfied")
+                core = self.system_versions.get("core_runtime")
+                blocked = []
+                for name, manifest in sorted(pending.items()):
+                    label = f"{name}@{manifest.version}"
+                    if not manifest.core_compatible(core):
+                        label += f" (incompatible with CORE {core or 'unknown'})"
+                    blocked.append(label)
+                raise LifecycleError("Module dependencies, interfaces or CORE compatibility are not satisfied; "
+                                     f"unresolved modules: {', '.join(blocked)}")
             for key in loaded:
                 pending.pop(key)
         return registry
