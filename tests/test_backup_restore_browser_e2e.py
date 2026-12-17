@@ -59,9 +59,29 @@ def test_browser_restore_runs_through_real_core_and_backup_service(
         page = context.new_page()
         page_errors: list[str] = []
         page.on("pageerror", lambda error: page_errors.append(str(error)))
+        script_failures: list[str] = []
+        page.on("requestfailed", lambda request: script_failures.append(
+            f"{request.url}: {request.failure}"
+        ) if request.resource_type == "script" else None)
+        page.on("response", lambda response: script_failures.append(
+            f"{response.url}: HTTP {response.status}"
+        ) if response.request.resource_type == "script" and response.status >= 400 else None)
         assert context.request.post(f"{url}/api/session", headers=core["auth"]).ok
-        page.goto(f"{url}/settings?tab=backup")
-        expect(page.get_by_test_id("settings-backup")).to_be_visible(timeout=20000)
+        identity = context.request.get(f"{url}/api/session")
+        assert identity.ok and identity.json().get("role") == "admin", identity.status
+
+        # Use the actual Mission Control destination instead of a legacy panel
+        # route that requires an extra client-side redirect during boot.
+        backup_page = f"{url}/mc/settings?tab=backup"
+        document = page.goto(backup_page)
+        assert document is not None and document.ok, f"Could not load {backup_page}"
+        try:
+            expect(page.get_by_test_id("settings-backup")).to_be_visible(timeout=20000)
+        except AssertionError as error:
+            raise AssertionError(
+                f"Backup settings did not render at {page.url}; page errors: {page_errors}; "
+                f"script failures: {script_failures}"
+            ) from error
 
         # A damaged archive: both real processes refuse it, the user sees the error and
         # nothing is restored. The intact archive then restores on a retry from the UI.

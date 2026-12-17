@@ -1,5 +1,18 @@
 // Text of the API error codes (core/api_error_codes.json): the panel shows it in the chosen language.
 export const API_ERRORS: Record<string, { uk: string; en: string }> = {
+  "character_profile_unavailable": { uk: "Профіль персонажа недоступний", en: "Character profile unavailable" },
+  "invalid_private_text_input": { uk: "Некоректні вхідні дані для приватного текстового завдання", en: "Invalid private Text input" },
+  "invalid_private_memory_input": { uk: "Некоректні вхідні дані приватної памʼяті", en: "Invalid private memory input" },
+  "no_private_text_worker_available": { uk: "Немає доступного виконавця для приватного текстового завдання", en: "No private Text Worker available" },
+  "private_text_input_too_large": { uk: "Вхідні дані приватного текстового завдання завеликі", en: "Private Text input too large" },
+  "private_text_task_unavailable": { uk: "Приватне текстове завдання недоступне", en: "Private Text task unavailable" },
+  "private_text_unavailable": { uk: "Приватна генерація тексту недоступна", en: "Private Text unavailable" },
+  "private_memory_input_too_large": { uk: "Вхідні дані приватної памʼяті завеликі", en: "Private memory input too large" },
+  "private_memory_unavailable": { uk: "Приватна памʼять недоступна", en: "Private memory unavailable" },
+  "character_engine_requires_text_model": { uk: "Для рушія персонажа налаштуйте текстову модель або зніміть вибір рушія.", en: "Configure a text model to use Character Engine, or deselect it." },
+  "character_engine_package_unavailable": { uk: "Пакет рушія персонажа змінився або недоступний. Оновіть сторінку майстра.", en: "The Character Engine package changed or is unavailable. Reload the setup wizard." },
+  "character_engine_package_changed": { uk: "Пакет рушія персонажа змінився. Оновіть сторінку майстра.", en: "The Character Engine package changed. Reload the setup wizard." },
+  "character_engine_requires_modules": { uk: "Рушій персонажа потребує модулів «Персонажі» та «Текст і сценарії»", en: "Character Engine requires the Characters and Text and scripts modules" },
   "role_change_in_progress": { uk: "Попередня зміна ролей ще не завершена", en: "The previous role change has not finished" },
   "role_change_blocked_by_update": { uk: "Триває оновлення системи; зміна ролей недоступна", en: "System update is in progress; role changes are unavailable" },
   "setup_already_completed": { uk: "Початкове налаштування вже завершено", en: "First-run setup has already been completed" },

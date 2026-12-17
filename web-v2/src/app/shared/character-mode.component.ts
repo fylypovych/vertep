@@ -2,6 +2,7 @@ import { HttpClient, HttpContext } from '@angular/common/http';
 import { ChangeDetectionStrategy, Component, Input, OnChanges, OnDestroy, inject, signal } from '@angular/core';
 import { Subscription } from 'rxjs';
 import { BaseApiService } from '../core/api/base-api.service';
+import { TPipe } from '../core/i18n/t.pipe';
 import { BACKGROUND_REQUEST } from '../core/interceptors/auth.interceptor';
 
 type Mode = 'simple' | 'advanced';
@@ -10,26 +11,27 @@ type State = { mode: Mode; epoch: number };
 @Component({
   selector: 'app-character-mode',
   standalone: true,
+  imports: [TPipe],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <section class="space-y-2 rounded-lg border p-3" data-testid="character-engine-mode" aria-label="Режим Character Engine">
-      <h3 class="font-semibold">Режим Character Engine</h3>
+    <section class="space-y-2 rounded-lg border p-3" data-testid="character-engine-mode" aria-label="{{ 'Режим Character Engine' | t }}">
+      <h3 class="font-semibold">{{ 'Режим Character Engine' | t }}</h3>
       @if (state(); as current) {
-        <p>Поточний: {{ current.mode === 'simple' ? 'Простий' : 'Розширений' }}</p>
-        <label class="block">Новий режим
+        <p>{{ 'Поточний:' | t }} {{ (current.mode === 'simple' ? 'Простий' : 'Розширений') | t }}</p>
+        <label class="block">{{ 'Новий режим' | t }}
           <select class="rounded border bg-transparent p-1" [value]="selected()" [disabled]="busy()"
                   (change)="choose($any($event.target).value)" data-testid="character-mode-select">
-            <option value="simple">Простий (за замовчуванням)</option>
-            <option value="advanced">Розширений</option>
+            <option value="simple">{{ 'Простий (за замовчуванням)' | t }}</option>
+            <option value="advanced">{{ 'Розширений' | t }}</option>
           </select>
         </label>
         <button type="button" class="rounded border px-2 py-1 disabled:opacity-50"
                 [disabled]="busy() || selected() === current.mode" (click)="save()"
-                data-testid="character-mode-save">Зберегти режим</button>
+                data-testid="character-mode-save">{{ 'Зберегти режим' | t }}</button>
       }
       @if (message()) {
-        <p role="status">{{ message() }}</p>
-        @if (!busy()) { <button type="button" class="rounded border px-2 py-1" (click)="load()">Оновити режим</button> }
+        <p role="status">{{ message() | t }}</p>
+        @if (!busy()) { <button type="button" class="rounded border px-2 py-1" (click)="load()">{{ 'Оновити режим' | t }}</button> }
       }
     </section>
   `,
