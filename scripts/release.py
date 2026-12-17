@@ -58,6 +58,23 @@ def next_version(versions_source: list[str]) -> str:
     return ".".join(str(part) for part in parts)
 
 
+def history_version(subjects: list[str]) -> str:
+    """Number every reachable commit once, including merged history."""
+    normalized = "0.0.0.0"
+    for subject in reversed(subjects):
+        # Every commit consumes a number, even when its published subject
+        # repeats an earlier version or contains no version at all.
+        normalized = next_version([normalized])
+        match = re.match(r"^(v?\d+\.\d+\.\d+\.\d+)(?:\s|$)", subject.strip())
+        if match:
+            parsed = VERSION_RE.fullmatch(match.group(1))
+            parts = tuple(int(part) for part in parsed.groups())
+            if all(part <= 99 for part in parts[1:]):
+                normalized = max(normalized, match.group(1).lstrip("v"),
+                                 key=lambda value: tuple(map(int, value.split("."))))
+    return normalized
+
+
 def known_versions(root: Path) -> list[str]:
     """Return every release number recorded by repository metadata."""
     versions = git(root, "tag", "--list").splitlines()
@@ -71,20 +88,8 @@ def known_versions(root: Path) -> list[str]:
     except subprocess.CalledProcessError:
         pass
     subjects = git(root, "log", "--format=%s").splitlines()
-    normalized = "0.0.0.0"
-    for subject in reversed(subjects):
-        # Every commit consumes a number, even when its published subject
-        # repeats an earlier version or contains no version at all.
-        normalized = next_version([normalized])
-        match = re.match(r"^(v?\d+\.\d+\.\d+\.\d+)(?:\s|$)", subject.strip())
-        if match:
-            parsed = VERSION_RE.fullmatch(match.group(1))
-            parts = tuple(int(part) for part in parsed.groups())
-            if all(part <= 99 for part in parts[1:]):
-                normalized = max(normalized, match.group(1).lstrip("v"),
-                                 key=lambda value: tuple(map(int, value.split("."))))
     if subjects:
-        versions.append(normalized)
+        versions.append(history_version(subjects))
     versions.extend(
         match.group(1)
         for subject in subjects
@@ -179,6 +184,11 @@ def check_release(root: Path) -> str:
     subject = git(root, "log", "-1", "--pretty=%s")
     if subject.strip() != version:
         raise RuntimeError(f"Назва основного коміту має бути «{version}»")
+    if git(root, "rev-parse", "--is-shallow-repository") == "true":
+        raise RuntimeError("Для перевірки версії потрібна повна Git-історія (fetch-depth: 0)")
+    floor = history_version(git(root, "log", "--format=%s").splitlines())
+    if tuple(map(int, version.split("."))) < tuple(map(int, floor.split("."))):
+        raise RuntimeError(f"VERSION {version} не враховує всі коміти main; мінімум {floor}")
     changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
     notes = version_notes(changelog, version)
     if not notes:
@@ -196,6 +206,10 @@ def check_release(root: Path) -> str:
 
 
 def prepare_release(root: Path, *, skip_tests: bool) -> str:
+    if git(root, "branch", "--show-current") != "main":
+        raise RuntimeError("Номер релізу готують тільки в main після погодженої інтеграції")
+    if git(root, "rev-parse", "--is-shallow-repository") == "true":
+        raise RuntimeError("Для визначення номера релізу потрібна повна Git-історія")
     try:
         git(root, "fetch", "--tags", "origin")
     except subprocess.CalledProcessError:

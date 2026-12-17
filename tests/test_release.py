@@ -1,3 +1,4 @@
+import pytest
 import importlib.util
 import json
 from pathlib import Path
@@ -220,6 +221,8 @@ def test_push_creates_release_notes_file_with_strict_header(tmp_path, monkeypatc
     state = {"committed_subject": "0.0.0.96"}
 
     def fake_git(r, *args):
+        if args == ("branch", "--show-current"):
+            return "main"
         captured.setdefault("calls", []).append(args)
         if args[:1] == ("status",):
             return "" if args[1:3] == ("--porcelain", "--untracked-files=no") else ""
@@ -292,6 +295,8 @@ def test_push_emits_only_version_subject_and_does_not_run_release_workflow(tmp_p
     state = {"subject": "0.0.0.10"}
 
     def fake_git(r, *args):
+        if args == ("branch", "--show-current"):
+            return "main"
         git_calls.append(args)
         if args[:2] == ("tag", "--list"):
             return "v0.0.0.10"
@@ -360,6 +365,8 @@ def test_release_commit_contains_files_that_this_release_creates(tmp_path, monke
     state = {"subject": "0.0.0.10"}
 
     def fake_git(r, *args):
+        if args == ("branch", "--show-current"):
+            return "main"
         calls.append(args)
         if args[:2] == ("tag", "--list"):
             return "v0.0.0.10"
@@ -424,6 +431,8 @@ def test_release_runs_push_first_then_triggers_workflow(tmp_path, monkeypatch):
             sequence.append(("verify", version, expected_sha))
 
     def fake_git(r, *args):
+        if args == ("branch", "--show-current"):
+            return "main"
         if args[:2] == ("tag", "--list"):
             return "v0.0.0.20"
         if args[:2] == ("ls-remote", "--tags"):
@@ -1102,3 +1111,31 @@ def test_release_waits_for_gates_before_triggering_workflow(tmp_path, monkeypatc
 
     assert sequence[0] == ("gate", sha, 600)
     assert sequence[1] == ("run", sha)
+
+
+def test_release_guard_counts_merged_commits_even_when_old_subject_matches_version(tmp_path, monkeypatch):
+    release = load_release_module()
+    (tmp_path / "VERSION").write_text("0.0.5.79\n", encoding="utf-8")
+    outputs = {
+        ("status", "--porcelain", "--untracked-files=no"): "",
+        ("log", "-1", "--pretty=%s"): "0.0.5.79",
+        ("rev-parse", "--is-shallow-repository"): "false",
+        ("log", "--format=%s"): "0.0.5.79\n0.0.5.79\nbranch fix\n0.0.5.78",
+    }
+    monkeypatch.setattr(release, "git", lambda _root, *args: outputs[args])
+    with pytest.raises(RuntimeError, match=r"мінімум 0\.0\.5\.81"):
+        release.check_release(tmp_path)
+    outputs[("rev-parse", "--is-shallow-repository")] = "true"
+    with pytest.raises(RuntimeError, match="повна Git-історія"):
+        release.check_release(tmp_path)
+
+
+def test_prepare_release_refuses_feature_branch_before_writing(tmp_path, monkeypatch):
+    release = load_release_module()
+    def git_stub(_root, *args):
+        assert args == ("branch", "--show-current")
+        return "feature/work"
+    monkeypatch.setattr(release, "git", git_stub)
+    with pytest.raises(RuntimeError, match="тільки в main"):
+        release.prepare_release(tmp_path, skip_tests=True)
+    assert not list(tmp_path.iterdir())

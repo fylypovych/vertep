@@ -14,7 +14,7 @@ from . import bundle_source as ce
 
 ROOT = Path(__file__).resolve().parents[3]
 MODULE_ROOT = ROOT / "modules/character_engine"
-CORE_VERSION = "0.0.5.79"
+CORE_VERSION = "0.0.5.95"
 MODULE_VERSION = "0.0.0.1"
 PUBLISHER = "vertep"
 KEY_ID = "vertep-modules-1"

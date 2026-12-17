@@ -178,23 +178,23 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-        if: needs.prepare.outputs.version == '0.0.5.79'
+        if: needs.prepare.outputs.version == '0.0.5.95'
       - uses: actions/setup-python@v7
-        if: needs.prepare.outputs.version == '0.0.5.79'
+        if: needs.prepare.outputs.version == '0.0.5.95'
         with:
           python-version: "3.12"
       - uses: docker/setup-qemu-action@v3
-        if: needs.prepare.outputs.version == '0.0.5.79'
+        if: needs.prepare.outputs.version == '0.0.5.95'
       - uses: docker/setup-buildx-action@v3
-        if: needs.prepare.outputs.version == '0.0.5.79'
+        if: needs.prepare.outputs.version == '0.0.5.95'
       - uses: docker/login-action@v3
-        if: needs.prepare.outputs.version == '0.0.5.79'
+        if: needs.prepare.outputs.version == '0.0.5.95'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Build and verify Character Engine image
-        if: needs.prepare.outputs.version == '0.0.5.79'
+        if: needs.prepare.outputs.version == '0.0.5.95'
         id: engine
         shell: bash
         env:
@@ -204,8 +204,25 @@ jobs:
           dir="$(mktemp -d)"
           trap 'rm -rf "$dir"' EXIT
           base="docker.io/library/python:3.12-slim-bookworm"
-          base_digest="$(docker buildx imagetools inspect "$base" | awk '/^Digest:/ { print $2; exit }')"
-          [[ "$base_digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "Resolving the Character Engine base image: $base"
+          for delay in 0 5 15; do
+            sleep "$delay"
+            if docker buildx imagetools inspect "$base" > "$dir/base-inspect.txt"; then
+              break
+            fi
+            rm -f "$dir/base-inspect.txt"
+          done
+          if [[ ! -s "$dir/base-inspect.txt" ]]; then
+            echo "::error::Failed to inspect the Character Engine base image after three attempts"
+            exit 1
+          fi
+          # Finish reading buildx output before parsing it; an early exit in
+          # a live pipe can terminate the producer under pipefail.
+          base_digest="$(awk '/^Digest:/ { print $2; exit }' "$dir/base-inspect.txt")"
+          if [[ ! "$base_digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Character Engine base image inspection did not return a valid digest"
+            exit 1
+          fi
           python -m pip download --only-binary=:all: --require-hashes \
             -r modules/character_engine/packaging/runtime-requirements.txt --dest "$dir/wheels"
           python -m modules.character_engine.packaging.image context \
@@ -227,7 +244,7 @@ jobs:
           bash scripts/smoke-character-engine-image.sh "$image"
           echo "image=$image" >> "$GITHUB_OUTPUT"
       - name: Sign and verify the qualified first-run package
-        if: needs.prepare.outputs.version == '0.0.5.79'
+        if: needs.prepare.outputs.version == '0.0.5.95'
         shell: bash
         env:
           MODULE_SIGNING_PRIVATE_KEY: ${{ secrets.MODULE_SIGNING_PRIVATE_KEY }}
@@ -245,7 +262,7 @@ jobs:
             --image "$ENGINE_IMAGE" --revision "$GITHUB_SHA" --core-version "$RUNTIME_VERSION" \
             --signing-key "$key" --out first-run-package/character_engine.json
       - uses: actions/upload-artifact@v7
-        if: needs.prepare.outputs.version == '0.0.5.79'
+        if: needs.prepare.outputs.version == '0.0.5.95'
         with:
           name: first-run-character-engine
           path: first-run-package/character_engine.json
@@ -311,7 +328,7 @@ jobs:
           path: ${{ runner.temp }}/module-images
           merge-multiple: true
       - uses: actions/download-artifact@v8
-        if: matrix.name == 'core' && needs.prepare.outputs.version == '0.0.5.79'
+        if: matrix.name == 'core' && needs.prepare.outputs.version == '0.0.5.95'
         with:
           name: first-run-character-engine
           path: config/first-run-packages
@@ -414,7 +431,7 @@ jobs:
           path: ${{ runner.temp }}/module-images
           merge-multiple: true
       - uses: actions/download-artifact@v8
-        if: needs.prepare.outputs.version == '0.0.5.79'
+        if: needs.prepare.outputs.version == '0.0.5.95'
         with:
           name: first-run-character-engine
           path: ${{ runner.temp }}/character-engine-package
@@ -481,7 +498,7 @@ jobs:
           cd "${{ runner.temp }}"
           sha256sum "vertep-runtime-$version.tar.gz" "manifest-$version.json" \
             "update-manifest-$version.json" "sbom-$version.cdx.json" > "SHA256SUMS-$version"
-          if [ "$version" = "0.0.5.79" ]; then
+          if [ "$version" = "0.0.5.95" ]; then
             cp "character-engine-package/character_engine.json" character-engine-0.0.0.1.package.json
             sha256sum character-engine-0.0.0.1.package.json >> "SHA256SUMS-$version"
           fi
@@ -565,7 +582,7 @@ jobs:
           [ -n "$release_id" ] || { echo "Draft release $version was not created" >&2; exit 1; }
           assets=("vertep-runtime-$version.tar.gz" "manifest-$version.json"
                   "update-manifest-$version.json" "sbom-$version.cdx.json" "SHA256SUMS-$version")
-          if [ "$version" = "0.0.5.79" ]; then
+          if [ "$version" = "0.0.5.95" ]; then
             assets+=(character-engine-0.0.0.1.package.json)
           fi
           for name in "${assets[@]}"; do
