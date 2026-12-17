@@ -227,8 +227,11 @@ def _remote_status(role: str) -> tuple[str, list[dict]]:
     nodes: list[dict] = []
     live = 0
     revoked = 0
+    from .deployment_plan import ROLE_MODULES
+
     for record in records:
-        if record.get("role") != role:
+        enrolled_role = record.get("role")
+        if enrolled_role != role and ROLE_MODULES.get(enrolled_role) != role:
             continue
         node_id = record.get("node_id")
         if record.get("revoked_at") or record.get("status") == "REVOKED":

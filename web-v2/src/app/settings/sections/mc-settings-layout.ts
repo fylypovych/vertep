@@ -48,6 +48,9 @@ export const MC_SETTINGS_LAYOUT = `
   :host([data-settings-layout="mc"]) .mc-settings-scroll table {
     min-inline-size: 30rem;
   }
+  .mc-settings-status-ok { background-color: hsl(var(--success) / .12); }
+  .mc-settings-status-warn { background-color: hsl(var(--warning) / .12); }
+  .mc-settings-status-error { background-color: hsl(var(--destructive) / .12); }
   :host([data-settings-layout="mc"]) .mc-settings-detail {
     overflow-wrap: anywhere;
   }

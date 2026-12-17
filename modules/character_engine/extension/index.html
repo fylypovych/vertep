@@ -25,6 +25,12 @@
     }
     button:focus-visible { outline: 2px solid; outline-offset: 3px; }
     [aria-disabled="true"] { opacity: .75; }
+    :root[data-mc-theme] body { background: hsl(var(--mc-background)); color: hsl(var(--mc-foreground)); }
+    :root[data-mc-theme] section { background: hsl(var(--mc-card)); border-color: hsl(var(--mc-border)); }
+    :root[data-mc-theme] button {
+      background: hsl(var(--mc-primary)); color: hsl(var(--mc-primary-foreground)); border-color: hsl(var(--mc-border));
+    }
+    :root[data-mc-theme] button:focus-visible { outline-color: hsl(var(--mc-ring)); }
   </style>
 </head>
 <body>
@@ -72,9 +78,20 @@
       }
 
       window.addEventListener('message', (event) => {
-        if (event.source !== window.parent || event.origin !== panelOrigin || pending === null) return;
+        if (event.source !== window.parent || event.origin !== panelOrigin) return;
         const reply = event.data;
-        if (!reply || reply.type !== 'vertep-module-response' || reply.id !== pending) return;
+        if (reply?.type === 'vertep-module-theme') {
+          const names = ['background', 'foreground', 'card', 'border', 'primary', 'primary-foreground', 'ring'];
+          const tokens = reply.tokens;
+          if (!tokens || !names.every(name => typeof tokens[name] === 'string' &&
+              /^-?\d+(?:\.\d+)? \d+(?:\.\d+)?% \d+(?:\.\d+)?%$/.test(tokens[name]))) return;
+          const root = document.documentElement;
+          for (const name of names) root.style.setProperty('--mc-' + name, tokens[name]);
+          root.style.colorScheme = parseFloat(tokens.background.split(' ')[2]) < 50 ? 'dark' : 'light';
+          root.setAttribute('data-mc-theme', '');
+          return;
+        }
+        if (pending === null || !reply || reply.type !== 'vertep-module-response' || reply.id !== pending) return;
         if (reply.status === 200 && reply.body?.mode === 'application' && reply.body.status === 'available') {
           finish('Рушій відповідає. Тут не перевіряються модель або дані персонажа.');
         } else if (reply.status === 200 && reply.body?.mode === 'synthetic_staging' &&

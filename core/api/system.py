@@ -23,7 +23,8 @@ from fastapi import APIRouter, HTTPException, Request
 
 from ..certificates import list_certificates
 from ._internal import _internal_api
-from ..deployment_plan import create_modular_plan, create_plan, deployment_request_fields, deployment_services, plan_scope
+from ..deployment_plan import (ROLE_MODULES, create_modular_plan, create_plan, deployment_request_fields,
+                               deployment_services, execution_profiles, plan_scope)
 from ..first_run import config_root, installation
 from ..models import (JobStatus, RollingUpdateRequest, CoordinatorUpdateRequest,
                       StageStatus, utc_now)
@@ -115,8 +116,10 @@ def installation_manifest():
 
 @router.get("/api/system/roles")
 def local_roles_status():
-    definitions = node_roles()
     plan = _read_optional_json(config_root() / "deployment-plan.json")
+    modular = plan.get("schema") == 2
+    definitions = (execution_profiles(deployment_services(), legacy=False) or {}
+                   if modular else node_roles())
     deployment = _read_optional_json(config_root() / "deployment-status.json")
     request = _read_optional_json(config_root() / "deployment-request.json")
     from ..deployment_state import legacy_status_view, operation_state, stale_failure
@@ -127,10 +130,12 @@ def local_roles_status():
     node_role = applied_role or installation().get("node_role") or "core"
     if deployment.get("state") == "APPLYING":
         active = deployment.get("previous_roles", [])
+        if modular:  # an in-flight status file may predate the schema-2 contract
+            active = sorted({ROLE_MODULES.get(role, role) for role in active})
     queued = bool(request)
     # Measured runtime status per role contract, not a static declaration.
-    from ..role_runtime import role_runtime_matrix
-    runtime = {item["role"]: item for item in role_runtime_matrix()}
+    from ..role_runtime import role_runtime_status
+    runtime = {role: role_runtime_status(role) for role in {*definitions, node_role}}
     return {
         "node_role": node_role,
         "active_roles": active,

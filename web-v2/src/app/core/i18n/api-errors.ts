@@ -269,4 +269,8 @@ export const API_ERRORS: Record<string, { uk: string; en: string }> = {
   "confirm_the_current_complete_lab_test_plan": { uk: "Підтвердьте поточний повний план тестування LAB", en: "Confirm the current complete LAB test plan" },
   "lab_test_plan_confirmation_expired_or_no_longer_matches": { uk: "Підтвердження плану тестування LAB прострочене або більше не відповідає плану", en: "LAB test plan confirmation expired or no longer matches" },
   "brand_not_allowed": { uk: "Доступ до бренду заборонено", en: "Brand not allowed" },
+  "job_changed_refresh_board": { uk: "Завдання змінилося. Оновіть дошку", en: "Job changed; refresh the board" },
+  "job_action_unavailable": { uk: "Дія недоступна для поточного стану завдання", en: "Action is not available in the current Job status" },
+  "maximum_retries_reached": { uk: "Вичерпано дозволену кількість повторних спроб", en: "Maximum retries reached" },
+  "worker_cannot_execute_workflows": { uk: "Вузол не може виконувати робочі процеси", en: "Worker cannot execute workflows" },
 };

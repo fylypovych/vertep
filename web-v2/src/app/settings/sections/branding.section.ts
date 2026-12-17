@@ -1,5 +1,6 @@
+import { MC_SETTINGS_LAYOUT } from './mc-settings-layout';
 import { TPipe } from '../../core/i18n/t.pipe';
-import { Component, OnInit, signal } from '@angular/core';
+import { Component, Directive, OnInit, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { ResourcesApiService } from '../../core/api/resources.api';
 import { ToastService } from '../../core/services/toast.service';
@@ -7,42 +8,8 @@ import { ConfirmService } from '../../core/services/confirm.service';
 import { LoadingStateComponent } from '../../shared/loading-state.component';
 import { ErrorStateComponent } from '../../shared/error-state.component';
 
-@Component({
-  selector: 'app-settings-branding',
-  standalone: true,
-  imports: [TPipe, CommonModule, LoadingStateComponent, ErrorStateComponent],
-  template: `
-    <div class="bg-white rounded-xl border border-slate-200 p-5" data-testid="settings-branding">
-      <h3 class="text-lg font-semibold text-slate-900 mb-4">{{ 'Брендинг' | t }}</h3>
-      @if (logoError()) {
-        <app-error-state [message]="logoError()!" [showRetry]="false" />
-      }
-      <div class="flex items-center gap-4">
-        <div class="w-16 h-16 rounded-lg border border-slate-200 flex items-center justify-center overflow-hidden bg-slate-50">
-          @if (logoUrl()) {
-            <img [src]="logoUrl()" alt="Логотип" class="max-w-full max-h-full object-contain">
-          } @else {
-            <span class="text-2xl text-slate-300">V</span>
-          }
-        </div>
-        <div class="flex gap-2">
-          @if (uploading()) {
-            <app-loading-state />
-          } @else {
-            <label class="px-3 py-1.5 text-sm bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 cursor-pointer">
-              {{ (uploading() ? 'Завантаження...' : 'Завантажити') | t }}
-              <input [disabled]="uploading()" type="file" accept="image/*" (change)="uploadFile($event)" class="hidden" data-testid="logo-upload">
-            </label>
-          }
-          @if (logoUrl()) {
-            <button (click)="deleteLogo()" class="px-3 py-1.5 text-sm text-red-600 hover:text-red-700 border border-red-200 rounded-lg" data-testid="logo-delete">{{ 'Видалити' | t }}</button>
-          }
-        </div>
-      </div>
-    </div>
-  `,
-})
-export class BrandingSectionComponent implements OnInit {
+@Directive()
+export abstract class BrandingSectionController implements OnInit {
   logoUrl = signal<string | null>(null);
   uploading = signal(false);
   logoError = signal<string | null>(null);
@@ -81,3 +48,50 @@ export class BrandingSectionComponent implements OnInit {
     });
   }
 }
+
+@Component({
+  selector: 'app-settings-branding',
+  standalone: true,
+  imports: [TPipe, CommonModule, LoadingStateComponent, ErrorStateComponent],
+  template: `
+    <div class="bg-white rounded-xl border border-slate-200 p-5" data-testid="settings-branding">
+      <h3 class="text-lg font-semibold text-slate-900 mb-4">{{ 'Брендинг' | t }}</h3>
+      @if (logoError()) {
+        <app-error-state [message]="logoError()!" [showRetry]="false" />
+      }
+      <div class="flex items-center gap-4">
+        <div class="w-16 h-16 rounded-lg border border-slate-200 flex items-center justify-center overflow-hidden bg-slate-50">
+          @if (logoUrl()) {
+            <img [src]="logoUrl()" alt="Логотип" class="max-w-full max-h-full object-contain">
+          } @else {
+            <span class="text-2xl text-slate-300">V</span>
+          }
+        </div>
+        <div class="flex gap-2">
+          @if (uploading()) {
+            <app-loading-state />
+          } @else {
+            <label class="px-3 py-1.5 text-sm bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 cursor-pointer">
+              {{ (uploading() ? 'Завантаження...' : 'Завантажити') | t }}
+              <input [disabled]="uploading()" type="file" accept="image/*" (change)="uploadFile($event)" class="hidden" data-testid="logo-upload">
+            </label>
+          }
+          @if (logoUrl()) {
+            <button (click)="deleteLogo()" class="px-3 py-1.5 text-sm text-red-600 hover:text-red-700 border border-red-200 rounded-lg" data-testid="logo-delete">{{ 'Видалити' | t }}</button>
+          }
+        </div>
+      </div>
+    </div>
+  `,
+})
+export class BrandingSectionComponent extends BrandingSectionController {}
+
+@Component({
+  selector: "app-mc-settings-branding",
+  standalone: true,
+  host: { "data-settings-layout": "mc" },
+  styles: [MC_SETTINGS_LAYOUT],
+  imports: [TPipe, CommonModule, LoadingStateComponent, ErrorStateComponent],
+  templateUrl: "../../mc/settings/branding.component.html",
+})
+export class McBrandingSectionComponent extends BrandingSectionController {}

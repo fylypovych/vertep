@@ -1,0 +1,224 @@
+<div class="space-y-6" data-testid="settings-maintenance">
+      <!-- 1. Очищення системи -->
+      @if (part === 'all' || part === 'cleanup') {
+      <section class="mc-settings-surface bg-card rounded-xl border border-border" data-testid="maintenance-cleanup">
+        <h3 class="text-lg font-semibold mb-1">{{ 'Очищення системи' | t }}</h3>
+        <p class="text-sm text-muted-foreground mb-4">{{ 'Видалення застарілих завершених завдань і залишків тимчасових файлів (.tmp / .part).' | t }}</p>
+        <div class="flex flex-wrap items-end gap-3 mb-3">
+          <label class="text-sm text-foreground">
+            <span class="block text-xs text-muted-foreground mb-1">{{ 'Термін зберігання завершених завдань, днів' | t }}</span>
+            <input type="number" min="1" max="3650" step="1" [(ngModel)]="retentionDays"
+                   [disabled]="!canManageSettings() || cleanupBusy()"
+                   class="w-36 px-3 py-1.5 border border-border rounded-lg text-sm" data-testid="cleanup-retention-days">
+          </label>
+          <button type="button" (click)="runCleanup(true)"
+                  [disabled]="!canManageSettings() || cleanupBusy()"
+                  class="px-3 py-1.5 border border-border rounded-lg text-sm hover:bg-secondary disabled:opacity-50"
+                  data-testid="cleanup-dry-run">
+            {{ 'Перевірити (dry-run)' | t }}
+          </button>
+          <button type="button" (click)="confirmCleanup()"
+                  [disabled]="!canManageSettings() || cleanupBusy()"
+                  class="px-3 py-1.5 bg-destructive text-destructive-foreground rounded-lg text-sm hover:opacity-90 disabled:opacity-50"
+                  data-testid="cleanup-execute">
+            {{ 'Виконати очищення' | t }}
+          </button>
+        </div>
+        @if (cleanupError()) {
+          <p class="text-sm text-destructive" data-testid="cleanup-error">{{ cleanupError()! | t }}</p>
+        }
+        @if (cleanupResult(); as res) {
+          <div class="mt-2 rounded-lg bg-secondary border border-border p-3 text-sm space-y-1" data-testid="cleanup-result">
+            <p class="font-medium text-foreground">
+              {{ (res.dry_run ? 'Попередній перегляд (без видалення)' : 'Очищення виконано') | t }}
+            </p>
+            <p class="text-muted-foreground">{{ 'Завершених завдань до очищення:' | t }} {{ res.count }} ({{ 'термін' | t }}: {{ res.retention_days }} {{ 'дн.' | t }})</p>
+            <p class="text-muted-foreground">{{ 'Тимчасових файлів:' | t }} {{ res.temporary_files?.length ?? 0 }}</p>
+          </div>
+        }
+      </section>
+      }
+
+      <!-- 2. Системна самоперевірка -->
+      @if (part === 'all' || part === 'self-test') {
+      <section class="mc-settings-surface bg-card rounded-xl border border-border" data-testid="maintenance-self-test">
+        <h3 class="text-lg font-semibold mb-1">{{ 'Системна самоперевірка' | t }}</h3>
+        <p class="text-sm text-muted-foreground mb-4">{{ 'Швидка перевірка CORE, PostgreSQL, Redis і сховища, або повна перевірка з вузлами, сертифікатами й провайдерами.' | t }}</p>
+        <div class="flex flex-wrap gap-2 mb-3">
+          <button type="button" (click)="runTest('quick')"
+                  [disabled]="testRunning()"
+                  class="px-3 py-1.5 border border-border rounded-lg text-sm hover:bg-secondary disabled:opacity-50"
+                  data-testid="system-test-quick">
+            {{ 'Швидка перевірка' | t }}
+          </button>
+          <button type="button" (click)="runTest('full')"
+                  [disabled]="testRunning()"
+                  class="px-3 py-1.5 bg-primary text-primary-foreground rounded-lg text-sm hover:opacity-90 disabled:opacity-50"
+                  data-testid="system-test-full">
+            {{ 'Повна перевірка' | t }}
+          </button>
+        </div>
+        @if (testRunning()) {
+          <app-loading-state />
+        }
+        @if (testError()) {
+          <app-error-state [message]="testError()!" [showRetry]="false" />
+        }
+        @if (testResult(); as tr) {
+          <div class="mt-2 rounded-lg border border-border bg-secondary p-4 text-sm space-y-3" data-testid="system-test-result">
+            <div class="flex flex-wrap items-center gap-3">
+              <span class="font-semibold">{{ 'Результат:' | t }}</span>
+              <span class="px-2 py-0.5 rounded-full text-xs font-medium"
+                    [class.mc-settings-status-ok]="tr.result === 'HEALTHY' || tr.result === 'OK'"
+                    [class.text-success]="tr.result === 'HEALTHY' || tr.result === 'OK'"
+                    [class.mc-settings-status-error]="tr.result !== 'HEALTHY' && tr.result !== 'OK'"
+                    [class.text-destructive]="tr.result !== 'HEALTHY' && tr.result !== 'OK'">
+                {{ tr.result }}
+              </span>
+              <span class="text-xs text-muted-foreground">{{ tr.scope === 'full' ? ('Повна' | t) : ('Швидка' | t) }}</span>
+            </div>
+            @if (testChecks().length) {
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
+                @for (item of testChecks(); track item.key) {
+                  <div class="flex items-center justify-between bg-card rounded border border-border px-3 py-2 text-xs">
+                    <span class="font-medium text-foreground">{{ item.key }}</span>
+                    <span [class.text-success]="item.ok === true" [class.text-destructive]="item.ok === false" [class.text-muted-foreground]="item.ok === null">
+                      {{ item.detail || (item.ok === true ? 'OK' : item.ok === false ? 'FAIL' : '—') }}
+                    </span>
+                  </div>
+                }
+              </div>
+            }
+            @if (tr.scope === 'full') {
+              <div class="grid grid-cols-1 md:grid-cols-3 gap-2 text-xs text-muted-foreground">
+                @if (tr.nodes) {
+                  <div class="bg-card rounded border border-border p-2">
+                    <span class="font-semibold block text-foreground">{{ 'Вузли:' | t }} {{ tr.nodes?.length ?? 0 }}</span>
+                  </div>
+                }
+                @if (tr.certificates; as certs) {
+                  <div class="bg-card rounded border border-border p-2">
+                    <span class="font-semibold block text-foreground">{{ 'Сертифікати:' | t }} {{ certs.total ?? 0 }}</span>
+                    <span>{{ 'Прострочено:' | t }} {{ certs.expired ?? 0 }} · {{ 'Спливає:' | t }} {{ certs.expiring_soon ?? 0 }}</span>
+                  </div>
+                }
+                @if (tr.storage; as st) {
+                  <div class="bg-card rounded border border-border p-2">
+                    <span class="font-semibold block text-foreground">{{ 'Сховище:' | t }} {{ (st.writable ? 'Доступне для запису' : 'Помилка запису') | t }}</span>
+                    @if (st.path) { <span class="font-mono break-all">{{ st.path }}</span> }
+                  </div>
+                }
+                @if (tr.task_results; as tasks) {
+                  <div class="bg-card rounded border border-border p-2">
+                    <span class="font-semibold block text-foreground">{{ 'Задачі:' | t }}</span>
+                    <span>{{ 'Завершено:' | t }} {{ tasks.completed ?? 0 }} · {{ 'З помилкою:' | t }} {{ tasks.failed ?? 0 }} · {{ 'В очікуванні:' | t }} {{ tasks.pending ?? 0 }}</span>
+                  </div>
+                }
+              </div>
+            }
+          </div>
+        }
+      </section>
+      }
+
+      <!-- 3. Перезапуск CORE -->
+      @if (part === 'all' || part === 'restart') {
+      <section class="mc-settings-surface bg-card rounded-xl border border-border" data-testid="maintenance-restart">
+        <h3 class="text-lg font-semibold mb-1">{{ 'Перезапуск CORE' | t }}</h3>
+        <p class="text-sm text-muted-foreground mb-4">{{ 'Запит на перезапуск служби CORE через агента керування без втрати даних.' | t }}</p>
+        @if (restartError()) {
+          <p class="text-sm text-destructive mb-2" data-testid="core-restart-error">{{ restartError()! | t }}</p>
+        }
+        <button type="button" (click)="restartCore()"
+                [disabled]="!canStartUpdate() || restarting()"
+                class="px-3 py-1.5 border border-warning/30 text-warning bg-warning/12 rounded-lg text-sm hover:bg-warning/12 disabled:opacity-50"
+                data-testid="core-restart-button">
+          {{ (restarting() ? 'Перезапуск...' : 'Перезапустити CORE') | t }}
+        </button>
+      </section>
+      }
+
+      <!-- 4. Архіви та аудит модулів -->
+      @if (part === 'all' || part === 'archives') {
+      <section class="mc-settings-surface bg-card rounded-xl border border-border space-y-4" data-testid="maintenance-module-archives">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-lg font-semibold">{{ 'Архіви та аудит модулів' | t }}</h3>
+            <p class="text-sm text-muted-foreground">{{ 'Архіви модулів, збережені під час видалення, та журнал подій платформи модулів.' | t }}</p>
+          </div>
+          <button type="button" (click)="loadArchives()" class="px-3 py-1.5 border border-border rounded-lg text-sm hover:bg-secondary">
+            {{ 'Оновити архіви' | t }}
+          </button>
+        </div>
+
+        @if (archivesError()) {
+          <p class="text-sm text-warning" data-testid="module-archives-error">{{ archivesError()! | t }}</p>
+        } @else if (!archives().length) {
+          <p class="text-sm text-muted-foreground">{{ 'Збережених архівів модулів немає.' | t }}</p>
+        } @else {
+          <table class="w-full text-sm">
+            <thead>
+              <tr class="text-left text-muted-foreground">
+                <th class="py-1">{{ 'Архів' | t }}</th>
+                <th>{{ 'Розмір' | t }}</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (item of archives(); track item.name) {
+                <tr class="border-t border-border" [attr.data-testid]="'module-archive-' + item.name">
+                  <td class="py-2 font-mono text-xs">{{ item.name }}</td>
+                  <td class="text-xs text-muted-foreground">{{ formatBytes(item.size) }}</td>
+                  <td class="text-right whitespace-nowrap space-x-3">
+                    <a [href]="'/api/nodes/module-registry/archives/' + encodeUri(item.name)"
+                       [attr.download]="item.name"
+                       class="text-xs text-info hover:underline">{{ 'Завантажити' | t }}</a>
+                    <button type="button" (click)="restoreArchive(item.name)"
+                            [disabled]="!canManageSettings() || restoringArchive() === item.name"
+                            class="text-xs text-success hover:underline disabled:opacity-50"
+                            [attr.data-testid]="'restore-archive-' + item.name">
+                      {{ 'Відновити' | t }}
+                    </button>
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        }
+
+        <div class="border-t border-border pt-4">
+          <div class="flex items-center justify-between gap-2 mb-2">
+            <h4 class="text-sm font-semibold text-foreground">{{ 'Журнал аудиту модулів' | t }}</h4>
+            <button type="button" (click)="loadAudit()" [disabled]="auditLoading()"
+                    class="px-3 py-1 border border-border rounded text-xs hover:bg-secondary disabled:opacity-50"
+                    data-testid="module-audit-load">
+              {{ (auditLoaded() ? 'Оновити' : 'Завантажити аудит') | t }}
+            </button>
+          </div>
+          @if (auditError()) {
+            <p class="text-xs text-destructive">{{ auditError()! | t }}</p>
+          }
+          @if (auditLoaded()) {
+            @if (!auditEvents().length) {
+              <p class="text-xs text-muted-foreground">{{ 'Записів аудиту модулів ще немає.' | t }}</p>
+            } @else {
+              <div class="max-h-64 overflow-y-auto border border-border rounded-lg divide-y divide-border text-xs" data-testid="module-audit-list">
+                @for (ev of auditEvents(); track $index) {
+                  <div class="px-3 py-2 flex flex-wrap gap-x-3 gap-y-1">
+                    <span class="text-muted-foreground font-mono">{{ ev.timestamp || '—' }}</span>
+                    <span class="font-medium text-foreground">{{ ev.action || '—' }}</span>
+                    @if (ev.outcome) {
+                      <span [class.text-success]="ev.outcome === 'allowed'" [class.text-destructive]="ev.outcome !== 'allowed'">{{ ev.outcome }}</span>
+                    }
+                    @if (ev.module || ev.archive) { <span class="font-mono text-muted-foreground">{{ ev.module || ev.archive }}</span> }
+                    @if (ev.actor) { <span class="text-muted-foreground">{{ ev.actor }}</span> }
+                    @if (ev.reason) { <span class="text-warning">{{ ev.reason }}</span> }
+                  </div>
+                }
+              </div>
+            }
+          }
+        </div>
+      </section>
+      }
+    </div>

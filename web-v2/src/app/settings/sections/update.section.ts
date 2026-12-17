@@ -1,5 +1,6 @@
+import { MC_SETTINGS_LAYOUT } from './mc-settings-layout';
 import { TPipe } from '../../core/i18n/t.pipe';
-import { Component, Input, OnDestroy, OnInit, inject, signal } from '@angular/core';
+import { Component, Directive, Input, OnDestroy, OnInit, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { SystemApiService } from '../../core/api/system.api';
@@ -14,194 +15,8 @@ import { ErrorStateComponent } from '../../shared/error-state.component';
 import { systemStateLabel, updateStateLabel } from '../../core/presentation';
 import { ModuleUpdatesComponent } from './module-updates.component';
 
-@Component({
-  selector: 'app-settings-update',
-  standalone: true,
-  imports: [TPipe, CommonModule, FormsModule, LoadingStateComponent, ErrorStateComponent, ModuleUpdatesComponent],
-  template: `
-    <div class="bg-white rounded-xl border border-slate-200 p-5" data-testid="settings-update">
-      <h3 class="text-lg font-semibold text-slate-900 mb-4">{{ (part === 'rolling' ? 'Поетапне оновлення вузлів' : 'Оновлення') | t }}</h3>
-      @if (loading()) {
-        <app-loading-state />
-      } @else if (error()) {
-        <app-error-state [message]="error()!" (retry)="loadAll()" />
-      } @else if (updateStatus()) {
-        @if (part !== 'rolling') {
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-2 text-sm mb-4">
-          <div class="flex justify-between py-2 border-b border-slate-100">
-            <span class="text-slate-500">{{ 'Поточна версія' | t }}</span>
-            <span class="font-medium text-slate-900">{{ updateStatus()!.current_version || '—' }}</span>
-          </div>
-          <div class="flex justify-between py-2 border-b border-slate-100">
-            <span class="text-slate-500">{{ 'Доступна версія' | t }}</span>
-            <span class="font-medium text-slate-900">{{ updateStatus()!.available_version || '—' }}</span>
-          </div>
-          <div class="flex justify-between py-2 border-b border-slate-100">
-            <span class="text-slate-500">{{ 'Стан' | t }}</span>
-            <span class="font-medium text-slate-900">{{ (stateLabel(updateStatus()!.state)) | t }}</span>
-          </div>
-          <div class="flex justify-between py-2 border-b border-slate-100">
-            <span class="text-slate-500">{{ 'Фаза' | t }}</span>
-            <span class="font-medium text-slate-900">{{ (phaseLabel(updateStatus()!.phase)) | t }}</span>
-          </div>
-          <div class="flex justify-between py-2 border-b border-slate-100">
-            <span class="text-slate-500">{{ 'Оновлення' | t }}</span>
-            <span class="font-medium" [class.text-emerald-600]="updateStatus()!.update_available" [class.text-slate-400]="!updateStatus()!.update_available">
-              {{ (updateStatus()!.update_available ? 'Доступне' : 'Немає') | t }}
-            </span>
-          </div>
-        </div>
-        <div class="mb-4" data-testid="update-progress" role="status" aria-live="polite">
-          <div class="flex justify-between text-xs text-slate-600 mb-1">
-            <span>{{ 'Загальний прогрес' | t }}</span>
-            <span>{{ updateStatus()!.progress || 0 }}%</span>
-          </div>
-          <div class="h-2 rounded-full bg-slate-200 overflow-hidden" role="progressbar"
-               [attr.aria-valuenow]="updateStatus()!.progress || 0" aria-valuemin="0" aria-valuemax="100">
-            <div class="h-full bg-emerald-600 transition-all" [style.width.%]="updateStatus()!.progress || 0"></div>
-          </div>
-          <div class="mt-2 text-sm text-slate-700" data-testid="update-stage">
-            <span class="font-medium">{{ 'Поточний етап' | t }}</span>
-            <p class="break-words">
-              @if (updateStatus()!.state === 'RUNNING' && updateStatus()!.activity; as activity) {
-                {{ activityLabel(activity.step) | t }} · {{ activity.subject }}
-                @if (activity.layer_percent != null) {
-                  · {{ 'Шар' | t }} {{ activity.layer_percent }}%
-                  ({{ activity.layer_bytes! / 1048576 | number:'1.0-0' }} /
-                  {{ activity.layer_total_bytes! / 1048576 | number:'1.0-0' }} MiB)
-                }
-              } @else {
-                {{ stageLabel(updateStatus()!.message) | t }}
-              }
-            </p>
-            @if (updateStatus()!.state === 'RUNNING' && updateStatus()!.updated_at) {
-              <p class="text-xs text-slate-500">
-                {{ 'Остання зміна статусу' | t }} · {{ updateStatus()!.updated_at | date:'HH:mm:ss' }}
-              </p>
-            }
-          </div>
-          @if (updateStatus()!.state === 'FAILED' || updateStatus()!.state === 'ROLLED_BACK') {
-            <p class="mt-2 text-sm text-amber-700" data-testid="update-recovery-state">
-              {{ (updateStatus()!.state === 'ROLLED_BACK' ? 'Попередню версію відновлено.' : 'Оновлення зупинено. Перевірте повідомлення та запустіть відновлення.') | t }}
-            </p>
-          }
-        </div>
-        @if (readiness() && showReadiness()) {
-          <div class="mb-4 p-3 rounded-lg" [class.bg-emerald-50]="readiness()!.ready" [class.bg-amber-50]="!readiness()!.ready">
-            <p class="text-sm font-medium" [class.text-emerald-700]="readiness()!.ready" [class.text-amber-700]="!readiness()!.ready">
-              @if (readiness()!.ready) {
-                {{ 'Підготовку до встановлення завершено' | t }}
-              } @else if ((readiness()!.active_jobs || []).length || readiness()!.inflight || (readiness()!.busy_workers || []).length) {
-                {{ 'Очікуємо завершення завдань' | t }}
-              } @else if ((readiness()!.unacknowledged_workers || []).length) {
-                {{ 'Немає завдань у виконанні. Очікуємо готовності вузлів.' | t }}
-              } @else {
-                {{ 'Підготовку до встановлення не завершено' | t }}
-              }
-            </p>
-            @if (!readiness()!.ready) {
-              @if (!readiness()!.queue_paused) {
-                <p class="text-xs text-slate-600 mt-1">{{ 'Видачу задач ще не призупинено. Підготовка виконується під час запуску оновлення.' | t }}</p>
-              }
-              <p class="text-xs text-slate-600 mt-1">{{ 'Активних завдань:' | t }} {{ (readiness()!.active_jobs || []).length }}{{ ', задач у виконанні:' | t }} {{ readiness()!.inflight }}{{ ', зайнятих вузлів:' | t }} {{ (readiness()!.busy_workers || []).length }}</p>
-              @if ((readiness()!.unacknowledged_workers || []).length) {
-                <p class="text-xs text-slate-600 mt-1">{{ 'Очікуємо підтвердження готовності до оновлення від вузлів:' | t }} {{ readiness()!.unacknowledged_workers.join(', ') }}</p>
-              }
-            }
-          </div>
-        }
-        }
-        @if (rollingStatus()?.total_batches) {
-          <div class="mb-4 text-sm text-slate-600">
-            <p>{{ 'Поетапне оновлення:' | t }} {{ (stateLabel(rollingStatus()!.state)) | t }} ({{ rollingStatus()!.current_batch || 0 }}/{{ rollingStatus()!.total_batches || 0 }})</p>
-          </div>
-        }
-        <div class="flex flex-wrap gap-2">
-          @if (part !== 'rolling') {
-          <button (click)="checkUpdate()" [disabled]="checking() || !policy.can('start_update').allowed" [title]="(policy.disabledReason('start_update') || '') | t" data-testid="update-check" class="px-3 py-1.5 text-sm border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed">
-            {{ (checking() ? 'Перевірка...' : 'Перевірити оновлення') | t }}
-          </button>
-          <button (click)="installUpdate()" [disabled]="installing() || !canInstall() || !policy.can('start_update').allowed" [title]="(policy.disabledReason('start_update') || installHint()) | t" data-testid="update-install" class="px-3 py-1.5 text-sm bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed">
-            {{ (installing() ? 'Оновлення...' : 'ОНОВИТИ') | t }}
-          </button>
-          }
-          @if (part !== 'system' && ['RUNNING', 'AWAITING_PROMOTION', 'ROLLING_BACK'].includes(rollingStatus()?.state || '')) {
-            <button (click)="cancelRolling()" data-testid="update-cancel-rolling" class="px-3 py-1.5 text-sm border border-slate-200 rounded-lg hover:bg-slate-50">{{ 'Скасувати поетапне оновлення' | t }}</button>
-          }
-          @if (part !== 'system' && rollingStatus()?.state === 'AWAITING_PROMOTION') {
-            <button (click)="promoteCanary()" data-testid="update-promote-canary" class="px-3 py-1.5 text-sm border border-slate-200 rounded-lg hover:bg-slate-50">{{ 'Підтвердити canary' | t }}</button>
-            <button (click)="rollbackCanary()" data-testid="update-rollback-canary" class="px-3 py-1.5 text-sm border border-slate-200 rounded-lg hover:bg-slate-50">{{ 'Відкотити canary' | t }}</button>
-          }
-          @if (part !== 'rolling') {
-          <button (click)="recoverToNormal()" [disabled]="!policy.can('start_recovery').allowed" [title]="(policy.disabledReason('start_recovery') || 'Відновити нормальний стан') | t" data-testid="update-recover-normal" class="px-3 py-1.5 text-sm border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50">{{ 'Відновити нормальний стан' | t }}</button>
-          }
-        </div>
-        @if (part !== 'system' && !['RUNNING', 'AWAITING_PROMOTION', 'ROLLING_BACK'].includes(rollingStatus()?.state || '')) {
-          <details class="mt-5 border-t border-slate-200 pt-4" [open]="part === 'rolling'" data-testid="rolling-update-start">
-            <summary class="cursor-pointer text-sm font-semibold text-slate-900 select-none">
-              {{ 'Поетапне оновлення вузлів (Rolling Update)' | t }}
-            </summary>
-            <div class="mt-3 space-y-3 text-sm">
-              <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
-                <label class="block">
-                  <span class="block text-xs text-slate-500 mb-1">{{ 'Цільова версія' | t }}</span>
-                  <input type="text" [(ngModel)]="rollingTargetVersion" placeholder="1.2.3"
-                         class="w-full px-3 py-1.5 border border-slate-200 rounded-lg text-sm" data-testid="rolling-target-version">
-                </label>
-                <label class="block">
-                  <span class="block text-xs text-slate-500 mb-1">{{ 'Порядок оновлення' | t }}</span>
-                  <select [(ngModel)]="rollingOrder" class="w-full px-3 py-1.5 border border-slate-200 rounded-lg text-sm" data-testid="rolling-order">
-                    <option value="workers-first">{{ 'Спочатку воркери' | t }}</option>
-                    <option value="core-first">{{ 'Спочатку CORE' | t }}</option>
-                    <option value="custom">{{ 'Довільний порядок' | t }}</option>
-                  </select>
-                </label>
-                <label class="block">
-                  <span class="block text-xs text-slate-500 mb-1">{{ 'Таймаут вузла, с' | t }}</span>
-                  <input type="number" min="60" max="86400" [(ngModel)]="rollingTimeoutSeconds"
-                         class="w-full px-3 py-1.5 border border-slate-200 rounded-lg text-sm" data-testid="rolling-timeout">
-                </label>
-              </div>
-              <div>
-                <span class="block text-xs text-slate-500 mb-1">{{ 'Вузли для оновлення' | t }}</span>
-                @if (availableNodes().length) {
-                  <div class="flex flex-wrap gap-3">
-                    @for (node of availableNodes(); track node.node_id) {
-                      <label class="inline-flex items-center gap-1.5">
-                        <input type="checkbox" [checked]="rollingSelectedNodes.includes(node.node_id)"
-                               (change)="toggleRollingNode(node.node_id, $event)"
-                               [attr.data-testid]="'rolling-node-' + node.node_id">
-                        <span>{{ node.node_name || node.node_id }}</span>
-                      </label>
-                    }
-                  </div>
-                } @else {
-                  <p class="text-xs text-slate-500">{{ 'Немає зареєстрованих активних вузлів.' | t }}</p>
-                }
-              </div>
-              <label class="inline-flex items-center gap-2">
-                <input type="checkbox" [(ngModel)]="rollingCanary" data-testid="rolling-canary">
-                <span>{{ 'Canary-режим (перевірка на першому вузлі)' | t }}</span>
-              </label>
-              <div>
-                <button type="button" (click)="startRollingUpdate()"
-                        [disabled]="!policy.can('start_update').allowed || !rollingTargetVersion.trim() || !rollingSelectedNodes.length || startingRolling()"
-                        class="px-3 py-1.5 text-sm bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-50"
-                        data-testid="update-start-rolling">
-                  {{ (startingRolling() ? 'Запуск...' : 'Запустити поетапне оновлення') | t }}
-                </button>
-              </div>
-            </div>
-          </details>
-        }
-      }
-      @if (part !== 'rolling') {
-        <app-module-updates class="block mt-6 border-t border-slate-200 pt-4" />
-      }
-    </div>
-  `,
-})
-export class UpdateSectionComponent implements OnInit, OnDestroy {
+@Directive()
+export abstract class UpdateSectionController implements OnInit, OnDestroy {
   @Input() part: 'all' | 'system' | 'rolling' = 'all';
   private progressTimer?: ReturnType<typeof setInterval>;
   updateStatus = signal<UpdateStatus | null>(null);
@@ -409,3 +224,202 @@ export class UpdateSectionComponent implements OnInit, OnDestroy {
     });
   }
 }
+
+@Component({
+  selector: 'app-settings-update',
+  standalone: true,
+  imports: [TPipe, CommonModule, FormsModule, LoadingStateComponent, ErrorStateComponent, ModuleUpdatesComponent],
+  template: `
+    <div class="bg-white rounded-xl border border-slate-200 p-5" data-testid="settings-update">
+      <h3 class="text-lg font-semibold text-slate-900 mb-4">{{ (part === 'rolling' ? 'Поетапне оновлення вузлів' : 'Оновлення') | t }}</h3>
+      @if (loading()) {
+        <app-loading-state />
+      } @else if (error()) {
+        <app-error-state [message]="error()!" (retry)="loadAll()" />
+      } @else if (updateStatus()) {
+        @if (part !== 'rolling') {
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-2 text-sm mb-4">
+          <div class="flex justify-between py-2 border-b border-slate-100">
+            <span class="text-slate-500">{{ 'Поточна версія' | t }}</span>
+            <span class="font-medium text-slate-900">{{ updateStatus()!.current_version || '—' }}</span>
+          </div>
+          <div class="flex justify-between py-2 border-b border-slate-100">
+            <span class="text-slate-500">{{ 'Доступна версія' | t }}</span>
+            <span class="font-medium text-slate-900">{{ updateStatus()!.available_version || '—' }}</span>
+          </div>
+          <div class="flex justify-between py-2 border-b border-slate-100">
+            <span class="text-slate-500">{{ 'Стан' | t }}</span>
+            <span class="font-medium text-slate-900">{{ (stateLabel(updateStatus()!.state)) | t }}</span>
+          </div>
+          <div class="flex justify-between py-2 border-b border-slate-100">
+            <span class="text-slate-500">{{ 'Фаза' | t }}</span>
+            <span class="font-medium text-slate-900">{{ (phaseLabel(updateStatus()!.phase)) | t }}</span>
+          </div>
+          <div class="flex justify-between py-2 border-b border-slate-100">
+            <span class="text-slate-500">{{ 'Оновлення' | t }}</span>
+            <span class="font-medium" [class.text-emerald-600]="updateStatus()!.update_available" [class.text-slate-400]="!updateStatus()!.update_available">
+              {{ (updateStatus()!.update_available ? 'Доступне' : 'Немає') | t }}
+            </span>
+          </div>
+        </div>
+        <div class="mb-4" data-testid="update-progress" role="status" aria-live="polite">
+          <div class="flex justify-between text-xs text-slate-600 mb-1">
+            <span>{{ 'Загальний прогрес' | t }}</span>
+            <span>{{ updateStatus()!.progress || 0 }}%</span>
+          </div>
+          <div class="h-2 rounded-full bg-slate-200 overflow-hidden" role="progressbar"
+               [attr.aria-valuenow]="updateStatus()!.progress || 0" aria-valuemin="0" aria-valuemax="100">
+            <div class="h-full bg-emerald-600 transition-all" [style.width.%]="updateStatus()!.progress || 0"></div>
+          </div>
+          <div class="mt-2 text-sm text-slate-700" data-testid="update-stage">
+            <span class="font-medium">{{ 'Поточний етап' | t }}</span>
+            <p class="break-words">
+              @if (updateStatus()!.state === 'RUNNING' && updateStatus()!.activity; as activity) {
+                {{ activityLabel(activity.step) | t }} · {{ activity.subject }}
+                @if (activity.layer_percent != null) {
+                  · {{ 'Шар' | t }} {{ activity.layer_percent }}%
+                  ({{ activity.layer_bytes! / 1048576 | number:'1.0-0' }} /
+                  {{ activity.layer_total_bytes! / 1048576 | number:'1.0-0' }} MiB)
+                }
+              } @else {
+                {{ stageLabel(updateStatus()!.message) | t }}
+              }
+            </p>
+            @if (updateStatus()!.state === 'RUNNING' && updateStatus()!.updated_at) {
+              <p class="text-xs text-slate-500">
+                {{ 'Остання зміна статусу' | t }} · {{ updateStatus()!.updated_at | date:'HH:mm:ss' }}
+              </p>
+            }
+          </div>
+          @if (updateStatus()!.state === 'FAILED' || updateStatus()!.state === 'ROLLED_BACK') {
+            <p class="mt-2 text-sm text-amber-700" data-testid="update-recovery-state">
+              {{ (updateStatus()!.state === 'ROLLED_BACK' ? 'Попередню версію відновлено.' : 'Оновлення зупинено. Перевірте повідомлення та запустіть відновлення.') | t }}
+            </p>
+          }
+        </div>
+        @if (readiness() && showReadiness()) {
+          <div class="mb-4 p-3 rounded-lg" [class.bg-emerald-50]="readiness()!.ready" [class.bg-amber-50]="!readiness()!.ready">
+            <p class="text-sm font-medium" [class.text-emerald-700]="readiness()!.ready" [class.text-amber-700]="!readiness()!.ready">
+              @if (readiness()!.ready) {
+                {{ 'Підготовку до встановлення завершено' | t }}
+              } @else if ((readiness()!.active_jobs || []).length || readiness()!.inflight || (readiness()!.busy_workers || []).length) {
+                {{ 'Очікуємо завершення завдань' | t }}
+              } @else if ((readiness()!.unacknowledged_workers || []).length) {
+                {{ 'Немає завдань у виконанні. Очікуємо готовності вузлів.' | t }}
+              } @else {
+                {{ 'Підготовку до встановлення не завершено' | t }}
+              }
+            </p>
+            @if (!readiness()!.ready) {
+              @if (!readiness()!.queue_paused) {
+                <p class="text-xs text-slate-600 mt-1">{{ 'Видачу задач ще не призупинено. Підготовка виконується під час запуску оновлення.' | t }}</p>
+              }
+              <p class="text-xs text-slate-600 mt-1">{{ 'Активних завдань:' | t }} {{ (readiness()!.active_jobs || []).length }}{{ ', задач у виконанні:' | t }} {{ readiness()!.inflight }}{{ ', зайнятих вузлів:' | t }} {{ (readiness()!.busy_workers || []).length }}</p>
+              @if ((readiness()!.unacknowledged_workers || []).length) {
+                <p class="text-xs text-slate-600 mt-1">{{ 'Очікуємо підтвердження готовності до оновлення від вузлів:' | t }} {{ readiness()!.unacknowledged_workers.join(', ') }}</p>
+              }
+            }
+          </div>
+        }
+        }
+        @if (rollingStatus()?.total_batches) {
+          <div class="mb-4 text-sm text-slate-600">
+            <p>{{ 'Поетапне оновлення:' | t }} {{ (stateLabel(rollingStatus()!.state)) | t }} ({{ rollingStatus()!.current_batch || 0 }}/{{ rollingStatus()!.total_batches || 0 }})</p>
+          </div>
+        }
+        <div class="flex flex-wrap gap-2">
+          @if (part !== 'rolling') {
+          <button (click)="checkUpdate()" [disabled]="checking() || !policy.can('start_update').allowed" [title]="(policy.disabledReason('start_update') || '') | t" data-testid="update-check" class="px-3 py-1.5 text-sm border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed">
+            {{ (checking() ? 'Перевірка...' : 'Перевірити оновлення') | t }}
+          </button>
+          <button (click)="installUpdate()" [disabled]="installing() || !canInstall() || !policy.can('start_update').allowed" [title]="(policy.disabledReason('start_update') || installHint()) | t" data-testid="update-install" class="px-3 py-1.5 text-sm bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed">
+            {{ (installing() ? 'Оновлення...' : 'ОНОВИТИ') | t }}
+          </button>
+          }
+          @if (part !== 'system' && ['RUNNING', 'AWAITING_PROMOTION', 'ROLLING_BACK'].includes(rollingStatus()?.state || '')) {
+            <button (click)="cancelRolling()" data-testid="update-cancel-rolling" class="px-3 py-1.5 text-sm border border-slate-200 rounded-lg hover:bg-slate-50">{{ 'Скасувати поетапне оновлення' | t }}</button>
+          }
+          @if (part !== 'system' && rollingStatus()?.state === 'AWAITING_PROMOTION') {
+            <button (click)="promoteCanary()" data-testid="update-promote-canary" class="px-3 py-1.5 text-sm border border-slate-200 rounded-lg hover:bg-slate-50">{{ 'Підтвердити canary' | t }}</button>
+            <button (click)="rollbackCanary()" data-testid="update-rollback-canary" class="px-3 py-1.5 text-sm border border-slate-200 rounded-lg hover:bg-slate-50">{{ 'Відкотити canary' | t }}</button>
+          }
+          @if (part !== 'rolling') {
+          <button (click)="recoverToNormal()" [disabled]="!policy.can('start_recovery').allowed" [title]="(policy.disabledReason('start_recovery') || 'Відновити нормальний стан') | t" data-testid="update-recover-normal" class="px-3 py-1.5 text-sm border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50">{{ 'Відновити нормальний стан' | t }}</button>
+          }
+        </div>
+        @if (part !== 'system' && !['RUNNING', 'AWAITING_PROMOTION', 'ROLLING_BACK'].includes(rollingStatus()?.state || '')) {
+          <details class="mt-5 border-t border-slate-200 pt-4" [open]="part === 'rolling'" data-testid="rolling-update-start">
+            <summary class="cursor-pointer text-sm font-semibold text-slate-900 select-none">
+              {{ 'Поетапне оновлення вузлів (Rolling Update)' | t }}
+            </summary>
+            <div class="mt-3 space-y-3 text-sm">
+              <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <label class="block">
+                  <span class="block text-xs text-slate-500 mb-1">{{ 'Цільова версія' | t }}</span>
+                  <input type="text" [(ngModel)]="rollingTargetVersion" placeholder="1.2.3"
+                         class="w-full px-3 py-1.5 border border-slate-200 rounded-lg text-sm" data-testid="rolling-target-version">
+                </label>
+                <label class="block">
+                  <span class="block text-xs text-slate-500 mb-1">{{ 'Порядок оновлення' | t }}</span>
+                  <select [(ngModel)]="rollingOrder" class="w-full px-3 py-1.5 border border-slate-200 rounded-lg text-sm" data-testid="rolling-order">
+                    <option value="workers-first">{{ 'Спочатку воркери' | t }}</option>
+                    <option value="core-first">{{ 'Спочатку CORE' | t }}</option>
+                    <option value="custom">{{ 'Довільний порядок' | t }}</option>
+                  </select>
+                </label>
+                <label class="block">
+                  <span class="block text-xs text-slate-500 mb-1">{{ 'Таймаут вузла, с' | t }}</span>
+                  <input type="number" min="60" max="86400" [(ngModel)]="rollingTimeoutSeconds"
+                         class="w-full px-3 py-1.5 border border-slate-200 rounded-lg text-sm" data-testid="rolling-timeout">
+                </label>
+              </div>
+              <div>
+                <span class="block text-xs text-slate-500 mb-1">{{ 'Вузли для оновлення' | t }}</span>
+                @if (availableNodes().length) {
+                  <div class="flex flex-wrap gap-3">
+                    @for (node of availableNodes(); track node.node_id) {
+                      <label class="inline-flex items-center gap-1.5">
+                        <input type="checkbox" [checked]="rollingSelectedNodes.includes(node.node_id)"
+                               (change)="toggleRollingNode(node.node_id, $event)"
+                               [attr.data-testid]="'rolling-node-' + node.node_id">
+                        <span>{{ node.node_name || node.node_id }}</span>
+                      </label>
+                    }
+                  </div>
+                } @else {
+                  <p class="text-xs text-slate-500">{{ 'Немає зареєстрованих активних вузлів.' | t }}</p>
+                }
+              </div>
+              <label class="inline-flex items-center gap-2">
+                <input type="checkbox" [(ngModel)]="rollingCanary" data-testid="rolling-canary">
+                <span>{{ 'Canary-режим (перевірка на першому вузлі)' | t }}</span>
+              </label>
+              <div>
+                <button type="button" (click)="startRollingUpdate()"
+                        [disabled]="!policy.can('start_update').allowed || !rollingTargetVersion.trim() || !rollingSelectedNodes.length || startingRolling()"
+                        class="px-3 py-1.5 text-sm bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-50"
+                        data-testid="update-start-rolling">
+                  {{ (startingRolling() ? 'Запуск...' : 'Запустити поетапне оновлення') | t }}
+                </button>
+              </div>
+            </div>
+          </details>
+        }
+      }
+      @if (part !== 'rolling') {
+        <app-module-updates class="block mt-6 border-t border-slate-200 pt-4" />
+      }
+    </div>
+  `,
+})
+export class UpdateSectionComponent extends UpdateSectionController {}
+
+@Component({
+  selector: "app-mc-settings-update",
+  standalone: true,
+  host: { "data-settings-layout": "mc" },
+  styles: [MC_SETTINGS_LAYOUT],
+  imports: [TPipe, CommonModule, FormsModule, LoadingStateComponent, ErrorStateComponent, ModuleUpdatesComponent],
+  templateUrl: "../../mc/settings/update.component.html",
+})
+export class McUpdateSectionComponent extends UpdateSectionController {}

@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from threading import RLock
 from types import SimpleNamespace
@@ -7,7 +8,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from core import security
-from core.api import auth, production_board as board
+from core.api import auth, jobs as jobs_api, production_board as board
+from core.api.job_helpers import actions
 from core.models import AttemptRecord, Job, JobEvent, JobStatus, SceneRecord, StageName, StageRecord, StageStatus
 
 
@@ -24,6 +26,7 @@ def harness(monkeypatch):
     app = FastAPI()
     app.add_middleware(auth.AdminAuthMiddleware)
     app.include_router(board.router)
+    app.include_router(jobs_api.router)
     monkeypatch.setattr(auth, "is_configured", lambda: True)
     monkeypatch.setattr(auth, "configured_user", lambda: ("owner", {}))
     monkeypatch.setattr(auth, "_authenticate_user", lambda name, password: (
@@ -34,7 +37,21 @@ def harness(monkeypatch):
     monkeypatch.setattr(board, "registered_nodes", lambda: [])
     fake = SimpleNamespace(jobs={}, lock=RLock(), workers=[])
     fake.load_workers = lambda: fake.workers
+    def event(value, message, *, type="info", state=None):
+        value.event_log.append(JobEvent(message=message, type=type, state=state))
+        return value
+
+    def update(value, state, message):
+        value.status = state
+        return event(value, message, type="status", state=state.value)
+
+    fake.event = event
+    fake.update = update
     monkeypatch.setattr(board, "store", fake)
+    monkeypatch.setattr(jobs_api, "store", fake)
+    monkeypatch.setattr(actions, "store", fake)
+    monkeypatch.setattr("core.state.store", fake)
+    monkeypatch.setattr(jobs_api, "executor", SimpleNamespace(submit=lambda *_: None))
     return TestClient(app), fake
 
 
@@ -49,8 +66,10 @@ def lanes(response):
 def test_enum_maps_exactly_and_terminals_do_not_treat_ready_as_published():
     assert len(board.STATUS_LANE) == sum(map(len, board.LANE_STATES.values())) == 36
     assert set(board.STATUS_LANE) == {s.value for s in JobStatus}
-    assert [len(row) for row in board.LANE_STATES.values()] == [12, 8, 10, 2, 4]
-    assert board.STATUS_LANE["READY"] == "planned"
+    assert [len(row) for row in board.LANE_STATES.values()] == [9, 12, 9, 2, 4]
+    for status in ("SCRIPT_APPROVED", "STORYBOARD_APPROVED", "VIDEO_APPROVED", "READY"):
+        assert board.STATUS_LANE[status] == "active"
+    assert board.STATUS_LANE["PAUSED"] == "planned"
     assert board.STATUS_LANE["STORYBOARD_REJECTED"] == "decision"
     assert board.STATUS_LANE["CANCELLED"] == "terminal"
 
@@ -166,3 +185,47 @@ def test_current_structured_failure_is_brand_scoped_and_secret_redacted(harness)
     assert all(value not in response.text for value in ("synthetic-secret", "Other cause", "not parsed"))
     a.event_log.append(JobEvent(type="status", state="NEW", message="Retry started"))
     assert "failure" not in lanes(read(client, "alice"))["failed"]["cards"][0]
+
+
+@pytest.mark.parametrize(("action", "before", "after"), [
+    ("pause", JobStatus.SCRIPT_GENERATING, JobStatus.PAUSED),
+    ("cancel", JobStatus.SCRIPT_GENERATING, JobStatus.CANCELLED),
+    ("retry", JobStatus.SCRIPT_FAILED, JobStatus.NEW),
+])
+def test_board_job_action_uses_observed_revision_and_audits_actor(harness, action, before, after):
+    client, store = harness
+    item = job("A", "Work", "brand-a", before)
+    store.jobs = {"A": item}
+    lane = board.STATUS_LANE[before.value]
+    revision = lanes(read(client, "alice"))[lane]["cards"][0]["action_revision"]
+    url = f"/api/jobs/A/{action}"
+    denied = client.post(url, auth=("bob", "fixture-only"), headers={"If-Match": revision})
+    assert denied.status_code == 403
+    assert item.status == before and not item.event_log
+    reply = client.post(url, auth=("alice", "fixture-only"), headers={"If-Match": revision})
+    assert reply.status_code == 200 and item.status == after, reply.text
+    assert [event.type for event in item.event_log] == ["status", "audit"]
+    assert item.event_log[-1].message == f'Production board: {action} by "alice"'
+    stale = client.post(url, auth=("alice", "fixture-only"), headers={"If-Match": revision})
+    assert stale.status_code == 412 and len(item.event_log) == 2
+
+
+def test_same_status_new_revision_and_concurrent_clicks_are_safe(harness):
+    client, store = harness
+    item = job("A", "Work", "brand-a", JobStatus.SCRIPT_FAILED)
+    store.jobs = {"A": item}
+
+    def revision():
+        return lanes(read(client))["failed"]["cards"][0]["action_revision"]
+
+    def retry(token):
+        return client.post("/api/jobs/A/retry", auth=("owner", "fixture-only"),
+                           headers={"If-Match": token}).status_code
+
+    older = revision()
+    store.event(item, "new diagnostic from the latest attempt")
+    assert retry(older) == 412
+    fresh = revision()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(retry, (fresh, fresh))) == [200, 412]
+    assert item.status == JobStatus.NEW and item.retries == 1

@@ -558,7 +558,7 @@ async def module_submit_task(request: Request):
         audit("module.task", "denied", module=caller.module_id, capability=capability, reason="undeclared_capability")
         raise HTTPException(403, "Module may use only capabilities it declares")
     params = payload.get("input") or {}
-    if not isinstance(params, dict) or any(key in params for key in ("module_owner", "owner", "acl")):
+    if not isinstance(params, dict) or any(key in params for key in ("module_owner", "owner", "acl", "telegram_chat_id", "legacy_job_id", "source_key")):
         raise HTTPException(422, "Invalid module task input")
     runtime = workflow_runtime()
     if runtime is None:
@@ -585,7 +585,8 @@ def module_task_status(task_id: str, request: Request):
         raise HTTPException(401, "Module token is not valid")
     runtime = workflow_runtime()
     job = runtime.engine._jobs.get(task_id) if runtime is not None else None
-    if job is None or job["params"].get("module_owner") != caller.module_id:
+    from core.workflow.access import can_access
+    if not can_access(job, principal="module", actor=caller.module_id):
         audit("module.task.read", "denied", module=caller.module_id, job=task_id)
         raise HTTPException(404, "Module task not found")
     runtime.tick()

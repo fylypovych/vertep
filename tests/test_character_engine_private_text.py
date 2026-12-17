@@ -1,23 +1,27 @@
 """Private lane contract through CORE Gateway, Worker protocol, and local Ollama HTTP."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 import base64
-from contextlib import nullcontext
-from threading import RLock, Thread
+from threading import Thread
 from types import SimpleNamespace
-from unittest.mock import Mock
+import shutil
+
+import pytest
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from core import system_state
-from core.api import workflow_execution as workflow
+from core import state
+from core.api import workers as worker_routes, workflow_execution as workflow
 from core.dispatcher import Dispatcher
 from core.module import character_engine_text as private, gateway
+from core.node_registry import create_node_csr, create_registration_token, enroll_node
+from core.pipeline import JobStore
 from core.workflow import runtime as workflow_runtime
-from core.workflow.runtime import PollingWorkerTransport
+from core.workflow.runtime import PollingWorkerTransport, WorkflowRuntime
 from worker.service import execute_task
 
 
@@ -46,35 +50,59 @@ def _ollama(saw):
             thread.join()
 
 
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="enrolled Worker fixture needs PKI")
 def test_gateway_worker_local_ollama_and_no_workflow_checkpoint(monkeypatch, tmp_path):
     app = FastAPI()
     app.include_router(gateway.router)
+    app.include_router(worker_routes.router)
     app.include_router(workflow.router)
-    dispatch = Dispatcher()
-    workers = {node: PollingWorkerTransport() for node in ("eligible", "old-worker")}
-    for node, transport in workers.items():
-        dispatch.register_node(node, {private.CAPABILITY}, {"private_character_text": node == "eligible"}, "text")
-        dispatch.register_transport(node, transport)
+    # Use the actual enrollment store, registration/heartbeat, dispatcher,
+    # transport and API gate. Mock only the module caller and Text placement.
+    config = tmp_path / "config"
+    checkpoints = tmp_path / "workflow-state"
+    monkeypatch.setenv("CONFIG_ROOT", str(config))
+    monkeypatch.setenv("NODE_REGISTRY_BACKEND", "file")
+    monkeypatch.setenv("NODE_MTLS_REQUIRED", "true")
+    monkeypatch.setenv("JOB_ROOT", str(tmp_path / "jobs"))
+    monkeypatch.setenv("WORKFLOW_STATE_BACKEND", "file")
+    monkeypatch.setenv("WORKFLOW_STATE_ROOT", str(checkpoints))
+    monkeypatch.setenv("VERTEP_MODULE_LIFECYCLE_ROOT", str(tmp_path / "modules"))
+    monkeypatch.setenv("VERTEP_MODULE_PLACEMENT_FILE", str(tmp_path / "placement.json"))
+    monkeypatch.setenv("UPDATE_STATE_DIR", str(tmp_path / "update"))
+    monkeypatch.setenv("NODE_API_TOKEN", "")
+    monkeypatch.setenv("WORKER_TOKEN_HASHES", "")
+    monkeypatch.setenv("REVOKED_TOKEN_HASHES", "")
+    monkeypatch.setenv("WORKER_TOKENS", "")
+    store = JobStore(str(tmp_path / "jobs"))
+    monkeypatch.setattr(state, "store", store)
+    monkeypatch.setattr(worker_routes, "store", store)
+    monkeypatch.setattr(workflow, "store", store)
+    runtime = WorkflowRuntime(tmp_path / "definitions")
+    monkeypatch.setattr(workflow_runtime, "workflow_runtime", lambda: runtime)
+    monkeypatch.setattr(workflow, "workflow_runtime", lambda: runtime)
+    nodes = ("eligible", "old-worker")
+    monkeypatch.setattr(runtime.modules, "dispatch_targets",
+                        lambda _: {node: {"version": "1.0"} for node in nodes})
     permissions = [private.PERMISSION]
-    states = {"eligible": {"node_name": "eligible", "status": "READY", "private_character_text": True}}
-    registry = SimpleNamespace(placement=SimpleNamespace(approvals={private.MODULE: permissions}),
-                               dispatch_targets=lambda _: {n: {"version": "1.0"} for n in workers})
-    lane = private.PrivateTextLane(dispatch, registry)
-    engine = SimpleNamespace(_lock=RLock(), _jobs={}, state=Mock())
-    clock = SimpleNamespace(_lock=RLock(), dispatcher=dispatch, engine=engine, private_text=lane, tick=lane.purge)
+    runtime.modules.placement.approvals[private.MODULE] = permissions
     audit = tmp_path / "module-audit.jsonl"
     monkeypatch.setenv("VERTEP_MODULE_AUDIT_FILE", str(audit))
-    monkeypatch.setattr(workflow_runtime, "workflow_runtime", lambda: clock)
-    monkeypatch.setattr(gateway, "_registry", lambda: registry)
+    monkeypatch.setattr(gateway, "_registry", lambda: runtime.modules)
     manifest = SimpleNamespace(permissions=permissions.copy(),
                                requires=[{"name": private.CAPABILITY, "type": "capability"}])
     monkeypatch.setattr(gateway, "_caller_module", lambda req, _: SimpleNamespace(
         module_id=private.MODULE if req.headers.get("x-test") != "foreign" else "other",
         node_id=req.headers.get("x-test", "owner"), manifest=manifest))
-    monkeypatch.setattr(workflow, "worker_transport", lambda *_args, **_kw: (clock, workers["eligible"]))
-    store = SimpleNamespace(workers=states, save_worker=Mock())
-    monkeypatch.setattr(workflow, "store", store)
-    monkeypatch.setattr(system_state, "dispatch_allowed", lambda: True)
+    credentials = {}
+    for node in nodes:
+        token = create_registration_token("text")["token"]
+        identity = enroll_node(token, node, [private.CAPABILITY], {}, "1.0.0",
+                               create_node_csr(node, tmp_path / "client" / node))
+        # TestClient terminates no TLS. Supply only the actual issued serial and
+        # certificate CN as the trusted proxy would after mTLS verification.
+        credentials[node] = {"x-vertep-token": identity["jwt"],
+                             "x-vertep-client-dn": f"CN={node}",
+                             "x-vertep-client-serial": identity["certificate_serial"]}
 
     prompt = "synthetic private canary"
     payload = {"topic": prompt, "model": "fixture-local", "timeout": 30}
@@ -86,24 +114,53 @@ def test_gateway_worker_local_ollama_and_no_workflow_checkpoint(monkeypatch, tmp
         payload.update(topic=prompt, model="smollm2:135m", timeout=90)
     with TestClient(app) as client, (nullcontext(real) if real else _ollama(saw)) as origin:
         monkeypatch.setenv("VERTEP_PRIVATE_CHARACTER_OLLAMA", origin)
+        for node in nodes:
+            heartbeat = client.post("/api/workers/heartbeat", headers=credentials[node], json={
+                "node_name": node, "role": "text", "status": "READY", "capabilities": [private.CAPABILITY],
+                "private_character_text": node == "eligible", "self_test": {
+                    "role": "text", "status": "PASSED", "checked_at": datetime.now(timezone.utc).isoformat(),
+                },
+            })
+            assert heartbeat.status_code == 200 and heartbeat.json()["accepted"], heartbeat.text
+        assert set(runtime.transports) == set(nodes)
         assert client.post(private.PATH, json=payload, headers={"x-test": "foreign"}).status_code == 403
         created = client.post(private.PATH, json=payload)
         assert created.status_code == 200 and created.headers["cache-control"] == "private, no-store"
         job = created.json()["task_id"]
         assert client.get(f"{private.PATH}/{job}", headers={"x-test": "other-node"}).status_code == 404
-        assert workers["old-worker"].poll() is None
-        task = client.post("/api/tasks/claim/workflow", json={"node_name": "eligible"}).json()["task"]
+        claim_url = "/api/tasks/claim/workflow"
+        claim = {"node_name": "eligible"}
+        worker_headers = credentials["eligible"]
+        old_worker_headers = credentials["old-worker"]
+        assert client.post(claim_url, json=claim).status_code == 401
+        assert client.post(claim_url, json=claim, headers=old_worker_headers).status_code == 401
+        assert client.post(claim_url, json=claim, headers={
+            "x-vertep-token": worker_headers["x-vertep-token"],
+        }).status_code == 401
+        old_claim = client.post(claim_url, json={"node_name": "old-worker"}, headers=old_worker_headers)
+        assert old_claim.status_code == 200 and old_claim.json() == {"task": None}
+        eligible_claim = client.post(claim_url, json=claim, headers=worker_headers)
+        assert eligible_claim.status_code == 200, eligible_claim.text
+        task = eligible_claim.json()["task"]
         assert task["private_character_text"] and task["topic"] == prompt
-        assert "params" not in workers["eligible"].active["request"].payload
+        assert "params" not in runtime.transports["eligible"].active["request"].payload
+        renewed = client.post("/api/tasks/renew/workflow", headers=worker_headers, json={
+            "node_name": "eligible", "task_id": task["task_id"], "lease_id": task["lease_id"],
+            "progress_percent": 50,
+        })
+        assert renewed.json() == {"renewed": True, "cancelled": False}
         result = execute_task(None, task, "eligible")
         if real:
-            dispatch.heartbeat("eligible")  # production Worker heartbeats during inference
+            runtime.dispatcher.heartbeat("eligible")  # production Worker heartbeats during inference
         assert result["success"]
         reply = {"node_name": "eligible", "task_id": task["task_id"],
                  "lease_id": task["lease_id"], "result": result["artifacts"]}
-        assert client.post("/api/tasks/result/workflow", json={**reply, "lease_id": "wrong"}).status_code == 409
-        assert client.post("/api/tasks/result/workflow", json=reply).status_code == 200
-        assert client.post("/api/tasks/result/workflow", json=reply).status_code == 409
+        result_url = "/api/tasks/result/workflow"
+        assert client.post(result_url, json=reply, headers=old_worker_headers).status_code == 401
+        assert client.post(result_url, json={**reply, "lease_id": "wrong"}, headers=worker_headers).status_code == 409
+        response = client.post(result_url, json=reply, headers=worker_headers)
+        assert response.status_code == 200, response.text
+        assert client.post(result_url, json=reply, headers=worker_headers).status_code == 409
         finished = client.get(f"{private.PATH}/{job}")
         assert finished.json()["status"] == "COMPLETED"
         assert client.get(f"{private.PATH}/{job}").status_code == 404
@@ -118,10 +175,11 @@ def test_gateway_worker_local_ollama_and_no_workflow_checkpoint(monkeypatch, tmp
         assert saw[0][1]["format"]["required"] == ["schema_version", "reply", "observations", "proposals", "intents"]
         assert saw[0][1]["format"]["additionalProperties"] is False
         assert prompt in saw[0][1]["prompt"]
-    assert prompt not in repr(store.save_worker.call_args_list)
+    assert prompt not in repr(store.load_workers())
     assert not audit.exists() or prompt not in audit.read_text()
-    assert not engine._jobs
-    engine.state.save_job.assert_not_called()
+    assert not runtime.engine._jobs
+    assert runtime.engine.state.list_checkpoints() == []
+    assert not list(checkpoints.iterdir())
 
 
 def test_private_deadline_drops_queued_prompt_without_reassigning():

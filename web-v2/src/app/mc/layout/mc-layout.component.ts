@@ -1,5 +1,4 @@
-import { DOCUMENT } from '@angular/common';
-import { Component, computed, effect, inject, signal } from '@angular/core';
+import { Component, computed, inject, signal } from '@angular/core';
 import { Router, RouterOutlet } from '@angular/router';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { LanguageSwitchComponent } from '../../shared/language-switch.component';
@@ -8,7 +7,7 @@ import { ConfirmDialogComponent } from '../../shared/confirm-dialog.component';
 import { LoadingStateComponent } from '../../shared/loading-state.component';
 import { PostSetupDialogComponent } from '../../shared/post-setup-dialog.component';
 import { ToastContainerComponent } from '../../shared/toast-container.component';
-import { McThemeService } from '../mc-theme.service';
+import { McThemeService, bindMcRootTheme } from '../mc-theme.service';
 import { MC_SECTIONS, mcSettingsPage } from '../mc-settings-tabs';
 import { McNavRailComponent } from '../mc-nav-rail.component';
 import { McThemeSelectorComponent } from '../mc-theme-selector.component';
@@ -62,17 +61,7 @@ export class McLayoutComponent {
   });
   mobileMenuOpen = signal(false);
   protected readonly theme = inject(McThemeService);
-  private readonly document = inject(DOCUMENT);
-
   constructor() {
-    effect(onCleanup => {
-      const root = this.document.documentElement;
-      root.setAttribute('data-vertep-mc-theme', this.theme.theme());
-      if (this.theme.isDark()) root.setAttribute('data-vertep-mc-dark', '');
-      onCleanup(() => {
-        root.removeAttribute('data-vertep-mc-theme');
-        root.removeAttribute('data-vertep-mc-dark');
-      });
-    });
+    bindMcRootTheme();
   }
 }

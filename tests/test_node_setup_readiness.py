@@ -210,5 +210,22 @@ def test_system_worker_cannot_claim_tasks_with_requested_capabilities(monkeypatc
                         capabilities=["text_generation"])
     assert tasks._claim_task(request) == {"task": None}
 
-    monkeypatch.setattr(workflow_execution, "worker_transport", lambda *_: (None, None))
-    assert workflow_execution.claim_workflow(request, None) == {"task": None}
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    app = FastAPI()
+    app.include_router(workflow_execution.router)
+    monkeypatch.setenv("NODE_MTLS_REQUIRED", "false")
+    monkeypatch.setenv("NODE_API_TOKEN", "")
+    monkeypatch.setenv("WORKER_TOKEN_HASHES", "")
+    monkeypatch.setenv("REVOKED_TOKEN_HASHES", "")
+    monkeypatch.setenv("WORKER_TOKENS", "system-worker:system-worker-fixture-token")
+    monkeypatch.setattr(workflow_execution, "runtime",
+                        lambda: pytest.fail("system node reached the workflow runtime"))
+    client = TestClient(app)
+    claim_url = "/api/tasks/claim/workflow"
+    payload = request.model_dump()
+    assert client.post(claim_url, json=payload).status_code == 401
+    claimed = client.post(claim_url, json=payload, headers={"x-vertep-token": "system-worker-fixture-token"})
+    assert claimed.status_code == 200 and claimed.json() == {"task": None}
+    assert worker["status"] == "READY" and not worker.get("current_task")

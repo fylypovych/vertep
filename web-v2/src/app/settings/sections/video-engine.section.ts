@@ -1,5 +1,6 @@
+import { MC_SETTINGS_LAYOUT } from './mc-settings-layout';
 import { TPipe } from '../../core/i18n/t.pipe';
-import { Component, OnDestroy, OnInit, computed, signal } from '@angular/core';
+import { Component, Directive, OnDestroy, OnInit, computed, signal } from '@angular/core';
 import { Subscription, timer } from 'rxjs';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
@@ -15,80 +16,8 @@ import { ErrorStateComponent } from '../../shared/error-state.component';
     inputs an external engine still needs, its readiness, and which engine is actually
     effective right now. The displayed choice is always read back from the API, so it can
     never drift away from what the running executor uses. */
-@Component({
-  selector: 'app-settings-video-engine',
-  standalone: true,
-  imports: [TPipe, CommonModule, FormsModule, LoadingStateComponent, ErrorStateComponent],
-  template: `<div class="bg-white rounded-xl border border-slate-200 p-5" data-testid="settings-video-engine">
-    <h3 class="text-lg font-semibold mb-1">{{ 'Рушій відеогенерації' | t }}</h3>
-    <p class="text-sm text-slate-500 mb-4">{{ 'Движок, яким збирається фінальне відео. Зміна застосовується одразу з перевіркою готовності; невдале застосування повертає попередній движок.' | t }}</p>
-    <app-loading-state *ngIf="loading()" />
-    <app-error-state *ngIf="error()" [message]="error()!" />
-    <div *ngIf="config() as cfg" data-testid="video-engine-panel">
-      <div class="grid grid-cols-1 md:grid-cols-3 gap-3 text-sm">
-        <p>{{ 'Обрано:' | t }} <span data-testid="video-engine-selected">{{ (selectedLabel()) | t }}</span></p>
-        <p>{{ 'Діє:' | t }} <span data-testid="video-engine-effective">{{ (effectiveLabel()) | t }}</span></p>
-        <p>{{ 'Готовність движка складання:' | t }} <span data-testid="video-engine-ready">{{ (cfg.ready ? 'Готовий' : 'Не готовий') | t }}</span></p>
-        <p *ngIf="cfg.reason" class="text-amber-700 md:col-span-3" data-testid="video-engine-reason">{{ 'Причина:' | t }} {{ (reasonLabel(cfg.reason)) | t }}</p>
-        <p *ngIf="!cfg.agree" class="text-red-600 md:col-span-3" data-testid="video-engine-mismatch">{{ 'Обраний движок не відповідає застосованому — виконання відхилено без підміни.' | t }}</p>
-        <p>{{ 'Ревізія конфігурації:' | t }} <code class="text-xs" data-testid="video-engine-revision">{{ cfg.config_revision }}</code></p>
-        <p>{{ 'Режим системи:' | t }} <span data-testid="video-engine-system-state">{{ (cfg.system_state) | t }}</span></p>
-        <p>Upstream: <code class="text-xs" data-testid="video-engine-upstream">{{ cfg.upstream_reference || '—' }}</code></p>
-        <p class="md:col-span-3 text-xs text-slate-500" data-testid="video-engine-scope">{{ scopeNote() | t }}</p>
-      </div>
-      <p *ngIf="draftLabel() as draft" class="mt-3 text-sm text-amber-700" data-testid="video-engine-draft">{{ 'У формі вибрано' | t }} «{{ draft | t }}» — {{ 'ще не застосовано. Поля «Обрано» й «Діє» показують чинну конфігурацію.' | t }}</p>
-      <div class="mt-4 grid grid-cols-1 md:grid-cols-2 gap-3">
-        <label class="text-sm" for="video-engine-choice">{{ 'Движок' | t }}</label>
-        <div class="flex items-center gap-2">
-          <select id="video-engine-choice" class="border rounded px-2 py-1 grow" data-testid="video-engine-select"
-                  [ngModel]="choice()" (ngModelChange)="choice.set($any($event)); infoOpen.set(false)"
-                  [disabled]="!canEdit() || applying()">
-            <option *ngFor="let option of cfg.options" [value]="option.id">{{ (option.label) | t }}</option>
-          </select>
-          <button type="button" class="w-6 h-6 shrink-0 rounded-full border border-amber-500 text-amber-700 text-sm font-bold"
-                  data-testid="video-engine-info-toggle" aria-label="{{ 'Пояснення до обраного движка' | t }}"
-                  [attr.aria-expanded]="infoOpen()" [title]="(choiceExplanation()) | t"
-                  (click)="infoOpen.set(!infoOpen())">!</button>
-        </div>
-        <p *ngIf="infoOpen()" class="md:col-start-2 text-sm text-slate-600 bg-slate-50 border border-slate-200 rounded p-2"
-           data-testid="video-engine-info">{{ (choiceExplanation()) | t }}</p>
-      </div>
-      <div *ngIf="localRuntime() as local" class="mt-3 text-sm" data-testid="video-engine-runtime-mode">
-        <label class="mr-4"><input type="radio" name="engine-runtime" value="local" [ngModel]="runtimeMode()" (ngModelChange)="runtimeMode.set($event)"
-               [disabled]="!canEdit() || applying() || !local.available" data-testid="video-engine-runtime-local"> {{ 'Локальний runtime у складі Vertep' | t }}</label>
-        <label><input type="radio" name="engine-runtime" value="external" [ngModel]="runtimeMode()" (ngModelChange)="runtimeMode.set($event)"
-               [disabled]="!canEdit() || applying()" data-testid="video-engine-runtime-external"> {{ 'Зовнішній runtime' | t }}</label>
-        <p *ngIf="runtimeMode() === 'local'" class="mt-1 text-xs text-slate-500">{{ 'Vertep сам розгорне контейнер MoneyPrinterTurbo, підключить його за внутрішньою адресою й використає згенерований ключ. Нічого вводити не потрібно.' | t }}</p>
-        <p *ngIf="!local.available" class="mt-1 text-xs text-amber-700" data-testid="video-engine-local-unavailable">{{ 'Локальний runtime недоступний на цьому сервері (образ випускається лише для amd64).' | t }}</p>
-        <p *ngIf="local.deploying || deploying()" class="mt-1 text-sm text-slate-600" data-testid="video-engine-deploying">{{ 'Розгортається локальний runtime…' | t }} {{ (deploymentPhase()) | t }}</p>
-        <p *ngIf="local.deployment_error" class="mt-1 text-sm text-red-600" data-testid="video-engine-deploy-error">{{ 'Розгортання runtime не вдалося' | t }}: {{ local.deployment_error }}</p>
-      </div>
-      <div *ngIf="endpointField() as field" class="mt-3 grid grid-cols-1 md:grid-cols-2 gap-3">
-        <label class="text-sm" for="video-engine-endpoint">{{ 'Адреса runtime (' | t }}{{ field.env }})</label>
-        <input id="video-engine-endpoint" class="border rounded px-2 py-1" data-testid="video-engine-endpoint"
-               [ngModel]="endpoint()" (ngModelChange)="endpoint.set($any($event))"
-               [disabled]="!canEdit() || applying()" placeholder="http://host:port" />
-      </div>
-      <p *ngIf="tokenField() as field" class="mt-2 text-sm" data-testid="video-engine-token-state">
-        {{ 'Токен (' | t }}{{ field.env }}): {{ (field.configured ? 'налаштовано' : 'не налаштовано') | t }}
-      </p>
-      <div class="mt-4 flex flex-wrap gap-2">
-        <button class="px-3 py-1 bg-emerald-600 text-white rounded text-sm"
-                data-testid="video-engine-apply"
-                [disabled]="!canApply()"
-                (click)="apply()">{{ 'Застосувати' | t }}</button>
-        <button class="px-3 py-1 bg-slate-700 text-white rounded text-sm"
-                data-testid="video-engine-return-native"
-                [disabled]="!canEdit() || applying() || (cfg.effective === 'native' && cfg.selected === 'native')"
-                (click)="returnNative()">{{ 'Повернути Vertep Native' | t }}</button>
-      </div>
-      <p *ngIf="lockedReason() as reason" class="mt-2 text-amber-700 text-sm" data-testid="video-engine-locked">{{ (reason) | t }}</p>
-      <div *ngIf="applyError()" class="text-red-600 text-sm mt-2" data-testid="video-engine-error">{{ (applyError()) | t }}</div>
-      <div *ngIf="rollbackNotice()" class="text-amber-700 text-sm mt-2" data-testid="video-engine-rollback">{{ (rollbackNotice()) | t }}</div>
-    </div>
-  </div>`,
-})
-export class VideoEngineSectionComponent implements OnInit, OnDestroy {
+@Directive()
+export abstract class VideoEngineSectionController implements OnInit, OnDestroy {
   config = signal<EffectiveEngineConfig | null>(null);
   loading = signal(false);
   error = signal<string | null>(null);
@@ -361,3 +290,88 @@ export class VideoEngineSectionComponent implements OnInit, OnDestroy {
     });
   }
 }
+
+@Component({
+  selector: 'app-settings-video-engine',
+  standalone: true,
+  imports: [TPipe, CommonModule, FormsModule, LoadingStateComponent, ErrorStateComponent],
+  template: `<div class="bg-white rounded-xl border border-slate-200 p-5" data-testid="settings-video-engine">
+    <h3 class="text-lg font-semibold mb-1">{{ 'Рушій відеогенерації' | t }}</h3>
+    <p class="text-sm text-slate-500 mb-4">{{ 'Движок, яким збирається фінальне відео. Зміна застосовується одразу з перевіркою готовності; невдале застосування повертає попередній движок.' | t }}</p>
+    <app-loading-state *ngIf="loading()" />
+    <app-error-state *ngIf="error()" [message]="error()!" />
+    <div *ngIf="config() as cfg" data-testid="video-engine-panel">
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-3 text-sm">
+        <p>{{ 'Обрано:' | t }} <span data-testid="video-engine-selected">{{ (selectedLabel()) | t }}</span></p>
+        <p>{{ 'Діє:' | t }} <span data-testid="video-engine-effective">{{ (effectiveLabel()) | t }}</span></p>
+        <p>{{ 'Готовність движка складання:' | t }} <span data-testid="video-engine-ready">{{ (cfg.ready ? 'Готовий' : 'Не готовий') | t }}</span></p>
+        <p *ngIf="cfg.reason" class="text-amber-700 md:col-span-3" data-testid="video-engine-reason">{{ 'Причина:' | t }} {{ (reasonLabel(cfg.reason)) | t }}</p>
+        <p *ngIf="!cfg.agree" class="text-red-600 md:col-span-3" data-testid="video-engine-mismatch">{{ 'Обраний движок не відповідає застосованому — виконання відхилено без підміни.' | t }}</p>
+        <p>{{ 'Ревізія конфігурації:' | t }} <code class="text-xs" data-testid="video-engine-revision">{{ cfg.config_revision }}</code></p>
+        <p>{{ 'Режим системи:' | t }} <span data-testid="video-engine-system-state">{{ (cfg.system_state) | t }}</span></p>
+        <p>Upstream: <code class="text-xs" data-testid="video-engine-upstream">{{ cfg.upstream_reference || '—' }}</code></p>
+        <p class="md:col-span-3 text-xs text-slate-500" data-testid="video-engine-scope">{{ scopeNote() | t }}</p>
+      </div>
+      <p *ngIf="draftLabel() as draft" class="mt-3 text-sm text-amber-700" data-testid="video-engine-draft">{{ 'У формі вибрано' | t }} «{{ draft | t }}» — {{ 'ще не застосовано. Поля «Обрано» й «Діє» показують чинну конфігурацію.' | t }}</p>
+      <div class="mt-4 grid grid-cols-1 md:grid-cols-2 gap-3">
+        <label class="text-sm" for="video-engine-choice">{{ 'Движок' | t }}</label>
+        <div class="flex items-center gap-2">
+          <select id="video-engine-choice" class="border rounded px-2 py-1 grow" data-testid="video-engine-select"
+                  [ngModel]="choice()" (ngModelChange)="choice.set($any($event)); infoOpen.set(false)"
+                  [disabled]="!canEdit() || applying()">
+            <option *ngFor="let option of cfg.options" [value]="option.id">{{ (option.label) | t }}</option>
+          </select>
+          <button type="button" class="w-6 h-6 shrink-0 rounded-full border border-amber-500 text-amber-700 text-sm font-bold"
+                  data-testid="video-engine-info-toggle" aria-label="{{ 'Пояснення до обраного движка' | t }}"
+                  [attr.aria-expanded]="infoOpen()" [title]="(choiceExplanation()) | t"
+                  (click)="infoOpen.set(!infoOpen())">!</button>
+        </div>
+        <p *ngIf="infoOpen()" class="md:col-start-2 text-sm text-slate-600 bg-slate-50 border border-slate-200 rounded p-2"
+           data-testid="video-engine-info">{{ (choiceExplanation()) | t }}</p>
+      </div>
+      <div *ngIf="localRuntime() as local" class="mt-3 text-sm" data-testid="video-engine-runtime-mode">
+        <label class="mr-4"><input type="radio" name="engine-runtime" value="local" [ngModel]="runtimeMode()" (ngModelChange)="runtimeMode.set($event)"
+               [disabled]="!canEdit() || applying() || !local.available" data-testid="video-engine-runtime-local"> {{ 'Локальний runtime у складі Vertep' | t }}</label>
+        <label><input type="radio" name="engine-runtime" value="external" [ngModel]="runtimeMode()" (ngModelChange)="runtimeMode.set($event)"
+               [disabled]="!canEdit() || applying()" data-testid="video-engine-runtime-external"> {{ 'Зовнішній runtime' | t }}</label>
+        <p *ngIf="runtimeMode() === 'local'" class="mt-1 text-xs text-slate-500">{{ 'Vertep сам розгорне контейнер MoneyPrinterTurbo, підключить його за внутрішньою адресою й використає згенерований ключ. Нічого вводити не потрібно.' | t }}</p>
+        <p *ngIf="!local.available" class="mt-1 text-xs text-amber-700" data-testid="video-engine-local-unavailable">{{ 'Локальний runtime недоступний на цьому сервері (образ випускається лише для amd64).' | t }}</p>
+        <p *ngIf="local.deploying || deploying()" class="mt-1 text-sm text-slate-600" data-testid="video-engine-deploying">{{ 'Розгортається локальний runtime…' | t }} {{ (deploymentPhase()) | t }}</p>
+        <p *ngIf="local.deployment_error" class="mt-1 text-sm text-red-600" data-testid="video-engine-deploy-error">{{ 'Розгортання runtime не вдалося' | t }}: {{ local.deployment_error }}</p>
+      </div>
+      <div *ngIf="endpointField() as field" class="mt-3 grid grid-cols-1 md:grid-cols-2 gap-3">
+        <label class="text-sm" for="video-engine-endpoint">{{ 'Адреса runtime (' | t }}{{ field.env }})</label>
+        <input id="video-engine-endpoint" class="border rounded px-2 py-1" data-testid="video-engine-endpoint"
+               [ngModel]="endpoint()" (ngModelChange)="endpoint.set($any($event))"
+               [disabled]="!canEdit() || applying()" placeholder="http://host:port" />
+      </div>
+      <p *ngIf="tokenField() as field" class="mt-2 text-sm" data-testid="video-engine-token-state">
+        {{ 'Токен (' | t }}{{ field.env }}): {{ (field.configured ? 'налаштовано' : 'не налаштовано') | t }}
+      </p>
+      <div class="mt-4 flex flex-wrap gap-2">
+        <button class="px-3 py-1 bg-emerald-600 text-white rounded text-sm"
+                data-testid="video-engine-apply"
+                [disabled]="!canApply()"
+                (click)="apply()">{{ 'Застосувати' | t }}</button>
+        <button class="px-3 py-1 bg-slate-700 text-white rounded text-sm"
+                data-testid="video-engine-return-native"
+                [disabled]="!canEdit() || applying() || (cfg.effective === 'native' && cfg.selected === 'native')"
+                (click)="returnNative()">{{ 'Повернути Vertep Native' | t }}</button>
+      </div>
+      <p *ngIf="lockedReason() as reason" class="mt-2 text-amber-700 text-sm" data-testid="video-engine-locked">{{ (reason) | t }}</p>
+      <div *ngIf="applyError()" class="text-red-600 text-sm mt-2" data-testid="video-engine-error">{{ (applyError()) | t }}</div>
+      <div *ngIf="rollbackNotice()" class="text-amber-700 text-sm mt-2" data-testid="video-engine-rollback">{{ (rollbackNotice()) | t }}</div>
+    </div>
+  </div>`,
+})
+export class VideoEngineSectionComponent extends VideoEngineSectionController {}
+
+@Component({
+  selector: "app-mc-settings-video-engine",
+  standalone: true,
+  host: { "data-settings-layout": "mc" },
+  styles: [MC_SETTINGS_LAYOUT],
+  imports: [TPipe, CommonModule, FormsModule, LoadingStateComponent, ErrorStateComponent],
+  templateUrl: "../../mc/settings/video-engine.component.html",
+})
+export class McVideoEngineSectionComponent extends VideoEngineSectionController {}

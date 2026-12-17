@@ -12,7 +12,9 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
+from core.module import service
 from core.module.lifecycle import LifecycleError
+from tests.test_module_rollout_readiness import FakeClock
 
 ROOT = Path(__file__).resolve().parents[1]
 IMAGE = "registry.example/vertep/demo-notes@sha256:" + "c" * 64
@@ -64,6 +66,14 @@ def report(runtime, ready, version="1.0.0"):
     runtime.modules.report_node("demo-node", [{**manifest, "ready": ready, "endpoint": "http://127.0.0.1:9"}])
 
 
+@pytest.fixture
+def rollout_clock(monkeypatch):
+    """Run the real readiness polling deadline without a Worker or wall clock."""
+    clock = FakeClock()
+    monkeypatch.setattr(service, "time", clock)
+    return clock
+
+
 def test_missing_dependency_and_incompatible_version_are_refused_before_install(runtime):
     with pytest.raises(LifecycleError, match="dependencies"):
         runtime.lifecycle.install(runtime.package(dependencies=[{"name": "absent-module", "min_version": "1.0.0"}]))
@@ -73,7 +83,7 @@ def test_missing_dependency_and_incompatible_version_are_refused_before_install(
 
 
 @pytest.mark.parametrize("case", ["no_permission", "no_readiness", "self_test_failed", "no_database"])
-def test_activation_refusals_leave_no_false_ready(runtime, case):
+def test_activation_refusals_leave_no_false_ready(runtime, case, rollout_clock):
     lifecycle, registry = runtime.lifecycle, runtime.modules
     lifecycle.install(runtime.package(migrations=[]))  # no schema needed for the negatives
     registry.set_placement("demo-notes", ["demo-node"])
@@ -87,6 +97,10 @@ def test_activation_refusals_leave_no_false_ready(runtime, case):
         registry.approve_permissions("demo-notes", ["demo-notes.data"])
     with pytest.raises(LifecycleError):
         lifecycle.activate("demo-notes")
+    if case in {"no_readiness", "self_test_failed"}:
+        assert rollout_clock.now == service.APPLICATION_ROLLOUT_WAIT_SECONDS
+    else:
+        assert rollout_clock.now == 0
     assert lifecycle.record("demo-notes")["state"] == "INSTALLED"
     assert registry.ready_instances("demo-notes") == []
     assert not (lifecycle.root / "journal/demo-notes.json").exists()
@@ -110,7 +124,7 @@ def test_absent_or_failed_module_does_not_block_the_platform(runtime, monkeypatc
     assert runtime.engine.get_job_status(job)["status"] == "IN_PROGRESS"
 
 
-def test_a_refused_reactivation_keeps_a_deactivated_module_inactive(runtime):
+def test_a_refused_reactivation_keeps_a_deactivated_module_inactive(runtime, rollout_clock):
     """Regression of 0.0.4.33: a deactivated module whose activation is refused became FAILED."""
     lifecycle, registry = runtime.lifecycle, runtime.modules
     lifecycle.install(runtime.package(migrations=[]))
@@ -122,4 +136,5 @@ def test_a_refused_reactivation_keeps_a_deactivated_module_inactive(runtime):
     report(runtime, ready=False)  # the node is not ready yet
     with pytest.raises(LifecycleError):
         lifecycle.activate("demo-notes")
+    assert rollout_clock.now == service.APPLICATION_ROLLOUT_WAIT_SECONDS
     assert lifecycle.record("demo-notes")["state"] == "INACTIVE"

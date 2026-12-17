@@ -73,10 +73,15 @@ def _db_connection(core_url, token):
     if len(payload) > 8192:
         raise ValueError("oversized database credential response")
     credential = json.loads(payload)
-    if (credential["schema"] != _DB_NAMESPACE or credential["role"] != _DB_NAMESPACE
+    if (credential["schema"] != _DB_NAMESPACE
             or type(credential["port"]) is not int or not 1 <= credential["port"] <= 65535
             or any(not isinstance(credential[key], str) or not credential[key]
                    for key in ("host", "database", "password"))):
+        raise ValueError("invalid module database credential response")
+    # CORE ModuleDatabase.role_name() binds a module login to its database;
+    # accept only that precise role, never a caller-chosen role or bare prefix.
+    database_tag = hashlib.sha256(credential["database"].encode("utf-8")).hexdigest()[:8]
+    if credential["role"] != f"{_DB_NAMESPACE}_{database_tag}":
         raise ValueError("invalid module database credential response")
     import pg8000.dbapi
     return pg8000.dbapi.connect(user=credential["role"], password=credential["password"],

@@ -1,7 +1,7 @@
 <section class="production-board" aria-labelledby="production-board-title" data-testid="production-board">
   <header>
     <h1 id="production-board-title">{{ 'Дошка завдань · Production' | t }}</h1>
-    <p>{{ 'Керуйте завданнями за доступними діями або перетягуйте картки в підсвічені колонки.' | t }}</p>
+    <p>{{ 'Керуйте завданнями за доступними діями.' | t }}</p>
   </header>
 
   <div class="board-filters" role="group" [attr.aria-label]="'Фільтри виробничої дошки' | t">
@@ -47,8 +47,7 @@
     <div class="board-grid">
       @for (lane of data.lanes; track lane.id) {
         <section class="board-lane" [class.mobile-selected]="mobileLane() === lane.id"
-          [attr.data-testid]="'production-lane-' + lane.id" [attr.aria-labelledby]="'board-lane-' + lane.id" [class.board-drop-target]="dropAction(lane.id)"
-          (dragover)="dragOver($event, lane.id)" (drop)="drop($event, lane.id)">
+          [attr.data-testid]="'production-lane-' + lane.id" [attr.aria-labelledby]="'board-lane-' + lane.id">
           <h2 [id]="'board-lane-' + lane.id">{{ lanes[lane.id] | t }} <span>{{ lane.total }}</span></h2>
           <ng-container *ngTemplateOutlet="cardList; context: { $implicit: lane.cards, lane: lane.id, unknown: false }" />
         </section>
@@ -74,8 +73,7 @@
 <ng-template #cardList let-cards let-lane="lane" let-unknown="unknown">
   <ul class="board-cards">
     @for (card of cards; track card.job_id) {
-      <li class="board-card" [attr.draggable]="!unknown && !pending() && actions(card).length ? 'true' : null"
-        (dragstart)="startDrag($event, card, lane)" (dragend)="dragging.set(null)">
+      <li class="board-card">
         <a [routerLink]="['/mc/jobs', card.job_id]" [attr.aria-label]="('Відкрити завдання ' | t) + card.job_id + ': ' + card.topic">
           <strong>{{ card.job_id }}</strong> · {{ card.topic }}
         </a>
@@ -111,9 +109,6 @@
         <time [attr.datetime]="card.updated_at">{{ card.updated_at | date:'dd.MM HH:mm:ss' }}</time>
         @if (!unknown) {
           <div class="board-card-actions">
-            @if (editable(card)) {
-              <a [routerLink]="['/mc/jobs', card.job_id]" [queryParams]="{ edit: '1' }">{{ 'Редагувати' | t }}</a>
-            }
             @for (action of actions(card); track action.id) {
               <button type="button" [disabled]="pending()" (click)="run(card, action.id)">{{ action.label | t }}</button>
             }

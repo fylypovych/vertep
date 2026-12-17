@@ -189,20 +189,39 @@ def manifest(stem):
         raise RuntimeError(f"No registry manifest digest: {stem}")
     return digest[1], {item["digest"]: item["size"] for item in obj["layers"]}
 
-def registered_bytes(stem):
-    # Distribution access log bytes, not compressed-size prediction or daemon progress.
-    # An unrecognized/no corresponding access log means no reliable measurement.
+def registered_bytes(stem, repository, tag, digest):
+    # Only access events for this pull count. Other repos, probes and errors
+    # cannot prove a cache hit, even on a disposable registry.
+    manifest_paths = {f"/v2/{repository}/manifests/{tag}",
+                      f"/v2/{repository}/manifests/{digest}"}
+    blob_prefix = f"/v2/{repository}/blobs/"
     lines = (p / f"{stem}.registry.log").read_text().splitlines()
-    if not any("http.request.method=GET" in line and "/manifests/" in line for line in lines):
+    manifest_seen = False
+    total = 0
+    for line in lines:
+        if not re.search(r"\bhttp\.request\.method=GET(?:\s|$)", line):
+            continue
+        uri = re.search(r'\bhttp\.request\.uri=(?:"([^"]+)"|([^\s]+))', line)
+        if not uri:
+            continue
+        path = (uri[1] or uri[2]).split("?", 1)[0]
+        if path not in manifest_paths and not path.startswith(blob_prefix):
+            continue
+        status = re.search(r"\bhttp\.response\.status=(\d{3})\b", line)
+        if not status:
+            return None
+        if path in manifest_paths:
+            manifest_seen |= status[1] == "200"
+            continue
+        if status[1] not in {"200", "206"}:
+            return None
+        size = re.search(r"\bhttp\.response\.written=(\d+)\b", line)
+        if not size:
+            return None
+        total += int(size[1])
+    if not manifest_seen or total == 0 and not stem.endswith("-warm"):
         return None
-    successful_blobs = [line for line in lines if "http.request.method=GET" in line
-                        and "/blobs/" in line and re.search(r"http.response.status=20[06]\b", line)]
-    sizes = [re.search(r"http.response.written=(\d+)\b", line) for line in successful_blobs]
-    if any(size is None for size in sizes):
-        return None
-    total = sum(int(size[1]) for size in sizes)
-    # A fresh content store must transfer blobs. Zero bytes is valid only after seeding A.
-    return None if total == 0 and not stem.endswith("-warm") else total
+    return total
 
 def bounds(stem, statuses):
     rows = [json.loads(line) for line in (p / f"{stem}.pull.ndjson").read_text().splitlines()]
@@ -223,9 +242,9 @@ for variant, changed in expected.items():
             manifest_before=before_digest, manifest_after=digest, matches_expected=matched,
             layers_before=before, layers_after=layers,
             predicted_new_compressed_layer_bytes=sum(size for key, size in layers.items() if key not in before),
-            observed_seed_a_blob_payload_bytes=registered_bytes(stem + "-seed"),
-            observed_warm_b_blob_payload_bytes=registered_bytes(stem + "-warm"),
-            observed_cold_b_blob_payload_bytes=registered_bytes(stem + "-cold"),
+            observed_seed_a_blob_payload_bytes=registered_bytes(stem + "-seed", component, "baseline", before_digest),
+            observed_warm_b_blob_payload_bytes=registered_bytes(stem + "-warm", component, variant, digest),
+            observed_cold_b_blob_payload_bytes=registered_bytes(stem + "-cold", component, variant, digest),
             observed_warm_b_download_event_span_seconds=bounds(stem + "-warm", {"Downloading", "Download complete"}),
             observed_warm_b_extract_event_span_seconds=bounds(stem + "-warm", {"Extracting", "Pull complete"}),
             observed_cold_b_download_event_span_seconds=bounds(stem + "-cold", {"Downloading", "Download complete"}),

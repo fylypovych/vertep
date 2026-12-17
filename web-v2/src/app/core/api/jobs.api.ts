@@ -37,20 +37,23 @@ export class JobsApiService {
   delete(jobId: string): Observable<{ deleted: string }> {
     return this.http.delete<{ deleted: string }>(`${this.base.url}/jobs/${this.base.enc(jobId)}`, { headers: this.h() }).pipe(catchError(this.base.handleError));
   }
-  pause(jobId: string): Observable<Job> {
-    return this.http.post<Job>(`${this.base.url}/jobs/${this.base.enc(jobId)}/pause`, {}, { headers: this.h() }).pipe(catchError(this.base.handleError));
+  pause(jobId: string, revision?: string): Observable<Job> {
+    const headers = revision ? this.h().set('If-Match', revision) : this.h();
+    return this.http.post<Job>(`${this.base.url}/jobs/${this.base.enc(jobId)}/pause`, {}, { headers }).pipe(catchError(this.base.handleError));
   }
   resume(jobId: string): Observable<Job> {
     return this.http.post<Job>(`${this.base.url}/jobs/${this.base.enc(jobId)}/resume`, {}, { headers: this.h() }).pipe(catchError(this.base.handleError));
   }
-  retry(jobId: string): Observable<Job> {
-    return this.http.post<Job>(`${this.base.url}/jobs/${this.base.enc(jobId)}/retry`, {}, { headers: this.h() }).pipe(catchError(this.base.handleError));
+  retry(jobId: string, revision?: string): Observable<Job> {
+    const headers = revision ? this.h().set('If-Match', revision) : this.h();
+    return this.http.post<Job>(`${this.base.url}/jobs/${this.base.enc(jobId)}/retry`, {}, { headers }).pipe(catchError(this.base.handleError));
   }
   regenerate(jobId: string): Observable<Job> {
     return this.http.post<Job>(`${this.base.url}/jobs/${this.base.enc(jobId)}/regenerate`, {}, { headers: this.h() }).pipe(catchError(this.base.handleError));
   }
-  cancel(jobId: string): Observable<Job> {
-    return this.http.post<Job>(`${this.base.url}/jobs/${this.base.enc(jobId)}/cancel`, {}, { headers: this.h() }).pipe(catchError(this.base.handleError));
+  cancel(jobId: string, revision?: string): Observable<Job> {
+    const headers = revision ? this.h().set('If-Match', revision) : this.h();
+    return this.http.post<Job>(`${this.base.url}/jobs/${this.base.enc(jobId)}/cancel`, {}, { headers }).pipe(catchError(this.base.handleError));
   }
   approve(jobId: string): Observable<Job> {
     return this.http.post<Job>(`${this.base.url}/jobs/${this.base.enc(jobId)}/approve`, {}, { headers: this.h() }).pipe(catchError(this.base.handleError));

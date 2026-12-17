@@ -1,0 +1,12 @@
+<div class="mc-settings-surface bg-card rounded-xl border border-border" data-testid="settings-request-limit">
+    <h3 class="text-lg font-semibold mb-1">{{ 'Максимальний розмір запиту' | t }}</h3>
+    <p class="text-sm text-muted-foreground mb-4">{{ 'Обмежує розмір готового ролика, який вузол може повернути: відео передається всередині запиту і стає приблизно на третину більшим.' | t }}</p>
+    <div *ngIf="error()" class="text-destructive text-sm mb-2" data-testid="request-limit-error">{{ error()! | t }}</div>
+    <label class="block text-sm font-medium text-foreground mb-1" for="request-limit-mb">{{ 'Ліміт, МБ' | t }}</label>
+    <input id="request-limit-mb" type="number" data-testid="request-limit-mb" [min]="minMb()" [max]="maxMb()" step="1"
+           [ngModel]="limitMb()" (ngModelChange)="limitMb.set($event)" [disabled]="!canEdit()"
+           class="w-40 px-3 py-2 border border-border rounded-lg text-sm">
+    <p class="text-xs text-muted-foreground mt-1 mb-4">{{ 'Від' | t }} {{ minMb() }} {{ 'до' | t }} {{ maxMb() }} {{ 'МБ' | t }}</p>
+    <button class="px-3 py-1 bg-primary text-primary-foreground rounded text-sm disabled:opacity-50" data-testid="request-limit-save"
+            [disabled]="!canEdit() || saving()" (click)="save()">{{ (saving() ? 'Збереження...' : 'Зберегти') | t }}</button>
+  </div>

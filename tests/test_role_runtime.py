@@ -107,6 +107,7 @@ def test_remote_role_aggregates_self_test_and_heartbeat(roles_file, monkeypatch)
     assert {item["node_id"] for item in nodes} == {"gpu-01", "gpu-02"}
     assert [item for item in nodes if item["node_id"] == "gpu-01"][0]["live"] is True
     assert [item for item in nodes if item["node_id"] == "gpu-02"][0]["live"] is False
+    assert role_runtime._remote_status("image") == (status, nodes)
 
 
 def test_remote_role_with_only_revoked_nodes_is_offline(roles_file, monkeypatch):

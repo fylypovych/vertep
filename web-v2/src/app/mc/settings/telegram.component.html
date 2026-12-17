@@ -1,0 +1,43 @@
+<div class="mc-settings-surface bg-card rounded-xl border border-border" data-testid="settings-telegram">
+    <h3 class="text-lg font-semibold mb-4">VertepTelegramBot</h3>
+    <app-loading-state *ngIf="loading()" />
+    <app-error-state *ngIf="error()" [message]="error()!" />
+    <div *ngIf="tgStatus()" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 text-sm">
+      <p class="border border-border rounded-xl p-4">{{ 'Статус:' | t }} <span class="font-medium" [class.text-success]="tgStatus()!.configured" [class.text-destructive]="!tgStatus()!.configured">{{ (tgStatus()!.configured ? 'Налаштовано' : 'Не налаштовано') | t }}</span></p>
+      <p class="border border-border rounded-xl p-4">{{ 'Ім’я бота:' | t }} {{ tgStatus()!.bot_username || '-' }}</p>
+      <p class="border border-border rounded-xl p-4">{{ 'Режим:' | t }} {{ (tgStatus()!.polling_enabled ? 'Опитування' : 'Вебхук') | t }}</p>
+    </div>
+
+    <div *ngIf="tgStatus()" class="mt-6 pt-4 border-t border-border" data-testid="telegram-access-form">
+      <h4 class="text-base font-semibold mb-1">{{ 'Доступ до бота' | t }}</h4>
+      <p class="text-sm text-muted-foreground mb-3">{{ 'Бот відповідає лише вказаним Telegram-чатам. Кілька ID розділяйте комами.' | t }}</p>
+      @if (!tgStatus()!.configured) {
+        <p class="text-xs text-warning mb-3">{{ 'Спочатку збережіть токен бота нижче, щоб налаштувати дозволені чати.' | t }}</p>
+      }
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3 mb-3">
+        <label class="block text-sm text-foreground">
+          <span class="block font-medium mb-1">{{ 'Чати адміністраторів (через кому)' | t }}</span>
+          <input [(ngModel)]="adminChatIds" [disabled]="!canEdit() || savingAccess() || !tgStatus()!.configured"
+                 placeholder="123456789" class="w-full px-3 py-2 border border-border rounded-lg text-sm" data-testid="telegram-admin-chats-input">
+        </label>
+        <label class="block text-sm text-foreground">
+          <span class="block font-medium mb-1">{{ 'Інші дозволені чати (через кому)' | t }}</span>
+          <input [(ngModel)]="allowedChatIds" [disabled]="!canEdit() || savingAccess() || !tgStatus()!.configured"
+                 placeholder="987654321" class="w-full px-3 py-2 border border-border rounded-lg text-sm" data-testid="telegram-allowed-chats-input">
+        </label>
+      </div>
+      @if (accessError()) {
+        <p class="text-sm text-destructive mb-2" data-testid="telegram-access-error">{{ accessError()! | t }}</p>
+      }
+      <button type="button" (click)="saveAccess()"
+              [disabled]="!canEdit() || savingAccess() || !tgStatus()!.configured"
+              class="px-3 py-1.5 bg-primary text-primary-foreground rounded-lg text-sm disabled:opacity-50"
+              data-testid="telegram-access-save">
+        {{ (savingAccess() ? 'Збереження...' : 'Зберегти доступ') | t }}
+      </button>
+    </div>
+
+    <h4 class="text-base font-semibold mt-6 mb-1">{{ 'Токен бота' | t }}</h4>
+    <p class="text-sm text-muted-foreground mb-3">{{ 'Бот для запитів користувачів, керування Vertep і сповіщень. У канали він не публікує: канали публікації задаються в «Бренди → Канали».' | t }}</p>
+    <app-mc-secret-groups [groups]="botGroups" [inline]="true" data-testid="telegram-bot-token" />
+  </div>

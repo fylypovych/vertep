@@ -134,7 +134,7 @@ def test_status_files_are_modular_and_legacy_roles_exist_only_in_compatibility_v
     current = {**queued, "state": "APPLYING", **previous_selection_fields(previous, modular=True)}
     assert current["previous_selected_modules"] == ["audio"]
     public = legacy_status_view(current)
-    assert public["additional_roles"] == ["gpu", "voice"] and public["previous_roles"] == ["voice"]
+    assert public["additional_roles"] == ["audio", "image"] and public["previous_roles"] == ["audio"]
     assert "additional_roles" not in current
 
 

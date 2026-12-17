@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test';
 const endpoint = '/api/production/task-board';
 const when = '2026-12-15T12:15:00Z';
 const card = { job_id: 'P-42', topic: 'Репортаж', brand_id: 'brand-a',
-  status: 'SCRIPT_GENERATING', updated_at: when, worker: null };
+  status: 'SCRIPT_GENERATING', updated_at: when, worker: null, action_revision: '"revision-1"' };
 
 test.beforeEach(async ({ page }) => {
   await page.route('**/*', route => {
@@ -71,25 +71,32 @@ for (const width of [1280, 390]) {
   });
 }
 
-test('authorized user can edit, has keyboard controls and can only drag to supported transitions', async ({ page }) => {
+test('keyboard actions require confirmation and the observed revision; drag does not mutate', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.route('**/api/session', route =>
     route.fulfill({ json: { authenticated: true, user: 'operator', role: 'admin', brands: [] } }));
-  let state = 'SCRIPT_GENERATING';
-  const actions: string[] = [];
+  let state = 'SCRIPT_FAILED';
+  let revision = '"revision-1"';
+  const actions: string[][] = [];
   await page.route('**/api/jobs/P-42/*', route => {
     const action = new URL(route.request().url()).pathname.split('/').at(-1)!;
-    actions.push(action);
+    actions.push([action, route.request().headers()['if-match']]);
     expect(route.request().method()).toBe('POST');
-    state = ({ pause: 'PAUSED', resume: 'NEW', cancel: 'CANCELLED' } as Record<string, string>)[action] ?? state;
+    if (action === 'retry') {
+      // CORE changes between confirmation and receipt, but keeps the same status.
+      revision = '"revision-2"';
+      return route.fulfill({ status: 412, json: { detail: 'Job changed; refresh the board' } });
+    }
+    state = ({ pause: 'PAUSED', cancel: 'CANCELLED' } as Record<string, string>)[action] ?? state;
+    revision = '"revision-3"';
     return route.fulfill({ json: { ...card, status: state } });
   });
   await page.route(`**${endpoint}?*`, route => {
-    const laneByStatus: Record<string, string> = { SCRIPT_GENERATING: 'active', PAUSED: 'decision', NEW: 'planned', CANCELLED: 'terminal' };
+    const laneByStatus: Record<string, string> = { SCRIPT_GENERATING: 'active', PAUSED: 'planned', SCRIPT_FAILED: 'failed', CANCELLED: 'terminal' };
     const currentLane = laneByStatus[state];
     return route.fulfill({ json: {
       lanes: ['planned', 'active', 'decision', 'terminal', 'failed'].map(id =>
-        ({ id, total: id === currentLane ? 1 : 0, cards: id === currentLane ? [{ ...card, status: state }] : [] })),
+        ({ id, total: id === currentLane ? 1 : 0, cards: id === currentLane ? [{ ...card, status: state, action_revision: revision }] : [] })),
       unknown: { total: 0, cards: [] },
       brand_ids: ['brand-a'], statuses: [state],
       observed_at: when, offset: 0, limit: 20,
@@ -98,31 +105,33 @@ test('authorized user can edit, has keyboard controls and can only drag to suppo
   await page.goto('/mc/production-board');
   const board = page.getByTestId('production-board');
   const inLane = (id: string) => board.getByTestId('production-lane-' + id);
-  const edit = inLane('active').getByRole('link', { name: 'Редагувати' });
-  await expect(edit).toHaveAttribute('href', '/mc/jobs/P-42?edit=1');
-  const activeCard = inLane('active').locator('.board-card');
-  await activeCard.dragTo(inLane('failed'));
+  const retry = inLane('failed').getByRole('button', { name: 'Перезапустити' });
+  await expect(inLane('failed').locator('.board-card')).not.toHaveAttribute('draggable', 'true');
+  await inLane('failed').locator('.board-card').dragTo(inLane('planned'));
   expect(actions).toEqual([]);
-  await activeCard.dragTo(inLane('decision'));
-  await expect(inLane('decision').getByText('PAUSED', { exact: true })).toBeVisible();
-  expect(actions).toEqual(['pause']);
-  const resume = inLane('decision').getByRole('button', { name: 'Продовжити' });
-  await resume.focus();
-  await resume.press('Enter');
-  await expect(inLane('planned').getByText('NEW', { exact: true })).toBeVisible();
-  const dialog = page.getByRole('dialog', { name: 'Скасувати завдання' });
-  const planned = inLane('planned').locator('.board-card');
-  await planned.dragTo(inLane('terminal'));
-  await expect(dialog).toBeVisible();
-  expect(actions).toEqual(['pause', 'resume']);
-  await dialog.getByRole('button', { name: 'Скасувати', exact: true }).click();
-  await expect(dialog).toBeHidden();
-  expect(actions).toEqual(['pause', 'resume']);
-  await planned.dragTo(inLane('terminal'));
-  await dialog.getByRole('button', { name: 'Підтвердити' }).click();
-  await expect(inLane('terminal').getByText('CANCELLED', { exact: true })).toBeVisible();
-  expect(actions).toEqual(['pause', 'resume', 'cancel']);
-  await expect(inLane('terminal').locator('.board-card')).not.toHaveAttribute('draggable', 'true');
+  await retry.focus();
+  await retry.press('Enter');
+  const retryDialog = page.getByRole('dialog', { name: 'Перезапустити завдання' });
+  await expect(retryDialog).toBeVisible();
+  expect(actions).toEqual([]);
+  await retryDialog.getByRole('button', { name: 'Підтвердити' }).click();
+  await expect(board.getByRole('alert')).toContainText('Стан завдання або доступ змінилися');
+  expect(actions).toEqual([['retry', '"revision-1"']]);
+
+  state = 'SCRIPT_GENERATING';
+  // Refresh from CORE using the existing filter; never optimistically move the card.
+  await board.getByRole('searchbox').fill('P-42');
+  const pause = inLane('active').getByRole('button', { name: 'Призупинити' });
+  await pause.click();
+  const pauseDialog = page.getByRole('dialog', { name: 'Призупинити завдання' });
+  await expect(pauseDialog).toBeVisible();
+  await pauseDialog.getByRole('button', { name: 'Скасувати', exact: true }).click();
+  expect(actions).toEqual([['retry', '"revision-1"']]);
+  await pause.click();
+  await pauseDialog.getByRole('button', { name: 'Підтвердити' }).click();
+  await expect(inLane('planned').getByText('PAUSED', { exact: true })).toBeVisible();
+  expect(actions).toEqual([['retry', '"revision-1"'], ['pause', '"revision-2"']]);
+  await expect(inLane('planned').getByRole('button', { name: 'Продовжити' })).toHaveCount(0);
 });
 
 test('read-only system policy blocks board writes, even for an administrator', async ({ page }) => {

@@ -756,6 +756,15 @@ input[type='file']::file-selector-button:hover {
 }
 
 
+/* Global tokens also cover shell-external overlays and the canonical MC auth pages. */
+:root[data-vertep-mc-theme] body {
+  color: hsl(var(--foreground));
+  background-color: hsl(var(--background));
+  font-family: var(--app-sans, Inter), system-ui, sans-serif;
+}
+:root[data-vertep-mc-theme] { color-scheme: light; }
+:root[data-vertep-mc-dark] { color-scheme: dark; }
+
 /* MC theme bridge for legacy v2 components rendered inside /mc */
 .mc-shell .bg-white { background-color: hsl(var(--card)); }
 .mc-shell .bg-slate-50,

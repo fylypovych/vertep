@@ -2,7 +2,7 @@
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .deployment_plan import MODULE_ROLES, ROLE_MODULES, plan_scope
+from .deployment_plan import ROLE_MODULES, plan_scope
 
 
 def _strings(value: object) -> list[str]:
@@ -27,17 +27,15 @@ def previous_selection_fields(plan: dict, modular: bool) -> dict:
 
 
 def legacy_status_view(status: dict) -> dict:
-    """Project role labels only at the API boundary for existing UI clients."""
+    """Keep compatibility field names without converting modular identifiers."""
     if "selected_modules" not in status:
         return status
     value = dict(status)
     core = "core" in _strings(status.get("system_components"))
     value["role"] = "core" if core else "worker"
-    value["additional_roles"] = (
-        sorted(MODULE_ROLES.get(name, name) for name in _strings(status.get("selected_modules"))) if core else [])
+    value["additional_roles"] = sorted(_strings(status.get("selected_modules")))
     if "previous_selected_modules" in status:
-        value["previous_roles"] = (
-            sorted(MODULE_ROLES.get(name, name) for name in _strings(status.get("previous_selected_modules"))) if core else [])
+        value["previous_roles"] = sorted(_strings(status.get("previous_selected_modules")))
     return value
 
 

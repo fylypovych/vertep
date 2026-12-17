@@ -11,6 +11,7 @@ import json
 import os
 import threading
 import zipfile
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
@@ -35,11 +36,12 @@ from ..models import (JobCreate, JobStatus, JobUpdate, StageName, StageStatus,
                       StoryboardScene, StoryboardVersion, utc_now)
 from ..orchestration import initialize_plan, transition_stage
 from ..pipeline import approve_script, approve_video, claim_video_regeneration, generate_script, queue_storyboard, regenerate_script, regenerate_video, release_video_regeneration, request_script_revision, request_video_revision
-from ..state import executor, store, task_queue
+from ..state import executor, result_locks, store, task_queue
 import secrets
 import time
 from ..pipeline import _active_video_file
 from ..system_state import dispatch_allowed, get_system_state, jobs_may_be_created
+from .production_board import board_action_revision
 from .job_helpers import (_job_action, _job_is_due,
                           _prepare_and_dispatch, _validate_workflow_reference)
 
@@ -148,7 +150,15 @@ def create_job(request: JobCreate, http_request: Request = None):
         if runtime is None:
             raise HTTPException(409, "Workflow templates are not configured")
         try:
-            job_id = runtime.create(request.workflow_template, request.model_dump(exclude={"workflow_template"}))
+            params = request.model_dump(exclude={"workflow_template"})
+            identity = getattr(getattr(http_request, "state", None), "vertep_identity", None)
+            if identity is not None:
+                actor, role = identity
+                if role != "admin" or not params.get("owner"):
+                    params["owner"] = actor
+                if role != "admin":
+                    params["acl"] = []
+            job_id = runtime.create(request.workflow_template, params)
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
         return {"job_id": job_id, "workflow_template": request.workflow_template, **runtime.engine.get_job_status(job_id)}
@@ -676,46 +686,93 @@ def regenerate_job(job_id: str):
 
 
 
-@router.post("/api/jobs/{job_id}/retry")
-def retry_job(job_id: str):
-    job = store.jobs.get(job_id)
-    if not job:
-        raise HTTPException(404, "Job not found")
-    from ..models import JobStatus
-    mid_render = job.video_regenerating or (
-        bool(getattr(job, 'assembly_task_ids', {})) and
-        job.status in {JobStatus.ASSEMBLY, JobStatus.VIDEO_GENERATION}
-    ) or job.status == JobStatus.PUBLISHING
-    if mid_render:
-        raise HTTPException(409, "Cannot retry while render in progress")
-    if not can_retry(job):
-        return store.update(job, JobStatus.FAILED, "MAX RETRIES REACHED")
-    job.retries += 1
-    store.update(job, JobStatus.NEW, "RETRY REQUESTED")
-    executor.submit(_prepare_and_dispatch, job)
-    return job
+# Existing UI action policy applied server-side for the conditional board path.
+_BOARD_ACTION_STATES = {
+    "pause": (STATUS_GROUPS["active"] - {"TTS_GENERATING"}) | STATUS_GROUPS["queued"],
+    "retry": {"FAILED", "SCRIPT_FAILED", "STORYBOARD_FAILED"},
+    "cancel": (STATUS_GROUPS["active"] - {"TTS_GENERATING"}) | STATUS_GROUPS["queued"] |
+    STATUS_GROUPS["waiting"] | {"SCRIPT_READY", "SCRIPT_APPROVED", "STORYBOARD_APPROVED",
+                                "ASSETS_READY", "VIDEO_READY"},
+}
 
+
+# Conditional board actions use the existing lifecycle endpoints. Retain the
+# legacy request shapes, but serialize them against board checks and results.
+@contextmanager
+def _job_action_guard(job_id: str, request: Request | None, action: str):
+    expected = request.headers.get("if-match") if request is not None else None
+    with result_locks[job_id]:
+        if expected is None:
+            yield None
+            return
+        with store.lock:
+            job = store.jobs.get(job_id)
+            if job is None:
+                raise HTTPException(404, "Job not found")
+            actor, role = getattr(request.state, "vertep_identity", (None, None))
+            scope = getattr(request.state, "vertep_brands", None)
+            if role != "admin" and (role != "moderator" or not scope or job.brand_id not in scope):
+                raise HTTPException(403, "Brand not allowed")
+            if expected != board_action_revision(job):
+                raise HTTPException(412, "Job changed; refresh the board")
+            if job.status.value not in _BOARD_ACTION_STATES[action]:
+                raise HTTPException(409, "Action is not available in the current Job status")
+            yield actor
+
+
+def _record_board_action(job, actor: str | None, action: str) -> None:
+    if actor is not None:
+        store.event(job, f"Production board: {action} by {json.dumps(actor)}",
+                    type="audit", state=job.status.value)
+
+
+@router.post("/api/jobs/{job_id}/retry")
+def retry_job(job_id: str, request: Request = None):
+    with _job_action_guard(job_id, request, "retry") as actor:
+        job = store.jobs.get(job_id)
+        if not job:
+            raise HTTPException(404, "Job not found")
+        mid_render = job.video_regenerating or (
+            bool(getattr(job, "assembly_task_ids", {})) and
+            job.status in {JobStatus.ASSEMBLY, JobStatus.VIDEO_GENERATION}
+        ) or job.status == JobStatus.PUBLISHING
+        if mid_render:
+            raise HTTPException(409, "Cannot retry while render in progress")
+        if not can_retry(job):
+            if actor is not None:
+                raise HTTPException(409, "Maximum retries reached")
+            return store.update(job, JobStatus.FAILED, "MAX RETRIES REACHED")
+        job.retries += 1
+        store.update(job, JobStatus.NEW, "RETRY REQUESTED")
+        _record_board_action(job, actor, "retry")
+        executor.submit(_prepare_and_dispatch, job)
+        return job
 
 
 @router.post("/api/jobs/{job_id}/pause")
-def pause_job(job_id: str):
-    return _job_action(job_id, JobStatus.PAUSED, "JOB PAUSED")
+def pause_job(job_id: str, request: Request = None):
+    with _job_action_guard(job_id, request, "pause") as actor:
+        job = _job_action(job_id, JobStatus.PAUSED, "JOB PAUSED")
+        _record_board_action(job, actor, "pause")
+        return job
 
 
 @router.post("/api/jobs/{job_id}/resume")
 def resume_job(job_id: str):
-    job = _job_action(job_id, JobStatus.NEW, "JOB RESUMED")
-    executor.submit(_prepare_and_dispatch, job)
-    return job
-
+    with result_locks[job_id]:
+        job = _job_action(job_id, JobStatus.NEW, "JOB RESUMED")
+        executor.submit(_prepare_and_dispatch, job)
+        return job
 
 
 @router.post("/api/jobs/{job_id}/cancel")
-def cancel_job(job_id: str):
-    # Issue #122 P5/P6: cancellation never reaches into an engine from CORE. The
-    # in-flight attempt is fenced and the owning Worker is asked to stop the
-    # upstream work; a late result is discarded, never imported.
-    return _job_action(job_id, JobStatus.CANCELLED, "JOB CANCELLED")
+def cancel_job(job_id: str, request: Request = None):
+    # Issue #122 P5/P6: an in-flight attempt is fenced and the owning Worker
+    # stops the upstream work; a late result is discarded, never imported.
+    with _job_action_guard(job_id, request, "cancel") as actor:
+        job = _job_action(job_id, JobStatus.CANCELLED, "JOB CANCELLED")
+        _record_board_action(job, actor, "cancel")
+        return job
 
 
 @router.post("/api/jobs/{job_id}/approve")

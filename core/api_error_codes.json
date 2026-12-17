@@ -266,5 +266,9 @@
   "Too many pending confirmations": "too_many_pending_confirmations",
   "Confirm the current complete LAB test plan": "confirm_the_current_complete_lab_test_plan",
   "LAB test plan confirmation expired or no longer matches": "lab_test_plan_confirmation_expired_or_no_longer_matches",
-  "Brand not allowed": "brand_not_allowed"
+  "Brand not allowed": "brand_not_allowed",
+  "Job changed; refresh the board": "job_changed_refresh_board",
+  "Action is not available in the current Job status": "job_action_unavailable",
+  "Maximum retries reached": "maximum_retries_reached",
+  "Worker cannot execute workflows": "worker_cannot_execute_workflows"
 }

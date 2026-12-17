@@ -40,7 +40,7 @@ def test_plan_tampering_and_unknown_roles_fail():
 
 
 def test_packaged_service_inventory_writes_plans_without_role_fields():
-    from core.deployment_plan import MODULE_ROLES, execution_profiles, plan_scope
+    from core.deployment_plan import execution_profiles, plan_scope
     planner = module()
     inventory = json.loads(Path("config/deployment-services.json").read_text())
     roles = execution_profiles(inventory)
@@ -57,7 +57,7 @@ def test_packaged_service_inventory_writes_plans_without_role_fields():
         assert actual["capabilities"] == expected["capabilities"]
         assert actual["schema"] == 2 and planner.verify_plan(actual)
         assert {"role", "additional_roles"}.isdisjoint(actual)
-        assert plan_scope(actual) == (role, sorted(MODULE_ROLES.get(item, item) for item in extras))
+        assert plan_scope(actual) == ("core" if role == "core" else "worker", actual["selected_modules"])
 
 
 def test_unassigned_worker_plan_has_only_system_services():

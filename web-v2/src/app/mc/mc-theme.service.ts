@@ -1,4 +1,5 @@
-import { Injectable, signal, computed } from '@angular/core';
+import { DOCUMENT } from '@angular/common';
+import { Injectable, signal, computed, effect, inject } from '@angular/core';
 
 export type McTheme = 'void' | 'midnight-blue' | 'synthwave' | 'solarized-dark' | 'catppuccin' | 'dracula' | 'nord' | 'vercel' | 'retro-terminal' | 'light' | 'paper';
 
@@ -24,4 +25,26 @@ export class McThemeService {
       return 'void';
     }
   }
+}
+
+
+const rootThemeOwners = new WeakMap<HTMLElement, symbol>();
+
+/** Apply one MC view's palette to overlays/body; a departing view cannot clear its successor's theme. */
+export function bindMcRootTheme(enabled: () => boolean = () => true): void {
+  const { documentElement: root } = inject(DOCUMENT);
+  const theme = inject(McThemeService);
+  const owner = Symbol('mc-root-theme');
+  effect(onCleanup => {
+    if (!enabled()) return;
+    rootThemeOwners.set(root, owner);
+    root.setAttribute('data-vertep-mc-theme', theme.theme());
+    root.toggleAttribute('data-vertep-mc-dark', theme.isDark());
+    onCleanup(() => {
+      if (rootThemeOwners.get(root) !== owner) return;
+      rootThemeOwners.delete(root);
+      root.removeAttribute('data-vertep-mc-theme');
+      root.removeAttribute('data-vertep-mc-dark');
+    });
+  });
 }

@@ -131,8 +131,10 @@ def test_history_api_returns_incidents_of_unhealthy_journal(api):
     assert "gpu" in incidents[0]["checks"]["selected_roles"]
 
 
-@pytest.mark.parametrize("roles", [["voice"], ["publisher"], ["voice", "publisher"]])
-def test_request_reload_idempotency_and_conflict(api, roles):
+@pytest.mark.parametrize("roles,modules", [
+    (["voice"], ["audio"]), (["publisher"], ["publisher"]), (["voice", "publisher"], ["audio", "publisher"]),
+])
+def test_request_reload_idempotency_and_conflict(api, roles, modules):
     client, root = api
     save_plan(root, [])
     assert client.post("/api/system/roles", json={"roles": roles}).json()["state"] == "QUEUED"
@@ -144,7 +146,7 @@ def test_request_reload_idempotency_and_conflict(api, roles):
     assert path.read_bytes() == original
     assert client.post("/api/system/roles", json={"roles": ["text"]}).status_code == 409
     status = client.get("/api/system/roles").json()
-    assert status["requested_roles"] == sorted(roles) and status["active_roles"] == []
+    assert status["requested_roles"] == modules and status["active_roles"] == []
     assert status["deployment"]["state"] == "QUEUED"
     save_plan(root, roles)  # executor stages its target plan before verification
     (root / "deployment-status.json").write_text(json.dumps({"state": "APPLYING", "request_id": request["request_id"], "previous_roles": [], "additional_roles": roles}))

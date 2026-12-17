@@ -1,4 +1,5 @@
-import { Component, Input, OnInit, computed, inject, signal } from '@angular/core';
+import { MC_SETTINGS_LAYOUT } from './mc-settings-layout';
+import { Component, Directive, Input, OnInit, computed, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import {
@@ -14,6 +15,174 @@ import { ToastService } from '../../core/services/toast.service';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { LoadingStateComponent } from '../../shared/loading-state.component';
 import { ErrorStateComponent } from '../../shared/error-state.component';
+
+@Directive()
+export abstract class MaintenanceSectionController implements OnInit {
+  @Input() part: 'all' | 'cleanup' | 'self-test' | 'restart' | 'archives' = 'all';
+  private readonly systemApi = inject(SystemApiService);
+  private readonly confirm = inject(ConfirmService);
+  private readonly policy = inject(PolicyService);
+  private readonly toast = inject(ToastService);
+
+  retentionDays = 30;
+  readonly cleanupBusy = signal(false);
+  readonly cleanupError = signal<string | null>(null);
+  readonly cleanupResult = signal<MaintenanceCleanupResult | null>(null);
+
+  readonly testRunning = signal(false);
+  readonly testError = signal<string | null>(null);
+  readonly testResult = signal<SystemSelfTestResult | null>(null);
+
+  readonly restarting = signal(false);
+  readonly restartError = signal<string | null>(null);
+
+  readonly archives = signal<ModuleArchiveItem[]>([]);
+  readonly archivesError = signal<string | null>(null);
+  readonly restoringArchive = signal<string | null>(null);
+
+  readonly auditEvents = signal<ModuleAuditEvent[]>([]);
+  readonly auditLoaded = signal(false);
+  readonly auditLoading = signal(false);
+  readonly auditError = signal<string | null>(null);
+
+  readonly canManageSettings = computed(() => this.policy.can('update_settings').allowed);
+  readonly canStartUpdate = computed(() => this.policy.can('start_update').allowed);
+
+  readonly testChecks = computed(() => {
+    const checks = this.testResult()?.checks || {};
+    return Object.entries(checks).map(([key, val]) => ({
+      key,
+      ok: Array.isArray(val) ? val[0] : null,
+      detail: Array.isArray(val) ? val[1] : String(val ?? ''),
+    }));
+  });
+
+  ngOnInit(): void {
+    if (this.part === 'all' || this.part === 'archives') this.loadArchives();
+  }
+
+  runCleanup(dryRun: boolean): void {
+    if (!this.canManageSettings() || this.cleanupBusy()) return;
+    this.cleanupBusy.set(true);
+    this.cleanupError.set(null);
+    this.systemApi.maintenanceCleanup(dryRun, Number(this.retentionDays) || 30).subscribe({
+      next: (res) => {
+        this.cleanupBusy.set(false);
+        this.cleanupResult.set(res);
+        if (!dryRun) this.toast.show('Очищення системи завершено', 'success');
+      },
+      error: (err) => {
+        this.cleanupBusy.set(false);
+        this.cleanupError.set(err?.error?.detail || err?.message || 'Не вдалося виконати очищення');
+      },
+    });
+  }
+
+  confirmCleanup(): void {
+    if (!this.canManageSettings() || this.cleanupBusy()) return;
+    this.confirm.confirm({
+      title: 'Очищення системи',
+      message: `Видалити застарілі завершені завдання (старші ${Number(this.retentionDays) || 30} дн.) та тимчасові файли?`,
+    }).subscribe((ok) => {
+      if (ok) this.runCleanup(false);
+    });
+  }
+
+  runTest(scope: 'quick' | 'full'): void {
+    if (this.testRunning()) return;
+    this.testRunning.set(true);
+    this.testError.set(null);
+    this.systemApi.runSystemTest(scope).subscribe({
+      next: (res) => {
+        this.testRunning.set(false);
+        this.testResult.set(res);
+      },
+      error: (err) => {
+        this.testRunning.set(false);
+        this.testError.set(err?.error?.detail || err?.message || 'Не вдалося виконати самоперевірку');
+      },
+    });
+  }
+
+  restartCore(): void {
+    if (!this.canStartUpdate() || this.restarting()) return;
+    this.confirm.confirm({
+      title: 'Перезапуск CORE',
+      message: 'Службу CORE буде перезапущено. Продовжити?',
+    }).subscribe((ok) => {
+      if (!ok) return;
+      this.restarting.set(true);
+      this.restartError.set(null);
+      this.systemApi.restart().subscribe({
+        next: () => {
+          this.restarting.set(false);
+          this.toast.show('Запит на перезапуск CORE надіслано', 'success');
+        },
+        error: (err) => {
+          this.restarting.set(false);
+          this.restartError.set(err?.error?.detail || err?.message || 'Не вдалося перезапустити CORE');
+        },
+      });
+    });
+  }
+
+  loadArchives(): void {
+    this.archivesError.set(null);
+    this.systemApi.moduleArchives().subscribe({
+      next: (resp) => this.archives.set(resp.archives || []),
+      error: (err) => this.archivesError.set(err?.error?.detail || err?.message || 'Архіви модулів недоступні'),
+    });
+  }
+
+  restoreArchive(name: string): void {
+    if (!this.canManageSettings() || this.restoringArchive()) return;
+    this.confirm.confirm({
+      title: 'Відновити модуль з архіву',
+      message: `Відновити модуль з архіву ${name}?`,
+    }).subscribe((ok) => {
+      if (!ok) return;
+      this.restoringArchive.set(name);
+      this.systemApi.restoreModuleArchive(name).subscribe({
+        next: () => {
+          this.restoringArchive.set(null);
+          this.toast.show('Модуль відновлено з архіву', 'success');
+          this.loadArchives();
+        },
+        error: (err) => {
+          this.restoringArchive.set(null);
+          this.toast.show(err?.error?.detail || err?.message || 'Не вдалося відновити архів', 'error');
+        },
+      });
+    });
+  }
+
+  loadAudit(): void {
+    if (this.auditLoading()) return;
+    this.auditLoading.set(true);
+    this.auditError.set(null);
+    this.systemApi.moduleAudit().subscribe({
+      next: (resp) => {
+        this.auditLoading.set(false);
+        this.auditLoaded.set(true);
+        const items = [...(resp.events || [])].reverse().slice(0, 50);
+        this.auditEvents.set(items);
+      },
+      error: (err) => {
+        this.auditLoading.set(false);
+        this.auditError.set(err?.error?.detail || err?.message || 'Не вдалося завантажити аудит модулів');
+      },
+    });
+  }
+
+  formatBytes(bytes: number): string {
+    if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  }
+
+  encodeUri(name: string): string {
+    return encodeURIComponent(name);
+  }
+}
 
 @Component({
   selector: 'app-settings-maintenance',
@@ -246,169 +415,14 @@ import { ErrorStateComponent } from '../../shared/error-state.component';
     </div>
   `,
 })
-export class MaintenanceSectionComponent implements OnInit {
-  @Input() part: 'all' | 'cleanup' | 'self-test' | 'restart' | 'archives' = 'all';
-  private readonly systemApi = inject(SystemApiService);
-  private readonly confirm = inject(ConfirmService);
-  private readonly policy = inject(PolicyService);
-  private readonly toast = inject(ToastService);
+export class MaintenanceSectionComponent extends MaintenanceSectionController {}
 
-  retentionDays = 30;
-  readonly cleanupBusy = signal(false);
-  readonly cleanupError = signal<string | null>(null);
-  readonly cleanupResult = signal<MaintenanceCleanupResult | null>(null);
-
-  readonly testRunning = signal(false);
-  readonly testError = signal<string | null>(null);
-  readonly testResult = signal<SystemSelfTestResult | null>(null);
-
-  readonly restarting = signal(false);
-  readonly restartError = signal<string | null>(null);
-
-  readonly archives = signal<ModuleArchiveItem[]>([]);
-  readonly archivesError = signal<string | null>(null);
-  readonly restoringArchive = signal<string | null>(null);
-
-  readonly auditEvents = signal<ModuleAuditEvent[]>([]);
-  readonly auditLoaded = signal(false);
-  readonly auditLoading = signal(false);
-  readonly auditError = signal<string | null>(null);
-
-  readonly canManageSettings = computed(() => this.policy.can('update_settings').allowed);
-  readonly canStartUpdate = computed(() => this.policy.can('start_update').allowed);
-
-  readonly testChecks = computed(() => {
-    const checks = this.testResult()?.checks || {};
-    return Object.entries(checks).map(([key, val]) => ({
-      key,
-      ok: Array.isArray(val) ? val[0] : null,
-      detail: Array.isArray(val) ? val[1] : String(val ?? ''),
-    }));
-  });
-
-  ngOnInit(): void {
-    if (this.part === 'all' || this.part === 'archives') this.loadArchives();
-  }
-
-  runCleanup(dryRun: boolean): void {
-    if (!this.canManageSettings() || this.cleanupBusy()) return;
-    this.cleanupBusy.set(true);
-    this.cleanupError.set(null);
-    this.systemApi.maintenanceCleanup(dryRun, Number(this.retentionDays) || 30).subscribe({
-      next: (res) => {
-        this.cleanupBusy.set(false);
-        this.cleanupResult.set(res);
-        if (!dryRun) this.toast.show('Очищення системи завершено', 'success');
-      },
-      error: (err) => {
-        this.cleanupBusy.set(false);
-        this.cleanupError.set(err?.error?.detail || err?.message || 'Не вдалося виконати очищення');
-      },
-    });
-  }
-
-  confirmCleanup(): void {
-    if (!this.canManageSettings() || this.cleanupBusy()) return;
-    this.confirm.confirm({
-      title: 'Очищення системи',
-      message: `Видалити застарілі завершені завдання (старші ${Number(this.retentionDays) || 30} дн.) та тимчасові файли?`,
-    }).subscribe((ok) => {
-      if (ok) this.runCleanup(false);
-    });
-  }
-
-  runTest(scope: 'quick' | 'full'): void {
-    if (this.testRunning()) return;
-    this.testRunning.set(true);
-    this.testError.set(null);
-    this.systemApi.runSystemTest(scope).subscribe({
-      next: (res) => {
-        this.testRunning.set(false);
-        this.testResult.set(res);
-      },
-      error: (err) => {
-        this.testRunning.set(false);
-        this.testError.set(err?.error?.detail || err?.message || 'Не вдалося виконати самоперевірку');
-      },
-    });
-  }
-
-  restartCore(): void {
-    if (!this.canStartUpdate() || this.restarting()) return;
-    this.confirm.confirm({
-      title: 'Перезапуск CORE',
-      message: 'Службу CORE буде перезапущено. Продовжити?',
-    }).subscribe((ok) => {
-      if (!ok) return;
-      this.restarting.set(true);
-      this.restartError.set(null);
-      this.systemApi.restart().subscribe({
-        next: () => {
-          this.restarting.set(false);
-          this.toast.show('Запит на перезапуск CORE надіслано', 'success');
-        },
-        error: (err) => {
-          this.restarting.set(false);
-          this.restartError.set(err?.error?.detail || err?.message || 'Не вдалося перезапустити CORE');
-        },
-      });
-    });
-  }
-
-  loadArchives(): void {
-    this.archivesError.set(null);
-    this.systemApi.moduleArchives().subscribe({
-      next: (resp) => this.archives.set(resp.archives || []),
-      error: (err) => this.archivesError.set(err?.error?.detail || err?.message || 'Архіви модулів недоступні'),
-    });
-  }
-
-  restoreArchive(name: string): void {
-    if (!this.canManageSettings() || this.restoringArchive()) return;
-    this.confirm.confirm({
-      title: 'Відновити модуль з архіву',
-      message: `Відновити модуль з архіву ${name}?`,
-    }).subscribe((ok) => {
-      if (!ok) return;
-      this.restoringArchive.set(name);
-      this.systemApi.restoreModuleArchive(name).subscribe({
-        next: () => {
-          this.restoringArchive.set(null);
-          this.toast.show('Модуль відновлено з архіву', 'success');
-          this.loadArchives();
-        },
-        error: (err) => {
-          this.restoringArchive.set(null);
-          this.toast.show(err?.error?.detail || err?.message || 'Не вдалося відновити архів', 'error');
-        },
-      });
-    });
-  }
-
-  loadAudit(): void {
-    if (this.auditLoading()) return;
-    this.auditLoading.set(true);
-    this.auditError.set(null);
-    this.systemApi.moduleAudit().subscribe({
-      next: (resp) => {
-        this.auditLoading.set(false);
-        this.auditLoaded.set(true);
-        const items = [...(resp.events || [])].reverse().slice(0, 50);
-        this.auditEvents.set(items);
-      },
-      error: (err) => {
-        this.auditLoading.set(false);
-        this.auditError.set(err?.error?.detail || err?.message || 'Не вдалося завантажити аудит модулів');
-      },
-    });
-  }
-
-  formatBytes(bytes: number): string {
-    if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
-  }
-
-  encodeUri(name: string): string {
-    return encodeURIComponent(name);
-  }
-}
+@Component({
+  selector: "app-mc-settings-maintenance",
+  standalone: true,
+  host: { "data-settings-layout": "mc" },
+  styles: [MC_SETTINGS_LAYOUT],
+  imports: [CommonModule, FormsModule, TPipe, LoadingStateComponent, ErrorStateComponent],
+  templateUrl: "../../mc/settings/maintenance.component.html",
+})
+export class McMaintenanceSectionComponent extends MaintenanceSectionController {}

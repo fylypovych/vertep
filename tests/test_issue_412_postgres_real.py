@@ -5,25 +5,25 @@ from pathlib import Path
 import pytest
 
 from core import first_run
+from tests.module_postgres import module_postgres  # noqa: F401
 
 SECRET = "real-postgres-secret-value"
 
 
 @pytest.fixture
-def database(monkeypatch, tmp_path):
-    url = os.getenv("VERTEP_TEST_DATABASE_URL")
-    if not url:
+def database(monkeypatch, tmp_path, request):
+    if not os.getenv("VERTEP_TEST_DATABASE_URL"):
         pytest.skip("VERTEP_TEST_DATABASE_URL is not set")
     psycopg = pytest.importorskip("psycopg")
+    # Each xdist worker needs its own database: this suite replaces secret_store
+    # during the real restore, and a shared database lets tests race on that table.
+    url = request.getfixturevalue("module_postgres")
     with psycopg.connect(url) as connection:
-        connection.execute("DROP TABLE IF EXISTS secret_store")
         connection.execute(Path("db/013_secret_store.sql").read_text(encoding="utf-8"))
     monkeypatch.setattr(first_run, "config_root", lambda: tmp_path)
     monkeypatch.setenv("STORAGE_BACKEND", "file")
     monkeypatch.delenv("DATABASE_URL", raising=False)
-    yield url
-    with psycopg.connect(url) as connection:
-        connection.execute("DROP TABLE IF EXISTS secret_store")
+    return url
 
 
 def _row(url):

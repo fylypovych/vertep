@@ -74,10 +74,19 @@ def restore(snapshot):
         job = checkpoint["state"]
         if job["status"] not in {"COMPLETED", "CANCELLED", "FAILED"}:
             job["status"] = "PAUSED"
+        job.pop("resume_after_recovery", None)
         for task in job["tasks"].values():
-            if task["status"] == "RUNNING":
+            if task["status"] not in {"RUNNING", "INTERRUPTED"}:
+                continue
+            if job.get("execution_mode") == "legacy":
                 task.update(status="PENDING", error="Restored attempt fenced; new lease required")
-                task.pop("lease_id", None)
+            else:
+                # A snapshot predates possible delivery. Never revive its lease
+                # or treat a pre-delivery marker as proof the task did not run.
+                task.update(status="INTERRUPTED", recovery="manual_review",
+                            error="Restored attempt requires lease reconciliation")
+                task.pop("recovery_lease_expires_at", None)
+            task.pop("lease_id", None)
     for path, data in files:
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_name(path.name + ".restore.tmp")

@@ -1,4 +1,5 @@
-import { Component, signal } from '@angular/core';
+import { MC_SETTINGS_LAYOUT } from './mc-settings-layout';
+import { Component, Directive, signal } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import { CommonModule } from '@angular/common';
 import { TPipe } from '../../core/i18n/t.pipe';
@@ -6,6 +7,35 @@ import { SettingsApiService, ShareSettings } from '../../core/api/settings.api';
 import { ToastService } from '../../core/services/toast.service';
 
 // #573 (owner 04.12.2026): SMB only, Web UI login and password, read-only except inbox/.
+@Directive()
+export abstract class ShareSectionController {
+  readonly settings = signal<ShareSettings>({ enabled: false, share: 'vertep_share', users: [] });
+  readonly saving = signal(false);
+  readonly error = signal<string | null>(null);
+  readonly address = `\\\\${window.location.hostname}\\vertep_share`;
+
+  constructor(private api: SettingsApiService, private toast: ToastService) {
+    // Without an error handler a failed load (e.g. 401) escapes as an uncaught exception.
+    api.shareSettings().subscribe({
+      next: (s) => this.settings.set(s),
+      error: (err) => this.error.set(err?.message || 'Не вдалося завантажити налаштування спільного доступу'),
+    });
+  }
+
+  async setEnabled(enabled: boolean): Promise<void> {
+    if (this.saving()) return;
+    this.saving.set(true);
+    try {
+      this.settings.set(await firstValueFrom(this.api.saveShareSettings({ enabled })));
+      this.toast.show(enabled ? 'Спільний доступ увімкнено' : 'Спільний доступ вимкнено', 'success');
+    } catch {
+      this.toast.show('Не вдалося змінити спільний доступ', 'error');
+    } finally {
+      this.saving.set(false);
+    }
+  }
+}
+
 @Component({
   selector: 'app-settings-share',
   standalone: true,
@@ -42,30 +72,14 @@ import { ToastService } from '../../core/services/toast.service';
   </div>
   `,
 })
-export class ShareSectionComponent {
-  readonly settings = signal<ShareSettings>({ enabled: false, share: 'vertep_share', users: [] });
-  readonly saving = signal(false);
-  readonly error = signal<string | null>(null);
-  readonly address = `\\\\${window.location.hostname}\\vertep_share`;
+export class ShareSectionComponent extends ShareSectionController {}
 
-  constructor(private api: SettingsApiService, private toast: ToastService) {
-    // Without an error handler a failed load (e.g. 401) escapes as an uncaught exception.
-    api.shareSettings().subscribe({
-      next: (s) => this.settings.set(s),
-      error: (err) => this.error.set(err?.message || 'Не вдалося завантажити налаштування спільного доступу'),
-    });
-  }
-
-  async setEnabled(enabled: boolean): Promise<void> {
-    if (this.saving()) return;
-    this.saving.set(true);
-    try {
-      this.settings.set(await firstValueFrom(this.api.saveShareSettings({ enabled })));
-      this.toast.show(enabled ? 'Спільний доступ увімкнено' : 'Спільний доступ вимкнено', 'success');
-    } catch {
-      this.toast.show('Не вдалося змінити спільний доступ', 'error');
-    } finally {
-      this.saving.set(false);
-    }
-  }
-}
+@Component({
+  selector: "app-mc-settings-share",
+  standalone: true,
+  host: { "data-settings-layout": "mc" },
+  styles: [MC_SETTINGS_LAYOUT],
+  imports: [TPipe, CommonModule],
+  templateUrl: "../../mc/settings/share.component.html",
+})
+export class McShareSectionComponent extends ShareSectionController {}

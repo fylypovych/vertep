@@ -27,7 +27,5 @@ button:disabled { opacity: .55; }
 
 .board-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; }
 .board-card-actions:empty { display: none; }
-.board-card[draggable="true"] { cursor: grab; }
-.board-drop-target { outline: 2px solid currentColor; outline-offset: -2px; }
 
 .board-task-list { margin: 0; padding: 0; list-style: none; }

@@ -51,3 +51,18 @@ tasks:
 - Orphaned dependencies: task references non-existent dependency ID.
 - Infinite retry: max_attempts limit enforced.
 - Approval required: workflow cannot start without approval if `approval_required: true`.
+### Звірка після рестарту CORE
+
+Відновлений workflow повторно видає лише той polling-attempt, для якого
+checkpoint доводить, що CORE не починав видачу Worker. Якщо видача могла
+відбутися, workflow очікує результат від того самого Worker за тим самим lease
+до початкового строку дії lease або deadline (що настане раніше). Результат
+зберігається перед підтвердженням, завершений крок не запускається повторно.
+Явну паузу оператора збережено.
+
+Якщо результат невідомий, lease прострочено або Worker повідомив про збій,
+стан кроку — `INTERRUPTED`, `recovery: manual_review`. Адміністратор після
+звірки може завершити цей крок без повтору через наявний endpoint дій
+(`action: reconcile_fail`, `task_id`, `expected_revision`), або скасувати workflow.
+Звірка не знімає вимоги до погодження результату. Для старих checkpoint без
+ознаки видачі та строку lease застосовується ручна звірка.

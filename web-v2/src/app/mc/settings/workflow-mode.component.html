@@ -1,0 +1,32 @@
+<div class="mc-settings-surface bg-card rounded-xl border border-border" data-testid="settings-workflow-mode">
+    <h3 class="text-lg font-semibold mb-1">{{ 'Режим workflow' | t }}</h3>
+    <p class="text-sm text-muted-foreground mb-4">{{ 'Визначає, як нові завдання проходять шлях від теми до готового відео.' | t }}</p>
+    <div *ngIf="error()" class="text-destructive text-sm mb-2" data-testid="workflow-mode-error">{{ error() }}</div>
+    <div *ngIf="state() as current" class="grid grid-cols-1 md:grid-cols-2 gap-3">
+      <label class="text-sm" for="workflow-mode-choice">{{ 'Режим' | t }}</label>
+      <div class="flex items-center gap-2">
+        <select id="workflow-mode-choice" class="border rounded px-2 py-1 grow" data-testid="workflow-mode-select"
+                [ngModel]="choice()" (ngModelChange)="choice.set($any($event)); infoOpen.set(false)"
+                [disabled]="!canEdit() || saving()">
+          <option value="static">{{ 'Статичний workflow' | t }}</option>
+          <option value="dynamic" [disabled]="!current.dynamic_available">{{ 'Динамічний workflow' | t }}</option>
+        </select>
+        <button type="button" class="w-6 h-6 shrink-0 rounded-full border border-warning/30 text-warning text-sm font-bold"
+                data-testid="workflow-mode-info-toggle" aria-label="{{ 'Пояснення до обраного режиму' | t }}"
+                [attr.aria-expanded]="infoOpen()" [title]="(explanation()) | t"
+                (click)="infoOpen.set(!infoOpen())">!</button>
+      </div>
+      <p *ngIf="infoOpen()" class="md:col-start-2 text-sm text-muted-foreground bg-secondary border border-border rounded p-2"
+         data-testid="workflow-mode-info">{{ (explanation()) | t }}</p>
+      <p *ngIf="!current.dynamic_available" class="md:col-span-2 text-sm text-warning" data-testid="workflow-mode-unavailable">
+        {{ 'Динамічний workflow недоступний: на сервері немає налаштованих шаблонів процесу.' | t }}
+      </p>
+      <p *ngIf="blockedByActiveJobs()" class="md:col-span-2 text-sm text-warning" data-testid="workflow-mode-blocked">
+        {{ 'Повернення до статичного режиму заборонене: незавершених завдань динамічного режиму' | t }} {{ current.active_dynamic_jobs }}{{ '. Спершу завершіть або скасуйте їх.' | t }}
+      </p>
+      <div class="md:col-span-2">
+        <button class="px-3 py-1 bg-primary text-primary-foreground rounded text-sm" data-testid="workflow-mode-apply"
+                [disabled]="!canEdit() || saving() || choice() === current.mode || blockedByActiveJobs()" (click)="apply()">{{ 'Застосувати' | t }}</button>
+      </div>
+    </div>
+  </div>

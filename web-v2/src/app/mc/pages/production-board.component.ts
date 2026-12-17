@@ -13,21 +13,20 @@ import { TPipe } from '../../core/i18n/t.pipe';
 const LANES = {
   planned: 'Заплановано / наступний етап',
   active: 'У роботі',
-  decision: 'Потребує рішення / на паузі',
+  decision: 'Очікує погодження',
   terminal: 'Завершено / скасовано',
   failed: 'Помилка',
 } as const;
 
 type LaneId = keyof typeof LANES;
-type Action = 'pause' | 'resume' | 'retry' | 'cancel';
-const ACTIONS: ReadonlyArray<{ id: Action; label: string; lane: LaneId }> = [
-  { id: 'pause', label: 'Призупинити', lane: 'decision' },
-  { id: 'resume', label: 'Продовжити', lane: 'planned' },
-  { id: 'retry', label: 'Перезапустити', lane: 'planned' },
-  { id: 'cancel', label: 'Скасувати', lane: 'terminal' },
+type Action = 'pause' | 'retry' | 'cancel';
+const ACTIONS: ReadonlyArray<{ id: Action; label: string; title: string }> = [
+  { id: 'pause', label: 'Призупинити', title: 'Призупинити завдання' },
+  { id: 'retry', label: 'Перезапустити', title: 'Перезапустити завдання' },
+  { id: 'cancel', label: 'Скасувати', title: 'Скасувати завдання' },
 ];
 type Card = { job_id: string; topic: string; brand_id: string; status: string;
-  updated_at: string; worker: { node_name: string } | null;
+  updated_at: string; action_revision?: string; worker: { node_name: string } | null;
   assignments?: { task_id: string; node_name: string }[];
   progress?: { stage?: string; attempt?: number; ready_scenes?: number; total_scenes?: number };
   failure?: { status: string; at: string; attempt?: number; summary?: string };
@@ -60,7 +59,6 @@ export class ProductionBoardComponent {
   protected readonly pending = signal(false);
   protected readonly actionMessage = signal('');
   protected readonly actionError = signal('');
-  protected readonly dragging = signal<{ card: Card; source: LaneId } | null>(null);
   protected readonly mobileLane = signal<LaneId>('planned');
   protected readonly lanes = LANES;
   protected readonly maxTotal = computed(() => {
@@ -94,58 +92,17 @@ export class ProductionBoardComponent {
     this.destroyRef.onDestroy(() => clearTimeout(this.searchTimer));
   }
 
-  protected editable(card: Card): boolean {
-    return !this.failed() && this.policy.can('update_job', card.brand_id).allowed;
-  }
-
   protected actions(card: Card) {
     return this.failed() ? [] : ACTIONS.filter(action => this.allowed(card, action.id));
   }
 
-  protected startDrag(event: DragEvent, card: Card, source: LaneId | null): void {
-    if (!source || this.pending() || !this.actions(card).some(action => action.lane !== source)) {
-      event.preventDefault();
-      return;
-    }
-    this.dragging.set({ card, source });
-    if (event.dataTransfer) {
-      // Only local component state authorizes a drop; ignore arbitrary external drags.
-      event.dataTransfer.setData('text/plain', card.job_id);
-      event.dataTransfer.effectAllowed = 'move';
-    }
-  }
-
-  protected dropAction(lane: LaneId): Action | null {
-    const drag = this.dragging();
-    if (!drag || drag.source === lane || this.pending()) return null;
-    return this.actions(drag.card).find(action => action.lane === lane)?.id ?? null;
-  }
-
-  protected dragOver(event: DragEvent, lane: LaneId): void {
-    if (!this.dropAction(lane)) return;
-    event.preventDefault();
-    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
-  }
-
-  protected drop(event: DragEvent, lane: LaneId): void {
-    const drag = this.dragging();
-    const action = this.dropAction(lane);
-    this.dragging.set(null);
-    if (!drag || !action) return;
-    event.preventDefault();
-    this.run(drag.card, action);
-  }
-
   protected run(card: Card, action: Action): void {
-    if (this.pending() || !this.current(card, action)) return;
+    const option = ACTIONS.find(item => item.id === action);
+    if (!option || !card.action_revision || this.pending() || !this.current(card, action)) return;
     this.pending.set(true);
     this.actionMessage.set('');
     this.actionError.set('');
-    const confirmation = action === 'cancel'
-      ? this.confirm.confirm({ title: 'Скасувати завдання', message: `Скасувати ${card.job_id}?` })
-      : action === 'retry'
-        ? this.confirm.confirm({ title: 'Перезапустити завдання', message: `Спробувати виконати ${card.job_id} ще раз?` })
-        : of(true);
+    const confirmation = this.confirm.confirm({ title: option.title, message: card.job_id });
     confirmation.pipe(
       switchMap(ok => {
         if (!ok) return EMPTY;
@@ -154,30 +111,33 @@ export class ProductionBoardComponent {
           return EMPTY;
         }
         // CORE owns lifecycle transitions and authorization. Never move a card optimistically.
-        return this.jobs[action](card.job_id);
+        return this.jobs[action](card.job_id, card.action_revision);
       }),
       takeUntilDestroyed(this.destroyRef),
       finalize(() => this.pending.set(false)),
     ).subscribe({
       next: () => {
-        this.actionMessage.set(`Дію для ${card.job_id} виконано. Оновлюємо дошку.`);
+        this.actionMessage.set('Дію виконано. Оновлюємо дошку.');
         this.retry();
       },
-      error: () => {
-        this.actionError.set(`Не вдалося виконати дію для ${card.job_id}. Перевірте поточний стан завдання.`);
+      error: (error: { status?: number }) => {
+        this.actionError.set(error.status === 412 || error.status === 403
+          ? 'Стан завдання або доступ змінилися. Оновіть дошку й повторіть дію.'
+          : 'Не вдалося виконати дію. Перевірте поточний стан завдання.');
         this.retry();
       },
     });
   }
 
   private allowed(card: Card, action: Action): boolean {
-    return jobActionAllowed(action, card.status) && this.policy.can(action + '_job', card.brand_id).allowed;
+    return !!card.action_revision && jobActionAllowed(action, card.status) && this.policy.can(action + '_job', card.brand_id).allowed;
   }
 
   private current(card: Card, action: Action): boolean {
     if (this.failed() || !this.allowed(card, action)) return false;
     return this.board()?.lanes.some(lane => lane.cards.some(now =>
-      now.job_id === card.job_id && now.brand_id === card.brand_id && now.status === card.status)) ?? false;
+      now.job_id === card.job_id && now.brand_id === card.brand_id && now.status === card.status
+      && now.action_revision === card.action_revision)) ?? false;
   }
 
   protected stageName(stage: string): string {

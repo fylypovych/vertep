@@ -1,0 +1,28 @@
+<div class="mc-settings-surface bg-card rounded-xl border border-border" data-testid="settings-branding">
+      <h3 class="text-lg font-semibold text-foreground mb-4">{{ 'Брендинг' | t }}</h3>
+      @if (logoError()) {
+        <app-error-state [message]="logoError()!" [showRetry]="false" />
+      }
+      <div class="flex items-center gap-4">
+        <div class="w-16 h-16 rounded-lg border border-border flex items-center justify-center overflow-hidden bg-secondary">
+          @if (logoUrl()) {
+            <img [src]="logoUrl()" alt="Логотип" class="max-w-full max-h-full object-contain">
+          } @else {
+            <span class="text-2xl text-muted-foreground">V</span>
+          }
+        </div>
+        <div class="flex gap-2">
+          @if (uploading()) {
+            <app-loading-state />
+          } @else {
+            <label class="px-3 py-1.5 text-sm bg-primary text-primary-foreground rounded-lg hover:opacity-90 cursor-pointer focus-within:ring-2 focus-within:ring-ring">
+              {{ (uploading() ? 'Завантаження...' : 'Завантажити') | t }}
+              <input [disabled]="uploading()" type="file" accept="image/*" (change)="uploadFile($event)" class="sr-only" data-testid="logo-upload">
+            </label>
+          }
+          @if (logoUrl()) {
+            <button (click)="deleteLogo()" class="px-3 py-1.5 text-sm text-destructive hover:text-destructive border border-destructive/30 rounded-lg" data-testid="logo-delete">{{ 'Видалити' | t }}</button>
+          }
+        </div>
+      </div>
+    </div>

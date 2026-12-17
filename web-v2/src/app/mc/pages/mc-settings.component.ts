@@ -2,23 +2,23 @@ import { TPipe } from '../../core/i18n/t.pipe';
 import { Component, effect, inject, signal } from '@angular/core';
 import { Router } from '@angular/router';
 import { PublishingSectionComponent } from '../../settings/sections/publishing.section';
-import { RequestLimitSectionComponent } from '../../settings/sections/request-limit.section';
-import { ShareSectionComponent } from '../../settings/sections/share.section';
-import { BrandingSectionComponent } from '../../settings/sections/branding.section';
+import { McRequestLimitSectionComponent } from '../../settings/sections/request-limit.section';
+import { McShareSectionComponent } from '../../settings/sections/share.section';
+import { McBrandingSectionComponent } from '../../settings/sections/branding.section';
 import { ProvidersSectionComponent } from '../../settings/sections/providers.section';
-import { VideoEngineSectionComponent } from '../../settings/sections/video-engine.section';
-import { WorkflowModeSectionComponent } from '../../settings/sections/workflow-mode.section';
+import { McVideoEngineSectionComponent } from '../../settings/sections/video-engine.section';
+import { McWorkflowModeSectionComponent } from '../../settings/sections/workflow-mode.section';
 import { ModelsSectionComponent } from '../../settings/sections/models.section';
 import { ComfyuiCheckpointComponent } from '../../settings/sections/comfyui-checkpoint.component';
 import { DispatchSectionComponent } from '../../settings/sections/dispatch.section';
 import { LabConnectionComponent } from '../../lab/lab-connection.component';
-import { TelegramSectionComponent } from '../../settings/sections/telegram.section';
-import { SecretsSectionComponent } from '../../settings/sections/secrets.section';
+import { McTelegramSectionComponent } from '../../settings/sections/telegram.section';
+import { McSecretsSectionComponent } from '../../settings/sections/secrets.section';
 import { UsersSectionComponent } from '../../settings/sections/users.section';
-import { SecuritySectionComponent } from '../../settings/sections/security.section';
-import { UpdateSectionComponent } from '../../settings/sections/update.section';
+import { McSecuritySectionComponent } from '../../settings/sections/security.section';
+import { McUpdateSectionComponent } from '../../settings/sections/update.section';
 import { BackupSectionComponent } from '../../settings/sections/backup.section';
-import { MaintenanceSectionComponent } from '../../settings/sections/maintenance.section';
+import { McMaintenanceSectionComponent } from '../../settings/sections/maintenance.section';
 import { mcSettingsPage } from '../mc-settings-tabs';
 
 /** One sidebar page per screen: `/mc/settings?tab=<id>`, ids are in MC_SECTIONS. */
@@ -28,41 +28,41 @@ import { mcSettingsPage } from '../mc-settings-tabs';
   imports: [
     TPipe,
     PublishingSectionComponent,
-    RequestLimitSectionComponent,
-    ShareSectionComponent,
-    BrandingSectionComponent,
+    McRequestLimitSectionComponent,
+    McShareSectionComponent,
+    McBrandingSectionComponent,
     ProvidersSectionComponent,
-    VideoEngineSectionComponent,
-    WorkflowModeSectionComponent,
+    McVideoEngineSectionComponent,
+    McWorkflowModeSectionComponent,
     ModelsSectionComponent,
     ComfyuiCheckpointComponent,
     DispatchSectionComponent,
     LabConnectionComponent,
-    TelegramSectionComponent,
-    SecretsSectionComponent,
+    McTelegramSectionComponent,
+    McSecretsSectionComponent,
     UsersSectionComponent,
-    SecuritySectionComponent,
-    UpdateSectionComponent,
+    McSecuritySectionComponent,
+    McUpdateSectionComponent,
     BackupSectionComponent,
-    MaintenanceSectionComponent,
+    McMaintenanceSectionComponent,
   ],
   template: `
     <div class="mc-settings-page min-w-0 mx-auto w-full max-w-[74rem]" data-testid="settings-page">
       @switch (activeTab()) {
-        @case ('update') { <app-settings-update part="system" /> }
-        @case ('rolling-update') { <app-settings-update part="rolling" /> }
+        @case ('update') { <app-mc-settings-update part="system" /> }
+        @case ('rolling-update') { <app-mc-settings-update part="rolling" /> }
         @case ('backup') { <app-settings-backup layout="mc" /> }
-        @case ('self-test') { <app-settings-maintenance part="self-test" /> }
-        @case ('cleanup') { <app-settings-maintenance part="cleanup" /> }
-        @case ('restart') { <app-settings-maintenance part="restart" /> }
-        @case ('module-archives') { <app-settings-maintenance part="archives" /> }
+        @case ('self-test') { <app-mc-settings-maintenance part="self-test" /> }
+        @case ('cleanup') { <app-mc-settings-maintenance part="cleanup" /> }
+        @case ('restart') { <app-mc-settings-maintenance part="restart" /> }
+        @case ('module-archives') { <app-mc-settings-maintenance part="archives" /> }
         @case ('publishing') { <app-settings-publishing layout="mc" /> }
-        @case ('request-limit') { <app-settings-request-limit /> }
-        @case ('share') { <app-settings-share /> }
-        @case ('branding') { <app-settings-branding /> }
+        @case ('request-limit') { <app-mc-settings-request-limit /> }
+        @case ('share') { <app-mc-settings-share /> }
+        @case ('branding') { <app-mc-settings-branding /> }
         @case ('providers') { <app-settings-providers layout="mc" /> }
-        @case ('video-engine') { <app-settings-video-engine /> }
-        @case ('workflow-mode') { <app-settings-workflow-mode /> }
+        @case ('video-engine') { <app-mc-settings-video-engine /> }
+        @case ('workflow-mode') { <app-mc-settings-workflow-mode /> }
         @case ('models') { <app-settings-models layout="mc" part="ollama" /> }
         @case ('comfyui') {
           <div class="bg-card rounded-xl border border-border p-3 md:p-4">
@@ -79,11 +79,11 @@ import { mcSettingsPage } from '../mc-settings-tabs';
             <app-lab-connection />
           </div>
         }
-        @case ('telegram') { <app-settings-telegram /> }
-        @case ('secrets') { <app-settings-secrets [showPublishingHint]="false" /> }
+        @case ('telegram') { <app-mc-settings-telegram /> }
+        @case ('secrets') { <app-mc-settings-secrets [showPublishingHint]="false" /> }
         @case ('users') { <app-settings-users layout="mc" /> }
-        @case ('security') { <app-settings-security part="check" [showPublisherIntegrations]="false" /> }
-        @case ('certificates') { <app-settings-security part="certificates" /> }
+        @case ('security') { <app-mc-settings-security part="check" [showPublisherIntegrations]="false" /> }
+        @case ('certificates') { <app-mc-settings-security part="certificates" /> }
       }
     </div>
   `,

@@ -93,6 +93,11 @@ export abstract class ModuleManagementController implements OnInit, OnDestroy {
       || (runtime.queued ? 'Очікує системного виконавця' : '');
   }
 
+  /** Older responses used role aliases; compose one canonical module selection. */
+  private runtimeSelection(active: string[], moduleId: string): string[] {
+    return [...new Set([...active, moduleId].map(id => id === 'gpu' ? 'image' : id === 'voice' ? 'audio' : id))];
+  }
+
   /** One click places (or removes) the module on a node; it is saved at once. */
   place(module: CatalogModule, nodeId: string, on: boolean): void {
     const current = module.placement.filter(item => item !== nodeId);
@@ -100,7 +105,7 @@ export abstract class ModuleManagementController implements OnInit, OnDestroy {
     const entry = module.nodes.find(n => n.node_id === nodeId);
     if (on && module.runtime_role && this.isCore(nodeId) && entry?.runtime_missing && this.core()) {
       const active = this.core()!.active_roles || [];
-      const prep$ = this.runtime.prepare([...new Set([...active, module.runtime_role])]);
+      const prep$ = this.runtime.prepare(this.runtimeSelection(active, module.runtime_role));
       this.act(prep$.pipe(switchMap(() => this.api.placement(module.module_id, nextPlacement))), module.module_id);
       return;
     }
@@ -164,7 +169,7 @@ export abstract class ModuleManagementController implements OnInit, OnDestroy {
     const runtime = this.core();
     if (!runtime) return;
     const active = runtime.active_roles || [];
-    this.act(this.runtime.prepare([...new Set([...active, role])]));
+    this.act(this.runtime.prepare(this.runtimeSelection(active, role)));
   }
   uninstall(module: CatalogModule): void {
     if (window.confirm(`${module.label}: видалити модуль? Перед видаленням буде створено й перевірено архів даних.`)) {

@@ -1,4 +1,4 @@
-"""Build the official first-run Character Engine package at a qualified release."""
+"""Build the signed, exact-CORE Character Engine qualification candidate."""
 from __future__ import annotations
 
 import argparse
@@ -14,8 +14,8 @@ from . import bundle_source as ce
 
 ROOT = Path(__file__).resolve().parents[3]
 MODULE_ROOT = ROOT / "modules/character_engine"
-CORE_VERSION = "0.0.5.95"
-MODULE_VERSION = "0.0.0.1"
+CORE_VERSION = "0.0.5.97"
+MODULE_VERSION = "0.0.0.2"
 PUBLISHER = "vertep"
 KEY_ID = "vertep-modules-1"
 SQL_PATHS = (ce.SQL, ce.RUNTIME_SQL, ce.SUPPORT_SQL, ce.DISPATCH_SQL, ce.SESSION_SQL,
@@ -66,6 +66,16 @@ def unsigned_package(image: str, revision: str, core_version: str) -> dict:
     return json.loads(raw)
 
 
+def verify_candidate(package: dict, trust: TrustStore, image: str, revision: str, core_version: str) -> None:
+    """Reject any staging package not tied to these exact source bytes and release."""
+    if set(package) != {"manifest", "files", "signature", "signer"} or package.get("signer") != KEY_ID:
+        raise ValueError("unexpected Character Engine candidate package or signer")
+    verify_package(package, trust)
+    expected = unsigned_package(image, revision, core_version)
+    if {key: package[key] for key in ("manifest", "files")} != expected:
+        raise ValueError("signed Character Engine candidate does not match the exact sources or CORE")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", required=True)
@@ -77,7 +87,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         package = unsigned_package(args.image, args.revision, args.core_version)
         package = sign_package(package, ce._read(args.signing_key, 8192), KEY_ID)
-        verify_package(package, TrustStore.from_root(ROOT / "config/module-trust"))
+        verify_candidate(package, TrustStore.from_root(ROOT / "config/module-trust"),
+                         args.image, args.revision, args.core_version)
         with args.out.open("xb") as output:
             output.write(ce.canonical(package) + b"\n")
     except (OSError, ValueError) as error:

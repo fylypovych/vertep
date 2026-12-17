@@ -1,6 +1,8 @@
 """Read-only projection of Production Jobs for #616, using CORE state and brand RBAC."""
 
 from collections import defaultdict
+import hashlib
+import json
 from datetime import datetime, timezone
 import os
 
@@ -16,17 +18,25 @@ router = APIRouter()
 
 LANE_STATES = {
     "planned": ("NEW", "WAITING_FOR_SYSTEM", "SCRIPT_QUEUED", "STORYBOARD_QUEUED",
-                "SCRIPT_READY", "SCRIPT_APPROVED", "STORYBOARD_APPROVED", "ASSETS_READY",
-                "TTS_READY", "VIDEO_READY", "VIDEO_APPROVED", "READY"),
+                "SCRIPT_READY", "ASSETS_READY", "TTS_READY", "VIDEO_READY", "PAUSED"),
     "active": ("SCRIPTING", "SCRIPT_GENERATING", "STORYBOARD_GENERATING", "ASSET_GENERATION",
-               "TTS_GENERATING", "VIDEO_GENERATION", "ASSEMBLY", "PUBLISHING"),
+               "TTS_GENERATING", "VIDEO_GENERATION", "ASSEMBLY", "PUBLISHING",
+               "SCRIPT_APPROVED", "STORYBOARD_APPROVED", "VIDEO_APPROVED", "READY"),
     "decision": ("SCRIPT_PENDING_APPROVAL", "STORYBOARD_PENDING_APPROVAL", "STORYBOARD_READY",
                  "VIDEO_PENDING_APPROVAL", "PENDING_APPROVAL", "SCRIPT_REVISION_REQUESTED",
-                 "STORYBOARD_REVISION_REQUESTED", "VIDEO_REVISION_REQUESTED", "STORYBOARD_REJECTED", "PAUSED"),
+                 "STORYBOARD_REVISION_REQUESTED", "VIDEO_REVISION_REQUESTED", "STORYBOARD_REJECTED"),
     "terminal": ("PUBLISHED", "CANCELLED"),
     "failed": ("SCRIPT_FAILED", "STORYBOARD_FAILED", "VIDEO_FAILED", "FAILED"),
 }
 STATUS_LANE = {status: lane for lane, states in LANE_STATES.items() for status in states}
+
+
+def board_action_revision(job):
+    """Opaque precondition tied to the observed Job in the CORE store."""
+    event = job.event_log[-1].timestamp if job.event_log else job.created_at
+    state = (job.job_id, job.brand_id, job.status, job.version, job.retries,
+             len(job.event_log), event)
+    return '"' + hashlib.sha256(json.dumps(state).encode()).hexdigest() + '"'
 
 
 def _stamp(value):
@@ -91,7 +101,8 @@ def _snapshot(allowed, brand_id, status_filter, q):
             lane = STATUS_LANE.get(value, "unknown")
             stamp = (job.event_log[-1].timestamp if job.event_log else job.created_at)
             card = {"job_id": job.job_id, "topic": job.topic, "brand_id": job.brand_id,
-                    "status": value, "updated_at": stamp, "worker": None}
+                    "status": value, "updated_at": stamp, "worker": None,
+                    "action_revision": board_action_revision(job)}
             if lane == "active":
                 progress = _progress(job)
                 if progress:

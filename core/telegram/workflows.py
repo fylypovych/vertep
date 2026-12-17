@@ -1,6 +1,7 @@
 """Telegram selection and revision-aware approval of configured workflow DAGs."""
 
 from adapters.telegram import TelegramAdapter
+from core.workflow.access import can_access
 from core.workflow.runtime import workflow_runtime
 from uuid import uuid4
 
@@ -43,7 +44,7 @@ def select_workflow(callback, chat_id, selection, pending_data):
 def send_status(chat_id, job_id):
     runtime = workflow_runtime()
     job = runtime.engine._jobs.get(job_id)
-    if job is None or str(job["params"].get("telegram_chat_id")) != str(chat_id):
+    if not can_access(job, principal="telegram", actor=str(chat_id)):
         raise ValueError("Workflow не належить цьому чату")
     runtime.tick()
     status = runtime.engine.get_job_status(job_id)
@@ -69,7 +70,7 @@ def handle_action(callback, chat_id, payload):
     action, job_id = parts[:2]
     runtime = workflow_runtime()
     job = runtime.engine._jobs.get(job_id)
-    if job is None or str(job["params"].get("telegram_chat_id")) != str(chat_id):
+    if not can_access(job, principal="telegram", actor=str(chat_id)):
         raise ValueError("Workflow не належить цьому чату")
     if action in {"p", "r", "c"}:
         if action == "r":
@@ -108,7 +109,7 @@ def apply_revision(chat_id, text):
         return None
     for job_id, job in runtime.engine._jobs.items():
         pending = job.get("pending_revision", {})
-        if pending.get("chat_id") != str(chat_id):
+        if pending.get("chat_id") != str(chat_id) or not can_access(job, principal="telegram", actor=str(chat_id)):
             continue
         if job["status"] != "PAUSED":
             raise ValueError("Workflow більше не очікує правки")

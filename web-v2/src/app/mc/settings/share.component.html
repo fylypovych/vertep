@@ -1,0 +1,29 @@
+<div class="mc-settings-surface bg-card rounded-xl border border-border" data-testid="settings-share">
+    <h3 class="text-lg font-semibold mb-4">{{ 'Спільна мережева тека /vertep_share' | t }}</h3>
+    <p class="text-sm text-muted-foreground mb-4">{{ 'Доступ по мережі (SMB) до моделей, готових відео й матеріалів Vertep.' | t }}</p>
+
+    @if (error()) { <p class="text-sm text-destructive mb-3" data-testid="share-error">{{ error() }}</p> }
+    <div class="space-y-3">
+      <label class="flex items-center gap-2 text-sm text-foreground">
+        <input type="checkbox" data-testid="share-enabled" [checked]="settings().enabled" [disabled]="saving()"
+          (change)="setEnabled($any($event.target).checked)">
+        {{ 'Увімкнути спільний доступ (SMB)' | t }}
+      </label>
+
+      <div class="bg-secondary rounded-lg p-3 text-sm space-y-1">
+        <p class="text-foreground">{{ 'Адреса:' | t }} <code data-testid="share-address">{{ address }}</code></p>
+        <p class="text-muted-foreground">{{ 'Логін і пароль — ті самі, що у Web UI. Модератор бачить лише теки своїх брендів.' | t }}</p>
+        <p class="text-muted-foreground">{{ 'Усе доступне лише для читання; адміністратори можуть класти файли в теку inbox.' | t }}</p>
+        <p class="text-muted-foreground">{{ 'Доступ лише з локальних мереж; анонімний вхід вимкнено.' | t }}</p>
+      </div>
+
+      <div class="text-sm">
+        <p class="font-medium text-foreground mb-1">{{ 'Облікові записи з доступом' | t }}</p>
+        @if (settings().users?.length) {
+          <p class="text-muted-foreground" data-testid="share-users">{{ settings().users.join(', ') }}</p>
+        } @else {
+          <p class="text-muted-foreground">{{ 'Поки немає. Доступ з’являється після входу користувача у Web UI або зміни пароля.' | t }}</p>
+        }
+      </div>
+    </div>
+  </div>

@@ -39,8 +39,9 @@ class OciProtocolTest(unittest.TestCase):
                     (scratch / f"{stem}.manifest.json").write_text(json.dumps({"layers": layers}))
                     for kind, transferred in (("seed", 20), ("warm", 11), ("cold", 30)):
                         (scratch / f"{stem}-{kind}.registry.log").write_text(
-                            'http.request.method=GET http.request.uri=/v2/web/manifests/a\n'
-                            'http.request.method=GET http.request.uri=/v2/web/blobs/b '
+                            f'http.request.method=GET http.request.uri="/v2/{component}/manifests/'
+                            f'{ "baseline" if kind == "seed" else scenario}" http.response.status=200\n'
+                            f'http.request.method=GET http.request.uri=/v2/{component}/blobs/b '
                             f'http.response.status=200 http.response.written={transferred}\n'
                         )
                         (scratch / f"{stem}-{kind}.pull.ndjson").write_text(
@@ -61,6 +62,26 @@ class OciProtocolTest(unittest.TestCase):
             self.assertEqual(row["predicted_new_compressed_layer_bytes"], 29)
             self.assertEqual(row["observed_warm_b_blob_payload_bytes"], 11)
             self.assertEqual(row["observed_cold_b_blob_payload_bytes"], 30)
+            # Traffic from another repository cannot turn an unobserved cold pull green.
+            (scratch / "web-web-code-cold.registry.log").write_text(
+                'http.request.method=GET http.request.uri=/v2/core/manifests/web-code http.response.status=200\n'
+                'http.request.method=GET http.request.uri=/v2/core/blobs/b '
+                'http.response.status=200 http.response.written=30\n'
+            )
+            self.assertEqual(subprocess.run(command, check=False).returncode, 2)
+            # Likewise a failing pull is not evidence that a warm store needed zero bytes.
+            warm = scratch / "web-web-code-warm.registry.log"
+            warm_log = warm.read_text()
+            warm.write_text(
+                'http.request.method=GET http.request.uri="/v2/web/manifests/web-code" '
+                'http.response.status=200\n'
+                'http.request.method=GET http.request.uri=/v2/web/blobs/b http.response.status=500\n'
+            )
+            self.assertEqual(subprocess.run(command, check=False).returncode, 2)
+            result = json.loads((scratch / "result.json").read_text())
+            row = next(r for r in result["rows"] if r["scenario"] == "web-code" and r["component"] == "web")
+            self.assertIsNone(row["observed_warm_b_blob_payload_bytes"])
+            warm.write_text(warm_log)
             # A manifest lookup without successful blob bytes is not a cold-pull measurement.
             (scratch / "web-web-code-cold.registry.log").write_text(
                 'http.request.method=GET http.request.uri=/v2/web/manifests/a\n'

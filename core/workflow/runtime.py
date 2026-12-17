@@ -12,6 +12,8 @@ from .state import WorkflowState
 
 
 class PollingWorkerTransport:
+    durable_before_delivery = True
+
     def __init__(self):
         self._lock = RLock()
         self.active = None
@@ -33,7 +35,7 @@ class PollingWorkerTransport:
             if self.active and self.active["lease"]["lease_id"] == lease["lease_id"]:
                 self.active["cancelled"] = True
 
-    def poll(self):
+    def poll(self, before_delivery=None):
         with self._lock:
             active = self.active
             if not active or active["delivered"]:
@@ -42,8 +44,10 @@ class PollingWorkerTransport:
                 active["future"].set_exception(RuntimeError("Task cancelled before delivery"))
                 self.active = None
                 return None
-            active["delivered"] = True
             request, lease = active["request"], active["lease"]
+            if before_delivery is not None and request.payload.get("private_character_text") is not True:
+                before_delivery(request, lease)
+            active["delivered"] = True
             task_type = {"text_generation": "script", "image_generation": "image", "video_generation": "video", "voice_synthesis": "voice", "speech_synthesis": "voice", "video_assembly": "assembly", "publishing": "publish"}.get(request.task_type, request.task_type)
             payload = {key: value for key, value in request.payload.items() if key != "module_targets"}
             if payload.get("private_character_text") is True:
@@ -110,7 +114,9 @@ class WorkflowRuntime:
         with self.engine._lock:
             if source_key:
                 for job_id, job in self.engine._jobs.items():
-                    if job["params"].get("source_key") == source_key:
+                    old = job["params"]
+                    fields = ("brand_id", "owner", "telegram_chat_id", "module_owner")
+                    if old.get("source_key") == source_key and all(old.get(f) == params.get(f) for f in fields):
                         return job_id
                 params = {**params, "source_key": source_key}
             job_id = self.engine.create_job(definition, params)

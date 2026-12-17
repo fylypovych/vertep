@@ -1,0 +1,121 @@
+import { readFileSync } from 'node:fs';
+import { expect, test } from '@playwright/test';
+
+const sections = {
+  'request-limit': 'request-limit', branding: 'branding', 'workflow-mode': 'workflow-mode', share: 'share',
+  telegram: 'telegram', secrets: 'secrets', security: 'security', certificates: 'security',
+  'video-engine': 'video-engine', 'self-test': 'maintenance', cleanup: 'maintenance', restart: 'maintenance',
+  'module-archives': 'maintenance', update: 'update', 'rolling-update': 'update',
+} as const;
+
+const settingsFixtures: Record<string, unknown> = {
+  '/api/setup': { configured: true },
+  '/api/status': { system: { state: 'NORMAL' } },
+  '/api/modules/navigation': { items: [] },
+  '/api/settings/request-limit': { max_request_mb: 64, min_mb: 1, max_mb: 128 },
+  '/api/settings/workflow-mode': { mode: 'static', dynamic_available: true, active_dynamic_jobs: 0 },
+  '/api/settings/share': { enabled: false, share: 'vertep_share', users: [] },
+  '/api/telegram/status': { configured: false },
+  '/api/settings/secrets': { secrets: {} },
+  '/api/settings/video-engine': {
+    selected: 'native', effective: 'native', ready: true, reason: '', options: [], providers: {},
+    settings: {}, native: {}, moneyprinter: {},
+  },
+  '/api/nodes/module-registry/updates': { plans: [] },
+  '/api/nodes/module-registry/lifecycle': { modules: [] },
+  '/api/nodes/module-catalog': { modules: [] },
+};
+
+for (const width of [1280, 390]) for (const theme of ['void', 'light']) {
+  test(`dedicated MC settings forms · ${theme} ${width}px`, async ({ page }, testInfo) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize({ width, height: 900 });
+    await page.addInitScript(activeTheme => {
+      localStorage.setItem('vertep_ui_version', 'mc');
+      localStorage.setItem('vertep_mc_theme', activeTheme);
+    }, theme);
+    await page.route(url => !['127.0.0.1', 'localhost'].includes(url.hostname), route => route.abort());
+    const errors: string[] = [];
+    const writes: string[] = [];
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('console', message => {
+      if (message.type() === 'error' && message.text().includes('[GlobalErrorHandler]')) errors.push(message.text());
+    });
+    await page.route('**/api/**', route => {
+      const path = new URL(route.request().url()).pathname;
+      if (!['GET', 'HEAD'].includes(route.request().method())) {
+        writes.push(path);
+        return route.fulfill({ status: 501, json: { detail: 'write not part of this fixture' } });
+      }
+      if (path === '/api/session') return route.fulfill({ json: { authenticated: true, user: 'fixture', role: 'admin', brands: [] } });
+      if (path.endsWith('/logo')) return route.fulfill({ status: 404 });
+      return route.fulfill({ json: settingsFixtures[path] ?? [] });
+    });
+    for (const [tab, view] of Object.entries(sections)) {
+      await page.goto(`/mc/settings?tab=${tab}`);
+      await expect(page).toHaveURL(new RegExp(`/mc/settings[?]tab=${tab}$`));
+      await expect(page.locator('html')).toHaveAttribute('data-vertep-mc-theme', theme);
+      const section = page.locator(`app-mc-settings-${view}`).getByTestId(`settings-${view}`);
+      await expect(section).toBeVisible();
+      await expect(page.locator(`app-settings-${view}`)).toHaveCount(0);
+      if (tab === 'request-limit') await expect(section.getByTestId('request-limit-mb')).toHaveValue('64');
+      if (tab === 'workflow-mode') await expect(section.getByTestId('workflow-mode-select')).toHaveValue('static');
+      if (tab === 'telegram') await expect(section.getByTestId('telegram-access-save')).toBeDisabled();
+      if (tab === 'secrets') await expect(section.getByTestId('secrets-publishing-moved')).toHaveCount(0);
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      await page.screenshot({ path: testInfo.outputPath(`${tab}-${theme}-${width}.png`), animations: 'disabled' });
+    }
+    expect(errors).toEqual([]);
+    expect(writes).toEqual([]);
+  });
+}
+
+test('canonical MC auth routes expose the palette on the root without changing guest routes', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('vertep_ui_version', 'mc');
+    localStorage.setItem('vertep_mc_theme', 'light');
+  });
+  await page.route('**/api/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    return route.fulfill({ json: path === '/api/setup'
+      ? { configured: false, roles: {}, hardware: {} }
+      : { authenticated: false } });
+  });
+  await page.goto('/login');
+  await expect(page.getByTestId('login-username')).toBeVisible();
+  await expect(page.locator('html')).toHaveAttribute('data-vertep-mc-theme', 'light');
+  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+  await page.goto('/setup');
+  await expect(page.locator('app-setup h1')).toBeVisible();
+  await expect(page.locator('html')).toHaveAttribute('data-vertep-mc-theme', 'light');
+});
+
+test('Character Engine extension keeps the existing sandbox/status relay and follows both MC themes', async ({ page }) => {
+  const url = '/api/modules/ui/character_engine/index.html';
+  await page.addInitScript(() => localStorage.setItem('vertep_mc_theme', 'void'));
+  await page.route('**/api/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/api/session') return route.fulfill({ json: { authenticated: true, user: 'fixture', role: 'admin', brands: [] } });
+    if (path === url) return route.fulfill({ contentType: 'text/html',
+      headers: { 'Content-Security-Policy': "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'self'" },
+      body: readFileSync('../modules/character_engine/extension/index.html', 'utf8') });
+    if (path === '/api/modules/ui-extensions') return route.fulfill({ json: { extensions: [
+      { module_id: 'character_engine', url, api_base: '/api/modules/character_engine/v1' },
+    ] } });
+    if (path === '/api/modules/character_engine/v1/status') return route.fulfill({ json: { mode: 'application', status: 'available' } });
+    return route.fulfill({ json: settingsFixtures[path] ?? [] });
+  });
+  await page.goto('/mc/modules/character_engine');
+  const frame = page.getByTestId('module-extension-frame');
+  await expect(frame).toHaveAttribute('sandbox', 'allow-scripts');
+  await expect(frame).toHaveAttribute('referrerpolicy', 'no-referrer');
+  const root = frame.contentFrame().locator('html');
+  const body = frame.contentFrame().locator('body');
+  await expect(root).toHaveAttribute('data-mc-theme', '');
+  await expect(root).toHaveCSS('color-scheme', 'dark');
+  await expect(body.getByRole('status')).toContainText('Рушій відповідає');
+  await page.getByTestId('mc-theme-toggle').click();
+  await page.getByTestId('mc-theme-light').click();
+  await expect(root).toHaveCSS('color-scheme', 'light');
+  await expect(body).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+});

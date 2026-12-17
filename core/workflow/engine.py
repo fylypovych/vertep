@@ -13,6 +13,7 @@ from copy import deepcopy
 from threading import RLock
 from time import time
 from functools import wraps
+from secrets import compare_digest
 
 from core.dispatcher import Dispatcher, TaskRequest
 
@@ -50,16 +51,127 @@ class WorkflowEngine:
         for job_id in job_ids:
             job = self.state.load_job(job_id)
             if job is not None:
+                interrupted = False
                 for task in job["tasks"].values():
                     task.setdefault("approval", "APPROVED")
                     task.setdefault("attempts", 0)
-                    if task["status"] == "RUNNING" and job.get("execution_mode") != "legacy":
-                        # Restart does not prove a remote attempt has stopped.
-                        # Preserve identity and require reconciliation before resume.
-                        job["status"] = "PAUSED"
-                        task["error"] = "Interrupted attempt requires lease reconciliation"
+                    if task["status"] != "RUNNING" or job.get("execution_mode") == "legacy":
+                        continue
+                    interrupted = True
+                    if task.get("delivery_started") is False:
+                        # Only the polling transport records a durable pre-delivery
+                        # fence. With this proof the previous attempt never ran.
+                        task.update(status="PENDING", error=None, progress_percent=0,
+                                    recovery=None, retry_at=0)
+                    else:
+                        task.update(status="INTERRUPTED", recovery="awaiting_result",
+                                    error="Interrupted attempt requires lease reconciliation")
+                if interrupted:
+                    job.setdefault("resume_after_recovery", job["status"] == "IN_PROGRESS")
+                    job["status"] = "PAUSED"
                 self._jobs[job_id] = job
                 self._running.setdefault(job_id, set())
+                if interrupted or job.get("resume_after_recovery"):
+                    self._reconcile_interrupted(job_id)
+                    self.state.save_job(job_id, job)
+
+    @staticmethod
+    def _recovery_live(task):
+        return time() < min(task.get("deadline") or 0, task.get("recovery_lease_expires_at") or 0)
+
+    def _reconcile_interrupted(self, job_id):
+        job = self._jobs[job_id]
+        for task in job["tasks"].values():
+            if (task["status"] == "INTERRUPTED" and task.get("recovery") == "awaiting_result"
+                    and not self._recovery_live(task)):
+                task.update(recovery="manual_review",
+                            error="Interrupted attempt requires lease reconciliation: review outcome before proceeding")
+        if job.get("resume_after_recovery") and all(t["status"] != "INTERRUPTED" for t in job["tasks"].values()):
+            job["status"] = "IN_PROGRESS"
+            job.pop("resume_after_recovery", None)
+
+    @synchronized
+    def mark_delivered(self, request, lease):
+        """Persist the possibility of external effects before sending the request."""
+        job_id = request.payload["workflow_job_id"]
+        job = self._jobs[job_id]
+        for task in job["tasks"].values():
+            if task["status"] == "RUNNING" and task.get("lease_id") == lease["lease_id"]:
+                if not self.dispatcher.owns_lease(request.task_id, lease["worker_id"], lease["lease_id"]):
+                    raise ValueError("Workflow lease expired before delivery")
+                task["delivery_started"] = True
+                # A failed write is ambiguous: leave the attempt fenced in
+                # memory but do not return a runnable payload on that poll.
+                self.state.save_job(job_id, job)
+                return
+        raise ValueError("Workflow attempt no longer runs")
+
+    def _recovered_task(self, dispatch_id, worker_id, lease_id):
+        job_id = dispatch_id.partition(":")[0]
+        job = self._jobs.get(job_id)
+        if not job or job["status"] != "PAUSED" or not lease_id:
+            return None
+        for task in job["tasks"].values():
+            if (task["status"] == "INTERRUPTED" and task.get("delivery_started") is True
+                    and task.get("recovery") == "awaiting_result" and self._recovery_live(task)
+                    and task.get("dispatch_id") == dispatch_id and task.get("worker_id") == worker_id
+                    and compare_digest(str(task.get("lease_id", "")).encode(), lease_id.encode())):
+                return job_id, job, task
+        return None
+
+    @synchronized
+    def has_recovery_lease(self, dispatch_id, worker_id, lease_id):
+        """Bounded: CORE restart does not issue or extend the previous lease."""
+        return self._recovered_task(dispatch_id, worker_id, lease_id) is not None
+
+    @synchronized
+    def finish_recovered_attempt(self, dispatch_id, worker_id, lease_id, result, failed):
+        entry = self._recovered_task(dispatch_id, worker_id, lease_id)
+        if entry is None:
+            return False
+        job_id, job, task = entry
+        before = deepcopy(job)
+        failed = failed or result is None
+        if not failed:
+            try:
+                json.dumps(result, allow_nan=False)
+            except (TypeError, ValueError, RecursionError):
+                failed = True
+        if failed:
+            # Even a failed response does not prove no external effect occurred.
+            task.update(recovery="manual_review",
+                        error="Interrupted attempt requires lease reconciliation: Worker reported failure")
+        else:
+            task.update(status="COMPLETED", output=deepcopy(result), progress_percent=100,
+                        error=None, recovery="confirmed")
+        self._reconcile_interrupted(job_id)
+        # Fence acknowledgement before advancing the graph.
+        try:
+            self.state.save_job(job_id, job)
+        except Exception:
+            self._jobs[job_id] = before
+            raise
+        return True
+
+    @synchronized
+    def close_interrupted_task(self, job_id, task_id, expected_revision):
+        """Operator decision after reviewing an uncertain external result: fail, never replay."""
+        job = self._jobs[job_id]
+        task = job["tasks"][task_id]
+        if (job["status"] != "PAUSED" or task["status"] != "INTERRUPTED"
+                or task.get("recovery") != "manual_review" or task.get("revision") != expected_revision):
+            raise ValueError("Task is not the expected attempt awaiting manual review")
+        task.update(status="FAILED", recovery="closed",
+                    error="Operator closed the interrupted attempt without replay")
+        job["status"] = "FAILED"
+        job.pop("resume_after_recovery", None)
+        for key, other in job["tasks"].items():
+            if other["status"] in {"RUNNING", "INTERRUPTED"}:
+                self.dispatcher.revoke_task(other["dispatch_id"])
+                self._attempts.pop((job_id, key), None)
+                other.update(status="CANCELLED", recovery="closed")
+        self.state.save_job(job_id, job)
+        return self.get_job_status(job_id)
 
     @synchronized
     def create_job(self, definition: dict, params: dict | None = None) -> str:
@@ -129,6 +241,7 @@ class WorkflowEngine:
             job = self._jobs[job_id]
             if job.get("execution_mode") == "legacy":
                 return
+            self._reconcile_interrupted(job_id)
             definitions = {task["id"]: task for task in job["definition"]["tasks"]}
             for task_id, task in job["tasks"].items():
                 definition = definitions[task_id]
@@ -195,9 +308,12 @@ class WorkflowEngine:
                 except RuntimeError as exc:
                     task["error"] = str(exc)
                     continue
+                transport = self.dispatcher._transports.get(lease["worker_id"])
                 task.update(status="RUNNING", dispatch_id=dispatch_id, lease_id=lease["lease_id"],
                             worker_id=lease["worker_id"], attempts=task.get("attempts", 0) + 1,
-                            deadline=time() + definition.get("timeout_minutes", 60) * 60)
+                            deadline=time() + definition.get("timeout_minutes", 60) * 60,
+                            delivery_started=False if getattr(transport, "durable_before_delivery", False) else None,
+                            recovery=None, recovery_lease_expires_at=lease["expires_at"].timestamp())
                 self._attempts[key] = (lease, future)
             tasks = list(job["tasks"].values())
             job["progress"] = int(100 * sum(task["status"] in {"COMPLETED", "SKIPPED"} for task in tasks) / len(tasks))
@@ -255,6 +371,9 @@ class WorkflowEngine:
                 if expanded == affected:
                     break
                 affected = expanded
+            if any(job["tasks"][key]["status"] == "INTERRUPTED" or
+                   job["tasks"][key].get("recovery") == "closed" for key in affected):
+                raise ValueError("Interrupted attempt requires lease reconciliation before revision")
             definitions = {task["id"]: task for task in job["definition"]["tasks"]}
             definitions[task_id]["input"] = deepcopy(inputs)
             for key in affected:
@@ -275,6 +394,8 @@ class WorkflowEngine:
             raise ValueError(f"Job {job_id} not found")
 
         job = self._jobs[job_id]
+        if job.pop("resume_after_recovery", None):
+            self.state.save_job(job_id, job)
         if job["status"] not in {"IN_PROGRESS", "FAILED", "COMPLETED"}:
             return self.get_job_status(job_id)
 
@@ -291,7 +412,8 @@ class WorkflowEngine:
         job = self._jobs[job_id]
         if job["status"] != "PAUSED":
             return self.get_job_status(job_id)
-        if any(task["status"] == "RUNNING" and (job_id, key) not in self._attempts
+        if any(task["status"] == "INTERRUPTED" or task.get("recovery") == "closed" or
+               (task["status"] == "RUNNING" and (job_id, key) not in self._attempts)
                for key, task in job["tasks"].items()):
             raise ValueError("Interrupted attempt requires lease reconciliation before resume")
 
@@ -308,8 +430,9 @@ class WorkflowEngine:
 
         job = self._jobs[job_id]
         job["status"] = "CANCELLED"
+        job.pop("resume_after_recovery", None)
         for task_id, task in job["tasks"].items():
-            if task["status"] == "RUNNING":
+            if task["status"] in {"RUNNING", "INTERRUPTED"}:
                 self.dispatcher.revoke_task(task["dispatch_id"])
                 self._attempts.pop((job_id, task_id), None)
                 task["status"] = "CANCELLED"
@@ -332,6 +455,7 @@ class WorkflowEngine:
                 "output": deepcopy(v.get("output")),
                 "approval": v.get("approval", "APPROVED"),
                 "revision": v.get("revision", 1),
+                **({"recovery": v["recovery"]} if v.get("recovery") else {}),
             } for k, v in job["tasks"].items()},
             "progress": job["progress"],
         }
