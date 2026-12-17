@@ -28,7 +28,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY_PATH = ROOT / "config" / "components.json"
 VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)\.(\d+)$")
-TAG_RE = re.compile(r"^([a-z][a-z0-9-]*)\.(\d+\.\d+\.\d+\.\d+)$")
+TAG_RE = re.compile(r"^([a-z][a-z0-9_-]*)\.(\d+\.\d+\.\d+\.\d+)$")
 MANIFEST_FORMAT = 1
 FIRST_VERSION = "0.0.0.1"
 
@@ -77,7 +77,7 @@ def version_key(component: str, value: str, registry: dict | None = None) -> tup
 
 def tag_name(component: str, version: str) -> str:
     parse_version(version)
-    if not re.fullmatch(r"[a-z][a-z0-9-]*", component):
+    if not re.fullmatch(r"[a-z][a-z0-9_-]*", component):
         raise ComponentError(f"Invalid component id: {component!r}")
     return f"{component}.{version}"
 

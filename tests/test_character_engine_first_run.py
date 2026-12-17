@@ -21,7 +21,6 @@ def signed_package(tmp_path, monkeypatch):
                                 system_versions={"core_runtime": "0.0.5.79"})
     revision = "a" * 40
     package_path = tmp_path / "character_engine.json"
-    monkeypatch.setattr(first_run, "load_release_identity", lambda: {"commit_sha": revision})
     monkeypatch.setattr(first_run, "CHARACTER_PACKAGE", package_path)
     manifest = {
         "schema_version": "2.0", "name": "character_engine", "module_id": "character_engine",
@@ -41,7 +40,7 @@ def signed_package(tmp_path, monkeypatch):
     return lifecycle, write, package_path
 
 
-def test_only_exact_verified_release_package_is_offered(signed_package):
+def test_only_a_verified_compatible_official_package_is_offered(signed_package):
     lifecycle, write, path = signed_package
     assert first_run._character_engine_package(lifecycle) is None
     package = write()
@@ -50,9 +49,13 @@ def test_only_exact_verified_release_package_is_offered(signed_package):
     path.write_text(json.dumps(package))
     assert first_run._character_engine_package(lifecycle) is None
     for changes in ({"module_id": "other"}, {"core_compatibility": {"min": "0.0.5.80"}},
-                    {"provenance": {**package["manifest"]["provenance"], "revision": "b" * 40}}):
+                    {"publisher": "acme"},
+                    {"provenance": {**package["manifest"]["provenance"], "repository": "github.com/acme/x"}}):
         write(**changes)
         assert first_run._character_engine_package(lifecycle) is None
+    # An independent module release has its own revision, not the CORE release commit.
+    write(provenance={**package["manifest"]["provenance"], "revision": "b" * 40})
+    assert first_run._character_engine_package(lifecycle) is not None
 
 
 def test_reconcile_requires_opt_in_and_ready_dependencies_then_worker(signed_package, monkeypatch):

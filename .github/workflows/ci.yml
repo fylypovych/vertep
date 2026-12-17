@@ -63,7 +63,7 @@ jobs:
           # must keep coverage; docs and separately run browser tests need not run it.
           outputs = dict(impact["ci"])
           outputs["local-contracts"] = impact["full_suite"] or bool(impact["components"])
-          outputs["character-engine"] = impact["full_suite"] or bool({"characters", "character-engine"} & set(impact["components"]))
+          outputs["character-engine"] = impact["full_suite"] or bool({"characters", "character_engine"} & set(impact["components"]))
           for name, enabled in outputs.items():
               print(f"{name}={str(enabled).lower()}")
           PY

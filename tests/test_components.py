@@ -12,6 +12,8 @@ from core import components as c
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY = c.load_registry()
 MODULES = sorted(name for name, spec in REGISTRY["components"].items() if spec["kind"] == "module")
+# Modules that joined the module releases after the #509 transition (no shared-history base).
+LATE = {"lab", "character_engine"}
 
 
 # -- change impact (CI rule) --------------------------------------------------------------
@@ -126,8 +128,9 @@ def test_shared_history_maps_misnamed_commits_and_finds_the_last_change():
 
 def test_every_module_declares_its_transition_version_and_legacy_values_rank_below_it():
     module_dirs = {path.parent.name for path in (ROOT / "modules").glob("*/manifest.yaml")}
-    # Every official module is a registered component; the LAB keeps its manifest beside its deployment.
-    assert module_dirs | {"lab"} == set(MODULES)
+    # Every official module is a registered component; the LAB keeps its manifest beside its deployment,
+    # Character Engine generates its manifest with its package (release_input.py).
+    assert module_dirs | LATE == set(MODULES)
     assert REGISTRY["components"]["lab"]["version_source"] == "deploy/lab/manifest.yaml"
     for module in MODULES:
         spec = REGISTRY["components"][module]
@@ -243,7 +246,7 @@ def test_the_component_workflow_publishes_only_after_tests_and_never_as_latest()
 def test_the_transition_record_matches_the_registry_and_the_manifests():
     transition = json.loads((ROOT / "config" / "component-transition.json").read_text())
     # The LAB joined the component releases after the #509 transition (#523, base from history).
-    assert set(transition["modules"]) == set(MODULES) - {"lab"}
+    assert set(transition["modules"]) == set(MODULES) - LATE
     for module, entry in transition["modules"].items():
         spec = REGISTRY["components"][module]
         assert entry["base"] == spec["transition_base"], module
@@ -276,7 +279,7 @@ def test_the_full_history_reconciles_with_the_changelog_count_of_issue_509():
     # The bases are a snapshot at the transition; later releases (this very renumbering) do not move them.
     snapshot = [(v, files) for v, files in releases
                 if c.parse_version(v) <= c.parse_version(transition["last_shared_version"])]
-    for module in set(MODULES) - {"lab"}:
+    for module in set(MODULES) - LATE:
         assert c.last_shared_change(module, snapshot) == REGISTRY["components"][module]["transition_base"], module
 
 
@@ -300,8 +303,8 @@ def test_every_module_with_a_container_gets_a_signed_package_core_accepts(tmp_pa
     from core.module.packages import verify_package
     private, trust = _ed25519_trust(tmp_path)
     for module, spec in REGISTRY["components"].items():
-        if not spec.get("image"):
-            continue
+        if not spec.get("image") or spec["image"].get("builder"):
+            continue  # a builder-made package (Character Engine) is covered by its own tests
         image = f"ghcr.io/fylypovych/{spec['image']['name']}@sha256:" + "a" * 64
         extra = {item["service"]: f"ghcr.io/fylypovych/{item['name']}@sha256:" + "b" * 64
                  for item in spec.get("extra_images", [])}

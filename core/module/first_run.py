@@ -4,12 +4,10 @@ import asyncio
 import hashlib
 import json
 import logging
-import re
 from pathlib import Path
 
 from core.first_run import _read, _write
 from core.logging_config import secret_redact
-from core.release_identity import load_release_identity
 
 from .lifecycle import BUNDLED, INSTALLED, LifecycleError, bundled_manifest, migration_sources
 
@@ -41,16 +39,12 @@ def _character_engine_package(lifecycle):
         if not isinstance(package, dict) or set(package) != {"manifest", "files", "signature", "signer"}:
             return None
         manifest = lifecycle.verify(package)
-        identity = load_release_identity() or {}
-        release_sha = identity.get("commit_sha", "")
-        if not re.fullmatch(r"[a-f0-9]{40}", release_sha):
-            return None
+        # An independent module release: its own revision, not the CORE release commit.
         if (manifest.module_id != CHARACTER_ENGINE or manifest.kind != "application"
                 or not manifest.core_compatible(lifecycle.system_versions.get("core_runtime"))
                 or manifest.placement["target"] == "isolated_lab"
                 or manifest.publisher != "vertep"
                 or (manifest.provenance or {}).get("repository", "").lower() != "github.com/fylypovych/vertep"
-                or (manifest.provenance or {}).get("revision") != release_sha
                 or (manifest.provenance or {}).get("forked_from")):
             return None
         migration_sources(package, manifest)

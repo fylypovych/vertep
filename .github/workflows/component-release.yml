@@ -182,7 +182,53 @@ jobs:
             assets=()
             manifest_args=()
             image_name="$(field "$component" image name)"
-            if [ -n "$image_name" ]; then
+            if [ "$(field "$component" image builder)" = "character_engine" ]; then
+              # Character Engine: hash-pinned wheels, a pinned base image and an offline build;
+              # the image is checked against its exact sources before its package is signed.
+              ref="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${image_name}"
+              python -m pip install -r requirements.txt
+              base="docker.io/library/python:3.12-slim-bookworm"
+              echo "Resolving the Character Engine base image: $base"
+              for delay in 0 5 15; do
+                sleep "$delay"
+                if docker buildx imagetools inspect "$base" > "${out}/base-inspect.txt"; then
+                  break
+                fi
+                rm -f "${out}/base-inspect.txt"
+              done
+              if [[ ! -s "${out}/base-inspect.txt" ]]; then
+                echo "::error::Failed to inspect the Character Engine base image after three attempts"
+                exit 1
+              fi
+              # Finish reading buildx output before parsing it; an early exit in
+              # a live pipe can terminate the producer under pipefail.
+              base_digest="$(awk '/^Digest:/ { print $2; exit }' "${out}/base-inspect.txt")"
+              if [[ ! "$base_digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+                echo "::error::Character Engine base image inspection did not return a valid digest"
+                exit 1
+              fi
+              python -m pip download --only-binary=:all: --require-hashes \
+                -r modules/character_engine/packaging/runtime-requirements.txt --dest "${out}/wheels"
+              python -m modules.character_engine.packaging.image context \
+                --base-image "docker.io/library/python@${base_digest}" --source-revision "$GITHUB_SHA" \
+                --wheelhouse "${out}/wheels" --output "${out}/context.tar" > "${out}/build-args.json"
+              build_args=()
+              for name in BASE_IMAGE SOURCE_REVISION ADAPTER_SHA256 UI_SHA256; do
+                build_args+=(--build-arg "$name=$(jq -er --arg key "$name" '.[$key]' "${out}/build-args.json")")
+              done
+              docker buildx build --platform linux/amd64,linux/arm64 --network=none --push \
+                --tag "${ref}:component-${version}" --metadata-file "${out}/image.json" \
+                --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+                "${build_args[@]}" - < "${out}/context.tar"
+              digest="$(jq -er '."containerimage.digest"' "${out}/image.json")"
+              docker pull "${ref}@${digest}"
+              python -m modules.character_engine.packaging.image preflight --image "${ref}@${digest}" --source-revision "$GITHUB_SHA"
+              bash scripts/smoke-character-engine-image.sh "${ref}@${digest}"
+              python scripts/component-release.py package --component "$component" --private-key "$module_key" \
+                --image "${ref}@${digest}" --revision "$GITHUB_SHA" --output "${out}/package.json"
+              assets+=("${out}/package.json" "${out}/package.json.sha256")
+              manifest_args+=(--image "$digest" --artifact "package.json=${out}/package.json")
+            elif [ -n "$image_name" ]; then
               # The module's own container, pinned by digest inside its signed package.
               ref="ghcr.io/${GITHUB_REPOSITORY_OWNER}/${image_name}"
               docker buildx build --platform linux/amd64,linux/arm64 --push \

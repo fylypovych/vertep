@@ -25,7 +25,9 @@ from runpy import run_path
 
 CHARACTERS = Path(__file__).resolve().parents[1] / "modules/characters"
 characters_package = run_path(str(CHARACTERS / "build.py"))["package"]
-from modules.character_engine.packaging.release_input import CORE_VERSION, unsigned_package
+from modules.character_engine.packaging.release_input import unsigned_package
+
+CORE_RUNTIME = "0.0.6.1"  # any CORE inside the package range [CORE_MIN, CORE_MAX]
 
 pytest_plugins = ("tests.module_postgres",)
 
@@ -34,17 +36,17 @@ pytest_plugins = ("tests.module_postgres",)
 def test_signed_two_mode_packages_and_restore(module_postgres, tmp_path):
     import psycopg
     image = "fixture.invalid/engine@sha256:" + "1" * 64
-    package = unsigned_package(image, "2" * 40, CORE_VERSION)
+    package = unsigned_package(image, "2" * 40)
     key = Ed25519PrivateKey.generate()
     signer = "synthetic-539-staging"
     pub = key.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
     trust = TrustStore({"vertep": Publisher("vertep", {signer: pub}, [bundle.REPOSITORY])})
-    store = ModulePackages(tmp_path / "trust", trust, {"core_runtime": CORE_VERSION})
+    store = ModulePackages(tmp_path / "trust", trust, {"core_runtime": CORE_RUNTIME})
     engine = sign_package(package, key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()), signer)
     characters = characters_package("0.0.4.24", image, key, signer, "vertep", bundle.REPOSITORY)
     db = ModuleDatabase(module_postgres)
     life = ModuleLifecycle(tmp_path / "lifecycle", store.verify, database=db,
-                           system_versions={"core_runtime": CORE_VERSION})
+                           system_versions={"core_runtime": CORE_RUNTIME})
     for module, package in (("characters", characters), ("character_engine", engine)):
         assert life.install(package)["state"] == "INSTALLED"
         assert life.activate(module)["state"] == "ACTIVE"

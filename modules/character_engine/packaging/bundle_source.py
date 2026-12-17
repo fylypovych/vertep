@@ -86,12 +86,14 @@ class Qualification:
     cycle_migration_sha256: str | None = None
     goal_migration_sha256: str | None = None
     reflection_migration_sha256: str | None = None
+    core_max: str | None = None  # None: exactly core_version
 
     def __post_init__(self):
         checks = (
             (self.image, IMAGE_REF, "image digest reference"),
             (self.source_revision, REVISION, "full source revision"),
             (self.core_version, VERSION, "tested CORE version"),
+            (self.core_max or self.core_version, VERSION, "maximum CORE version"),
             (self.ui_sha256, SHA256, "UI digest"),
             (self.migration_sha256, SHA256, "migration digest"),
         )
@@ -236,8 +238,8 @@ def _verify_manifest(data: dict, qualified: Qualification) -> None:
     if (type(desc) is not str or not 0 < len(desc) <= 512 or not desc.isprintable()
             or type(version) is not str or len(version) > 32 or VERSION.fullmatch(version) is None):
         raise ValueError("complete module description and version are required")
-    if data["core_compatibility"] != {"min": qualified.core_version, "max": qualified.core_version}:
-        raise ValueError("status candidate must pin the exact tested CORE version")
+    if data["core_compatibility"] != {"min": qualified.core_version, "max": qualified.core_max or qualified.core_version}:
+        raise ValueError("status candidate must declare the qualified CORE range")
     p = _fields(data["placement"], {"target", "scaling", "requires_gpu"}, "unexpected placement")
     if p["target"] != "any" or p["scaling"] != "single_owner" or p["requires_gpu"] is not False:
         raise ValueError("expected single-owner CPU placement")
@@ -362,7 +364,11 @@ def _read(path: Path, limit: int) -> bytes:
     return raw
 
 
-def validate_characters_dependency(raw: bytes, core_version: str) -> None:
+def _version_tuple(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in version.split("."))
+
+
+def validate_characters_dependency(raw: bytes, core_version: str, core_max: str | None = None) -> None:
     """Check the paired source manifest, not its signature or installed state."""
     import yaml
 
@@ -376,12 +382,13 @@ def validate_characters_dependency(raw: bytes, core_version: str) -> None:
     if not (
         provider.module_id == "characters"
         and provider.kind == "application"
-        and provider.version == "0.0.4.24"
+        and _version_tuple(provider.version) >= (0, 0, 4, 24)
         and provider.core_compatible(core_version)
+        and provider.core_compatible(core_max or core_version)
         and {"type": "api", "name": MEMORY_REQUIREMENT["name"], "version": "1.0"} in provider.provides
         and {"id": "m004_conversation_memory", "version": "0.0.4.24"} in provider.migrations
     ):
-        raise ValueError("unified memory requires Characters 0.0.4.24 with API 1.0 and m004 on the tested CORE")
+        raise ValueError("unified memory requires Characters 0.0.4.24+ with API 1.0 and m004 on the tested CORE range")
 
 
 def main(argv: list[str] | None = None) -> int:
