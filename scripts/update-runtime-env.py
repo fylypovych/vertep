@@ -5,6 +5,8 @@ import argparse
 import json
 import os
 import stat
+import sys
+import tempfile
 from pathlib import Path
 
 
@@ -45,6 +47,49 @@ def read_env(path: Path) -> tuple[list[str], dict[str, str]]:
             key, value = line.split("=", 1)
             values[key] = value
     return lines, values
+
+
+def sync_host_worker(root: Path, release: Path) -> None:
+    """Install only the Worker files imported by the host deployment executor."""
+    source = release / "worker"
+    files = [source / name for name in ("__init__.py", "application_container.py")]
+    if source.is_symlink() or any(path.is_symlink() for path in files):
+        raise ValueError("invalid symlink in host Worker runtime")
+    if all(not path.exists() for path in files):
+        return  # rollback to a legacy bundle without a host Worker runtime
+    if not all(path.is_file() for path in files):
+        raise ValueError("incomplete host Worker runtime")
+    target = root / "worker"
+    if target.is_symlink():
+        raise ValueError("host Worker directory must not be a symlink")
+    target.mkdir(mode=0o750, exist_ok=True)
+    for path in files:
+        destination = target / path.name
+        if not destination.is_symlink() and destination.exists() and destination.samefile(path):
+            continue
+        with tempfile.NamedTemporaryFile(dir=target, prefix=".host-worker-", delete=False) as output:
+            temporary = Path(output.name)
+            try:
+                output.write(path.read_bytes())
+                output.flush()
+                os.fchmod(output.fileno(), 0o640)
+                os.replace(temporary, destination)
+            finally:
+                temporary.unlink(missing_ok=True)
+
+
+def sync_active_host_worker(root_env: Path, manifest_path: Path, version: str) -> None:
+    """Bridge from older launchers, which run the incoming updater but don't sync Worker."""
+    root = root_env.absolute().parent
+    active = root / "current"
+    if root_env.name != ".env" or manifest_path.absolute() != active / "manifest.json":
+        return  # preview/prefetch use a staged manifest and a disposable env file
+    if not active.is_symlink():
+        raise ValueError("active release is not a symlink")
+    release = active.resolve(strict=True)
+    if release.parent != root.resolve() / "releases" or release.name != version:
+        raise ValueError("active release directory does not match the verified update")
+    sync_host_worker(root, release)
 
 
 def update(root_env: Path, manifest_path: Path, version: str) -> None:
@@ -93,6 +138,7 @@ def update(root_env: Path, manifest_path: Path, version: str) -> None:
         else:
             output.append(line)
     output.extend(f"{key}={value}" for key, value in updates.items() if key not in seen)
+    sync_active_host_worker(root_env, manifest_path, version)
     mode = stat.S_IMODE(root_env.stat().st_mode)
     temporary = root_env.with_name(f".{root_env.name}.{os.getpid()}.tmp")
     temporary.write_text("\n".join(output) + "\n", encoding="utf-8")
@@ -101,6 +147,13 @@ def update(root_env: Path, manifest_path: Path, version: str) -> None:
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["--sync-host-worker"]:
+        parser = argparse.ArgumentParser()
+        parser.add_argument("--sync-host-worker", nargs=2, required=True, type=Path,
+                            metavar=("ROOT", "RELEASE"))
+        args = parser.parse_args()
+        sync_host_worker(*args.sync_host_worker)
+        return
     parser = argparse.ArgumentParser()
     parser.add_argument("env", type=Path)
     parser.add_argument("manifest", type=Path)

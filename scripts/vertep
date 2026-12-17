@@ -66,6 +66,9 @@ archive_live(){
 }
 sync_host_runtime(){
   local release_root=$1
+  # The host deployment executor imports this pair from the flat installation.
+  # Use the installed updater before replacing it, including on rollback.
+  python3 "$ROOT/scripts/update-runtime-env.py" --sync-host-worker "$ROOT" "$release_root"
   install -d -m 0750 "$ROOT/scripts" "$ROOT/core"
   for executor in update-agent.py update-runtime-env.py vertep vertep-cli.py safe-extract.py \
                   release-layout.py startup-recovery.py watchdog.py status.py apply-deployment.py host-health.py remove-vertep.py \
