@@ -32,6 +32,7 @@ DOCUMENTATION_DIRS = ("docs/", "releases/")
 
 
 def pytest_command(workers: int) -> list[str]:
+    # The full suite also runs with --testmon-noselect: it records data for the next run.
     return [sys.executable, "-m", "pytest", "-q", "-n", str(workers), "--dist", "loadgroup"]
 
 
@@ -82,14 +83,18 @@ def main(argv: list[str]) -> int:
     pytest = pytest_command(args.workers)
     if args.base == "":
         print("No green base commit, running the full suite", flush=True)
-        return subprocess.run(pytest + pytest_args).returncode
-    paths = changed_since(args.base) if args.base else changed_files()
+        return subprocess.run(pytest + ["--testmon-noselect"] + pytest_args).returncode
+    try:
+        paths = changed_since(args.base) if args.base else changed_files()
+    except subprocess.CalledProcessError:
+        print(f"Base {args.base} is not available, running the full suite", flush=True)
+        return subprocess.run(pytest + ["--testmon-noselect"] + pytest_args).returncode
     untracked = needs_full_suite(paths)
     extra = component_tests(untracked) if untracked else []
     if extra is None:
         print("Non-Python changes outside components, running the full suite: " + ", ".join(untracked[:10])
               + (" ..." if len(untracked) > 10 else ""), flush=True)
-        return subprocess.run(pytest + pytest_args).returncode
+        return subprocess.run(pytest + ["--testmon-noselect"] + pytest_args).returncode
     print("Running the affected tests (pytest-testmon)", flush=True)
     code = subprocess.run(pytest + ["--testmon"] + pytest_args).returncode
     if code not in (0, NO_TESTS_COLLECTED):

@@ -71,10 +71,10 @@ def test_component_files_add_that_components_tests(monkeypatch):
 def test_core_non_python_change_or_no_green_base_runs_everything(monkeypatch):
     calls = _runs(monkeypatch, changed=[".github/workflows/ci.yml"])
     assert affected.main(["--base", "abc"]) == 0
-    assert "--testmon" not in calls[0]
+    assert "--testmon" not in calls[0] and "--testmon-noselect" in calls[0]
     calls = _runs(monkeypatch, changed=["core/a.py"])
     assert affected.main(["--base", ""]) == 0
-    assert "--testmon" not in calls[0]
+    assert "--testmon" not in calls[0] and "--testmon-noselect" in calls[0]
 
 
 def test_a_failure_stops_before_component_tests(monkeypatch):
@@ -88,3 +88,26 @@ def test_green_base_is_the_newest_commit_with_green_ci():
     spec.loader.exec_module(green)
     assert green.green_base(["c3", "c2", "c1"], {"c1", "c2"}) == "c2"
     assert green.green_base(["c3"], {"c1"}) == ""
+
+
+def test_an_unavailable_base_runs_everything(monkeypatch):
+    """CI 0.0.5.99: a shallow checkout had no base commit and the job crashed."""
+    from types import SimpleNamespace
+    calls = []
+
+    def run(command, **kwargs):
+        if command[:2] == ["git", "diff"]:
+            raise affected.subprocess.CalledProcessError(128, command)
+        calls.append(command)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(affected.subprocess, "run", run)
+    assert affected.main(["--base", "abc"]) == 0
+    assert len(calls) == 1 and "--testmon-noselect" in calls[0]
+
+
+def test_local_contracts_has_the_history_for_its_base():
+    import yaml
+    job = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]["local-contracts"]
+    checkout = next(step for step in job["steps"] if "checkout" in step.get("uses", ""))
+    assert checkout["with"]["fetch-depth"] == 0
