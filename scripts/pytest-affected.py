@@ -1,27 +1,38 @@
 #!/usr/bin/env python3
-"""Local test run for the owner command ``тест`` (owner decision 29.11.2026).
+"""Run only the tests affected by a change (owner decisions 29.11 and 17.12.2026).
 
-``тест`` runs only the tests affected by the working-tree changes; the full suite runs in
-CI after the push (and ``реліз`` keeps the full local run, AGENTS.md §2.9).
+Once a version passed every test, the next one runs only what its change affects:
+locally for ``тест``/``реліз`` (the working-tree changes) and in CI, Component releases
+and the Vertep Release workflow (``--base``: the changes since the last green commit,
+``scripts/ci-green-base.py``).
 
-* Only Python code and documentation changed -> ``pytest --testmon``: pytest-testmon
-  selects the tests whose executed code changed (its data lives in ``.testmondata``;
-  the first run, or a dependency change, runs everything and records the baseline).
-* Anything else changed (YAML, Dockerfiles, workflows, shell, web assets, ...) -> the full
-  suite: testmon only tracks executed Python code, so it cannot see such changes.
+* Python code -> ``pytest --testmon``: pytest-testmon selects the tests whose executed
+  code changed since its recorded run (``.testmondata``; CI keeps it in the Actions cache;
+  without data, or after a dependency change, it runs everything and records it).
+* Other files of a component (web assets, manifests, Dockerfiles, ...) -> that component's
+  tests from ``config/components.json``: testmon only tracks executed Python code.
+* Any other non-Python change (CORE/unclassified YAML, workflows, shell, config, ...) ->
+  the full suite.
 
-Extra arguments are passed to pytest. Exit code is pytest's.
+Extra arguments are passed to pytest. Exit code is pytest's; "no tests selected" is success.
 """
 
 from __future__ import annotations
 
+import argparse
 import subprocess
 import sys
+from pathlib import Path
 
-PYTEST = [sys.executable, "-m", "pytest", "-q", "-n", "8", "--dist", "loadgroup"]
+ROOT = Path(__file__).resolve().parents[1]
+NO_TESTS_COLLECTED = 5
 # Release bookkeeping and prose never change what a test executes.
 NEUTRAL_FILES = {"VERSION", "README.md", "CHANGELOG.md"}
 DOCUMENTATION_DIRS = ("docs/", "releases/")
+
+
+def pytest_command(workers: int) -> list[str]:
+    return [sys.executable, "-m", "pytest", "-q", "-n", str(workers), "--dist", "loadgroup"]
 
 
 def changed_files() -> list[str]:
@@ -39,6 +50,12 @@ def changed_files() -> list[str]:
     return paths
 
 
+def changed_since(base: str) -> list[str]:
+    """Paths changed between *base* and the working tree (a rename counts both sides)."""
+    out = subprocess.run(["git", "diff", "--no-renames", "--name-only", base],
+                         capture_output=True, text=True, check=True).stdout
+    return [path for path in out.splitlines() if path]
+
 
 def needs_full_suite(paths: list[str]) -> list[str]:
     """Changed paths testmon cannot account for."""
@@ -47,16 +64,42 @@ def needs_full_suite(paths: list[str]) -> list[str]:
             and not (path.startswith(DOCUMENTATION_DIRS) and path.endswith((".md", ".txt")))]
 
 
+def component_tests(paths: list[str]) -> list[str] | None:
+    """Tests of the components owning *paths*; None when only the full suite covers them."""
+    sys.path.insert(0, str(ROOT))
+    from core import components
+
+    impact = components.impact(paths)
+    return None if impact.full_suite else impact.tests
+
+
 def main(argv: list[str]) -> int:
-    untracked = needs_full_suite(changed_files())
-    if untracked:
-        print("Non-Python changes, running the full suite: " + ", ".join(untracked[:10])
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--base", default=None,
+                        help="compare with this commit; an empty value (no green commit) runs everything")
+    parser.add_argument("--workers", type=int, default=8)
+    args, pytest_args = parser.parse_known_args(argv)
+    pytest = pytest_command(args.workers)
+    if args.base == "":
+        print("No green base commit, running the full suite", flush=True)
+        return subprocess.run(pytest + pytest_args).returncode
+    paths = changed_since(args.base) if args.base else changed_files()
+    untracked = needs_full_suite(paths)
+    extra = component_tests(untracked) if untracked else []
+    if extra is None:
+        print("Non-Python changes outside components, running the full suite: " + ", ".join(untracked[:10])
               + (" ..." if len(untracked) > 10 else ""), flush=True)
-        command = PYTEST + argv
-    else:
-        print("Python-only changes, running the affected tests (pytest-testmon)", flush=True)
-        command = PYTEST + ["--testmon"] + argv
-    return subprocess.run(command).returncode
+        return subprocess.run(pytest + pytest_args).returncode
+    print("Running the affected tests (pytest-testmon)", flush=True)
+    code = subprocess.run(pytest + ["--testmon"] + pytest_args).returncode
+    if code not in (0, NO_TESTS_COLLECTED):
+        return code
+    if extra:
+        print("Component tests for non-Python changes: " + " ".join(extra), flush=True)
+        # A second report must not overwrite the first one.
+        args_again = [f"{arg}.components.xml" if arg.startswith("--junitxml=") else arg for arg in pytest_args]
+        code = subprocess.run(pytest + ["--testmon-noselect"] + args_again + extra).returncode
+    return 0 if code == NO_TESTS_COLLECTED else code
 
 
 if __name__ == "__main__":

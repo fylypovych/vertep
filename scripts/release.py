@@ -224,8 +224,9 @@ def prepare_release(root: Path, *, skip_tests: bool) -> str:
     if not skip_tests:
         run(root, [sys.executable, "-m", "compileall", "-q", "core", "adapters",
                    "worker", "scripts", "installer", "tests", "lab"], capture=False)
+        # Owner decision 17.12.2026: only the tests the uncommitted change affects.
         result = subprocess.run(
-            [sys.executable, "-m", "pytest", "-q", "--ignore=tests/test_browser_e2e.py"],
+            [sys.executable, str(root / "scripts" / "pytest-affected.py"), "--ignore=tests/test_browser_e2e.py"],
             cwd=root, text=True, encoding="utf-8", errors="replace",
             capture_output=True, check=True
         )

@@ -4,7 +4,14 @@ on:
   push:
   pull_request:
   # A «пуш» commit carries [skip ci]; «реліз» dispatches CI for that exact SHA (AGENTS.md §2.10).
+  # Every run tests only the change since the last green commit (owner decision 17.12.2026);
+  # `full` runs every job regardless.
   workflow_dispatch:
+    inputs:
+      full:
+        description: 'Run every job, not only the change since the last green commit'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -12,7 +19,11 @@ permissions:
 jobs:
   changes:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
     outputs:
+      base: ${{ github.event.pull_request.base.sha || steps.base.outputs.sha }}
       moneyprinter: ${{ steps.filter.outputs.moneyprinter }}
       bootstrap: ${{ steps.filter.outputs.bootstrap }}
       media: ${{ steps.filter.outputs.media }}
@@ -30,9 +41,16 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+      - id: base
+        # The newest commit with green CI: the change since it is what this run tests.
+        # Empty when unknown -> the impact is unknown -> everything runs.
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "sha=$(python scripts/ci-green-base.py)" >> "$GITHUB_OUTPUT"
       - id: filter
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || steps.base.outputs.sha }}
         run: |
           set -euo pipefail
           python scripts/component-release.py impact --base "$BASE_SHA" --head HEAD > impact.json
@@ -52,7 +70,7 @@ jobs:
 
   gpu-built-inventory:
     needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.gpu == 'true'
+    if: inputs.full || needs.changes.outputs.gpu == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -86,7 +104,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.core == 'true' || needs.changes.outputs.infrastructure == 'true'
+    if: inputs.full || needs.changes.outputs.core == 'true' || needs.changes.outputs.infrastructure == 'true'
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -104,7 +122,7 @@ jobs:
 
   local-contracts:
     needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.local-contracts == 'true'
+    if: inputs.full || needs.changes.outputs.local-contracts == 'true'
     runs-on: ubuntu-24.04
     # The suite also runs the Docker-backed standard consumer tests (~16 min before #393).
     timeout-minutes: 45
@@ -153,7 +171,16 @@ jobs:
         run: |
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq auditd
           sudo auditctl -a always,exit -F arch=b64 -S kill -S tkill -S tgkill -k vertep_signal
+      - name: Restore the recorded test dependencies (pytest-testmon)
+        uses: actions/cache/restore@v4
+        with:
+          path: .testmondata
+          key: testmon-${{ github.sha }}
+          restore-keys: testmon-
       - name: Run test suite
+        env:
+          # Empty (no green commit, or `full`) -> the full suite.
+          GREEN_BASE: ${{ inputs.full != true && needs.changes.outputs.base || '' }}
         run: |
           openssl version
           ( sudo tail -n0 -F /var/log/audit/audit.log | grep --line-buffered 'key="vertep_signal"' | sed -u 's/^/[signal] /' ) &
@@ -161,7 +188,13 @@ jobs:
           # The Docker-backed standard consumer tests are required in fleet-persistence-runtime-acceptance;
           # running them here too doubled the job time past its limit.
           # Three runners were shut down right at these cancel/kill tests: they run in fleet-cancel-path.
-          python -m pytest -v -n 2 --dist loadgroup --durations=25 --ignore=tests/test_core_rollout_coordinator.py -o junit_family=legacy -o faulthandler_timeout=600 --junitxml="$RUNNER_TEMP/local-contracts.xml" --basetemp="$RUNNER_TEMP/local-contracts"             --ignore=tests/test_standard_host_consumer_docker.py --ignore=tests/test_standard_core_consumer_docker.py
+          python scripts/pytest-affected.py --base "$GREEN_BASE" --workers 2 -v --durations=25 --ignore=tests/test_core_rollout_coordinator.py -o junit_family=legacy -o faulthandler_timeout=600 --junitxml="$RUNNER_TEMP/local-contracts.xml" --basetemp="$RUNNER_TEMP/local-contracts"             --ignore=tests/test_standard_host_consumer_docker.py --ignore=tests/test_standard_core_consumer_docker.py
+      - name: Save the recorded test dependencies for the next run
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .testmondata
+          key: testmon-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Збереження exact-SHA process та trust acceptance evidence
         if: always()
         uses: actions/upload-artifact@v7
@@ -218,7 +251,7 @@ jobs:
 
   character-engine-install-acceptance:
     needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.character-engine == 'true'
+    if: inputs.full || needs.changes.outputs.character-engine == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     env:
@@ -256,7 +289,7 @@ jobs:
 
   postgres-backfill:
     needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.database == 'true'
+    if: inputs.full || needs.changes.outputs.database == 'true'
     # Issue #135: the backfill/lifecycle evidence must run against a real,
     # disposable PostgreSQL — a skipped integration test is not a PASS.
     runs-on: ubuntu-24.04
@@ -290,7 +323,7 @@ jobs:
 
   fleet-persistence-runtime-acceptance:
     needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.core == 'true' || needs.changes.outputs.database == 'true' || needs.changes.outputs.infrastructure == 'true' || needs.changes.outputs.bootstrap == 'true' || needs.changes.outputs.web-ui == 'true'
+    if: inputs.full || needs.changes.outputs.core == 'true' || needs.changes.outputs.database == 'true' || needs.changes.outputs.infrastructure == 'true' || needs.changes.outputs.bootstrap == 'true' || needs.changes.outputs.web-ui == 'true'
     # #378/#379: these two remaining boundaries need a real PostgreSQL epoch,
     # Linux process groups and Docker-backed healthy CORE dependencies.  They
     # are fail-closed rather than local skips.
@@ -382,7 +415,7 @@ jobs:
 
   fleet-rollout-acceptance:
     needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.core == 'true' || needs.changes.outputs.database == 'true' || needs.changes.outputs.infrastructure == 'true' || needs.changes.outputs.bootstrap == 'true'
+    if: inputs.full || needs.changes.outputs.core == 'true' || needs.changes.outputs.database == 'true' || needs.changes.outputs.infrastructure == 'true' || needs.changes.outputs.bootstrap == 'true'
     # Rollout half of the fleet matrix, apart so both halves finish sooner. The same
     # tests and the same fail-closed settings as fleet-persistence-runtime-acceptance.
     # Two parts of near-equal length: the workers-first test alone takes about 5 minutes.
@@ -443,7 +476,7 @@ jobs:
 
   fleet-cancel-path-acceptance:
     needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.core == 'true' || needs.changes.outputs.database == 'true' || needs.changes.outputs.infrastructure == 'true' || needs.changes.outputs.bootstrap == 'true'
+    if: inputs.full || needs.changes.outputs.core == 'true' || needs.changes.outputs.database == 'true' || needs.changes.outputs.infrastructure == 'true' || needs.changes.outputs.bootstrap == 'true'
     # #396: cancelling an active standard apply shut the hosted runner down mid-run.
     # These tests run apart from the fleet job, with every kill/tgkill syscall audited
     # and streamed live, so the log names the sender and target even if the runner dies.
@@ -523,7 +556,7 @@ jobs:
 
   media-acceptance:
     needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.media == 'true'
+    if: inputs.full || needs.changes.outputs.media == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -586,7 +619,7 @@ jobs:
 
   web-ui-tests:
     needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.web-ui == 'true'
+    if: inputs.full || needs.changes.outputs.web-ui == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -653,7 +686,7 @@ jobs:
 
   infrastructure-qualification:
     needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.infrastructure == 'true'
+    if: inputs.full || needs.changes.outputs.infrastructure == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -683,7 +716,7 @@ jobs:
 
   bootstrap-lifecycle-acceptance:
     needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.bootstrap == 'true'
+    if: inputs.full || needs.changes.outputs.bootstrap == 'true'
     # #384/#388 B2: the executor trust matrix runs inside a linux/<arch> container
     # (QEMU for arm64); the Docker apply executor runs on the host daemon.
     # B1 publication and B3 host TLS remain separate gates.
@@ -722,7 +755,7 @@ jobs:
 
   ubuntu-bootstrap-lifecycle:
     needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.bootstrap == 'true'
+    if: inputs.full || needs.changes.outputs.bootstrap == 'true'
     # #388 B3: run the real bootstrap.sh on a disposable Ubuntu 24.04 runner:
     # pinned container runtime, latest published signed release, HTTPS handshake,
     # certificate renewal picked up by the proxy reload, data/credentials kept
@@ -763,7 +796,7 @@ jobs:
 
   persistence-trust-acceptance:
     needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.infrastructure == 'true'
+    if: inputs.full || needs.changes.outputs.infrastructure == 'true'
     # #374/#375: these checks must run against the runner's Linux Docker
     # daemon.  A local skipped Docker marker is never acceptance evidence.
     runs-on: ubuntu-24.04
@@ -810,7 +843,7 @@ jobs:
 
   moneyprinter-pinned-image:
     needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.moneyprinter == 'true'
+    if: inputs.full || needs.changes.outputs.moneyprinter == 'true'
     # #376: this is the only proof that builds and executes the agreed pinned
     # upstream; fixture/stand-in tests cannot make this job green. The other pinned
     # jobs load this exact image, so all evidence of a SHA keeps one image digest.
@@ -862,7 +895,7 @@ jobs:
 
   moneyprinter-pinned-media:
     needs: [changes, moneyprinter-pinned-image]
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.moneyprinter == 'true'
+    if: inputs.full || needs.changes.outputs.moneyprinter == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -910,7 +943,7 @@ jobs:
 
   moneyprinter-pinned-lifecycle:
     needs: [changes, moneyprinter-pinned-image]
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.moneyprinter == 'true'
+    if: inputs.full || needs.changes.outputs.moneyprinter == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -959,7 +992,7 @@ jobs:
 
   moneyprinter-pinned-runtime:
     needs: [changes, moneyprinter-pinned-image, moneyprinter-pinned-media, moneyprinter-pinned-lifecycle]
-    if: always() && (github.event_name == 'workflow_dispatch' || needs.changes.outputs.moneyprinter == 'true')
+    if: always() && (inputs.full || needs.changes.outputs.moneyprinter == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:

@@ -293,7 +293,8 @@ def test_c24_lifecycle_and_api_block_web_ui_and_sources_paginate(tmp_path, monke
 def test_c26_release_workflow_hardening_and_comfyui_amd():
     wf = yaml.safe_load((ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8"))
     assert wf["permissions"] == {"contents": "read"}
-    assert wf["jobs"]["prepare"]["permissions"] == {"contents": "read"}
+    # prepare reads CI runs to test only the change since the last green commit (17.12.2026).
+    assert wf["jobs"]["prepare"]["permissions"] == {"contents": "read", "actions": "read"}
     assert wf["jobs"]["release-gate"]["permissions"] == {"contents": "read", "actions": "read"}
     assert wf["jobs"]["build-module-images"]["permissions"] == {"contents": "read", "packages": "write"}
     assert wf["jobs"]["build-images"]["permissions"] == {"contents": "read", "packages": "write"}

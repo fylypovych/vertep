@@ -25,7 +25,7 @@ def test_a_fleet_job_may_only_skip_unaffected_changes_and_never_fail_quietly():
             affected.add("web-ui")
         assert job["needs"] == "changes"
         assert set(job["if"].split(" || ")) == {
-            "github.event_name == 'workflow_dispatch'",
+            "inputs.full",
             *(f"needs.changes.outputs.{component} == 'true'" for component in affected),
         }
         assert not job.get("continue-on-error"), name

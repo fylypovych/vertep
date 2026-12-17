@@ -36,3 +36,55 @@ def test_rename_checks_both_exact_paths(monkeypatch):
     monkeypatch.setattr(affected.subprocess, "run",
                         lambda *args, **kwargs: SimpleNamespace(stdout="R  docs/new name.txt\x00characters/test/system_prompt.txt\x00"))
     assert affected.needs_full_suite(affected.changed_files()) == ["characters/test/system_prompt.txt"]
+
+
+def _runs(monkeypatch, *, changed, codes=(0, 0)):
+    """Capture the pytest commands of one pytest-affected run."""
+    from types import SimpleNamespace
+    calls, results = [], iter(codes)
+
+    def run(command, **kwargs):
+        if command[:2] == ["git", "diff"]:
+            return SimpleNamespace(stdout="\n".join(changed))
+        calls.append(command)
+        return SimpleNamespace(returncode=next(results))
+
+    monkeypatch.setattr(affected.subprocess, "run", run)
+    return calls
+
+
+def test_green_base_python_change_runs_only_testmon(monkeypatch):
+    calls = _runs(monkeypatch, changed=["core/api/jobs.py", "VERSION"])
+    assert affected.main(["--base", "abc", "--workers", "2", "-v"]) == 0
+    assert len(calls) == 1 and "--testmon" in calls[0] and calls[0][-1] == "-v"
+    assert calls[0][calls[0].index("-n") + 1] == "2"
+
+
+def test_component_files_add_that_components_tests(monkeypatch):
+    calls = _runs(monkeypatch, changed=["web-v2/src/app/x.ts"], codes=(5, 0))
+    assert affected.main(["--base", "abc", "--junitxml=r.xml"]) == 0
+    assert "--testmon" in calls[0] and "--junitxml=r.xml" in calls[0]
+    assert "--testmon-noselect" in calls[1] and "tests/test_web_ui_contracts.py" in calls[1]
+    assert "--junitxml=r.xml.components.xml" in calls[1]
+
+
+def test_core_non_python_change_or_no_green_base_runs_everything(monkeypatch):
+    calls = _runs(monkeypatch, changed=[".github/workflows/ci.yml"])
+    assert affected.main(["--base", "abc"]) == 0
+    assert "--testmon" not in calls[0]
+    calls = _runs(monkeypatch, changed=["core/a.py"])
+    assert affected.main(["--base", ""]) == 0
+    assert "--testmon" not in calls[0]
+
+
+def test_a_failure_stops_before_component_tests(monkeypatch):
+    calls = _runs(monkeypatch, changed=["web-v2/src/app/x.ts"], codes=(1,))
+    assert affected.main(["--base", "abc"]) == 1 and len(calls) == 1
+
+
+def test_green_base_is_the_newest_commit_with_green_ci():
+    spec = importlib.util.spec_from_file_location("ci_green_base", ROOT / "scripts" / "ci-green-base.py")
+    green = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(green)
+    assert green.green_base(["c3", "c2", "c1"], {"c1", "c2"}) == "c2"
+    assert green.green_base(["c3"], {"c1"}) == ""

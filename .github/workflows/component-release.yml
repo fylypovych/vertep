@@ -74,28 +74,42 @@ jobs:
     if: needs.impact.outputs.full_suite == 'true' || needs.impact.outputs.components != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
       - run: python -m pip install -r requirements.txt -r requirements-dev.txt
+      - name: Restore the recorded test dependencies (pytest-testmon)
+        uses: actions/cache/restore@v4
+        with:
+          path: .testmondata
+          key: testmon-${{ github.sha }}
+          restore-keys: testmon-
       - name: Required tests for this change
+        # Owner decision 17.12.2026: only the change since the newest commit with green CI
+        # (this one, when CI already passed for it) is tested; no green commit -> everything.
         env:
-          FULL: ${{ needs.impact.outputs.full_suite }}
-          TESTS: ${{ needs.impact.outputs.tests }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if [ "$FULL" = "true" ]; then
-            python -m pytest -q -n 8 --dist loadgroup \
-              --ignore=tests/test_standard_host_consumer_docker.py \
-              --ignore=tests/test_standard_core_consumer_docker.py \
-              --ignore=tests/test_browser_e2e.py
-          else
-            # shellcheck disable=SC2086
-            python -m pytest -q -n 4 --dist loadgroup $TESTS
-          fi
+          base="$(python scripts/ci-green-base.py --include-head)"
+          python scripts/pytest-affected.py --base "$base" --workers 8 \
+            --ignore=tests/test_standard_host_consumer_docker.py \
+            --ignore=tests/test_standard_core_consumer_docker.py \
+            --ignore=tests/test_browser_e2e.py
+      - name: Save the recorded test dependencies for the next run
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .testmondata
+          key: testmon-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
 
   publish:
     needs: [impact, tests]

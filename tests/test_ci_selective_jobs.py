@@ -45,7 +45,9 @@ WEB = {"local-contracts", "web-ui-tests", "fleet-persistence-runtime-acceptance"
 def test_heavy_jobs_follow_component_impact(tmp_path, event, path, expected):
     impact = _git_impact(tmp_path, path, event)
     assert _selected(tmp_path, event, impact) == expected
-    assert _selected(tmp_path, "workflow_dispatch", impact) == SELECTIVE
+    # A dispatch tests the same change; only `full` runs every job (owner decision 17.12.2026).
+    assert _selected(tmp_path, "workflow_dispatch", impact) == expected
+    assert _selected(tmp_path, "full", impact) == SELECTIVE
 
 
 def _git_impact(tmp_path, path, event):
@@ -74,7 +76,9 @@ def _git_impact(tmp_path, path, event):
 
 def _selected(tmp_path, event, impact):
     step = next(s for s in JOBS["changes"]["steps"] if s.get("id") == "filter")
-    assert step["env"]["BASE_SHA"] == "${{ github.event.pull_request.base.sha || github.event.before }}"
+    assert step["env"]["BASE_SHA"] == "${{ github.event.pull_request.base.sha || steps.base.outputs.sha }}"
+    green = next(s for s in JOBS["changes"]["steps"] if s.get("id") == "base")
+    assert "scripts/ci-green-base.py" in green["run"]
     assert '--base "$BASE_SHA" --head HEAD' in step["run"]
     assert {name for name, cfg in JOBS.items() if "needs.changes.outputs." in cfg.get("if", "")} == SELECTIVE
     (tmp_path / "impact.json").write_bytes(impact)
@@ -91,12 +95,12 @@ def _selected(tmp_path, event, impact):
             assert cond.startswith("always() && (") and cond.endswith(")")
             cond = cond[len("always() && ("):-1]
         clauses = cond.split(" || ")
-        assert clauses.pop(0) == "github.event_name == 'workflow_dispatch'"
+        assert clauses.pop(0) == "inputs.full"
         keys = [re.fullmatch(r"needs\.changes\.outputs\.([\w-]+) == 'true'", term)
                 for term in clauses]
         assert keys and all(keys)
         assert all(key[1] in JOBS["changes"]["outputs"] for key in keys)
-        if event == "workflow_dispatch" or any(outputs[key[1]] == "true" for key in keys):
+        if event == "full" or any(outputs[key[1]] == "true" for key in keys):
             selected.add(name)
     return selected
 
