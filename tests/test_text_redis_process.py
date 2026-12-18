@@ -312,8 +312,9 @@ def test_storyboard_revision_retry_loss_restart_uses_current_default(contour):
     queue = consistent(contour)
     assert queue["total"]["ready"] == queue["total"]["inflight"] == 0
     assert lost["task_id"] in {item["task_id"] for item in queue["dead_letter"]}
-    persisted_worker = json.loads((contour["root"] / "jobs" / ".workers.json").read_text())[NODE]
-    assert persisted_worker["current_task"] is None and persisted_worker["current_job"] is None
+    # The worker record is persisted after the job state; wait instead of reading it once (CI flake).
+    wait(lambda: (lambda worker: worker["current_task"] is None and worker["current_job"] is None)(
+        json.loads((contour["root"] / "jobs" / ".workers.json").read_text())[NODE]))
     attempts = [json.loads(line) for line in (contour["root"] / "jobs" / ".tasks.jsonl").read_text().splitlines()]
     assert [row for row in attempts if row["task"]["task_id"] == lost["task_id"]][-1]["status"] == "FAILED"
     contour["restart"]("core")
