@@ -22,7 +22,7 @@ from ..orchestration import start_scene, transition_stage
 from ..security import _valid_worker_request
 from ..state import logger, store, task_queue
 from ..version import worker_incompatibility
-from .. import voice_dispatch
+from .. import knowledge_dispatch, voice_dispatch
 from ..turns import may_claim_now, record_claim
 from ..alert_store import get_alert_store
 from ..system_state import dispatch_allowed, get_system_state
@@ -151,6 +151,18 @@ def _claim_task(payload: TaskClaim):
             store.workers[payload.node_name]["current_job"] = None
             store.workers[payload.node_name]["current_task"] = task["task_id"]
             store.save_worker(store.workers[payload.node_name])
+            return {"task": task}
+        if knowledge_dispatch.is_extract_task(task):
+            # #506 K2: a job-less document extraction runs on a ready Text Worker.
+            if knowledge_dispatch.worker_for([worker_data]) is None:
+                held_tasks.append(task["task_id"])
+                continue
+            for held_task_id in held_tasks:
+                task_queue.release(held_task_id)
+            held_tasks.clear()
+            store.workers[payload.node_name] = worker_data
+            worker_data.update(status="BUSY", current_job=None, current_task=task["task_id"])
+            store.save_worker(worker_data)
             return {"task": task}
         job = store.jobs.get(task["job_id"])
         if job is None:
@@ -491,6 +503,8 @@ def renew_task(payload: TaskRenew, request: Request):
         if voice_dispatch.owner(payload.task_id) != payload.node_name:
             raise HTTPException(
                 409, "Task is no longer assigned to this worker")
+        return {"renewed": task_queue.renew(payload.task_id)}
+    if knowledge_dispatch.owned_by(payload.task_id, payload.node_name):
         return {"renewed": task_queue.renew(payload.task_id)}
     text_job = next((job for job in store.jobs.values() if payload.task_id in job.media_operations
                      or payload.task_id in {
@@ -887,6 +901,17 @@ def task_result(result: TaskResult, request: Request):
         voice_dispatch.release_worker(result.node_name, result.task_id)
         if not accepted:
             raise HTTPException(409, "Voice preview is no longer awaited")
+        return {"accepted": True}
+    if result.job_id == knowledge_dispatch.JOB_ID:
+        done = knowledge_dispatch.finish(result.task_id, result.node_name, success=result.success,
+                                         artifacts=result.artifacts)
+        if done is None:
+            raise HTTPException(409, "Knowledge extraction is no longer awaited")
+        if done[1] is None:
+            logger.warning("Knowledge extraction failed: source_id=%s", done[0]["source_id"])
+        else:  # ingest calls the module over HTTP: keep it out of the result lock
+            from ..module.knowledge_extraction import ingest
+            threading.Thread(target=ingest, args=done, daemon=True).start()
         return {"accepted": True}
     job = store.jobs.get(result.job_id)
     if not job:

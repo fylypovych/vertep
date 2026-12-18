@@ -18,6 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from . import conversation_memory
 from .characters_logic import CharactersModule, InvalidCharacterId, health_check
 from .knowledge_logic import CharacterKnowledgeStore, KnowledgeError
 
@@ -166,6 +167,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(200, kstore.list_incidents(char_id, actor_brand=brand_id, actor_role=role))
                 if len(parts) == 5 and parts[3] == "snapshots":
                     return self._send(200, kstore.get_snapshot(char_id, parts[4], actor_brand=brand_id, actor_role=role))
+            elif section == "memory" and len(parts) == 4 and parts[3] == "acquired":
+                return self._send(200, conversation_memory.list_acquired(kstore, char_id, brand_id, role))
             elif section == "timelines" and len(parts) == 3:
                 return self._send(200, kstore.list_timelines(char_id, actor_brand=brand_id, actor_role=role))
             elif section == "canon" and len(parts) == 4 and parts[3] == "versions":
@@ -276,6 +279,13 @@ class Handler(BaseHTTPRequestHandler):
                         201,
                         kstore.apply_revocation(char_id, body, actor=actor, actor_brand=brand_id, actor_role=role),
                     )
+            elif section == "memory" and len(parts) == 6 and parts[3] == "acquired":
+                if parts[5] == "forget":
+                    return self._send(200, conversation_memory.forget_acquired(
+                        kstore, char_id, parts[4], brand_id, role, actor))
+                if parts[5] == "canon":
+                    return self._send(201, conversation_memory.acquired_to_canon(
+                        kstore, char_id, parts[4], body, brand_id, role, actor))
             elif section == "timelines":
                 if len(parts) == 3:
                     return self._send(
@@ -340,7 +350,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, (UI_DIR / "index.html").read_bytes(), "text/html; charset=utf-8")
 
         parts = [p for p in path_.split("/") if p]
-        if len(parts) >= 3 and parts[0] == "characters" and parts[2] in ("knowledge", "timelines", "canon"):
+        if len(parts) >= 3 and parts[0] == "characters" and parts[2] in ("knowledge", "timelines", "canon", "memory"):
             return self._handle_knowledge_get(parts, brand_id, _query_params(self.path))
 
         # List characters
@@ -460,6 +470,9 @@ class Handler(BaseHTTPRequestHandler):
                 if not _brand_in_caller_scope(self.headers, brand_id):
                     return self._send(403, {"error": "brand access required"})
                 return self._handle_knowledge_post(parts, brand_id, self._read_body())
+            is_core_item = len(parts) == 4 and parts[2:] == ["knowledge", "items"] and _caller_role(self.headers) == "core"
+            if is_core_item:
+                return self._handle_knowledge_post(parts, brand_id, self._read_body())
             if is_incident:
                 if _caller_role(self.headers) != "core" and not _may_change(self.headers, brand_id):
                     return self._send(403, {"error": "administrator or moderator of this brand required"})
@@ -476,7 +489,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             body = self._read_body()
 
-        if len(parts) >= 3 and parts[0] == "characters" and parts[2] in ("knowledge", "timelines", "canon"):
+        if len(parts) >= 3 and parts[0] == "characters" and parts[2] in ("knowledge", "timelines", "canon", "memory"):
             return self._handle_knowledge_post(parts, brand_id, body)
 
         if path_ == "/migrate":

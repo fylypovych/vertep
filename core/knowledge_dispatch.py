@@ -1,0 +1,88 @@
+"""Character knowledge extraction through the regular Worker task queue (#506 K2).
+
+CORE never parses documents (AGENTS.md §3.1): a job-less ``knowledge_extract``
+task goes into the task queue like the voice preview (``voice_dispatch``), a Text
+Worker claims it via ``/api/tasks/claim`` and returns the extraction through
+``/api/tasks/result``. The task carries its own routing (character, brand,
+source), so nothing but the queue is held in memory. Works in static and
+dynamic workflow mode alike, since Workers always claim from this queue first.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+
+from . import voice_dispatch
+from .dispatcher import available_worker
+
+logger = logging.getLogger(__name__)
+
+TASK_KIND = "knowledge_extract"
+JOB_ID = "knowledge-extract"  # synthetic owner; no Job with this id exists
+MAX_ACTIVE = 8
+
+
+class ExtractionNotQueued(RuntimeError):
+    """The task could not be queued; the source stays registered."""
+
+
+def is_extract_task(task: dict | None) -> bool:
+    return bool(task) and task.get("kind") == TASK_KIND
+
+
+def worker_for(workers: list[dict]) -> dict | None:
+    """A ready Text Worker (CPU, no VRAM needed)."""
+    return available_worker(workers, voice_dispatch._selection_job(), task_type="text", min_vram_mb=0)
+
+
+def _active(task_queue) -> int:
+    return sum(1 for t in [*task_queue.ready_tasks(), *task_queue.inflight_tasks()] if is_extract_task(t))
+
+
+def enqueue(meta: dict, *, data_base64: str, source_type: str, language: str = "uk") -> str:
+    from .state import store, task_queue
+    from .system_state import dispatch_allowed
+
+    if not dispatch_allowed():
+        raise ExtractionNotQueued("dispatch is paused")
+    if worker_for(list(store.workers.values())) is None:
+        raise ExtractionNotQueued("no ready Text Worker")
+    if _active(task_queue) >= MAX_ACTIVE:
+        raise ExtractionNotQueued("knowledge extraction is busy")
+    task = {"task_id": f"knowledge-extract-{uuid.uuid4().hex}", "job_id": JOB_ID, "kind": TASK_KIND,
+            "task": TASK_KIND, "priority": 9, "min_vram_mb": 0, "workflow": "",
+            "data_base64": data_base64, "source_type": source_type, "language": language,
+            "character_id": meta["character_id"], "brand_id": meta["brand_id"], "source_id": meta["source_id"]}
+    task_queue.enqueue(task)
+    return task["task_id"]
+
+
+def owned_by(task_id: str, node_name: str) -> bool:
+    from .state import store
+    worker = store.workers.get(node_name)
+    return bool(worker) and worker.get("current_task") == task_id
+
+
+def finish(task_id: str, node_name: str, *, success: bool, artifacts: list):
+    """``(meta, extraction-or-None)`` for the claiming node, ``None`` for a stale result."""
+    from .module.knowledge_extraction import parse_result
+    from .state import task_queue
+
+    task = task_queue.find(task_id)
+    if not is_extract_task(task) or not owned_by(task_id, node_name):
+        return None
+    task_queue.ack(task_id)
+    voice_dispatch.release_worker(node_name, task_id)
+    meta = {key: task[key] for key in ("character_id", "brand_id", "source_id")}
+    return meta, (parse_result(artifacts) if success else None)
+
+
+def expired(task: dict) -> None:
+    """A lease ran out: warn with the source, free the Worker, never re-run silently."""
+    from .state import store, task_queue
+    task_queue.discard(task["task_id"])
+    logger.warning("Knowledge extraction lease expired: source_id=%s", task.get("source_id"))
+    for worker in list(store.workers.values()):
+        if worker.get("current_task") == task["task_id"]:
+            voice_dispatch.release_worker(worker["node_name"], task["task_id"])

@@ -20,7 +20,7 @@ from urllib.parse import urlsplit
 from .ce5_runtime import _scope_key
 from .characters_gateway import CharactersGateway, CharactersUnavailable, GRANT_HEADER, PROFILE_ROUTE
 from .memory import Scope
-from .modes import CharacterModes, MODE_ROUTE
+from .modes import EngineMode, MODE_ROUTE
 from .store import Conflict, NotFound
 from .telegram_internal import MAX_BODY, PATH as BOT_PATH, SIGNATURE_HEADER, verified
 
@@ -280,14 +280,14 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return 503, JSON, UNAVAILABLE
 
-    def _mode_response(self, brand, character):
+    def _mode_response(self):
         supplied = _one(self.headers, "x-vertep-module-token")
         if (supplied is None or not supplied.isascii()
                 or not hmac.compare_digest(supplied.encode("ascii"), self.server.module_token)):
             return 401, JSON, UNAUTHORIZED
         role, actor, brands = (_one(self.headers, k) for k in ("x-vertep-role", "x-vertep-user", "x-vertep-brands"))
         if (role != "admin" or not actor or not actor.isprintable() or not brands or len(brands) > 4096
-                or (brands != "*" and brand not in brands.split(","))
+                or brands != "*"  # one mode for every brand: only an all-brands admin
                 or self.headers.get_all("x-vertep-caller") or self.headers.get_all("x-vertep-caller-module")):
             return 403, JSON, FORBIDDEN
         runtime = self.server.runtime
@@ -295,7 +295,7 @@ class Handler(BaseHTTPRequestHandler):
             return 503, JSON, UNAVAILABLE
         try:
             if self.command == "GET":
-                mode = runtime.modes.current(brand, character)
+                mode = runtime.modes.current()
             elif self.command == "PUT":
                 length = _one(self.headers, "content-length")
                 if (self.headers.get_all("transfer-encoding") or not length
@@ -304,7 +304,7 @@ class Handler(BaseHTTPRequestHandler):
                 data = json.loads(self.rfile.read(int(length)))
                 if type(data) is not dict or set(data) != {"mode", "expected_epoch"}:
                     raise ValueError()
-                mode = runtime.modes.set(brand, character, data["mode"], expected_epoch=data["expected_epoch"])
+                mode = runtime.modes.set(data["mode"], expected_epoch=data["expected_epoch"])
             else:
                 return 405, JSON, METHOD_NOT_ALLOWED
         except (ValueError, RecursionError):
@@ -318,11 +318,10 @@ class Handler(BaseHTTPRequestHandler):
         return 200, JSON, json.dumps({"mode": mode.name, "epoch": mode.epoch}).encode()
 
     def _respond(self) -> None:
-        mode_route = MODE_ROUTE.fullmatch(self.path)
         if self.command == "POST" and self.path == BOT_PATH:
             status, content_type, body = self._bot_response()
-        elif mode_route is not None:
-            status, content_type, body = self._mode_response(*mode_route.groups())
+        elif self.path == MODE_ROUTE:
+            status, content_type, body = self._mode_response()
         else:
             status, content_type, body = dispatch(
                 self.command, self.path, self.headers, token=self.server.module_token,
@@ -376,7 +375,7 @@ def main(argv: list[str] | None = None) -> None:
         from .unified_memory import UnifiedMemory
         connect = lambda: _db_connection(core, auth)
         digest_key = hmac.new(auth, b"vertep-character-bot-request-digest-v1", hashlib.sha256).digest()
-        modes = CharacterModes(connect)
+        modes = EngineMode(connect)
         params["runtime"] = Runtime(connect=connect, characters=CharactersGateway(core_url=core, token=auth),
                                     modes=modes, bot=CharacterTextBot(connect=connect, bot_scope="character-text",
                                                          digest_key=digest_key, core_origin=core,

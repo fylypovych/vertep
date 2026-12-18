@@ -70,7 +70,7 @@ class _ReflectionLedger(TurnLedger):
         if claim.mode is None or claim.mode.name != "advanced":
             return False
         with self._transaction() as cursor:
-            if read_mode(cursor, *self._keys[:2], lock=True) != claim.mode:
+            if read_mode(cursor, lock=True) != claim.mode:
                 return False
             current = self._read(cursor, lock=True)
             if (current.revision, current.policy_revision) != (
@@ -205,7 +205,7 @@ def run_private_reflection(key, *, connect, modes, resolve_live_grant, read_data
         return _run_reflection(
             key, ledger=_ReflectionLedger(connect, brand_id=key.brand_id,
                                           character_id=key.character_id, scope=key.scope),
-            mode_for=lambda: modes.current(key.brand_id, key.character_id),
+            mode_for=lambda: modes.current(),
             resolve_live_grant=resolve_live_grant, read_dataset=read_dataset, question=question,
             digest_key=digest_key, transport=CoreTextTransport(
                 origin=core_origin, module_token=module_token, private=True),

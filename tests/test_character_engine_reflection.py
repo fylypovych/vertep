@@ -247,7 +247,7 @@ def test_postgres_reflection_receipt_never_updates_state_and_fences_old_mode(mod
 
     import psycopg
 
-    from modules.character_engine.modes import CharacterModes
+    from modules.character_engine.modes import EngineMode
     from modules.character_engine.reflection import _ReflectionLedger
     from modules.character_engine.turn_service import DispatchClaim
 
@@ -261,14 +261,14 @@ def test_postgres_reflection_receipt_never_updates_state_and_fences_old_mode(mod
             db.execute(path.read_text(encoding="utf-8"))
 
     h = Harness()
-    modes = CharacterModes(connect)
+    modes = EngineMode(connect)
     ledger = _ReflectionLedger(connect, brand_id=h.key.brand_id,
                                character_id=h.key.character_id, scope=h.scope)
     day = datetime.now(timezone.utc).date()
     ledger.create({"traits": {}, "values": {}, "preferences": {}, "relationships": {},
                    "applied_events": []}, policy_revision=4, budget_day=day)
     before = ledger.snapshot()
-    mode = modes.set(h.key.brand_id, h.key.character_id, "advanced", expected_epoch=0)
+    mode = modes.set("advanced", expected_epoch=modes.current().epoch)
     first = DispatchClaim(h.key, "a"*64, before.revision, before.policy_revision,
                           int(time.time()) + 60, mode)
     assert ledger.record(first) is False  # no unreserved receipt
@@ -281,8 +281,8 @@ def test_postgres_reflection_receipt_never_updates_state_and_fences_old_mode(mod
 
     stale = replace(first, key=replace(h.key, operation_id="reflect-2"))
     assert ledger.reserve_dispatch(stale)
-    modes.set(h.key.brand_id, h.key.character_id, "simple", expected_epoch=mode.epoch)
-    modes.set(h.key.brand_id, h.key.character_id, "advanced", expected_epoch=mode.epoch + 1)
+    modes.set("simple", expected_epoch=mode.epoch)
+    modes.set("advanced", expected_epoch=mode.epoch + 1)
     assert not ledger.record(stale)
     with connect() as db:
         assert db.execute("SELECT operation_id FROM ce6_reflection_receipt").fetchall() == [

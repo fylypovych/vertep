@@ -147,3 +147,46 @@ def execute(store: CharacterKnowledgeStore, payload: dict) -> dict:
         for item in unified:
             item.pop("source")
     return {"items": unified}
+
+
+# -- Character card "Memory" block: view / forget / move to canon (owner decision 18.12) --
+
+def _need_brand(brand_id):
+    if not brand_id:
+        raise KnowledgeError("brand_id is required", 422)
+    return brand_id
+
+
+def list_acquired(store: CharacterKnowledgeStore, character: str, brand_id, role: str) -> list[dict]:
+    store._require_read_access(character, _need_brand(brand_id), role)
+    rows = db.query("""SELECT item_id,body,occurred_at FROM character_conversation_memory
+        WHERE character_id=%s AND owner_brand_id=%s AND revoked_at IS NULL
+        ORDER BY occurred_at DESC,item_id LIMIT 500""", (character, brand_id))
+    return [{"item_id": i, "body": b, "occurred_at": t.isoformat()} for i, b, t in rows]
+
+
+def forget_acquired(store: CharacterKnowledgeStore, character: str, item_id: str, brand_id, role: str, actor: str) -> dict:
+    store._require_owner_or_admin(character, _need_brand(brand_id), role)
+    done = db.query("""UPDATE character_conversation_memory SET revoked_at=NOW()
+        WHERE character_id=%s AND owner_brand_id=%s AND item_id=%s AND revoked_at IS NULL
+        RETURNING item_id""", (character, brand_id, item_id))
+    if not done:
+        raise KnowledgeError("acquired memory not found", 404)
+    store._audit(character, "acquired_memory_forget", brand_id, {"item_id": item_id, "actor": actor})
+    return {"forgotten": True}
+
+
+def acquired_to_canon(store: CharacterKnowledgeStore, character: str, item_id: str, body: dict,
+                      brand_id, role: str, actor: str) -> dict:
+    store._require_owner_or_admin(character, _need_brand(brand_id), role)
+    rows = db.query("""SELECT body FROM character_conversation_memory
+        WHERE character_id=%s AND owner_brand_id=%s AND item_id=%s AND revoked_at IS NULL LIMIT 1""",
+        (character, brand_id, item_id))
+    if not rows:
+        raise KnowledgeError("acquired memory not found", 404)
+    text = rows[0][0]
+    title = str((body or {}).get("title") or "").strip() or text[:80]
+    # The acquired record stays; canon is created as a draft for the usual approval.
+    return store.create_item(character, {"layer": "canon", "title": title, "content": text,
+                                         "provenance": {"acquired_item_id": item_id}},
+                             actor=actor, actor_brand=brand_id, actor_role=role)

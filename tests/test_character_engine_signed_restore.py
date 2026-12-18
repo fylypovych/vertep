@@ -55,8 +55,8 @@ def test_signed_two_mode_packages_and_restore(module_postgres, tmp_path):
         conn.execute("""INSERT INTO mod_characters.character_conversation_memory
             (character_id,owner_brand_id,conversation_digest,item_id,body,occurred_at)
             VALUES ('hero','brand',repeat('a',64),repeat('b',64),'synthetic note',NOW())""")
-        conn.execute("""INSERT INTO mod_character_engine.ce6_character_mode
-            (brand_id,character_id,mode,epoch,advanced_since) VALUES ('brand','hero','advanced',3,NOW())""")
+        conn.execute("""UPDATE mod_character_engine.ce6_engine_mode
+            SET mode='advanced',epoch=3,advanced_since=NOW()""")
     condition = ConditionLedger(lambda: psycopg.connect(module_postgres, options="-c search_path=mod_character_engine"),
                                 brand_id="brand", character_id="hero",
                                 scope=Scope("engine", "fixture-context", "person", "hero"))

@@ -1,4 +1,4 @@
-"""One real Engine database, two character modes, no live bots or model provider."""
+"""One real Engine database, one module-wide mode, no live bots or model provider."""
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -14,7 +14,7 @@ from modules.character_engine.ce5_postgres import TurnLedger
 from modules.character_engine.ce5_runtime import TurnProjection, _fingerprint, _scope_key
 from modules.character_engine.ce5_support_postgres import SupportLedger
 from modules.character_engine.memory import Memory, Scope, SourceRef
-from modules.character_engine.modes import CharacterModes, Mode
+from modules.character_engine.modes import EngineMode, Mode
 from modules.character_engine.module_app import Runtime, Server
 from modules.character_engine.simulation import SimulationCheckpoint, SimulationPolicy
 from modules.character_engine.simulation_runtime import SimulationCommand, SimulationConflict
@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SKIP = pytest.mark.skipif(os.getenv("VERTEP_CE5_DISPATCH_POSTGRES") != "1",
                          reason="opt in to disposable PostgreSQL mode integration")
 START = datetime(2030, 1, 1, tzinfo=timezone.utc)
+SIMPLE = Mode("simple", 1)  # m012 starts the module mode at epoch 1
 STATE = {"traits": {"sociability": {"value": "80", "min": "0", "max": "100",
                                     "stability": "50", "protected": False}},
          "values": {}, "preferences": {}, "relationships": {}, "applied_events": []}
@@ -40,7 +41,8 @@ def modes_db(request):
     with psycopg.connect(url) as conn:
         conn.execute("CREATE SCHEMA mod_character_engine")
         conn.execute("SET search_path=mod_character_engine")
-        for path in sorted((ROOT / "modules/character_engine/migrations").glob("m00[1-7]*.sql")):
+        migrations = ROOT / "modules/character_engine/migrations"
+        for path in [*sorted(migrations.glob("m00[1-7]*.sql")), migrations / "m012_engine_mode.sql"]:
             conn.execute(path.read_text())
     def connect():
         return psycopg.connect(url, options="-c search_path=mod_character_engine")
@@ -49,17 +51,17 @@ def modes_db(request):
 
 def test_default_simple_remembers_without_state_evolution(modes_db):
     scope = Scope("instance", "timeline", "person", "actor")
-    modes = CharacterModes(modes_db)
+    modes = EngineMode(modes_db)
     support = SupportLedger(modes_db, brand_id="brand", character_id="hero", scope=scope, mode_aware=True)
     support.create(STATE, policy_revision=0, budget_day=START.date())
-    assert modes.current("brand", "hero") == Mode()
+    assert modes.current() == SIMPLE
     record = Memory("first", scope, "semantic", "interactive", (SourceRef("source", "v1"),), START, START)
     support.put_memory(record, "an approved preference")
     assert [r.text for r in support.retrieve_memory(query="preference", now=START)] == ["an approved preference"]
     with pytest.raises(SimulationConflict, match="pauses simulation"):
         support.initialize_simulation(SimulationCheckpoint(START, aging_enabled=True))
     plan = TurnProjection(0, 0, _scope_key(scope), "hero", _fingerprint(STATE), _fingerprint({}), "op",
-                          STATE, {}, (), "", (), (), Mode())
+                          STATE, {}, (), "", (), (), SIMPLE)
     changed = {**STATE, "traits": {"sociability": {**STATE["traits"]["sociability"], "value": "81"}}}
     with pytest.raises(Conflict, match="cannot_change_character"):
         support.commit(replace(plan, state=changed), budget_day=START.date(), request_digest="a" * 64)
@@ -71,25 +73,25 @@ def test_mode_switch_fences_old_dispatch_and_skips_paused_period(modes_db):
     scope = Scope("instance", "timeline", "person", "actor")
     support = SupportLedger(modes_db, brand_id="brand", character_id="hero", scope=scope, mode_aware=True)
     support.create(STATE, policy_revision=0, budget_day=START.date())
-    modes = CharacterModes(modes_db)
+    modes = EngineMode(modes_db)
     def resume_at(when):
         with modes_db() as conn:
-            conn.execute("UPDATE ce6_character_mode SET advanced_since=%s WHERE brand_id='brand' AND character_id='hero'",
+            conn.execute("UPDATE ce6_engine_mode SET advanced_since=%s",
                          (when,))
-    advanced = modes.set("brand", "hero", "advanced", expected_epoch=0)
-    assert advanced.epoch == 1
+    advanced = modes.set("advanced", expected_epoch=1)
+    assert advanced.epoch == 2
     with pytest.raises(Conflict, match="mode_changed"):
-        modes.set("brand", "hero", "simple", expected_epoch=0)
+        modes.set("simple", expected_epoch=1)
     resume_at(START)
     support.initialize_simulation(SimulationCheckpoint(START, aging_enabled=True))
     prior = support.commit_simulation(SimulationCommand("first", 0, START + timedelta(days=1), SimulationPolicy("v1")))
     assert prior.after.age_elapsed_days == Decimal(1)
-    assert modes.set("brand", "hero", "simple", expected_epoch=1).epoch == 2
+    assert modes.set("simple", expected_epoch=2).epoch == 3
     with pytest.raises(SimulationConflict, match="pauses simulation"):
         support.commit_simulation(SimulationCommand("paused", prior.revision, START + timedelta(days=20),
                                                     SimulationPolicy("v1")))
     assert support.simulation_snapshot().checkpoint == prior.after
-    assert modes.set("brand", "hero", "advanced", expected_epoch=2).epoch == 3
+    assert modes.set("advanced", expected_epoch=3).epoch == 4
     resume = START + timedelta(days=30)
     resume_at(resume)
     out = support.commit_simulation(SimulationCommand("next", prior.revision, resume + timedelta(days=1),
@@ -99,28 +101,28 @@ def test_mode_switch_fences_old_dispatch_and_skips_paused_period(modes_db):
     key = TurnKey(scope, "brand", "hero", "late")
     claim = DispatchClaim(key, "a" * 64, 0, 0, int(time.time()) + 30, Mode())
     assert not support.reserve_dispatch(claim)
-    assert modes.current("other", "hero") == Mode()
+    assert modes.current().name == "advanced"
 
 
-def test_mode_endpoint_only_accepts_scoped_admin(modes_db):
+def test_mode_endpoint_only_accepts_all_brands_admin(modes_db):
     ledger = TurnLedger(modes_db, brand_id="brand", character_id="hero",
                         scope=Scope("instance", "timeline", "person", "actor"))
     ledger.create(STATE, policy_revision=0, budget_day=START.date())
     token = b"fixture-token-abcdef123456789012345678"
-    modes = CharacterModes(modes_db)
+    modes = EngineMode(modes_db)
     with Server(("127.0.0.1", 0), token=token, ui=b"fixture", runtime=Runtime(connect=modes_db, modes=modes)) as server:
         listener = Thread(target=server.serve_forever)
         listener.start()
         try:
-            url = f"http://127.0.0.1:{server.server_port}/modes/brand/hero"
+            url = f"http://127.0.0.1:{server.server_port}/mode"
             admin = {"x-vertep-module-token": token.decode(), "x-vertep-role": "admin",
-                     "x-vertep-user": "fixture", "x-vertep-brands": "brand"}
-            change = {"mode": "advanced", "expected_epoch": 0}
+                     "x-vertep-user": "fixture", "x-vertep-brands": "*"}
+            change = {"mode": "advanced", "expected_epoch": 1}
             assert httpx.put(url, json=change).status_code == 401
             assert httpx.put(url, json=change, headers={**admin, "x-vertep-role": "moderator"}).status_code == 403
             assert httpx.put(url, json=change, headers={**admin, "x-vertep-brands": "other"}).status_code == 403
-            assert httpx.get(url, headers=admin).json() == {"mode": "simple", "epoch": 0}
-            assert httpx.put(url, json=change, headers=admin).json() == {"mode": "advanced", "epoch": 1}
+            assert httpx.get(url, headers=admin).json() == {"mode": "simple", "epoch": 1}
+            assert httpx.put(url, json=change, headers=admin).json() == {"mode": "advanced", "epoch": 2}
             assert httpx.put(url, json=change, headers=admin).status_code == 409
         finally:
             server.shutdown()
@@ -131,7 +133,7 @@ def test_advanced_plain_ticks_finish_pending_aging_toggle(modes_db):
     scope = Scope("instance", "timeline", "person", "actor")
     support = SupportLedger(modes_db, brand_id="brand", character_id="hero", scope=scope, mode_aware=True)
     support.create(STATE, policy_revision=0, budget_day=START.date())
-    CharacterModes(modes_db).set("brand", "hero", "advanced", expected_epoch=0)
+    EngineMode(modes_db).set("advanced", expected_epoch=1)
     support.initialize_simulation(SimulationCheckpoint(START, aging_enabled=True))
     boundary = START + timedelta(hours=5)
     limited = SimulationPolicy("bounded-toggle", max_segments=1)

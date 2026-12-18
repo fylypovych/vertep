@@ -1,7 +1,7 @@
 schema_version: "2.0"
 name: characters
 module_id: characters
-version: "0.0.4.24"
+version: "0.0.4.25"
 kind: application
 core_compatibility: {min: "0.0.3.91", max: "0.0.9.99"}
 dependencies: []
@@ -52,6 +52,9 @@ api:
     - "/characters/{id}/canon/publish"
     - "/characters/{id}/canon/versions"
     - "/characters/{id}/canon/migrate"
+    - "/characters/{id}/memory/acquired"
+    - "/characters/{id}/memory/acquired/{item_id}/forget"
+    - "/characters/{id}/memory/acquired/{item_id}/canon"
 ui:
   entry: index.html
   navigation:

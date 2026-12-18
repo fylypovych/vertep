@@ -24,7 +24,11 @@ MIGRATIONS = {
     "0.0.4.22": ["m001_initial", "m002_knowledge_memory", "m003_epistemic_state"],
     "0.0.4.23": ["m001_initial", "m002_knowledge_memory", "m003_epistemic_state"],
     "0.0.4.24": ["m001_initial", "m002_knowledge_memory", "m003_epistemic_state", "m004_conversation_memory"],
+    "0.0.4.25": ["m001_initial", "m002_knowledge_memory", "m003_epistemic_state", "m004_conversation_memory"],
 }
+# Version that introduced each migration (as in manifest.yaml); migrations apply by id.
+INTRODUCED = {"m001_initial": "1.0.0", "m002_knowledge_memory": "0.0.4.18",
+              "m003_epistemic_state": "0.0.4.22", "m004_conversation_memory": "0.0.4.24"}
 
 
 def image(version: str, registry: str) -> str:
@@ -57,7 +61,7 @@ def package(version: str, pinned_image: str, private_key, signer: str, publisher
         "placement": {"target": "any", "scaling": "single_owner", "requires_gpu": False},
         "provides": [{"type": "api", "name": "characters", "version": "1.0"}]
                     + ([{"type": "api", "name": "characters_conversation_memory", "version": "1.0"}]
-                       if version == "0.0.4.24" else []),
+                       if "m004_conversation_memory" in MIGRATIONS[version] else []),
         "requires": [],
         "api": {"namespace": "characters", "version": "1.0", "routes": [
             "/characters",
@@ -88,12 +92,15 @@ def package(version: str, pinned_image: str, private_key, signer: str, publisher
             "/characters/{id}/canon/publish",
             "/characters/{id}/canon/versions",
             "/characters/{id}/canon/migrate",
+            "/characters/{id}/memory/acquired",
+            "/characters/{id}/memory/acquired/{item_id}/forget",
+            "/characters/{id}/memory/acquired/{item_id}/canon",
         ]},
         "ui": {"entry": "index.html", "navigation": [{"id": "characters", "label": "Персонажі"}],
                "files": {"index.html": hashlib.sha256(ui).hexdigest()}},
         "permissions": ["characters.read", "characters.write", "characters.collaborate"],
         "secret_refs": [],
-        "migrations": [{"id": migration, "version": version} for migration in MIGRATIONS[version]],
+        "migrations": [{"id": migration, "version": INTRODUCED[migration]} for migration in MIGRATIONS[version]],
         "services": [{"name": "api"}],
         "health": {"self_test": "health", "timeout_seconds": 30},
         "publisher": publisher,

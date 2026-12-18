@@ -1,0 +1,164 @@
+import { ChangeDetectionStrategy, Component, Input, OnChanges, inject, signal } from '@angular/core';
+import { FormsModule } from '@angular/forms';
+import { Observable } from 'rxjs';
+import { TPipe } from '../core/i18n/t.pipe';
+import { AcquiredMemory, KnowledgeItem, KnowledgeSource, ResourcesApiService } from '../core/api/resources.api';
+import { ConfirmService } from '../core/services/confirm.service';
+
+const SOURCE_TYPES: Record<string, string> = { txt: 'text', md: 'markdown', pdf: 'pdf', docx: 'docx', html: 'html' };
+const VERIFIED = ['owned', 'licensed', 'public_domain'];
+const CONTENT_LIMIT = 200;
+
+/** Character memory: knowledge (reference books), canon (life facts), acquired from chats (owner decision 18.12.2026). */
+@Component({
+  selector: 'app-character-memory',
+  standalone: true,
+  imports: [FormsModule, TPipe],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  template: `
+    <section class="space-y-3 rounded-xl border border-border bg-card p-3 md:p-4" data-testid="character-memory">
+      <h3 class="text-sm font-semibold text-foreground">{{ 'Пам\'ять' | t }}</h3>
+      @if (unavailable()) {
+        <p class="text-sm text-muted-foreground" data-testid="memory-unavailable">{{ 'Пам\'ять недоступна: модуль Characters не працює' | t }}</p>
+      } @else {
+        @if (message()) { <p class="text-sm text-destructive" role="status" data-testid="memory-message">{{ message() | t }}</p> }
+
+        <div class="space-y-2" data-testid="memory-knowledge">
+          <h4 class="text-sm font-medium">{{ 'Знання' | t }}</h4>
+          <p class="text-xs text-muted-foreground">{{ 'Книги й документи, якими персонаж користується як довідкою. Це не факти.' | t }}</p>
+          @for (s of sources(); track $index) {
+            <div class="rounded-md border border-border p-2 text-sm" data-testid="memory-source">
+              <div class="font-medium">{{ s.title }} <span class="text-xs text-muted-foreground">{{ s.source_type }}</span></div>
+              @if (verified(s)) {
+                <div class="text-xs text-muted-foreground">{{ 'Права підтверджено' | t }} · {{ ((s.page_count ?? 0) > 0 ? 'розібрано' : 'розбирається…') | t }}</div>
+              } @else {
+                <div class="text-xs text-destructive">{{ 'У карантині' | t }}@if (s.quarantine_reason) { : {{ s.quarantine_reason }} }</div>
+              }
+            </div>
+          } @empty {
+            <p class="text-sm text-muted-foreground">{{ 'Джерел знань ще немає' | t }}</p>
+          }
+          <div class="flex flex-wrap items-end gap-2">
+            <input type="text" [(ngModel)]="title" [placeholder]="'Назва' | t" class="rounded-md border border-border bg-background px-2 py-1 text-sm" data-testid="memory-upload-title">
+            <select [(ngModel)]="rights" class="rounded-md border border-border bg-background px-2 py-1 text-sm" data-testid="memory-upload-rights">
+              <option value="owned">{{ 'Власний' | t }}</option>
+              <option value="licensed">{{ 'Ліцензія' | t }}</option>
+              <option value="public_domain">{{ 'Суспільне надбання' | t }}</option>
+              <option value="unverified">{{ 'Права не підтверджено' | t }}</option>
+            </select>
+            <label class="cursor-pointer rounded-md border border-border bg-secondary px-3 py-1 text-sm">
+              {{ (uploading() ? 'Завантаження...' : 'Завантажити файл') | t }}
+              <input type="file" accept=".txt,.md,.pdf,.docx,.html" class="sr-only" [disabled]="uploading()"
+                     (change)="upload($event)" data-testid="memory-upload-file">
+            </label>
+          </div>
+        </div>
+
+        <div class="space-y-2" data-testid="memory-canon">
+          <h4 class="text-sm font-medium">{{ 'Канон' | t }}</h4>
+          @for (i of canon(); track i.item_id) {
+            <div class="rounded-md border border-border p-2 text-sm" data-testid="memory-canon-item">
+              <div class="font-medium">{{ i.title }}</div>
+              <div class="text-muted-foreground">{{ short(i.content) }}</div>
+              <div class="text-xs text-muted-foreground">
+                {{ (i.status === 'approved' ? 'у каноні' : 'на погодженні') | t }}@if (i.provenance?.job_id) { · {{ 'з ролика' | t }} }
+              </div>
+              @if (i.status !== 'approved') {
+                <div class="mt-1 flex gap-2">
+                  <button type="button" class="rounded-md bg-primary px-2 py-1 text-xs text-primary-foreground" (click)="act(api.moduleCharacterKnowledgeApprove(characterId, i.item_id, brandId))" data-testid="memory-approve">{{ 'Погодити' | t }}</button>
+                  <button type="button" class="rounded-md border border-border px-2 py-1 text-xs" (click)="act(api.moduleCharacterKnowledgeReject(characterId, i.item_id, brandId))" data-testid="memory-reject">{{ 'Відхилити' | t }}</button>
+                </div>
+              }
+            </div>
+          } @empty {
+            <p class="text-sm text-muted-foreground">{{ 'Фактів у каноні ще немає' | t }}</p>
+          }
+        </div>
+
+        <div class="space-y-2" data-testid="memory-acquired">
+          <h4 class="text-sm font-medium">{{ 'Набута з розмов' | t }}</h4>
+          @for (m of acquired(); track m.item_id) {
+            <div class="rounded-md border border-border p-2 text-sm" data-testid="memory-acquired-item">
+              <div class="text-xs text-muted-foreground">{{ m.occurred_at }}</div>
+              <div>{{ m.body }}</div>
+              <div class="mt-1 flex gap-2">
+                <button type="button" class="rounded-md border border-border px-2 py-1 text-xs" (click)="forget(m)" data-testid="memory-forget">{{ 'Забути' | t }}</button>
+                <button type="button" class="rounded-md bg-primary px-2 py-1 text-xs text-primary-foreground" (click)="act(api.moduleCharacterAcquiredToCanon(characterId, m.item_id, brandId))" data-testid="memory-to-canon">{{ 'Перенести в канон' | t }}</button>
+              </div>
+            </div>
+          } @empty {
+            <p class="text-sm text-muted-foreground">{{ 'Набутої пам\'яті ще немає' | t }}</p>
+          }
+        </div>
+      }
+    </section>
+  `,
+})
+export class CharacterMemoryComponent implements OnChanges {
+  @Input({ required: true }) characterId!: string;
+  @Input() brandId = '';
+  readonly api = inject(ResourcesApiService);
+  private confirm = inject(ConfirmService);
+  readonly sources = signal<KnowledgeSource[]>([]);
+  readonly canon = signal<KnowledgeItem[]>([]);
+  readonly acquired = signal<AcquiredMemory[]>([]);
+  readonly unavailable = signal(false);
+  readonly message = signal('');
+  readonly uploading = signal(false);
+  title = '';
+  rights = 'owned';
+
+  ngOnChanges(): void { this.load(); }
+  verified = (s: KnowledgeSource): boolean => VERIFIED.includes(s.rights_status);
+  short = (t?: string): string => (t ?? '').length > CONTENT_LIMIT ? (t ?? '').slice(0, CONTENT_LIMIT) + '…' : (t ?? '');
+
+  load(): void {
+    this.unavailable.set(false);
+    this.guard(this.api.moduleCharacterKnowledgeSources(this.characterId, this.brandId), v => this.sources.set(v ?? []));
+    this.guard(this.api.moduleCharacterCanon(this.characterId, this.brandId), v => this.canon.set(v ?? []));
+    this.guard(this.api.moduleCharacterAcquired(this.characterId, this.brandId), v => this.acquired.set(v ?? []));
+  }
+
+  private guard<T>(req: Observable<T>, ok: (v: T) => void): void {
+    req.subscribe({ next: ok, error: (e: { status?: number }) => this.fail(e) });
+  }
+
+  private fail(e: { status?: number }): void {
+    if (e.status === 404 || e.status === 503) this.unavailable.set(true);
+    else this.message.set('Не вдалося виконати дію з пам\'яттю');
+  }
+
+  act(req: Observable<unknown>): void {
+    this.message.set('');
+    req.subscribe({ next: () => this.load(), error: (e: { status?: number }) => this.fail(e) });
+  }
+
+  forget(m: AcquiredMemory): void {
+    this.confirm.confirm({ title: 'Забути', message: 'Забути цей запис?', confirmText: 'Забути' }).subscribe(ok => {
+      if (ok) this.act(this.api.moduleCharacterAcquiredForget(this.characterId, m.item_id, this.brandId));
+    });
+  }
+
+  upload(ev: Event): void {
+    const input = ev.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    const ext = file?.name.split('.').pop()?.toLowerCase() ?? '';
+    if (!file) return;
+    if (!SOURCE_TYPES[ext]) { this.message.set('Непідтримуваний тип файлу'); return; }
+    const reader = new FileReader();
+    reader.onload = () => {
+      this.uploading.set(true);
+      this.message.set('');
+      const body = {
+        title: this.title.trim() || file.name, filename: file.name, source_type: SOURCE_TYPES[ext],
+        data_base64: String(reader.result).split(',')[1] ?? '', rights_status: this.rights,
+      };
+      this.api.characterKnowledgeUpload(this.characterId, body, this.brandId).subscribe({
+        next: () => { this.uploading.set(false); this.title = ''; this.load(); },
+        error: (e: { status?: number }) => { this.uploading.set(false); this.fail(e); },
+      });
+    };
+    reader.readAsDataURL(file);
+  }
+}

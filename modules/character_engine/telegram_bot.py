@@ -150,7 +150,7 @@ class CharacterTextBot:
                 selected = self._directory.current(sender)
                 if selected is None or self._modes is None or self._memory is None:
                     return None
-                mode = self._modes.current(selected.brand, selected.character)
+                mode = self._modes.current()
                 if mode.name != "advanced":
                     return respond("Рефлексія доступна лише в розширеному режимі.")
                 through = update["message"].get("date")
@@ -190,7 +190,7 @@ class CharacterTextBot:
 
                 def grant(request):
                     if (request != key or self._directory.current(sender) != selected
-                            or self._modes.current(selected.brand, selected.character) != mode):
+                            or self._modes.current() != mode):
                         return None
                     try:
                         if ledger.snapshot().policy_revision != revision:
@@ -233,7 +233,7 @@ class CharacterTextBot:
 
             dataset = Dataset(scope, (), lambda _: "")
             modes = self._modes
-            mode = modes.current(selected.brand, selected.character) if modes else Mode()
+            mode = modes.current() if modes else Mode()
             evidence = frozenset()
             targets = frozenset()
             context = {}
@@ -315,7 +315,7 @@ class CharacterTextBot:
             def grant(request):
                 if request != key or self._directory.current(sender) != selected:
                     return None
-                if modes is not None and (modes.current(selected.brand, selected.character) != mode
+                if modes is not None and (modes.current() != mode
                                           or ledger.snapshot().policy_revision != memory_revision):
                     return None
                 if self._memory is not None and evidence:
@@ -336,7 +336,7 @@ class CharacterTextBot:
                                       context_limit=8192, output_reserve=2048, safety_reserve=1024,
                                       count_tokens=lambda payload: len(payload.encode("utf-8")))
             if (answer is not None and observed is not None and self._directory.current(sender) == selected
-                    and modes.current(selected.brand, selected.character) == mode):
+                    and modes.current() == mode):
                 try:
                     condition.advance_condition(expected_revision=observed.revision, now=datetime.now(timezone.utc))
                 except (NotFound, Conflict):

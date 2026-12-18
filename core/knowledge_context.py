@@ -12,12 +12,15 @@ Strict architectural boundary:
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 from urllib.parse import quote
 
 import httpx
 
 from core.module.gateway import call_module
+
+logger = logging.getLogger(__name__)
 
 
 class KnowledgeVerificationUnavailable(RuntimeError):
@@ -275,3 +278,26 @@ def record_published_knowledge_incident(
     if status not in (200, 201) or not isinstance(body, dict):
         raise KnowledgeVerificationUnavailable(f"Incident creation failed (status {status})")
     return body
+
+
+def record_published_canon(job) -> None:
+    """Owner decision 18.12: a published video enters its character's canon without approval.
+
+    Never raises: a Characters failure must not break the publication.
+    """
+    character_id = getattr(job, "character_id", None)
+    if not character_id:
+        return
+    script = job.script if isinstance(getattr(job, "script", None), dict) else {}
+    topic = str(getattr(job, "topic", "") or "")
+    title = str(script.get("title") or topic).strip()
+    parts = [f"Тема: {topic}"] + [str(script[key]).strip() for key in ("description", "voiceover") if script.get(key)]
+    try:
+        call_module(
+            "characters", "POST", f"/characters/{quote(str(character_id), safe='')}/knowledge/items",
+            params={"brand_id": getattr(job, "brand_id", "brand01")},
+            json_body={"layer": "canon", "item_type": "event", "title": title[:300] or topic[:300],
+                       "content": "\n".join(parts)[:1500], "job_id": job.job_id, "auto_approve": "published_job"},
+        )
+    except Exception as error:  # noqa: BLE001 - publication must not fail on canon recording
+        logger.warning("Published canon was not recorded for job %s: %s", getattr(job, "job_id", "?"), error)

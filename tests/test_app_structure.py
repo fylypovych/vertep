@@ -156,6 +156,7 @@ def test_all_method_path_contracts_match_the_before_extraction_snapshot():
         ["GET", "/api/characters/{character_id}/can-generate"],
         ["POST", "/api/characters/{character_id}/knowledge"],
         ["GET", "/api/characters/{character_id}/knowledge/sources"],
+        ["POST", "/api/characters/{character_id}/knowledge/upload"],  # #506 K2 file upload + Worker extraction.
     ]
     # #561: CORE no longer reports to GitHub; the LAB writes the real-test reports.
     removed = [["POST", "/api/real-tests/runs/{test_run_id}/retry-report"]]

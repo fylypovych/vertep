@@ -44,7 +44,9 @@ GOAL_MIGRATION_ID = "m010_character_goals"
 GOAL_SQL = f"migrations/{GOAL_MIGRATION_ID}.sql"
 REFLECTION_MIGRATION_ID = "m011_character_reflection"
 REFLECTION_SQL = f"migrations/{REFLECTION_MIGRATION_ID}.sql"
-MODE_ROUTE = "/modes/{brand_id}/{character_id}"
+ENGINE_MODE_MIGRATION_ID = "m012_engine_mode"
+ENGINE_MODE_SQL = f"migrations/{ENGINE_MODE_MIGRATION_ID}.sql"
+MODE_ROUTE = "/mode"
 BOT_PERMISSION = "character_engine.telegram.private"
 TEXT_REQUIREMENT = {"type": "capability", "name": "text_generation", "min_version": "1.0"}
 RUNTIME_ROUTE = "/ce5/{instance}/revision"
@@ -87,6 +89,7 @@ class Qualification:
     goal_migration_sha256: str | None = None
     reflection_migration_sha256: str | None = None
     core_max: str | None = None  # None: exactly core_version
+    engine_mode_migration_sha256: str | None = None
 
     def __post_init__(self):
         checks = (
@@ -135,6 +138,10 @@ class Qualification:
             if self.goal_migration_sha256 is None or self.unified_memory is not True:
                 raise ValueError("explicit reflection requires unified #506 and the advanced storage profile")
             checks += ((self.reflection_migration_sha256, SHA256, "character reflection migration digest"),)
+        if self.engine_mode_migration_sha256 is not None:
+            if self.mode_migration_sha256 is None:
+                raise ValueError("the module-wide mode requires the two-mode candidate")
+            checks += ((self.engine_mode_migration_sha256, SHA256, "engine mode migration digest"),)
         if type(self.unified_memory) is not bool or (self.unified_memory and not self.mode_migration_sha256):
             raise ValueError("unified #506 memory requires the two-mode candidate")
         if type(self.character_profile) is not bool or (self.character_profile and self.runtime_migration_sha256 is None):
@@ -167,6 +174,8 @@ class Qualification:
             expected[GOAL_SQL] = self.goal_migration_sha256
         if self.reflection_migration_sha256 is not None:
             expected[REFLECTION_SQL] = self.reflection_migration_sha256
+        if self.engine_mode_migration_sha256 is not None:
+            expected[ENGINE_MODE_SQL] = self.engine_mode_migration_sha256
         return expected
 
 
@@ -283,6 +292,8 @@ def _verify_manifest(data: dict, qualified: Qualification) -> None:
         migrations.append({"id": GOAL_MIGRATION_ID, "version": version})
     if qualified.reflection_migration_sha256 is not None:
         migrations.append({"id": REFLECTION_MIGRATION_ID, "version": version})
+    if qualified.engine_mode_migration_sha256 is not None:
+        migrations.append({"id": ENGINE_MODE_MIGRATION_ID, "version": version})
     if data["migrations"] != migrations:
         raise ValueError("unexpected migration list for candidate profile")
     if data["provenance"] != {"repository": REPOSITORY, "revision": qualified.source_revision}:
@@ -411,6 +422,7 @@ def main(argv: list[str] | None = None) -> int:
         cmd.add_argument("--cycle-migration-sha256")
         cmd.add_argument("--goal-migration-sha256")
         cmd.add_argument("--reflection-migration-sha256")
+        cmd.add_argument("--engine-mode-migration-sha256")
         cmd.add_argument("--character-profile", action="store_true")
         cmd.add_argument("--unified-memory", action="store_true")
         cmd.add_argument("--characters-manifest", type=Path, help="Paired manifest required for unified memory")
@@ -426,6 +438,7 @@ def main(argv: list[str] | None = None) -> int:
     build.add_argument("--cycle-migration", type=Path)
     build.add_argument("--goal-migration", type=Path)
     build.add_argument("--reflection-migration", type=Path)
+    build.add_argument("--engine-mode-migration", type=Path)
     check.add_argument("--bundle", required=True, type=Path)
     args = parser.parse_args(argv)
     try:
@@ -438,7 +451,8 @@ def main(argv: list[str] | None = None) -> int:
                                   args.support_migration_sha256, args.character_profile,
                                   args.dispatch_migration_sha256, args.session_migration_sha256,
                                   args.bot_migration_sha256, args.mode_migration_sha256, args.unified_memory,
-                                  args.condition_migration_sha256, args.cycle_migration_sha256, args.goal_migration_sha256, args.reflection_migration_sha256)
+                                  args.condition_migration_sha256, args.cycle_migration_sha256, args.goal_migration_sha256, args.reflection_migration_sha256,
+                                  engine_mode_migration_sha256=args.engine_mode_migration_sha256)
         if args.command == "create":
             if not args.out.name.endswith(".unsigned.json"):
                 raise ValueError("output must end in .unsigned.json")
@@ -483,6 +497,10 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError("provide both the reflection migration file and its qualified digest")
             if args.reflection_migration is not None:
                 files[REFLECTION_SQL] = _read(args.reflection_migration, SQL_LIMIT)
+            if (args.engine_mode_migration is None) != (qualified.engine_mode_migration_sha256 is None):
+                raise ValueError("provide both the engine mode migration file and its qualified digest")
+            if args.engine_mode_migration is not None:
+                files[ENGINE_MODE_SQL] = _read(args.engine_mode_migration, SQL_LIMIT)
             raw = build_unsigned(_read(args.manifest, MANIFEST_LIMIT), files, qualified)
             with args.out.open("xb") as stream:
                 stream.write(raw)

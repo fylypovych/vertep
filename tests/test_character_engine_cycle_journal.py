@@ -6,7 +6,7 @@ import pytest
 
 from modules.character_engine.cycle_journal import CycleJournal
 from modules.character_engine.memory import Scope
-from modules.character_engine.modes import CharacterModes
+from modules.character_engine.modes import EngineMode
 from modules.character_engine.simulation import SimulationCheckpoint, SimulationPolicy
 from modules.character_engine.simulation_runtime import SimulationCommand
 from modules.character_engine.store import Conflict, NotFound
@@ -23,7 +23,7 @@ def test_cycle_journals_only_persisted_scoped_due_simulation(module_postgres):
         conn.execute("CREATE SCHEMA mod_character_engine")
         conn.execute("SET search_path=mod_character_engine")
         migrations = Path(__file__).resolve().parents[1] / "modules/character_engine/migrations"
-        for path in sorted(migrations.glob("m00[1-9]*.sql")):
+        for path in [*sorted(migrations.glob("m00[1-9]*.sql")), migrations / "m012_engine_mode.sql"]:
             conn.execute(path.read_text())
     connect = lambda: psycopg.connect(module_postgres, options="-c search_path=mod_character_engine")
     def ledger(principal):
@@ -31,8 +31,8 @@ def test_cycle_journals_only_persisted_scoped_due_simulation(module_postgres):
                             scope=Scope("instance", "timeline", principal, "actor"), mode_aware=True)
     for principal in ("one", "two"):
         ledger(principal).create(EMPTY, policy_revision=0, budget_day=DAY.date())
-    modes = CharacterModes(connect)
-    modes.set("brand", "hero", "advanced", expected_epoch=0)
+    modes = EngineMode(connect)
+    modes.set("advanced", expected_epoch=1)
     one = ledger("one")
     one.initialize_simulation(SimulationCheckpoint(DAY))
     later = DAY + timedelta(days=1, hours=2)
@@ -49,7 +49,7 @@ def test_cycle_journals_only_persisted_scoped_due_simulation(module_postgres):
     assert sum(value for _, value in receipt.activity_microseconds) == 86400 * 1000000
     assert receipt == ledger("one").record_cycle("batch", draft.draft_id, now=later)
     assert one.snapshot().state == EMPTY
-    modes.set("brand", "hero", "simple", expected_epoch=1)
+    modes.set("simple", expected_epoch=2)
     with pytest.raises(Conflict, match="simple mode"):
         one.record_cycle("batch", draft.draft_id, now=later)
     with connect() as conn:

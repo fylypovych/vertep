@@ -41,7 +41,7 @@ class CycleJournal(SupportLedger):
         if any(type(s) is not str or not 1 <= len(s) <= 160 for s in (source_request_id, draft_id)):
             raise ValueError("invalid cycle reference")
         with self._transaction() as cursor:
-            if read_mode(cursor, *self._keys[:2], lock=True).name != "advanced":
+            if read_mode(cursor, lock=True).name != "advanced":
                 raise Conflict("simple mode pauses cycle journal")
             self._read(cursor, lock=True)
             cursor.execute(f"""SELECT receipt::text FROM ce5_simulation_receipt

@@ -6,7 +6,7 @@ import pytest
 
 from modules.character_engine.goals import GoalLedger
 from modules.character_engine.memory import Scope
-from modules.character_engine.modes import CharacterModes
+from modules.character_engine.modes import EngineMode
 from modules.character_engine.store import Conflict, NotFound
 from tests.module_postgres import module_postgres  # noqa: F401
 
@@ -29,10 +29,10 @@ def test_owner_goals_are_scoped_monotonic_and_simple_mode_is_read_only(module_po
                           scope=Scope("instance", "timeline", principal, "actor"))
     for principal in ("one", "two"):
         ledger(principal).create(EMPTY, policy_revision=0, budget_day=DAY.date())
-    modes, owner = CharacterModes(connect), ledger("one")
+    modes, owner = EngineMode(connect), ledger("one")
     with pytest.raises(Conflict, match="simple mode"):
         owner.create_goal("routine", title="Daily routine", horizon="short", priority=60)
-    modes.set("brand", "hero", "advanced", expected_epoch=0)
+    modes.set("advanced", expected_epoch=1)
     deadline = DAY.astimezone(timezone(timedelta(hours=2)))
     original = owner.create_goal("routine", title="Daily routine", horizon="short", priority=60, deadline=deadline)
     assert original.deadline == DAY and original.deadline.tzinfo == timezone.utc
@@ -50,11 +50,11 @@ def test_owner_goals_are_scoped_monotonic_and_simple_mode_is_read_only(module_po
         owner.advance_goal("routine", expected_revision=1, progress=25, status="active")
     with pytest.raises(ValueError):
         owner.advance_goal("routine", expected_revision=1, progress=90, status="completed")
-    modes.set("brand", "hero", "simple", expected_epoch=1)
+    modes.set("simple", expected_epoch=2)
     assert owner.read_goal("routine") == mid
     with pytest.raises(Conflict, match="simple mode"):
         owner.advance_goal("routine", expected_revision=1, progress=100, status="completed")
-    modes.set("brand", "hero", "advanced", expected_epoch=2)
+    modes.set("advanced", expected_epoch=3)
     end = owner.advance_goal("routine", expected_revision=1, progress=100, status="completed")
     assert end.status == "completed" and end.revision == 2
     with pytest.raises(Conflict, match="terminal"):

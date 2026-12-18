@@ -1,6 +1,6 @@
-import { CharacterModeComponent } from '../../shared/character-mode.component';
 import { ChangeDetectionStrategy, Component, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
+import { CharacterMemoryComponent } from '../../shared/character-memory.component';
 import { FormsModule } from '@angular/forms';
 import { RouterModule } from '@angular/router';
 import { TPipe } from '../../core/i18n/t.pipe';
@@ -13,7 +13,7 @@ import { CharacterDetailController } from '../../v3/pages/character-detail.contr
   standalone: true,
   imports: [
     CommonModule,
-    CharacterModeComponent,
+    CharacterMemoryComponent,
     FormsModule,
     RouterModule,
     TPipe,
@@ -51,8 +51,8 @@ import { CharacterDetailController } from '../../v3/pages/character-detail.contr
       } @else if (error()) {
         <app-error-state [message]="error()!" (retry)="reload()" />
       } @else {
-        @if (isEdit() && ownerBrandId && formId && policy.userRole() === 'admin') {
-          <app-character-mode [brand]="ownerBrandId" [character]="formId" />
+        @if (isEdit() && formId) {
+          <app-character-memory [characterId]="formId" [brandId]="ownerBrandId" />
         }
         <div class="grid min-w-0 items-start gap-3 lg:grid-cols-12" [attr.data-testid]="tid('character-profile')">
           <aside class="min-w-0 space-y-3 lg:col-span-4">

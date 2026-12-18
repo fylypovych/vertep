@@ -80,7 +80,7 @@ def reflection_bot(monkeypatch):
         connect=object(), bot_scope="fixture-bot",
         digest_key=b"fixture-digest", module_token=b"fixture-module-token",
         core_origin="https://fixture.invalid",
-        modes=SimpleNamespace(current=lambda brand, character: state.mode),
+        modes=SimpleNamespace(current=lambda: state.mode),
         memory=SimpleNamespace(reflection_dataset=read),
     )
     bot._directory = SimpleNamespace(current=lambda sender: state.selected if sender == 101 else None)

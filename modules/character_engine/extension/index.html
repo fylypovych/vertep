@@ -8,72 +8,163 @@
     :root {
       color-scheme: light dark;
       font: 100%/1.5 system-ui, sans-serif;
+      --bg: Canvas; --fg: CanvasText; --card: Canvas; --line: GrayText;
+      --accent: Highlight; --accent-fg: HighlightText; --ring: Highlight;
     }
-    body { margin: 0; background: Canvas; color: CanvasText; }
-    main { max-width: 46rem; margin-inline: auto; padding: 1.25rem; }
-    section { border: 1px solid; border-radius: .75rem; padding: 1rem; }
-    h1 { margin-block: 0 .4rem; font-size: 1.35rem; }
-    p { margin-block: .6rem; }
+    :root[data-mc-theme] {
+      --bg: hsl(var(--mc-background)); --fg: hsl(var(--mc-foreground)); --card: hsl(var(--mc-card));
+      --line: hsl(var(--mc-border)); --accent: hsl(var(--mc-primary));
+      --accent-fg: hsl(var(--mc-primary-foreground)); --ring: hsl(var(--mc-ring));
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--fg); font-size: .875rem; }
+    main { display: grid; gap: 1rem; padding: 1.5rem; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: .75rem; padding: 1.25rem; }
+    h1 { margin: 0; font-size: 1.125rem; font-weight: 600; }
+    h2 { margin: 0 0 .25rem; font-size: .9375rem; font-weight: 600; }
+    p { margin: 0; }
+    .muted { opacity: .7; }
+    .status { display: flex; align-items: center; gap: .5rem; margin-top: .75rem; }
+    .dot { width: .5rem; height: .5rem; border-radius: 50%; background: var(--line); flex: none; }
+    .dot[data-state="ok"] { background: hsl(142 70% 45%); }
+    .dot[data-state="bad"] { background: hsl(0 72% 55%); }
+    fieldset { border: 0; margin: 1rem 0 0; padding: 0; display: grid; gap: .75rem;
+               grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); }
+    legend { padding: 0; margin-bottom: .75rem; }
+    .option { display: flex; gap: .75rem; align-items: flex-start; padding: .875rem 1rem; cursor: pointer;
+              border: 1px solid var(--line); border-radius: .5rem; }
+    .option:has(input:checked) { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+    .option:has(input:disabled) { cursor: default; opacity: .6; }
+    .option input { margin: .2rem 0 0; accent-color: var(--accent); }
+    .option strong { display: block; font-weight: 600; margin-bottom: .125rem; }
+    .actions { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; margin-top: 1rem; }
     button {
-      min-height: 2.75rem;
-      padding: .4rem .8rem;
-      font: inherit;
-      border: 1px solid;
-      border-radius: .4rem;
-      background: ButtonFace;
-      color: ButtonText;
+      min-height: 2.25rem; padding: .375rem 1rem; font: inherit; font-weight: 500; cursor: pointer;
+      border-radius: .375rem; border: 1px solid var(--line); background: transparent; color: var(--fg);
     }
-    button:focus-visible { outline: 2px solid; outline-offset: 3px; }
-    [aria-disabled="true"] { opacity: .75; }
-    :root[data-mc-theme] body { background: hsl(var(--mc-background)); color: hsl(var(--mc-foreground)); }
-    :root[data-mc-theme] section { background: hsl(var(--mc-card)); border-color: hsl(var(--mc-border)); }
-    :root[data-mc-theme] button {
-      background: hsl(var(--mc-primary)); color: hsl(var(--mc-primary-foreground)); border-color: hsl(var(--mc-border));
-    }
-    :root[data-mc-theme] button:focus-visible { outline-color: hsl(var(--mc-ring)); }
+    button.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+    button:disabled { opacity: .5; cursor: default; }
+    :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
   </style>
 </head>
 <body>
   <main>
-    <section aria-labelledby="heading">
+    <section class="card" aria-labelledby="heading">
       <h1 id="heading">Character Engine</h1>
-      <p>Стан окремого модуля Vertep. Режим обирається в картці персонажа.</p>
-      <p id="status" role="status" aria-atomic="true">Статус недоступний. Відкрийте розширення в панелі Vertep.</p>
-      <button id="refresh" type="button" aria-disabled="true">Оновити статус</button>
+      <p class="muted">Рушій персонажа: відповіді персонажів, їхній стан і пам'ять. Налаштування діють для всіх персонажів.</p>
+      <div class="status">
+        <span class="dot" id="dot" aria-hidden="true"></span>
+        <p id="status" role="status" aria-atomic="true">Статус недоступний. Відкрийте розширення в панелі Vertep.</p>
+        <button id="refresh" type="button" disabled>Оновити</button>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="mode-heading">
+      <h2 id="mode-heading">Режим роботи</h2>
+      <p class="muted">Один режим для всього модуля. Перемикання не видаляє історію й пам'ять, а час паузи не надолужується.</p>
+      <fieldset id="modes" disabled>
+        <legend class="muted" id="mode-current">Поточний режим завантажується…</legend>
+        <label class="option">
+          <input type="radio" name="mode" value="simple">
+          <span><strong>Простий</strong>
+            <span class="muted">Персонаж відповідає за своїм профілем. Стан, симуляція часу, цілі й рефлексія на паузі.</span></span>
+        </label>
+        <label class="option">
+          <input type="radio" name="mode" value="advanced">
+          <span><strong>Розширений</strong>
+            <span class="muted">Додатково ведуться стан персонажа, симуляція часу, цілі та рефлексія.</span></span>
+        </label>
+      </fieldset>
+      <div class="actions">
+        <button id="save" class="primary" type="button" disabled>Зберегти режим</button>
+        <p id="mode-message" role="status" aria-atomic="true"></p>
+      </div>
     </section>
   </main>
   <script>
     (() => {
       'use strict';
-      const status = document.getElementById('status');
-      const refresh = document.getElementById('refresh');
+      const $ = (id) => document.getElementById(id);
+      const status = $('status'), dot = $('dot'), refresh = $('refresh');
+      const modes = $('modes'), current = $('mode-current'), save = $('save'), modeMessage = $('mode-message');
+      const LABELS = { simple: 'Простий', advanced: 'Розширений' };
       if (window.parent === window || !/^https?:$/.test(location.protocol)) return;
       // The signed extension document and its panel share a URL origin. The
       // iframe's own execution origin is opaque; no cookies or tokens are used.
       const panelOrigin = location.origin;
-      const path = '/api/modules/character_engine/v1/status';
-      let pending = null;
-      let timer;
+      const api = '/api/modules/character_engine/v1';
+      const pending = new Map();
+      let state = null;
 
-      function finish(message) {
-        clearTimeout(timer);
-        pending = null;
-        refresh.setAttribute('aria-disabled', 'false');
-        status.textContent = message;
+      function request(method, path, body) {
+        return new Promise((resolve) => {
+          const id = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
+          const timer = setTimeout(() => { pending.delete(id); resolve({ status: 0 }); }, 7000);
+          pending.set(id, (reply) => { clearTimeout(timer); resolve(reply); });
+          try {
+            window.parent.postMessage({ type: 'vertep-module-request', id, method, path, body }, panelOrigin);
+          } catch {
+            clearTimeout(timer); pending.delete(id); resolve({ status: 0 });
+          }
+        });
       }
 
-      function poll() {
-        if (pending !== null) return;
-        try {
-          pending = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
-          refresh.setAttribute('aria-disabled', 'true');
-          status.textContent = 'Перевіряємо доступність…';
-          timer = setTimeout(() => finish('Статус недоступний. Панель не відповіла.'), 7000);
-          window.parent.postMessage({
-            type: 'vertep-module-request', id: pending, method: 'GET', path,
-          }, panelOrigin);
-        } catch {
-          finish('Не вдалося перевірити статус через панель Vertep.');
+      async function checkStatus() {
+        refresh.disabled = true;
+        dot.dataset.state = '';
+        status.textContent = 'Перевіряємо доступність…';
+        const reply = await request('GET', api + '/status');
+        let ok = false;
+        if (reply.status === 200 && reply.body?.mode === 'application' && reply.body.status === 'available') {
+          ok = true; status.textContent = 'Рушій працює.';
+        } else if (reply.status === 200 && reply.body?.mode === 'synthetic_staging' && reply.body.status === 'available') {
+          ok = true; status.textContent = 'Синтетичний стенд доступний. Це не підтвердження готовності робочого середовища.';
+        } else if (reply.status === 0) {
+          status.textContent = 'Статус недоступний. Панель не відповіла.';
+        } else if (reply.status === 401 || reply.status === 403) {
+          status.textContent = 'Немає доступу до статусу Character Engine.';
+        } else {
+          status.textContent = 'Рушій недоступний.';
+        }
+        dot.dataset.state = ok ? 'ok' : 'bad';
+        refresh.disabled = false;
+      }
+
+      function selected() {
+        return modes.querySelector('input[name="mode"]:checked')?.value;
+      }
+
+      function accept(body) {
+        if (!body || !(body.mode in LABELS) || !Number.isSafeInteger(body.epoch) || body.epoch < 0) return false;
+        state = body;
+        modes.querySelector(`input[value="${body.mode}"]`).checked = true;
+        current.textContent = 'Поточний режим: ' + LABELS[body.mode] + '.';
+        modes.disabled = false;
+        save.disabled = true;
+        return true;
+      }
+
+      async function loadMode() {
+        state = null; modes.disabled = true; save.disabled = true;
+        const reply = await request('GET', api + '/mode');
+        if (reply.status === 200 && accept(reply.body)) return;
+        current.textContent = reply.status === 401 || reply.status === 403
+          ? 'Режим може змінювати лише адміністратор з доступом до всіх брендів.'
+          : 'Режим недоступний. Перевірте, чи працює Character Engine.';
+      }
+
+      async function saveMode() {
+        const mode = selected();
+        if (!state || !mode || mode === state.mode) return;
+        modes.disabled = true; save.disabled = true; modeMessage.textContent = 'Зберігаємо…';
+        const reply = await request('PUT', api + '/mode', { mode, expected_epoch: state.epoch });
+        if (reply.status === 200 && accept(reply.body)) {
+          modeMessage.textContent = 'Режим збережено.';
+        } else {
+          modeMessage.textContent = reply.status === 409
+            ? 'Режим уже змінено. Показано актуальний стан.'
+            : 'Не вдалося зберегти режим.';
+          await loadMode();
         }
       }
 
@@ -91,20 +182,19 @@
           root.setAttribute('data-mc-theme', '');
           return;
         }
-        if (pending === null || !reply || reply.type !== 'vertep-module-response' || reply.id !== pending) return;
-        if (reply.status === 200 && reply.body?.mode === 'application' && reply.body.status === 'available') {
-          finish('Рушій відповідає. Тут не перевіряються модель або дані персонажа.');
-        } else if (reply.status === 200 && reply.body?.mode === 'synthetic_staging' &&
-            reply.body.status === 'available') {
-          finish('Синтетичний стенд доступний. Це не підтвердження готовності робочого середовища.');
-        } else if (reply.status === 401 || reply.status === 403) {
-          finish('Немає доступу до статусу Character Engine.');
-        } else {
-          finish('Статус рушія недоступний.');
-        }
+        if (reply?.type !== 'vertep-module-response' || !pending.has(reply.id)) return;
+        const resolve = pending.get(reply.id);
+        pending.delete(reply.id);
+        resolve(reply);
       });
-      refresh.addEventListener('click', poll);
-      poll();
+      modes.addEventListener('change', () => {
+        modeMessage.textContent = '';
+        save.disabled = !state || selected() === state.mode;
+      });
+      refresh.addEventListener('click', checkStatus);
+      save.addEventListener('click', saveMode);
+      checkStatus();
+      loadMode();
     })();
   </script>
 </body>

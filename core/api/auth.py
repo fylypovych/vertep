@@ -425,6 +425,8 @@ def _moderator_may_change(request, brands) -> bool:
         return not path.startswith(("/api/modules/token", "/api/modules/self"))
     if request.method != "POST":
         return False
+    if re.fullmatch(r"/api/characters/[^/]+/knowledge/upload", path):
+        return True  # the brand is checked in the endpoint
     if path in {"/api/jobs", "/api/jobs/from-scenario"} or re.fullmatch(r"/api/jobs/[^/]+/(shared-approval(/revoke)?|shared-publications)", path):
         return True
     match = _MODERATOR_JOB_ACTIONS.fullmatch(path)

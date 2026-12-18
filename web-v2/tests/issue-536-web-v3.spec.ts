@@ -588,41 +588,14 @@ test('дашборд показує проблему ComfyUI навіть у ш�
   await expect(page.getByTestId('health-comfyui-settings')).toHaveAttribute('href', '/v3/settings#comfyui-checkpoint');
 });
 
-test('character mode uses scoped CAS and requires reload after conflict', async ({ page }) => {
+test('character card has no Character Engine mode: one module-wide mode lives on the module page', async ({ page }) => {
   const character = { id: 'hero', name: 'Hero', owner_brand_id: 'vertep', enabled: true, is_owner: true, references: [] };
   await setupApiMocks(page, { characters: [character] });
   await page.route('**/api/modules/characters/v1/characters/hero?**', route => route.fulfill({ json: character }));
-  const writes: unknown[] = [];
-  let epoch = 0;
-  await page.route('**/api/modules/character_engine/v1/modes/vertep/hero', route => {
-    if (route.request().method() === 'GET') return route.fulfill({ json: { mode: 'simple', epoch } });
-    writes.push(route.request().postDataJSON());
-    if (epoch === 0) { epoch = 1; return route.fulfill({ status: 409, json: { error: 'mode_changed' } }); }
-    return route.fulfill({ json: { mode: 'advanced', epoch: 2 } });
-  });
-  await page.goto('/v3/characters/hero');
-  const select = page.getByTestId('character-mode-select');
-  await expect(select).toHaveValue('simple');
-  await select.selectOption('advanced');
-  expect(writes).toEqual([]);
-  await page.getByTestId('character-mode-save').click();
-  await expect(page.getByTestId('character-engine-mode').getByRole('status')).toContainText('Режим уже змінено');
-  await expect(select).toHaveCount(0);
-  await page.getByRole('button', { name: 'Оновити режим' }).click();
-  await select.selectOption('advanced');
-  await page.getByTestId('character-mode-save').click();
-  await expect(page.getByTestId('character-engine-mode').getByRole('status')).toContainText('Режим збережено');
-  expect(writes).toEqual([{ mode: 'advanced', expected_epoch: 0 }, { mode: 'advanced', expected_epoch: 1 }]);
-});
-
-test('character mode is not requested by moderators', async ({ page }) => {
-  const character = { id: 'hero', name: 'Hero', owner_brand_id: 'vertep', enabled: true, is_owner: true, references: [] };
-  await setupApiMocks(page, { role: 'moderator', characters: [character] });
-  await page.route('**/api/modules/characters/v1/characters/hero?**', route => route.fulfill({ json: character }));
   let queried = false;
-  await page.route('**/api/modules/character_engine/v1/modes/**', route => {
+  await page.route('**/api/modules/character_engine/v1/mode*', route => {
     queried = true;
-    return route.fulfill({ status: 403, json: {} });
+    return route.fulfill({ json: { mode: 'simple', epoch: 1 } });
   });
   await page.goto('/v3/characters/hero');
   await expect(page.getByTestId('v3-character-profile')).toBeVisible();

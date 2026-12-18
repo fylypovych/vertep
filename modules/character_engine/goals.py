@@ -54,7 +54,7 @@ class GoalLedger(TurnLedger):
     """Call after verifying scoped owner authority; never wire in model output."""
 
     def _active(self, cursor):
-        if read_mode(cursor, *self._keys[:2], lock=True).name != "advanced":
+        if read_mode(cursor, lock=True).name != "advanced":
             raise Conflict("simple mode pauses goals")
         self._read(cursor, lock=True)
 

@@ -187,7 +187,7 @@ class SupportLedger(TurnLedger):
     def _active_mode(self, cursor):
         if not self._mode_aware:
             return None
-        mode = read_mode(cursor, *self._keys[:2], lock=True)
+        mode = read_mode(cursor, lock=True)
         if mode.name != "advanced":
             raise SimulationConflict("simple mode pauses simulation")
         return mode

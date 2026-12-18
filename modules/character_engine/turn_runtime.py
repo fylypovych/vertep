@@ -22,7 +22,7 @@ def connect_turn_service(*, connect, resolve_live_grant, digest_key, core_origin
     return TurnService(resolver=resolve_live_grant, ledger_for=ledger,
                        claim=lambda claim: ledger(claim.key).reserve_dispatch(claim),
                        now=lambda: int(time.time()), digest_key=digest_key,
-                       mode_for=(lambda key: modes.current(key.brand_id, key.character_id)) if modes else None,
+                       mode_for=(lambda key: modes.current()) if modes else None,
                        transport=CoreTextTransport(origin=core_origin, module_token=module_token, private=True))
 
 

@@ -90,9 +90,10 @@ test('canonical MC auth routes expose the palette on the root without changing g
   await expect(page.locator('html')).toHaveAttribute('data-vertep-mc-theme', 'light');
 });
 
-test('Character Engine extension keeps the existing sandbox/status relay and follows both MC themes', async ({ page }) => {
+test('Character Engine extension relays status and the module-wide mode and follows both MC themes', async ({ page }) => {
   const url = '/api/modules/ui/character_engine/index.html';
   await page.addInitScript(() => localStorage.setItem('vertep_mc_theme', 'void'));
+  const writes: unknown[] = [];
   await page.route('**/api/**', route => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/session') return route.fulfill({ json: { authenticated: true, user: 'fixture', role: 'admin', brands: [] } });
@@ -103,6 +104,11 @@ test('Character Engine extension keeps the existing sandbox/status relay and fol
       { module_id: 'character_engine', url, api_base: '/api/modules/character_engine/v1' },
     ] } });
     if (path === '/api/modules/character_engine/v1/status') return route.fulfill({ json: { mode: 'application', status: 'available' } });
+    if (path === '/api/modules/character_engine/v1/mode') {
+      if (route.request().method() === 'GET') return route.fulfill({ json: { mode: 'simple', epoch: 1 } });
+      writes.push(route.request().postDataJSON());
+      return route.fulfill({ json: { mode: 'advanced', epoch: 2 } });
+    }
     return route.fulfill({ json: settingsFixtures[path] ?? [] });
   });
   await page.goto('/mc/modules/character_engine');
@@ -113,7 +119,14 @@ test('Character Engine extension keeps the existing sandbox/status relay and fol
   const body = frame.contentFrame().locator('body');
   await expect(root).toHaveAttribute('data-mc-theme', '');
   await expect(root).toHaveCSS('color-scheme', 'dark');
-  await expect(body.getByRole('status')).toContainText('Рушій відповідає');
+  await expect(body.locator('#status')).toContainText('Рушій працює');
+  const advanced = body.getByRole('radio', { name: /Розширений/ });
+  await expect(body.getByRole('radio', { name: /Простий/ })).toBeChecked();
+  await advanced.check();
+  await body.getByRole('button', { name: 'Зберегти режим' }).click();
+  await expect(body.locator('#mode-message')).toContainText('Режим збережено');
+  await expect(advanced).toBeChecked();
+  expect(writes).toEqual([{ mode: 'advanced', expected_epoch: 1 }]);
   await page.getByTestId('mc-theme-toggle').click();
   await page.getByTestId('mc-theme-light').click();
   await expect(root).toHaveCSS('color-scheme', 'light');

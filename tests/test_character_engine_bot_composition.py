@@ -16,7 +16,7 @@ from core.telegram import character_bot
 from modules.character_engine.module_app import Runtime, Server
 from modules.character_engine.ce5_postgres import TurnLedger
 from modules.character_engine.memory import Scope
-from modules.character_engine.modes import CharacterModes
+from modules.character_engine.modes import EngineMode
 from modules.character_engine.memory import Dataset, Memory, SourceRef
 from modules.character_engine import telegram_bot
 from modules.character_engine.telegram_internal import PATH
@@ -38,7 +38,8 @@ def test_private_polling_signed_gate_selection_and_revocation(module_postgres, m
     with psycopg.connect(module_postgres) as conn:
         conn.execute("CREATE SCHEMA mod_character_engine")
         conn.execute("SET search_path=mod_character_engine")
-        for path in sorted((ROOT / "modules/character_engine/migrations").glob("m00[1-7]*.sql")):
+        for path in [*sorted((ROOT / "modules/character_engine/migrations").glob("m00[1-7]*.sql")),
+                     ROOT / "modules/character_engine/migrations/m012_engine_mode.sql"]:
             conn.execute(path.read_text())
         conn.execute("""INSERT INTO ce6_telegram_grant
           (bot_scope,sender_id,alias,brand_id,character_id,context_id,instance_id,interlocutor_id,
@@ -63,7 +64,7 @@ def test_private_polling_signed_gate_selection_and_revocation(module_postgres, m
                             scope=Scope("engine", "private", peer, character))
         ledger.create(empty, policy_revision=3, budget_day=datetime.now(timezone.utc).date())
     token = b"fixture-token-abcdef123456789012345678"
-    modes = CharacterModes(connect)
+    modes = EngineMode(connect)
     class FixtureMemory:
         notes = {}
         def remember(self, brand, char, scope, ident, text, date, *, grant=None):
@@ -124,7 +125,7 @@ def test_private_polling_signed_gate_selection_and_revocation(module_postgres, m
             assert recalled["мій чай"] == ["люблю зелений чай"]
             assert character_bot.compose_character_text_reply(message(14, 22, "чий чай")) is not None
             assert recalled["чий чай"] == []
-            modes.set("brand", "two", "advanced", expected_epoch=0)
+            modes.set("advanced", expected_epoch=1)
             assert character_bot.compose_character_text_reply(message(15, 11, "а зараз чай")) is not None
             assert recalled["а зараз чай"] == ["люблю зелений чай"]
             with psycopg.connect(module_postgres) as conn:

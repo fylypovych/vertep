@@ -1070,7 +1070,10 @@ def publish_job(job_id: str, channels: list[str] | None = None):
         all_published = all(results[ch].get("status") == "PUBLISHED" for ch in targets)
         if all_published:
             transition_stage(job, StageName.PUBLISH, StageStatus.READY)
-            return store.update(job, JobStatus.PUBLISHED, "PUBLISHED")
+            updated = store.update(job, JobStatus.PUBLISHED, "PUBLISHED")
+            from ..knowledge_context import record_published_canon
+            record_published_canon(job)
+            return updated
         not_configured = any(results[ch].get("status") == "NOT_CONFIGURED" for ch in targets)
         if not_configured:
             transition_stage(job, StageName.PUBLISH, StageStatus.FAILED, "NOT_CONFIGURED")

@@ -520,9 +520,37 @@ class CharacterKnowledgeStore:
         self._audit(character_id, "knowledge_chunks_ingest", actor_brand, {
             "source_id": source_id, "chunks": len(stored), "injection_flagged": injection_count, "actor": actor,
         })
+        items_created = 0
+        if extraction.get("publish_items") is True:
+            items_created = self._publish_chunk_items(
+                character_id, source, chunks, injection_count, actor, actor_brand, actor_role,
+            )
         self._invalidate_cache(character_id)
         return {"source_id": source_id, "source_version": source["version"], "ingested": len(stored),
-                "injection_flagged": injection_count, "chunks": stored}
+                "injection_flagged": injection_count, "items_created": items_created, "chunks": stored}
+
+    def _publish_chunk_items(self, character_id, source, chunks, injection_count, actor, actor_brand, actor_role) -> int:
+        """Re-create knowledge items from the stored chunks (idempotent per source version)."""
+        cl.execute(
+            "DELETE FROM character_knowledge_items WHERE character_id = %s AND source_id = %s "
+            "AND source_version = %s AND layer = 'knowledge' AND provenance->>'from_chunk' = 'true'",
+            (character_id, source["source_id"], source["version"]),
+        )
+        # An injection-flagged source is quarantined by ingest: nothing may be published from it.
+        if injection_count or source["rights_status"] not in VERIFIED_RIGHTS:
+            return 0
+        created = 0
+        for idx, chunk in enumerate(chunks):
+            content = str(chunk.get("content") or "").strip()
+            if not content:
+                continue
+            self.create_item(character_id, {
+                "layer": "knowledge", "source_id": source["source_id"], "page_number": chunk.get("page_number"),
+                "title": str(chunk.get("section_title") or "").strip() or f"{source['title']} — фрагмент {idx + 1}",
+                "content": content, "provenance": {"from_chunk": True},
+            }, actor=actor, actor_brand=actor_brand, actor_role=actor_role)
+            created += 1
+        return created
 
     def list_chunks(
         self,
@@ -633,6 +661,13 @@ class CharacterKnowledgeStore:
                 payload_flags = list(payload.get("safety_flags") or []) + ["prompt_injection_source"]
                 payload = {**payload, "safety_flags": payload_flags}
 
+        if layer == "canon" and actor_role == "core" and payload.get("job_id"):
+            seen = cl.query(
+                "SELECT item_id FROM character_knowledge_items WHERE character_id = %s AND layer = 'canon' "
+                "AND job_id = %s LIMIT 1", (character_id, str(payload["job_id"])))
+            if seen:
+                return self.get_item(character_id, seen[0][0], actor_brand=actor_brand, actor_role=actor_role)
+
         policy = self.get_policy(character_id)
         safety_flags = [str(f) for f in (payload.get("safety_flags") or [])]
         risk_level, final_flags = self._assess_risk(
@@ -653,6 +688,11 @@ class CharacterKnowledgeStore:
                 truth_status = "unverified"
         elif any(f.startswith("prompt_injection") or f.startswith("blocked_topic") for f in final_flags):
             status = "quarantined"
+        elif layer == "canon" and actor_role == "core" and payload.get("auto_approve") == "published_job":
+            # Owner decision 18.12: facts of a published video enter canon without approval (CORE only).
+            status = "approved"
+            approved_by = "auto:published_job"
+            approved_at_sql = "NOW()"
         elif layer == "canon":
             # Contract 2: Canon changes are always saved as drafts first!
             status = "draft"

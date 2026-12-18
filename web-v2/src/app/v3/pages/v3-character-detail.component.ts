@@ -1,6 +1,6 @@
-import { CharacterModeComponent } from '../../shared/character-mode.component';
 import { ChangeDetectionStrategy, Component } from '@angular/core';
 import { CommonModule } from '@angular/common';
+import { CharacterMemoryComponent } from '../../shared/character-memory.component';
 import { FormsModule } from '@angular/forms';
 import { RouterModule } from '@angular/router';
 import { TPipe } from '../../core/i18n/t.pipe';
@@ -15,7 +15,7 @@ import { CharacterDetailController } from './character-detail.controller';
   standalone: true,
   imports: [
     CommonModule,
-    CharacterModeComponent,
+    CharacterMemoryComponent,
     FormsModule,
     RouterModule,
     TPipe,
@@ -56,8 +56,8 @@ import { CharacterDetailController } from './character-detail.controller';
       } @else if (error()) {
         <app-error-state [message]="error()!" (retry)="reload()" />
       } @else {
-        @if (isEdit() && ownerBrandId && formId && policy.userRole() === 'admin') {
-          <app-character-mode [brand]="ownerBrandId" [character]="formId" />
+        @if (isEdit() && formId) {
+          <app-character-memory [characterId]="formId" [brandId]="ownerBrandId" />
         }
         <app-v3-entity-profile
           [displayName]="name || 'Новий персонаж'"

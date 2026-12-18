@@ -134,7 +134,7 @@ class TurnLedger:
         policy = _revision(claim.expected_policy_revision)
         deadline = datetime.fromtimestamp(claim.deadline, timezone.utc)
         with self._transaction() as cursor:
-            if claim.mode is not None and read_mode(cursor, *self._keys[:2], lock=True) != claim.mode:
+            if claim.mode is not None and read_mode(cursor, lock=True) != claim.mode:
                 return False
             current = self._read(cursor, lock=True)
             if (current.revision, current.policy_revision) != (before, policy):
@@ -166,7 +166,7 @@ class TurnLedger:
         reduce_proposals(plan.state, (), spent=plan.spent, evidence_ids=frozenset())
         fingerprint = _fingerprint([plan.state, plan.spent, policy, before + 1])
         with self._transaction() as cursor:
-            if plan.mode is not None and read_mode(cursor, *self._keys[:2], lock=True) != plan.mode:
+            if plan.mode is not None and read_mode(cursor, lock=True) != plan.mode:
                 raise Conflict("mode_changed")
             current = self._read(cursor, lock=True)
             if plan.mode is not None and plan.mode.name == "simple" and (

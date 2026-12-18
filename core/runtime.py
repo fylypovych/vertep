@@ -220,6 +220,10 @@ def _process_expired_leases() -> None:
             if node_name:
                 voice_dispatch.release_worker(node_name, task["task_id"])
             continue
+        if task.get("kind") == "knowledge_extract":
+            from . import knowledge_dispatch
+            knowledge_dispatch.expired(task)
+            continue
         voice_job = store.jobs.get(task.get("job_id"))
         if voice_job and task["task_id"] in voice_job.media_operations:
             operation = voice_job.media_operations[task["task_id"]]

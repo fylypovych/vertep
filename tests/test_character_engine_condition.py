@@ -7,7 +7,7 @@ import pytest
 
 from modules.character_engine.condition import ConditionLedger, Indicator
 from modules.character_engine.memory import Scope
-from modules.character_engine.modes import CharacterModes
+from modules.character_engine.modes import EngineMode
 from modules.character_engine.store import Conflict, NotFound
 from tests.module_postgres import module_postgres  # noqa: F401
 
@@ -34,7 +34,7 @@ def database(request):
         conn.execute("CREATE SCHEMA mod_character_engine")
         conn.execute("SET search_path=mod_character_engine")
         path = Path(__file__).resolve().parents[1] / "modules/character_engine/migrations"
-        for migration in sorted(path.glob("m00[1-8]*.sql")):
+        for migration in [*sorted(path.glob("m00[1-8]*.sql")), path / "m012_engine_mode.sql"]:
             conn.execute(migration.read_text())
     return lambda: psycopg.connect(url, options="-c search_path=mod_character_engine")
 
@@ -58,7 +58,7 @@ def test_condition_is_scoped_persistent_and_decays_independently(database):
         _scoped(database, principal).create(EMPTY, policy_revision=0, budget_day=BASE.date())
     with pytest.raises(Conflict, match="simple mode"):
         led.initialize_condition(PROFILE, now=BASE)
-    CharacterModes(database).set("brand", "hero", "advanced", expected_epoch=0)
+    EngineMode(database).set("advanced", expected_epoch=1)
     initial = led.initialize_condition(PROFILE, now=BASE)
     assert initial.revision == 0
     with pytest.raises(NotFound):
@@ -87,17 +87,17 @@ def test_condition_is_scoped_persistent_and_decays_independently(database):
 def test_simple_preserves_state_and_resume_skips_paused_elapsed_time(database):
     led = _scoped(database, "one")
     led.create(EMPTY, policy_revision=0, budget_day=BASE.date())
-    modes = CharacterModes(database)
-    modes.set("brand", "hero", "advanced", expected_epoch=0)
+    modes = EngineMode(database)
+    modes.set("advanced", expected_epoch=1)
     baseline = led.initialize_condition(PROFILE, now=BASE)
-    modes.set("brand", "hero", "simple", expected_epoch=1)
+    modes.set("simple", expected_epoch=2)
     resume = BASE + timedelta(days=14)
     with pytest.raises(Conflict, match="simple mode"):
         led.advance_condition(expected_revision=0, now=resume)
     assert led.snapshot_condition() == baseline
-    modes.set("brand", "hero", "advanced", expected_epoch=2)
+    modes.set("advanced", expected_epoch=3)
     with database() as conn:
-        conn.execute("UPDATE ce6_character_mode SET advanced_since=%s", (resume,))
+        conn.execute("UPDATE ce6_engine_mode SET advanced_since=%s", (resume,))
     changed = led.advance_condition(expected_revision=0, now=resume + timedelta(hours=2))
-    assert changed.mode_epoch == 3 and changed.revision == 1
+    assert changed.mode_epoch == 4 and changed.revision == 1
     assert changed.indicators[JOY].value == D(50)  # two hours, not fourteen days

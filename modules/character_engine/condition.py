@@ -79,7 +79,7 @@ class ConditionLedger(TurnLedger):
     """Call only from trusted, already authorized domain code; never LLM output."""
 
     def _active(self, cursor, now):
-        mode = read_mode(cursor, *self._keys[:2], lock=True)
+        mode = read_mode(cursor, lock=True)
         if mode.name != "advanced":
             raise Conflict("simple mode pauses condition")
         if now < mode.advanced_since:

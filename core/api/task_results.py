@@ -481,6 +481,8 @@ def publish_result(job, result: TaskResult):
         if all_published and job.publication_results:
             transition_stage(job, StageName.PUBLISH, StageStatus.READY)
             store.update(job, JobStatus.PUBLISHED, "PUBLISHED")
+            from ..knowledge_context import record_published_canon
+            record_published_canon(job)
         elif not_configured and not failed and not all_published:
             transition_stage(
                 job,

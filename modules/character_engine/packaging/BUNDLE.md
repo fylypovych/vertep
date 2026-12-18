@@ -63,13 +63,17 @@ open group chats. Use a single CORE polling owner and preserve its separate
 numeric offset file between restarts.
 
 For the two-mode build, append `m007_character_modes`, add the module route
-`/modes/{brand_id}/{character_id}`, and pass
+`/mode`, and pass
 `--mode-migration modules/character_engine/migrations/m007_character_modes.sql`
 plus its `--mode-migration-sha256` for creation (digest only for validation).
-The route is authenticated through CORE and is unavailable to other modules
-or Telegram participants. Read with `GET`, then send
-`PUT {"mode":"advanced","expected_epoch":0}` with the epoch you received.
-`simple` is the default even when no settings row exists. Switching modes does
+One mode applies to the whole module (owner decision 18.12.2026): also append
+`m012_engine_mode` with `--engine-mode-migration` and
+`--engine-mode-migration-sha256`. The per-character table from m007 is kept
+for restore only and is no longer read; the module starts in `simple`.
+The route is authenticated through CORE, requires an admin with access to all
+brands, and is unavailable to other modules or Telegram participants. Read
+with `GET`, then send `PUT {"mode":"advanced","expected_epoch":1}` with the
+epoch you received. The module page offers the same choice. Switching modes does
 not delete history or scoped memory and does not backfill paused simulation.
 
 For the #506 build, pass `--unified-memory --characters-manifest modules/characters/manifest.yaml`
