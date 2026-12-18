@@ -8,8 +8,10 @@ Uses ``FACEBOOK_ACCESS_TOKEN`` and a page id (env ``FACEBOOK_PAGE_ID`` or
 from __future__ import annotations
 
 import os
+import re
+from pathlib import Path
 
-from publishers.base import Publisher, check_response
+from publishers.base import Publisher, check_response, fetch_permalink, photo_publish_response
 from publishers.oauth import FacebookTokenProvider
 
 _GRAPH = "https://graph.facebook.com/v21.0"
@@ -57,3 +59,27 @@ class FacebookPublisher(Publisher):
             ),
             "upload": {"mode": "graph-api-multipart"},
         }
+
+    def publish_photo(self, photo_path: str, caption: str, *, page_id: str) -> dict:
+        if not isinstance(page_id, str) or not re.fullmatch(r"[0-9]+", page_id):
+            raise ValueError("A valid explicit Facebook Page ID is required")
+        token = FacebookTokenProvider().access_token()
+        if not token:
+            raise ValueError("Facebook Page credentials are unavailable")
+        path = Path(photo_path)
+        mime_type = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png"}.get(path.suffix.lower())
+        if not mime_type:
+            raise ValueError("Unsupported Facebook photo type")
+        with path.open("rb") as stream:
+            result = photo_publish_response(lambda: self.transport.post(
+                f"{_GRAPH}/{page_id}/photos",
+                data={"message": caption, "published": "true", "access_token": token},
+                files={"source": ("photo" + path.suffix.lower(), stream, mime_type)},
+            ))
+        photo_id = result["id"]
+        post = result.get("post_id")
+        post_id = post if isinstance(post, str) and re.fullmatch(r"[0-9]+(?:_[0-9]+)?", post) else None
+        link = fetch_permalink(self.transport, f"{_GRAPH}/{post_id or photo_id}", token, "permalink_url")
+        return {"channel": self.channel, "status": "PUBLISHED", "id": post_id or photo_id,
+                "remote_id": post_id or photo_id, "photo_id": photo_id, "url": link or "",
+                "permalink_available": bool(link)}

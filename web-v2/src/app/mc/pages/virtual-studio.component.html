@@ -1,0 +1,101 @@
+<section aria-labelledby="virtual-studio-title" data-testid="virtual-studio">
+  <h1 id="virtual-studio-title">Virtual Studio</h1>
+  <ng-template #spriteFrame let-frame>
+    <svg aria-hidden="true" focusable="false" [attr.viewBox]="frame.x + ' ' + frame.y + ' ' + frame.width + ' ' + frame.height">
+      <svg [attr.x]="frame.x" [attr.y]="frame.y" [attr.width]="frame.width" [attr.height]="frame.height"
+           [attr.viewBox]="frame.x + ' ' + frame.y + ' ' + frame.width + ' ' + frame.height" overflow="hidden">
+        <image [attr.href]="frame.sheet" width="1536" height="1024"
+               [attr.filter]="frame.key === 'green' ? 'url(#studio-green-key)' : 'url(#studio-light-key)'" />
+      </svg>
+    </svg>
+  </ng-template>
+  <div class="studio-stage" role="group" [attr.aria-label]="'Персонажі' | t"
+       [attr.data-theme]="theme.id" data-testid="studio-stage">
+    <img class="studio-background" [src]="theme.background" alt="">
+    <svg class="studio-filters" aria-hidden="true" focusable="false">
+      <defs>
+        <filter id="studio-green-key" color-interpolation-filters="sRGB">
+          <feColorMatrix type="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  3 -6 3 0 1.3"/>
+          <feComposite in2="SourceGraphic" operator="in"/>
+        </filter>
+        <filter id="studio-light-key" color-interpolation-filters="sRGB">
+          <feColorMatrix type="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  -2 -2 -2 0 6"/>
+          <feComposite in2="SourceGraphic" operator="in"/>
+        </filter>
+      </defs>
+    </svg>
+    @for (actor of characters(); track actor.id; let idx = $index, count = $count) {
+      <button type="button" class="studio-actor" [attr.aria-label]="actor.name"
+              [style.left.%]="actorX(idx, count)" [style.top.%]="theme.actorArea.y"
+              [attr.aria-pressed]="actor.id === selected()"
+              [attr.data-testid]="'studio-actor-' + actor.id"
+              (click)="selectActor(actor.id)">
+        @if (actor.frame; as frame) {
+          <ng-container [ngTemplateOutlet]="spriteFrame" [ngTemplateOutletContext]="{ $implicit: frame }"/>
+        } @else if (actor.sprite; as sprite) {
+          @if (!badSprites().has(sprite)) {
+            <img [src]="sprite" alt="" (error)="markBadSprite(sprite)">
+          } @else { <span aria-hidden="true">●</span> }
+        } @else { <span aria-hidden="true">●</span> }
+      </button>
+    } @empty {
+      <p class="studio-empty">{{ (fresh() ? 'Персонажів не знайдено' : 'Стан невідомий') | t }}</p>
+    }
+    @for (role of liveRoles(); track role.id) {
+      <button type="button" class="studio-actor" [style.left.%]="role.x" [style.top.%]="role.y"
+              [attr.aria-label]="role.name | t" [attr.aria-pressed]="role.id === selectedRole()"
+              [attr.data-testid]="'studio-role-' + role.id" (click)="selectRole(role.id)">
+        <ng-container [ngTemplateOutlet]="spriteFrame" [ngTemplateOutletContext]="{ $implicit: role.frame }"/>
+      </button>
+    }
+  </div>
+  @if (roleDetails(); as role) {
+    <section class="studio-detail" aria-labelledby="studio-role-title" data-testid="studio-role-inspector">
+      <button type="button" (click)="selectRole('')">{{ 'Закрити' | t }}</button>
+      <h2 id="studio-role-title">{{ role.name | t }}</h2>
+      <ul>
+        @for (task of role.tasks; track task.job_id + ':' + task.task_id) {
+          <li>{{ task.topic || task.job_id }} · {{ task.stage }} · {{ statusText(task.status) | t }}
+            @if (task.scene_id != null) { · {{ 'Сцена' | t }} {{ task.scene_id }} }
+            @if (task.attempt != null) { · {{ 'Спроба' | t }} {{ task.attempt }} }
+            @if (task.version != null) { · {{ 'Версія' | t }} {{ task.version }} }
+            @if (workerName(task.worker); as worker) { · {{ worker }} }
+          </li>
+        }
+      </ul>
+    </section>
+  }
+  @if (selectedActor(); as actor) {
+    <section class="studio-detail" aria-labelledby="studio-detail-title" data-testid="studio-inspector">
+      <button type="button" (click)="selected.set('')">{{ 'Закрити' | t }}</button>
+      <h2 id="studio-detail-title">{{ actor.name }}</h2>
+      <p>{{ stateFor(actor.id) | t }}</p>
+      @for (job of selectedJobs(); track job.job_id) {
+        <article [attr.data-job-id]="job.job_id">
+          <h3>{{ job.topic || job.job_id }}</h3>
+          <p>{{ statusText(job.status) | t }}</p>
+          @if (job.tasks.length) {
+            <ul>
+              @for (task of job.tasks; track task.task_id) {
+                <li>
+                  {{ task.stage }} · {{ statusText(task.status) | t }}
+                  @if (task.scene_id != null) { · {{ 'Сцена' | t }} {{ task.scene_id }} }
+                  @if (task.attempt != null) { · {{ 'Спроба' | t }} {{ task.attempt }} }
+                  @if (task.version != null) { · {{ 'Версія' | t }} {{ task.version }} }
+                  @if (workerName(task.worker); as worker) { · {{ worker }} }
+                </li>
+              }
+            </ul>
+          }
+          @if (job.channels.length) {
+            <ul>
+              @for (item of job.channels; track item.channel) {
+                <li>{{ item.channel }} · {{ statusText(item.status) | t }}</li>
+              }
+            </ul>
+          }
+        </article>
+      }
+    </section>
+  }
+</section>

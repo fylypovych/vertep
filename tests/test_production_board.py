@@ -170,7 +170,7 @@ def test_stable_page_tie_break_and_unknown_not_counted_in_five_lanes(harness):
     assert first.json()["unknown"]["total"] == 1
     assert first.json()["unknown"]["cards"][0]["status"] == "FUTURE_STATE"
     assert sum(value["total"] for value in lanes(first).values()) == 3
-    assert [route.methods for route in board.router.routes] == [{"GET"}]
+    assert all(route.methods == {"GET"} for route in board.router.routes)
 
 
 def test_parallel_worker_assignments_use_task_keys_and_only_confirmed_current_rows(harness):
@@ -270,3 +270,66 @@ def test_same_status_new_revision_and_concurrent_clicks_are_safe(harness):
     with ThreadPoolExecutor(max_workers=2) as pool:
         assert sorted(pool.map(retry, (fresh, fresh))) == [200, 412]
     assert item.status == JobStatus.NEW and item.retries == 1
+
+
+def test_studio_observes_multicharacter_jobs_without_exposing_other_brand(harness, monkeypatch):
+    client, store = harness
+    now = datetime.now(timezone.utc)
+    a = job("A", "editing", "brand-a", JobStatus.STORYBOARD_PENDING_APPROVAL)
+    b = job("B", "scenes", "brand-a", JobStatus.ASSET_GENERATION)
+    b.script = {"scenes": [{"characters": ["character", "guest"]}]}
+    b.scenes = [
+        SceneRecord(scene_id="scene-a", index=1, prompt="hidden-a", task_id="a2", attempts=[
+            AttemptRecord(attempt=2, status="RUNNING", started_at=now.isoformat())]),
+        SceneRecord(scene_id="scene-b", index=2, prompt="hidden-b", task_id="b1"),
+    ]
+    b.publication_results = {"facebook": {"status": "PUBLISHED", "video_version": 2, "token": "private-token"}}
+    store.jobs = {"A": a, "B": b, "secret": job("secret", "private-topic", "brand-b")}
+    store.workers = [
+        {"node_name": "fresh", "status": "BUSY", "current_job": "B", "current_task": "a2",
+         "last_seen": now.isoformat()},
+        {"node_name": "stale", "status": "BUSY", "current_job": "B", "current_task": "b1",
+         "last_seen": (now - timedelta(minutes=5)).isoformat()},
+    ]
+    monkeypatch.setattr(board, "task_queue", SimpleNamespace(
+        ready_tasks=lambda: [{"job_id": "B", "task_id": "b1", "task": "image"}],
+        inflight_tasks=lambda: [{"job_id": "B", "task_id": "a2", "task": "image", "version": 3}],
+    ))
+    path = "/api/production/virtual-studio"
+    assert client.get(path).status_code == 401
+    assert client.get(path, auth=("alice", "fixture-only"), params={"brand_id": "brand-b"}).status_code == 403
+    response = client.get(path, auth=("alice", "fixture-only"))
+    assert response.status_code == 200 and response.headers["cache-control"] == "private, no-store"
+    rows = {x["job_id"]: x for x in response.json()["jobs"]}
+    assert set(rows) == {"A", "B"}
+    assert rows["A"]["lane"] == "decision"
+    assert rows["B"]["character_ids"] == ["character", "guest"]
+    tasks = {x["task_id"]: x for x in rows["B"]["tasks"]}
+    assert tasks["a2"] == {"task_id": "a2", "stage": "image", "status": "RUNNING", "scene_id": "scene-a",
+                           "attempt": 2, "version": 3, "worker": "fresh"}
+    assert tasks["b1"]["status"] == "QUEUED" and tasks["b1"]["worker"] is None
+    assert rows["B"]["channels"] == [{"channel": "facebook", "status": "PUBLISHED", "version": 2}]
+    assert not any(word in response.text for word in ("private-token", "private-topic", "hidden-a", "stale"))
+    store.workers.clear()
+    response = client.get(path, auth=("alice", "fixture-only")).json()
+    assert next(j for j in response["jobs"] if j["job_id"] == "B")["lane"] == "unknown"
+
+
+def test_studio_deduplicates_legacy_workflow_and_preserves_owned_dag(harness, monkeypatch):
+    client, store = harness
+    store.jobs = {"A": job("A", "ordinary", "brand-a")}
+    rows = {
+        "legacy": {"execution_mode": "legacy", "params": {"legacy_job_id": "A", "brand_id": "brand-a"}},
+        "workflow": {"owner": "alice", "status": "IN_PROGRESS",
+                     "params": {"brand_id": "brand-a", "character_id": "character"},
+                     "tasks": {"step": {"status": "RUNNING", "type": "tts", "dependencies": ["prepare"],
+                                        "attempts": 2, "revision": 3}}},
+        "private": {"owner": "bob", "params": {"brand_id": "brand-b"}, "status": "NEW"},
+    }
+    monkeypatch.setattr("core.workflow.runtime.workflow_runtime", lambda: SimpleNamespace(
+        engine=SimpleNamespace(_lock=RLock(), _jobs=rows)))
+    response = client.get("/api/production/virtual-studio", auth=("alice", "fixture-only")).json()
+    assert [row["job_id"] for row in response["jobs"]] == ["A", "workflow"]
+    task = response["jobs"][1]["tasks"][0]
+    assert task["status"] == "UNKNOWN" and task["worker"] is None
+    assert (task["dependencies"], task["attempt"], task["version"]) == (["prepare"], 2, 3)

@@ -3614,3 +3614,50 @@ def test_mc_layout_routes_themes_and_responsive():
 
         _assert_no_js_errors(page_errors, console_errors)
         browser.close()
+
+
+def test_virtual_studio_keyboard_inspector_uses_current_jobs_and_character_sprite():
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime.now(timezone.utc)
+    snapshot = {
+        "observed_at": now.isoformat(),
+        "jobs": [
+            {"job_id": "job-approval", "topic": "Матеріал для розгляду", "status": "STORYBOARD_PENDING_APPROVAL",
+             "lane": "decision", "character_ids": ["one"], "tasks": [], "channels": []},
+            {"job_id": "job-scenes", "topic": "Альтернативні кадри", "status": "ASSET_GENERATION",
+             "lane": "active", "character_ids": ["one", "two"], "channels": [],
+             "tasks": [{"task_id": "scene-2-retry", "stage": "IMAGE", "status": "RUNNING",
+                        "scene_id": 2, "attempt": 2, "version": 1, "worker": {"node_name": "Worker-A"}}]},
+        ],
+    }
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page(reduced_motion="reduce")
+        page_errors, console_errors = _attach_error_collector(page)
+        _mock_session(page)
+        page.route("**/api/modules/characters/v1/characters", lambda route: route.fulfill(json=[
+            {"id": "one", "name": "Перший", "visual": {"studio_sprite": "custom.png"}},
+            {"id": "two", "name": "Другий", "visual": {}},
+        ]))
+        page.route("**/api/modules/characters/v1/characters/one/references/custom.png", lambda route: route.fulfill(
+            content_type="image/svg+xml",
+            body='<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1"/></svg>',
+        ))
+        page.route("**/api/production/virtual-studio", lambda route: route.fulfill(json=snapshot))
+        page.goto(f"{BASE_URL}/mc/virtual-studio")
+        actor = page.get_by_test_id("studio-actor-one")
+        expect(actor.locator("img")).to_have_attribute("src", re.compile(r"/one/references/custom\.png$"))
+        inspector = page.get_by_test_id("studio-inspector")
+        expect(inspector).to_have_count(0)
+        actor.focus()
+        actor.press("Enter")
+        expect(inspector.locator("[data-job-id]")).to_have_count(2)
+        expect(inspector).to_contain_text("Worker-A")
+        page.get_by_test_id("studio-actor-two").click()
+        expect(inspector.locator("[data-job-id]")).to_have_count(1)
+        expect(inspector).not_to_contain_text("Матеріал для розгляду")
+        snapshot["observed_at"] = (now - timedelta(minutes=5)).isoformat()
+        expect(inspector).to_contain_text("Стан невідомий", timeout=12_000)
+        expect(inspector.locator("[data-job-id]")).to_have_count(0)
+        _assert_no_js_errors(page_errors, console_errors)

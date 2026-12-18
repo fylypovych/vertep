@@ -1,0 +1,247 @@
+import { HttpClient } from '@angular/common/http';
+import { ChangeDetectionStrategy, Component, inject, OnInit, signal } from '@angular/core';
+import { FormsModule } from '@angular/forms';
+import { catchError, firstValueFrom } from 'rxjs';
+import { BaseApiService } from '../core/api/base-api.service';
+import { ResourcesApiService } from '../core/api/resources.api';
+import { Brand, Channel } from '../core/models';
+import { TPipe } from '../core/i18n/t.pipe';
+
+interface PreviewRow {
+  key: string;
+  text: string;
+  filename: string;
+  status: string;
+  error?: string;
+  thumbnail_base64?: string;
+}
+interface ImportResult {
+  rows: PreviewRow[];
+  ready_count: number;
+  duplicate_count: number;
+  error_count: number;
+  draft_ids?: string[];
+}
+interface Outcome {
+  id: string;
+  platform: string;
+  status: string;
+  external_id?: string;
+  url?: string;
+  error?: string;
+}
+interface PhotoPost {
+  id: string;
+  text: string;
+  filename: string;
+  state: string;
+  scheduled_at?: string;
+  channels: Outcome[];
+}
+
+@Component({
+  selector: 'app-photo-posts',
+  standalone: true,
+  imports: [FormsModule, TPipe],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  templateUrl: './photo-posts.component.html',
+})
+export class PhotoPostsComponent implements OnInit {
+  private readonly base = inject(BaseApiService);
+  private readonly resources = inject(ResourcesApiService);
+  private readonly http = inject(HttpClient);
+  private readonly api = this.base.url + '/publisher/photo-posts';
+
+  protected readonly brands = signal<Brand[]>([]);
+  protected readonly channels = signal<Channel[]>([]);
+  protected readonly posts = signal<PhotoPost[]>([]);
+  protected readonly schedulingAvailable = signal(false);
+  protected readonly selected = signal<ReadonlySet<string>>(new Set());
+  protected readonly selectedChannels = signal<ReadonlySet<string>>(new Set());
+  protected readonly preview = signal<ImportResult | null>(null);
+  protected readonly busy = signal(false);
+  protected readonly error = signal('');
+  protected readonly notice = signal('');
+  protected readonly document = signal<File | null>(null);
+  protected readonly zip = signal<File | null>(null);
+  protected readonly folder = signal<File[]>([]);
+  protected readonly timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  protected brandId = '';
+  protected scheduledLocal = '';
+
+  ngOnInit(): void {
+    void this.run(async () => this.brands.set(await firstValueFrom(this.resources.brands())));
+  }
+
+  private async run(action: () => Promise<void>): Promise<void> {
+    if (this.busy()) return;
+    this.busy.set(true);
+    this.error.set('');
+    this.notice.set('');
+    try {
+      await action();
+    } catch (error) {
+      this.error.set(error instanceof Error ? error.message : 'Операцію не виконано');
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  protected changeBrand(id: string): void {
+    if (this.busy()) return;
+    this.brandId = id;
+    this.channels.set([]);
+    this.posts.set([]);
+    this.schedulingAvailable.set(false);
+    this.selected.set(new Set());
+    this.selectedChannels.set(new Set());
+    this.preview.set(null);
+    if (!id) return;
+    void this.run(async () => {
+      const [channels] = await Promise.all([
+        firstValueFrom(this.resources.channels(id)),
+        this.reload(),
+      ]);
+      this.channels.set(channels.filter(ch =>
+        ch.enabled && ['facebook', 'instagram'].includes(ch.channel_type.toLowerCase())));
+    });
+  }
+
+  private async reload(): Promise<void> {
+    const response = await firstValueFrom(this.http.get<{ items: PhotoPost[]; scheduling_available?: boolean }>(this.api, {
+      headers: this.base.headers(),
+      params: { brand_id: this.brandId },
+    }).pipe(catchError(this.base.handleError)));
+    this.schedulingAvailable.set(response.scheduling_available === true);
+    this.posts.set(response.items);
+    const valid = new Set(response.items.filter(post => this.canSchedule(post)).map(post => post.id));
+    this.selected.update(ids => new Set([...ids].filter(id => valid.has(id))));
+  }
+
+  protected refresh(): void {
+    if (this.brandId) void this.run(() => this.reload());
+  }
+
+  protected pick(event: Event, type: 'document' | 'zip' | 'folder'): void {
+    const files = Array.from((event.target as HTMLInputElement).files ?? []);
+    if (type === 'document') this.document.set(files[0] ?? null);
+    if (type === 'zip') {
+      this.zip.set(files[0] ?? null);
+      this.folder.set([]);
+    }
+    if (type === 'folder') {
+      this.folder.set(files);
+      this.zip.set(null);
+    }
+    this.preview.set(null);
+  }
+
+  protected importPosts(commit: boolean): void {
+    const document = this.document();
+    const zip = this.zip();
+    const folder = this.folder();
+    if (!document || (!zip && !folder.length) || !this.brandId ||
+        (commit && !this.preview()?.ready_count)) return;
+    void this.run(async () => {
+      const body = new FormData();
+      body.append('brand_id', this.brandId);
+      body.append('document', document);
+      if (zip) body.append('images', zip);
+      else for (const file of folder) body.append('image_files', file);
+      const operation = commit ? 'commit' : 'preview';
+      const result = await firstValueFrom(this.http.post<ImportResult>(
+        this.api + '/import/' + operation, body, {
+          headers: this.base.headers().delete('Content-Type'),
+        },
+      ).pipe(catchError(this.base.handleError)));
+      this.preview.set(result);
+      if (commit) {
+        this.notice.set('Імпортовано лише чернетки');
+        await this.reload();
+        this.selected.set(new Set(result.draft_ids ?? []));
+      }
+    });
+  }
+
+  protected canSchedule(post: PhotoPost): boolean {
+    return this.schedulingAvailable() && ['draft', 'approved', 'scheduled', 'pending'].includes(post.state);
+  }
+
+  protected toggle(id: string, checked: boolean, type: 'posts' | 'channels'): void {
+    const signalValue = type === 'posts' ? this.selected : this.selectedChannels;
+    signalValue.update(ids => {
+      const result = new Set(ids);
+      if (checked) result.add(id); else result.delete(id);
+      return result;
+    });
+  }
+
+  protected selectDrafts(): void {
+    this.selected.set(new Set(this.posts().filter(post => post.state === 'draft' || post.state === 'approved').map(post => post.id)));
+  }
+
+  // datetime-local supplies wall-clock time, not UTC. Reject DST gaps instead of
+  // silently scheduling at a normalized time. The submitted instant is shown in UTC.
+  protected scheduleInstant(): string {
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(this.scheduledLocal)) return '';
+    const date = new Date(this.scheduledLocal);
+    if (!Number.isFinite(date.getTime())) return '';
+    const pad = (part: number) => String(part).padStart(2, '0');
+    const actual = [date.getFullYear(), pad(date.getMonth() + 1), pad(date.getDate())].join('-')
+      + 'T' + pad(date.getHours()) + ':' + pad(date.getMinutes());
+    return actual === this.scheduledLocal ? date.toISOString() : '';
+  }
+
+  protected schedule(): void {
+    if (!this.schedulingAvailable()) return;
+    const instant = this.scheduleInstant();
+    const ids = [...this.selected()];
+    const channelIds = [...this.selectedChannels()];
+    if (!instant || !ids.length || !channelIds.length) return;
+    this.mutate('/schedule', { ids, scheduled_at: instant, channel_ids: channelIds }, 'План збережено');
+  }
+
+  protected cancel(post: PhotoPost): void {
+    this.mutate('/' + this.base.enc(post.id) + '/cancel', {}, 'План скасовано');
+  }
+
+  protected retry(post: PhotoPost, outcome: Outcome): void {
+    if (outcome.status.toLowerCase() !== 'failed') return;
+    this.mutate('/' + this.base.enc(post.id) + '/retry', { channel_id: outcome.id }, 'Повтор заплановано');
+  }
+
+  protected approve(post: PhotoPost): void {
+    this.mutate('/approve', { ids: [post.id] }, 'Допис погоджено');
+  }
+
+  protected get approvalRequired(): boolean {
+    return this.brands().find(brand => brand.id === this.brandId)?.publication_policy === 'approval_required';
+  }
+
+  protected previewUrl(row: PreviewRow): string | undefined {
+    if (/^[A-Za-z0-9+/=]+$/.test(row.thumbnail_base64 ?? '')) {
+      return "data:image/jpeg;base64," + row.thumbnail_base64;
+    }
+    return undefined;
+  }
+
+  protected safeReceiptUrl(value?: string): string | undefined {
+    if (!value) return undefined;
+    try {
+      const url = new URL(value);
+      return url.protocol === 'https:' ? url.href : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private mutate(path: string, payload: object, message: string): void {
+    if (!this.brandId) return;
+    void this.run(async () => {
+      await firstValueFrom(this.http.post(this.api + path, { brand_id: this.brandId, ...payload },
+        { headers: this.base.headers() }).pipe(catchError(this.base.handleError)));
+      this.notice.set(message);
+      await this.reload();
+    });
+  }
+}

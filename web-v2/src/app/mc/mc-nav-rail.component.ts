@@ -282,6 +282,7 @@ export class McNavRailComponent {
         { label: 'Завдання', path: '/mc/jobs', children: [
           { label: 'Усі завдання', path: '/mc/jobs' },
           { label: 'Дошка завдань', path: '/mc/production-board' },
+          { label: 'Virtual Studio', path: '/mc/virtual-studio' },
           { label: 'Черга виконання', path: '/mc/queue' },
         ] },
         ...published,

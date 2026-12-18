@@ -266,6 +266,7 @@ export interface CharacterVoice {
 
 export interface CharacterVisual {
   primary_reference?: string;
+  studio_sprite?: string;
   style?: string;
   aspect_ratio?: string;
   output_preset?: string;

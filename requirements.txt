@@ -10,3 +10,5 @@ numpy>=2,<3
 Pillow>=10
 packaging>=24,<27
 PyYAML>=6,<7
+
+python-multipart>=0.0.22

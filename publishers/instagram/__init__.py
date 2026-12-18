@@ -8,9 +8,11 @@ the media container is awaited and published.
 from __future__ import annotations
 
 import os
+import re
+from urllib.parse import urlsplit
 from publishers.oauth import InstagramTokenProvider
 
-from publishers.base import Publisher, check_response, fetch_permalink, wait_for_container
+from publishers.base import Publisher, check_response, fetch_permalink, photo_publish_response, wait_for_container
 
 _GRAPH = "https://graph.facebook.com/v21.0"
 _UPLOAD = "https://rupload.facebook.com/ig-api-upload/v21.0"
@@ -76,3 +78,30 @@ class InstagramPublisher(Publisher):
             "media_id": creation_id,
             "upload": {"mode": "graph-api-reels-resumable", "bytes": len(content)},
         }
+
+    def publish_photo(self, image_url: str, caption: str, *, user_id: str) -> dict:
+        if not isinstance(user_id, str) or not re.fullmatch(r"[0-9]+", user_id):
+            raise ValueError("A valid explicit Instagram account ID is required")
+        url = urlsplit(image_url)
+        if url.scheme != "https" or not url.hostname or url.username or url.password or url.fragment:
+            raise ValueError("A scoped HTTPS image URL is required")
+        token = InstagramTokenProvider().access_token()
+        if not token:
+            raise ValueError("Instagram credentials are unavailable")
+        create = self.transport.post(f"{_GRAPH}/{user_id}/media", data={
+            "image_url": image_url, "caption": caption, "access_token": token,
+        })
+        check_response(create)
+        container_id = create.json().get("id")
+        if not isinstance(container_id, str) or not re.fullmatch(r"[0-9]+", container_id):
+            raise RuntimeError("Meta did not return a valid Instagram photo container ID")
+        wait_for_container(self.transport, f"{_GRAPH}/{container_id}", token, "status_code")
+        result = photo_publish_response(lambda: self.transport.post(
+            f"{_GRAPH}/{user_id}/media_publish",
+            data={"creation_id": container_id, "access_token": token},
+        ))
+        media_id = result["id"]
+        link = fetch_permalink(self.transport, f"{_GRAPH}/{media_id}", token)
+        return {"channel": self.channel, "status": "PUBLISHED", "id": media_id,
+                "remote_id": media_id, "media_id": container_id, "url": link or "",
+                "permalink_available": bool(link)}

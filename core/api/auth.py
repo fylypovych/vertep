@@ -425,6 +425,10 @@ def _moderator_may_change(request, brands) -> bool:
         return not path.startswith(("/api/modules/token", "/api/modules/self"))
     if request.method != "POST":
         return False
+    if path in {"/api/publisher/photo-posts/import/preview", "/api/publisher/photo-posts/import/commit",
+                "/api/publisher/photo-posts/approve", "/api/publisher/photo-posts/schedule"} or re.fullmatch(
+                    r"/api/publisher/photo-posts/[0-9a-f]{64}/(cancel|retry)", path):
+        return True  # each endpoint checks the brand and binds the exact draft
     if re.fullmatch(r"/api/characters/[^/]+/knowledge/upload", path):
         return True  # the brand is checked in the endpoint
     if path in {"/api/jobs", "/api/jobs/from-scenario"} or re.fullmatch(r"/api/jobs/[^/]+/(shared-approval(/revoke)?|shared-publications)", path):

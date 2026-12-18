@@ -14,6 +14,7 @@ from .api.settings import router as settings_router
 from .api.models import router as models_router
 from .api.setup import router as setup_router
 from .api.jobs import router as jobs_router
+from .api.photo_posts import router as photo_posts_router
 from .api.production_board import router as production_board_router
 from .api.tasks import router as tasks_router
 from .api.lab_lease import router as lab_lease_router
@@ -44,6 +45,7 @@ app.include_router(users_router)
 app.include_router(models_router)
 app.include_router(setup_router)
 app.include_router(jobs_router)
+app.include_router(photo_posts_router)
 app.include_router(production_board_router)
 app.include_router(tasks_router)
 app.include_router(lab_lease_router)

@@ -29,6 +29,7 @@ export const routes: Routes = [
     loadComponent: () => import('./mc/layout/mc-layout.component').then(m => m.McLayoutComponent),
     children: [
       { path: '', loadComponent: () => import('./mc/pages/mc-dashboard.component').then(m => m.McDashboardComponent), title: 'Дашборд' },
+      { path: 'virtual-studio', loadComponent: () => import('./mc/pages/virtual-studio.component').then(m => m.VirtualStudioComponent), title: 'Virtual Studio' },
       { path: 'production-board', loadComponent: () => import('./mc/pages/production-board.component').then(m => m.ProductionBoardComponent), title: 'Дошка завдань · Production' },
       { path: 'jobs', loadComponent: () => import('./mc/pages/mc-jobs.component').then(m => m.McJobsComponent), title: 'Завдання' },
       { path: 'jobs/:id', loadComponent: () => import('./mc/pages/mc-job-detail.component').then(m => m.McJobDetailComponent), title: 'Завдання' },

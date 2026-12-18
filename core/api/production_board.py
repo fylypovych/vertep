@@ -4,6 +4,7 @@ from collections import defaultdict
 import hashlib
 import json
 from datetime import datetime, timezone
+from time import time
 import os
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
@@ -12,7 +13,7 @@ from ..logging_config import secret_redact
 from ..models import JobStatus, StageStatus
 from ..node_registry import registered_nodes
 from ..orchestration import restart_task_ids
-from ..state import store
+from ..state import store, task_queue
 
 router = APIRouter()
 
@@ -83,7 +84,7 @@ def _failure(job, status):
     return value
 
 
-def _snapshot(allowed, brand_id, status_filter, q):
+def _snapshot(allowed, brand_id, status_filter, q, *, studio=False):
     # Apply brand authorization before counting, worker matching, pagination or
     # exposing brand choices. Keep only the handful of promised projection fields.
     buckets = {lane: [] for lane in (*LANE_STATES, "unknown")}
@@ -103,6 +104,12 @@ def _snapshot(allowed, brand_id, status_filter, q):
             card = {"job_id": job.job_id, "topic": job.topic, "brand_id": job.brand_id,
                     "status": value, "updated_at": stamp, "worker": None,
                     "action_revision": board_action_revision(job)}
+            if studio:
+                card.update(lane=lane, character_ids=_character_ids(job),
+                            tasks=_studio_task_rows(job),
+                            channels=[{"channel": key, "status": receipt.get("status", "UNKNOWN"),
+                                       "version": receipt.get("video_version")}
+                                      for key, receipt in sorted(job.publication_results.items())])
             if lane == "active":
                 progress = _progress(job)
                 if progress:
@@ -115,7 +122,7 @@ def _snapshot(allowed, brand_id, status_filter, q):
     return buckets, sorted(brands)
 
 
-def _worker_matches(active, now):
+def _worker_matches(active, now, limit=6):
     if not active:
         return {}
     timeout = int(os.getenv("HEARTBEAT_TIMEOUT", "45"))
@@ -139,7 +146,7 @@ def _worker_matches(active, now):
         confirmed = [(task_id, next(iter(names))) for task_id, names in sorted(tasks.items()) if len(names) == 1]
         workers = {worker for _, worker in confirmed}
         result[job_id] = (
-            [{"task_id": task_id, "node_name": worker[1]} for task_id, worker in confirmed[:6]],
+            [{"task_id": task_id, "node_name": worker[1]} for task_id, worker in confirmed[:limit]],
             {"node_name": next(iter(workers))[1]} if len(workers) == 1 and len(confirmed) == len(tasks) else None,
         )
     return result
@@ -155,16 +162,7 @@ def production_task_board(
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
 ):
-    identity = getattr(request.state, "vertep_identity", None)
-    if not identity or identity[1] not in {"admin", "moderator"}:
-        raise HTTPException(401, "Authentication required")
-    if identity[1] == "admin":
-        allowed = None
-    else:
-        scope = getattr(request.state, "vertep_brands", None)
-        allowed = scope if isinstance(scope, set) else set()
-    if brand_id and allowed is not None and brand_id not in allowed:
-        raise HTTPException(403, "Brand not allowed")
+    _, allowed = _production_scope(request, brand_id)
 
     response.headers["Cache-Control"] = "private, no-store"
     now = datetime.now(timezone.utc)
@@ -196,3 +194,163 @@ def production_task_board(
         "limit": limit,
         "offset": offset,
     }
+
+
+def _production_scope(request, brand_id):
+    identity = getattr(request.state, "vertep_identity", None)
+    if not identity or identity[1] not in {"admin", "moderator"}:
+        raise HTTPException(401, "Authentication required")
+    if identity[1] == "admin":
+        allowed = None
+    else:
+        scope = getattr(request.state, "vertep_brands", None)
+        allowed = scope if isinstance(scope, set) else set()
+    if brand_id and allowed is not None and brand_id not in allowed:
+        raise HTTPException(403, "Brand not allowed")
+
+    return identity, allowed
+
+
+def _character_ids(job):
+    ids = [job.character_id]
+    active = next((b for b in job.storyboards if b.version == job.active_storyboard_version), None)
+    if active and active.approved_script is not None:
+        script = active.approved_script
+    else:
+        script = job.script or {}
+    for scene in script.get("scenes", []):
+        if not isinstance(scene, dict) or not isinstance(scene.get("characters"), list):
+            continue
+        ids.extend(cid for cid in scene["characters"] if isinstance(cid, str) and cid)
+    return list(dict.fromkeys(cid for cid in ids if cid))
+
+
+def _studio_task_rows(job):
+    refs = {task: {} for task in sorted(_current_task_ids(job))}
+    for task, stage, attempt, version in (
+        (job.script_task_id, "script", job.script_attempt, job.version),
+        (job.storyboard_task_id, "storyboard", job.storyboard_attempt, job.active_storyboard_version),
+    ):
+        if task in refs:
+            refs[task].update(stage=stage, attempt=attempt, version=version)
+    for task, version in job.assembly_task_ids.items():
+        if task in refs:
+            refs[task].update(stage="assembly", attempt=job.assembly_attempt, version=version)
+    for task, channel in job.publish_task_ids.items():
+        if task in refs:
+            refs[task].update(stage="publish", channel=channel, version=job.active_video_version)
+    for task, scene_id in job.tts_active_task_ids.items():
+        if task in refs:
+            refs[task].update(stage="tts", scene_id=scene_id, attempt=job.tts_attempts.get(scene_id))
+    for task, versions in job.image_storyboard_task_versions.items():
+        if task in refs:
+            refs[task].update(stage="image", version=versions.get("image_version"))
+    for scene in job.scenes:
+        if scene.task_id in refs:
+            current = scene.attempts[-1] if scene.attempts else None
+            refs[scene.task_id].update(scene_id=scene.scene_id,
+                                       attempt=current.attempt if current else None)
+    return [{"task_id": task, "stage": None, "status": "UNKNOWN", "scene_id": None,
+             "attempt": None, "version": None, "worker": None, **details}
+            for task, details in refs.items()]
+
+
+def _studio_workflows(identity, allowed, brand_id):
+    from ..workflow.access import can_access
+    from ..workflow.runtime import workflow_runtime
+
+    instance = workflow_runtime()
+    if instance is None:
+        return []
+    engine = instance.engine
+    actor, role = identity
+    result = []
+    # Observe the engine under its lock; never tick or dispatch from a view.
+    with engine._lock:
+        for job_id, job in sorted(engine._jobs.items()):
+            if job.get("execution_mode") == "legacy":
+                continue
+            params = job.get("params") or {}
+            brand = params.get("brand_id")
+            if not isinstance(brand, str) or (brand_id and brand_id != brand):
+                continue
+            if (allowed is not None and brand not in allowed) or not can_access(
+                job, principal=role, actor=actor, brands=allowed,
+            ):
+                continue
+            ids = params.get("character_ids") or []
+            if not isinstance(ids, list):
+                ids = []
+            ids = [cid for cid in [params.get("character_id"), *ids] if isinstance(cid, str) and cid]
+            tasks = []
+            for key, row in job.get("tasks", {}).items():
+                state = row.get("status", "UNKNOWN")
+                worker = None
+                if state == "RUNNING":
+                    dispatch_id, worker_id, lease_id = (row.get(k) for k in ("dispatch_id", "worker_id", "lease_id"))
+                    if (row.get("delivery_started") is True
+                            and (row.get("deadline") or 0) > time()
+                            and all((dispatch_id, worker_id, lease_id))
+                            and engine.dispatcher.owns_lease(dispatch_id, worker_id, lease_id)):
+                        worker = worker_id
+                    else:
+                        state = "UNKNOWN"
+                elif row.get("approval") == "PENDING" and row.get("status") in {"COMPLETED", "WAITING_APPROVAL"}:
+                    state = "WAITING_APPROVAL"
+                tasks.append({"task_id": key, "stage": row.get("type"), "status": state,
+                              "attempt": row.get("attempts"), "version": row.get("revision"),
+                              "dependencies": list(row.get("dependencies", [])),
+                              "scene_id": None, "worker": worker})
+            status = job.get("status", "UNKNOWN")
+            result.append({"job_id": job_id, "brand_id": brand, "source": "workflow",
+                           "topic": str(params.get("topic") or job.get("definition", {}).get("name") or job_id),
+                           "lane": {"NEW": "planned", "IN_PROGRESS": "active", "RUNNING": "active", "COMPLETED": "terminal",
+                                    "CANCELLED": "terminal", "FAILED": "failed",
+                                    "PAUSED": "decision"}.get(status, "unknown"),
+                           "status": status, "character_ids": list(dict.fromkeys(ids)),
+                           "tasks": tasks, "channels": []})
+    return result
+
+
+@router.get("/api/production/virtual-studio")
+def virtual_studio(request: Request, response: Response,
+                   brand_id: str | None = Query(None, max_length=64)):
+    identity, allowed = _production_scope(request, brand_id)
+    response.headers["Cache-Control"] = "private, no-store"
+    now = datetime.now(timezone.utc)
+    buckets, _ = _snapshot(allowed, brand_id, None, "", studio=True)
+    jobs = [card for items in buckets.values() for card, _ in items]
+    active = {card["job_id"]: {task["task_id"] for task in card["tasks"]}
+              for card in jobs if card["lane"] == "active" and card["tasks"]}
+    matches = _worker_matches(active, now, limit=None)
+    # Index only task IDs already authorized by the shared projection.
+    visible_ids = {t["task_id"] for c in jobs for t in c["tasks"]}
+    queued = {(t.get("job_id"), t.get("task_id")): t for t in task_queue.ready_tasks()
+              if t.get("task_id") in visible_ids} if visible_ids else {}
+    inflight = {(t.get("job_id"), t.get("task_id")): t for t in task_queue.inflight_tasks()
+                if t.get("task_id") in visible_ids} if visible_ids else {}
+    for card in jobs:
+        assignments, _ = matches.get(card["job_id"], ([], None))
+        workers = {item["task_id"]: item["node_name"] for item in assignments}
+        for task in card["tasks"]:
+            tid = task["task_id"]
+            if tid in workers:
+                task.update(status="RUNNING", worker=workers[tid])
+            elif (card["job_id"], tid) in queued:
+                task["status"] = "QUEUED"
+            identity_key = card["job_id"], tid
+            payload = inflight.get(identity_key) or queued.get(identity_key, {})
+            for field in ("scene_id", "attempt", "version"):
+                if task[field] is None:
+                    task[field] = payload.get(field)
+            if not task["stage"]:
+                task["stage"] = payload.get("task") or payload.get("task_type")
+        if card["lane"] == "active" and not any(task["status"] == "RUNNING" for task in card["tasks"]):
+            if not card["tasks"] or any(task["status"] == "UNKNOWN" for task in card["tasks"]):
+                card["lane"] = "unknown"
+        # This view never exposes write preconditions or task payloads.
+        card.pop("action_revision", None)
+        card.pop("failure", None)
+        card.pop("worker", None)
+    return {"observed_at": now.isoformat(),
+            "jobs": jobs + _studio_workflows(identity, allowed, brand_id)}

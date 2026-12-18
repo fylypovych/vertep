@@ -40,6 +40,29 @@ def check_response(response) -> None:
     )
 
 
+class PhotoOutcomeUnknown(RuntimeError):
+    """The call might have reached Meta; the next action is reconciliation."""
+
+
+def photo_publish_response(send):
+    """Send exactly once; a lost acknowledgement is not proof of failure."""
+    try:
+        response = send()
+    except httpx.RequestError as exc:
+        raise PhotoOutcomeUnknown("No reliable acknowledgement from Meta") from exc
+    if response.status_code >= 500 or 300 <= response.status_code < 400:
+        raise PhotoOutcomeUnknown("Meta did not confirm the photo publication")
+    check_response(response)
+    try:
+        result = response.json()
+        media_id = result.get("id")
+    except (ValueError, AttributeError) as exc:
+        raise PhotoOutcomeUnknown("Meta did not return a valid photo receipt") from exc
+    if not isinstance(media_id, str) or not re.fullmatch(r"[0-9]+(?:_[0-9]+)?", media_id):
+        raise PhotoOutcomeUnknown("Meta did not return a valid photo ID")
+    return result
+
+
 def wait_for_container(transport, url: str, token: str, field: str, *, ready: str = "FINISHED") -> None:
     """Meta publishes a media container only after it finishes processing the video."""
     deadline = time.monotonic() + float(os.getenv("PUBLISHER_CONTAINER_TIMEOUT_SECONDS", "300"))

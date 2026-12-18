@@ -1,0 +1,129 @@
+<div data-testid="photo-posts" class="space-y-4 rounded-lg border p-4">
+  <label class="block">
+    {{ 'Бренд' | t }}
+    <select class="border rounded p-1" [ngModel]="brandId" (ngModelChange)="changeBrand($event)" [disabled]="busy()" data-testid="photo-brand">
+      <option value="">{{ 'Виберіть бренд' | t }}</option>
+      @for (brand of brands(); track brand.id) {
+        <option [value]="brand.id">{{ brand.name }}</option>
+      }
+    </select>
+  </label>
+  @if (error()) { <p role="alert">{{ error() | t }}</p> }
+  @if (notice()) { <p role="status">{{ notice() | t }}</p> }
+  @if (busy()) { <p role="status">{{ 'Зачекайте…' | t }}</p> }
+  @if (brandId) {
+    <fieldset class="space-y-2" [disabled]="busy()">
+      <legend class="font-semibold">{{ 'Імпорт фотодописів у чернетки' | t }}</legend>
+      <p>{{ 'У Word створіть одну таблицю зі стовпцями «Файл» і «Текст». У кожному рядку вкажіть точну назву JPG та текст допису.' | t }}</p>
+      <div class="grid gap-2 sm:grid-cols-3">
+        <label>{{ 'Документ Word' | t }}
+          <input type="file" accept=".docx" class="block w-full" data-testid="photo-document" (change)="pick($event, 'document')">
+        </label>
+        <label>{{ 'ZIP з фото' | t }}
+          <input #zipInput type="file" accept=".zip" class="block w-full" data-testid="photo-zip" (change)="pick($event, 'zip'); folderInput.value = ''">
+        </label>
+        <label>{{ 'Або папка з фото' | t }}
+          <input #folderInput type="file" webkitdirectory multiple class="block w-full" data-testid="photo-folder" (change)="pick($event, 'folder'); zipInput.value = ''">
+        </label>
+      </div>
+      <button type="button" class="rounded border px-3 py-1" [disabled]="!document() || (!zip() && !folder().length)"
+        (click)="importPosts(false)" data-testid="photo-preview">{{ 'Переглянути імпорт' | t }}</button>
+      @if (preview(); as result) {
+        <div class="space-y-2" data-testid="photo-preview-result">
+          <p>
+            {{ 'Готові' | t }}: {{ result.ready_count }} ·
+            {{ 'Дублікати' | t }}: {{ result.duplicate_count }} ·
+            {{ 'Помилки' | t }}: {{ result.error_count }}
+          </p>
+          <ol class="max-h-96 overflow-auto space-y-2">
+            @for (row of result.rows; track $index) {
+              <li class="rounded border p-2 flex gap-2" data-testid="photo-preview-row">
+                @if (previewUrl(row); as photo) {
+                  <img class="h-16 w-16 object-contain" [src]="photo" [alt]="row.filename" loading="lazy">
+                }
+                <div>
+                  <span class="font-medium">{{ row.filename || row.key }}</span> · {{ row.status | t }}
+                  <p class="whitespace-pre-wrap break-words">{{ row.text }}</p>
+                  @if (row.error) { <p>{{ row.error | t }}</p> }
+                </div>
+              </li>
+            }
+          </ol>
+          @if (result.error_count) {
+            <p>{{ 'Виправте неоднозначні або відсутні фото у файлах і повторіть перегляд.' | t }}</p>
+          }
+          <button type="button" class="rounded border px-3 py-1" [disabled]="!result.ready_count || !!result.draft_ids"
+            (click)="importPosts(true)" data-testid="photo-commit">{{ 'Зберегти готові чернетки' | t }}</button>
+        </div>
+      }
+    </fieldset>
+    <fieldset class="space-y-2" [disabled]="busy()">
+      <legend class="font-semibold">{{ 'Фотодописи' | t }}</legend>
+      @if (schedulingAvailable()) {
+      <div class="flex flex-wrap gap-2">
+        <button type="button" class="rounded border px-3 py-1" (click)="refresh()">{{ 'Оновити плани' | t }}</button>
+        <button type="button" class="rounded border px-3 py-1" (click)="selectDrafts()">{{ 'Вибрати всі чернетки' | t }}</button>
+      </div>
+      <label class="block">{{ 'Дата й час' | t }} ({{ timezone }})
+        <input type="datetime-local" class="border rounded" [(ngModel)]="scheduledLocal" data-testid="photo-time">
+      </label>
+      @if (scheduleInstant(); as instant) { <p>UTC: {{ instant }}</p> }
+      <div class="flex flex-wrap gap-3">
+        @for (channel of channels(); track channel.channel_id) {
+          <label>
+            <input type="checkbox" [checked]="selectedChannels().has(channel.channel_id)"
+              (change)="toggle(channel.channel_id, $any($event.target).checked, 'channels')">
+            {{ channel.channel_type }} · {{ channel.target }}
+          </label>
+        } @empty {
+          <p>{{ 'Бренд не має ввімкнених каналів Facebook або Instagram.' | t }}</p>
+        }
+      </div>
+      <button type="button" class="rounded border px-3 py-1" data-testid="photo-schedule"
+        [disabled]="!scheduleInstant() || !selected().size || !selectedChannels().size"
+        (click)="schedule()">{{ 'Запланувати або перенести вибрані' | t }} ({{ selected().size }})</button>
+      } @else {
+        <p>{{ 'Доступний імпорт чернеток. Планування фотодописів ще не підключене.' | t }}</p>
+      }
+      @for (post of posts(); track post.id) {
+        <article class="rounded border space-y-2 p-2" data-testid="photo-post">
+          <div class="flex flex-wrap gap-2">
+            <label>
+              @if (canSchedule(post)) {
+                <input type="checkbox" [checked]="selected().has(post.id)"
+                  (change)="toggle(post.id, $any($event.target).checked, 'posts')">
+              }
+              {{ post.filename }} · {{ post.state | t }}
+            </label>
+            @if (post.scheduled_at) { <time [attr.datetime]="post.scheduled_at">{{ post.scheduled_at }}</time> }
+            @if (schedulingAvailable() && approvalRequired && post.state === 'draft') {
+              <button type="button" class="rounded border px-2" (click)="approve(post)">{{ 'Погодити' | t }}</button>
+            }
+            @if (schedulingAvailable() && post.state === 'scheduled') {
+              <button type="button" class="rounded border px-2" (click)="cancel(post)">{{ 'Скасувати план' | t }}</button>
+            }
+          </div>
+          <p class="whitespace-pre-wrap break-words">{{ post.text }}</p>
+          @for (outcome of post.channels; track outcome.id) {
+            <div class="flex flex-wrap gap-2">
+              <span>{{ outcome.platform }} · {{ outcome.status | t }}</span>
+              @if (outcome.external_id) { <span>ID: {{ outcome.external_id }}</span> }
+              @if (safeReceiptUrl(outcome.url); as url) {
+                <a class="underline" [href]="url" target="_blank" rel="noopener noreferrer">{{ 'Відкрити публікацію' | t }}</a>
+              }
+              @if (outcome.error) { <span>{{ outcome.error | t }}</span> }
+              @if (schedulingAvailable() && outcome.status.toLowerCase() === 'failed') {
+                <button type="button" class="rounded border px-2" (click)="retry(post, outcome)">{{ 'Повторити для каналу' | t }}</button>
+              }
+              @if (outcome.status.toLowerCase() === 'unknown') {
+                <span>{{ 'Перевірте результат на платформі. Автоматичного повтору не буде.' | t }}</span>
+              }
+            </div>
+          }
+        </article>
+      } @empty {
+        <p>{{ 'Фотодописів поки немає.' | t }}</p>
+      }
+    </fieldset>
+  }
+</div>

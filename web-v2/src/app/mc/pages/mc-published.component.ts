@@ -15,16 +15,23 @@ import { statusLabel } from '../../core/presentation';
 
 import { PublishedController } from '../../published/published.controller';
 
+import { PhotoPostsComponent } from '../../published/photo-posts.component';
+
 @Component({
   selector: 'app-mc-published',
   standalone: true,
-  imports: [TPipe, CommonModule, FormsModule, RouterModule, VertepDatePipe, EmptyStateComponent, LoadingStateComponent, ErrorStateComponent],
+  imports: [PhotoPostsComponent, TPipe, CommonModule, FormsModule, RouterModule, VertepDatePipe, EmptyStateComponent, LoadingStateComponent, ErrorStateComponent],
   template: `
     <div class="panel-page space-y-6" data-testid="published-page">
       <div class="panel-page-heading flex items-center justify-between">
         <h3 class="text-base font-semibold text-foreground">{{ 'Опубліковані матеріали' | t }}</h3>
         <button (click)="loadPublished()" class="text-sm text-primary hover:underline font-medium">{{ 'Оновити' | t }}</button>
       </div>
+
+      <details class="rounded-lg border p-2" (toggle)="photoPanelOpened = $any($event.target).open">
+        <summary class="cursor-pointer font-medium" data-testid="open-photo-posts">{{ 'Фотодописи й планування' | t }}</summary>
+        @if (photoPanelOpened) { <app-photo-posts /> }
+      </details>
 
       <div class="panel-page-filters flex gap-4 mb-4">
         <select [(ngModel)]="filterChannel" (change)="applyFilter()" class="px-3 py-2 border border-border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary">
@@ -97,4 +104,5 @@ import { PublishedController } from '../../published/published.controller';
     </div>
   `,
 })
-export class McPublishedComponent extends PublishedController {}
+export class McPublishedComponent extends PublishedController {
+  protected photoPanelOpened = false;}

@@ -1,3 +1,4 @@
+import { STUDIO_SPRITES } from './virtual-studio-theme';
 import { ChangeDetectionStrategy, Component, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { CharacterMemoryComponent } from '../../shared/character-memory.component';
@@ -190,6 +191,25 @@ import { CharacterDetailController } from '../../v3/pages/character-detail.contr
                 </select>
               </div>
               <div>
+                <label for="mc-studio-sprite" class="block text-xs font-semibold uppercase tracking-wide mb-1.5">
+                  {{ 'Спрайт Virtual Studio' | t }}
+                </label>
+                <select id="mc-studio-sprite" [(ngModel)]="visual.studio_sprite" [disabled]="!canSave || saving()"
+                        data-testid="mc-character-studio-sprite"
+                        class="w-full rounded-md border border-border bg-card px-2.5 py-1.5 text-sm text-foreground">
+                  <option [ngValue]="undefined">{{ 'Не призначено' | t }}</option>
+                  @for (sprite of studioSprites; track sprite.id) {
+                    <option [ngValue]="sprite.id">{{ sprite.label | t }}</option>
+                  }
+                  @if (visual.studio_sprite && !hasStudioSpriteReference()) {
+                    <option [ngValue]="visual.studio_sprite">{{ visual.studio_sprite }}</option>
+                  }
+                  @for (ref of references(); track ref.filename) {
+                    <option [ngValue]="ref.filename">{{ ref.filename }}</option>
+                  }
+                </select>
+              </div>
+              <div>
                 <label class="block text-xs font-semibold uppercase tracking-wide mb-1.5" style="color: hsl(var(--muted-foreground))">
                   {{ 'Власник (бренд)' | t }}
                 </label>
@@ -371,6 +391,13 @@ import { CharacterDetailController } from '../../v3/pages/character-detail.contr
 })
 export class McCharacterDetailComponent extends CharacterDetailController {
   readonly failedAvatarUrl = signal<string | null>(null);
+
+  protected readonly studioSprites = STUDIO_SPRITES;
+
+  hasStudioSpriteReference(): boolean {
+    return this.studioSprites.some(sprite => sprite.id === this.visual.studio_sprite)
+      || this.references().some(ref => ref.filename === this.visual.studio_sprite);
+  }
 
   initialsForProfile(): string {
     const words = this.name.trim().split(/\s+/).filter(Boolean);
