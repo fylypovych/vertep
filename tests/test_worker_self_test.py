@@ -107,6 +107,8 @@ def test_dispatch_skips_a_locally_deployed_broken_role(monkeypatch, tmp_path):
 
     monkeypatch.setenv("REQUIRE_WORKER_SELF_TEST", "true")
     monkeypatch.setenv("NODE_ROLE", "core")
+    # Own config root: a deployment plan left in the shared one blocks dispatch in later tests.
+    monkeypatch.setenv("CONFIG_ROOT", str(tmp_path))
     monkeypatch.setattr(role_runtime, "registered_nodes", lambda: [{
         "node_id": "gpu-01", "role": "gpu", "status": "READY", "runtime_status": "OFFLINE",
         "capabilities": ["image_generation"], "revoked_at": None}])
