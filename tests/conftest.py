@@ -235,6 +235,13 @@ def reset_in_process_api_state(monkeypatch):
                 task_queue._dead_letters.clear()
                 task_queue._sequence = 0
                 task_queue._generation = 0
+        # A test that rebinds a module's ``store`` without monkeypatch must not hand the
+        # next test a private store: every CORE module shares the one from core.state.
+        for module in list(sys.modules.values()):
+            if (getattr(module, "__name__", "").startswith("core.")
+                    and isinstance(getattr(module, "store", None), type(store))
+                    and module.store is not store):
+                module.store = store
         # A provider switch rebuilds the cached registry from the env of its own test
         # (e.g. money-printer); drop it so the next test resolves its own engine.
         import adapters.providers as providers_module

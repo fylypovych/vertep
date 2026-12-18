@@ -214,12 +214,17 @@ def test_panel_and_core_paths_are_routed_to_their_own_containers(contour):
     media = get(contour, "/jobs/j1/files/final/video.mp4")  # a CORE path, never the panel shell
     assert media.status_code == 401 and "<app-root" not in media.text  # CORE: job files need auth (#553 A2)
     identity = get(contour, "/ui-version.json").json()
-    assert identity["version"] == "1.0.0-test" and identity["api_major"] == 1
+    # testmon may order this after the panel update: either build of this contour is valid here.
+    assert identity["version"] in {"1.0.0-test", "1.0.1-test"} and identity["api_major"] == 1
     bundle = next(part.split('"')[0] for part in shell.text.split('src="')[1:] if part.split('"')[0].endswith(".js"))
     assert "immutable" in get(contour, "/" + bundle).headers.get("cache-control", "")
 
 
 def test_stopping_the_panel_leaves_core_and_the_proxy_working_and_a_new_build_replaces_it(contour):
+    _update_panel(contour)
+
+
+def _update_panel(contour):
     names = contour["names"]
     run("docker", "rm", "-f", names["web-ui"])
     assert get(contour, "/api/session").status_code == 401  # CORE keeps answering without the panel
@@ -244,6 +249,8 @@ def test_rolling_the_panel_back_keeps_the_session_core_work_and_reports_the_old_
     from tests.test_media_browser_e2e import sync_playwright, expect
     from tests import media_harness as harness
     names, images, direct = contour["names"], contour["images"], contour["direct"]
+    if get(contour, "/ui-version.json").json()["version"] != "1.0.1-test":
+        _update_panel(contour)  # testmon may run this before the update test
     assert get(contour, "/ui-version.json").json()["version"] == "1.0.1-test"
     core_pid = contour["core"].pid
     created = direct.post("/api/jobs", json={"topic": "Rollback while working", "character_id": "uichar"})

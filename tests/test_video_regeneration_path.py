@@ -100,7 +100,7 @@ class TestSharedRegenerationAndApi:
         root, store, job = _produce_v1(tmp_path)
         scene_image = _register_scene_image(store, job)
         v1_sha = _digest_file(root / job.job_id / "final" / "video-v1.mp4")
-        _owner_core_telegram_handlers.store = store  # shared path reads the module-global store
+        monkeypatch.setattr(_owner_core_telegram_handlers, "store", store)  # shared path reads the module-global store
         monkeypatch.setattr("core.state.store", store)
         with assembly_worker(store) as mp:
             _render(mp)
@@ -250,7 +250,7 @@ class TestSharedRegenerationAndApi:
         with store.lock:
             job.status = JobStatus.CANCELLED
             store._save(job)
-        _owner_core_telegram_handlers.store = store
+        monkeypatch.setattr(_owner_core_telegram_handlers, "store", store)
         monkeypatch.setattr("core.state.store", store)
         with assembly_worker(store) as mp:
             _render(mp)
