@@ -106,7 +106,7 @@ def test_container_without_host_source_does_not_fallback_to_local_cli(monkeypatc
 
 
 @pytest.mark.parametrize('backend,extras,ollama_required', [
-    ('skip', ['gpu'], False), ('external', ['gpu'], False), ('openai', [], False),
+    ('skip', ['image'], False), ('external', ['image'], False), ('openai', [], False),
     ('ollama', [], True), ('external', ['text'], True),
 ])
 def test_selected_roles_and_backend_drive_api_gate(client, backend, extras, ollama_required):

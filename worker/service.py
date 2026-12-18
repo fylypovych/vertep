@@ -167,7 +167,7 @@ def role_self_test(role: str, metrics: dict, adapter: ComputeProvider | None = N
                     evidence["gpu"] = gpu_test["evidence"]
             if "backup" in additional:
                 Path(os.getenv("BACKUP_ROOT", str(_PROJECT_ROOT / "backups"))).mkdir(parents=True, exist_ok=True)
-        elif role == "gpu":
+        elif role in {"gpu", "image"}:
             if os.getenv("DEMO_MODE", "false").lower() != "true" and not metrics.get("gpu_available"):
                 raise RuntimeError("NVIDIA GPU/driver is unavailable")
             verify_gpu_runtime_inventory()
@@ -188,7 +188,7 @@ def role_self_test(role: str, metrics: dict, adapter: ComputeProvider | None = N
             if not text:
                 raise RuntimeError("Ollama returned no text")
             evidence = {"text_sha256": hashlib.sha256(text.encode()).hexdigest()}
-        elif role == "voice":
+        elif role in {"voice", "audio"}:
             tts_backend = os.getenv("TTS_PROVIDER", "").strip().lower()
             if tts_backend in {"none", "disabled", "off"}:
                 raise RuntimeError(f"TTS backend is disabled (TTS_PROVIDER={tts_backend})")

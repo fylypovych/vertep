@@ -523,11 +523,11 @@ async def first_run_selection(request: Request):
                 or (role != "core" and (chosen or payload.get("selected_modules")))):
             raise HTTPException(422, "Непідтримувана конфігурація перевірки")
         if "additional_roles" in payload:
-            if any(item not in node_roles() for item in chosen):
-                raise HTTPException(422, "Непідтримувана конфігурація перевірки")
             if inventory is not None:
                 from ..deployment_plan import ROLE_MODULES
                 chosen = [ROLE_MODULES.get(item, item) for item in chosen]  # legacy request boundary
+            if any(item not in node_roles() for item in chosen):
+                raise HTTPException(422, "Непідтримувана конфігурація перевірки")
         extras = set(chosen)
     elif previous_selection.get("managed_text"):
         # An implicit managed Text role belongs only to the selected local backend.

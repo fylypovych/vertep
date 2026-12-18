@@ -74,7 +74,7 @@ if 'compose' in args and 'ps' in args:
 @requires_openssl
 def test_stock_enrollment_lost_response_after_commit_renew_revoke(config_contour, tmp_path, monkeypatch):
     c = config_contour; api = c["api"]
-    token = api.post("/api/nodes/registration-tokens", json={"role": "voice"}).json()["token"]
+    token = api.post("/api/nodes/registration-tokens", json={"role": "audio"}).json()["token"]
     committed = []
     class Proxy(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -275,7 +275,7 @@ def test_measured_seven_role_runtime_api_fleet_and_dispatch(config_contour, node
             measured = api.get("/api/system/roles").json()
             assert measured["role_runtime_status"]["core"] == "READY", measured
             outputs["core"] = measured["role_runtime_status"]["core"]
-            task_types = {"gpu": "image", "text": "text", "voice": "voice", "publisher": "publish", "backup": "backup", "monitoring": "metrics"}
+            task_types = {"image": "image", "text": "text", "audio": "voice", "publisher": "publish", "backup": "backup", "monitoring": "metrics"}
             credentials = {}
             for role, task_type in task_types.items():
                 result = role_self_test(role, {"gpu_available": True}, Compute())
@@ -360,16 +360,16 @@ def test_measured_seven_role_runtime_api_fleet_and_dispatch(config_contour, node
             assert api.post("/api/workers/heartbeat", json={"node_name": "measured-text", "role": "text",
                 "status": "FREE", "capabilities": roles["text"]["capabilities"], "self_test": stale}, headers=credentials["text"]).status_code == 200
             assert api.get("/api/system/roles").json()["role_runtime_status"]["text"] != "READY"
-            assert api.post("/api/nodes/measured-voice/revoke").status_code == 200
-            assert api.get("/api/system/roles").json()["role_runtime_status"]["voice"] != "READY"
-            assert next(w for w in api.get("/api/workers").json() if w["node_name"] == "measured-voice")["status"] == "REVOKED"
+            assert api.post("/api/nodes/measured-audio/revoke").status_code == 200
+            assert api.get("/api/system/roles").json()["role_runtime_status"]["audio"] != "READY"
+            assert next(w for w in api.get("/api/workers").json() if w["node_name"] == "measured-audio")["status"] == "REVOKED"
             with sync_playwright() as playwright:
                 browser = playwright.chromium.launch(); context = browser.new_context(base_url=c["url"])
                 assert context.request.post("/api/session", headers={"Authorization": "Basic " + base64.b64encode(f"admin:{PASSWORD}".encode()).decode()}).status == 200
                 page = context.new_page(); page.goto(c["url"] + "/workers")
                 expect(page.get_by_test_id("workers-page")).to_contain_text("measured-monitoring")
                 page.reload()
-                expect(page.get_by_test_id("workers-page")).to_contain_text("measured-voice")
+                expect(page.get_by_test_id("workers-page")).to_contain_text("measured-audio")
                 page.screenshot(path=str(c["root"] / "measured-fleet.png"), full_page=True)
                 browser.close()
             (c["root"] / "role-runtime-evidence.json").write_text(json.dumps({"outputs": outputs, "calls": calls, "full_self_test": full}), encoding="utf-8")
@@ -469,7 +469,7 @@ def test_fleet_browser_token_enrollment_retry_and_forbidden_mutations(config_con
                 denied_page = limited.new_page(); denied_page.goto(c["url"] + "/workers")
                 expect(denied_page.get_by_test_id("create-worker-button")).to_be_disabled()
                 before = api.get("/api/nodes").json()
-                assert browser_request(denied_page, "POST", "/api/nodes/registration-tokens", {"role": "voice"})["status"] == status
+                assert browser_request(denied_page, "POST", "/api/nodes/registration-tokens", {"role": "audio"})["status"] == status
                 assert browser_request(denied_page, "POST", "/api/nodes/fleet-backup/actions", {"action": "disable"})["status"] == status
                 assert api.get("/api/nodes").json() == before
                 limited.close()

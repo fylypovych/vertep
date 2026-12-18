@@ -118,7 +118,7 @@ def installation_manifest():
 def local_roles_status():
     plan = _read_optional_json(config_root() / "deployment-plan.json")
     modular = plan.get("schema") == 2
-    definitions = (execution_profiles(deployment_services(), legacy=False) or {}
+    definitions = (execution_profiles(deployment_services()) or {}
                    if modular else node_roles())
     deployment = _read_optional_json(config_root() / "deployment-status.json")
     request = _read_optional_json(config_root() / "deployment-request.json")
@@ -914,12 +914,16 @@ async def system_test(payload: dict | None = None):
             if isinstance(pm, dict) and len(pm) == 0:
                 full_failures.append("provider_matrix(empty)")
             else:
+                probe_roles = {probe["role"] for probe in result.get("runtime_probes", [])}
+                provider_roles = {
+                    "tts": {"voice", "audio"}, "stt": {"voice", "audio"}, "llm": {"text"},
+                    "compute": {"gpu", "image"}, "image": {"gpu", "image"},
+                    "video": {"gpu", "image"}, "lipsync": {"gpu", "image"}, "publisher": {"publisher"},
+                }
                 unavailable = [name for name, provider in pm.items()
                                if isinstance(provider, dict)
                                and provider.get("configured") is False
-                               and {"tts": "voice", "stt": "voice", "llm": "text", "compute": "gpu", "image": "gpu",
-                                    "video": "gpu", "lipsync": "gpu", "publisher": "publisher"}.get(name)
-                               not in {probe["role"] for probe in result.get("runtime_probes", [])}]
+                               and not (provider_roles.get(name, set()) & probe_roles)]
                 if unavailable:
                     full_failures.append("providers(unavailable: " + ", ".join(unavailable) + ")")
         if not result.get("runtime_probes"):

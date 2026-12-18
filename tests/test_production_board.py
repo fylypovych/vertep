@@ -74,6 +74,47 @@ def test_enum_maps_exactly_and_terminals_do_not_treat_ready_as_published():
     assert board.STATUS_LANE["CANCELLED"] == "terminal"
 
 
+def test_telegram_regenerate_leaves_decision_but_manual_revision_waits(harness, monkeypatch, tmp_path):
+    from core.api.job_helpers import dispatch
+    from core.pipeline import JobStore, request_script_revision
+    from core.telegram import job_callbacks
+    from unittest.mock import Mock
+
+    client, _ = harness
+    local_store = JobStore(str(tmp_path / "jobs"))
+    monkeypatch.setattr(board, "store", local_store)
+    monkeypatch.setattr(job_callbacks, "store", local_store)
+    adapter = Mock()
+    monkeypatch.setattr(job_callbacks, "TelegramAdapter", lambda: adapter)
+    executor = Mock()
+    monkeypatch.setattr(job_callbacks, "executor", executor)
+
+    auto = job("A", "Перегенерувати", "brand-a", JobStatus.SCRIPT_PENDING_APPROVAL)
+    auto.script_revision_pending = True
+    auto.script_revision_chat_id = "42"
+    manual = job("M", "Редагувати", "brand-a", JobStatus.SCRIPT_PENDING_APPROVAL)
+    local_store.jobs.update({"A": auto, "M": manual})
+    request_script_revision(local_store, manual, "зміни вступ")
+
+    job_callbacks._handle_script_callback({"id": "test-regenerate"}, "42", "sc_regen", "A")
+
+    executor.submit.assert_called_once_with(job_callbacks._prepare_and_dispatch, auto)
+    assert auto.status == JobStatus.SCRIPT_QUEUED
+    assert not auto.script_revision_pending and auto.script_revision_chat_id is None
+    status_events = [(event.state, event.message) for event in auto.event_log if event.type == "status"]
+    assert status_events == [("SCRIPT_QUEUED", "SCRIPT REGENERATING by telegram:42")]
+    result = lanes(read(client, "alice"))
+    assert [card["job_id"] for card in result["planned"]["cards"]] == ["A"]
+    assert [card["job_id"] for card in result["decision"]["cards"]] == ["M"]
+
+    generate = Mock(return_value=auto)
+    monkeypatch.setattr("core.pipeline.generate_script", generate)
+    monkeypatch.setattr(dispatch, "store", local_store)
+    fn, dispatched_job = executor.submit.call_args.args
+    fn(dispatched_job)
+    generate.assert_called_once_with(local_store, auto)
+
+
 def test_real_middleware_authorizes_before_totals_search_filter_and_worker_join(harness):
     client, store = harness
     a = job("A", "Спільний заголовок", "brand-a", JobStatus.SCRIPT_GENERATING, "a-task")

@@ -331,8 +331,14 @@ def request_script_revision(store: JobStore, job: Job, revision: str, actor: str
     _progress(job, "SCRIPT_REVISION_REQUESTED")
     return job
 
-def regenerate_script(store: JobStore, job: Job, revision: str | None = None) -> Job:
-    if job.status != JobStatus.SCRIPT_REVISION_REQUESTED:
+def queue_script_regeneration(
+    store: JobStore, job: Job, revision: str | None = None, *,
+    from_approval: bool = False, actor: str | None = None,
+) -> Job:
+    """Prepare a fresh script attempt without doing generation inline."""
+    if job.status != JobStatus.SCRIPT_REVISION_REQUESTED and not (
+        from_approval and job.status == JobStatus.SCRIPT_PENDING_APPROVAL
+    ):
         raise ValueError(f"Cannot regenerate script in status {job.status.value}")
     if job.knowledge_snapshot or job.voice_knowledge_snapshot:
         from .knowledge_context import verify_job_rerun_rights
@@ -343,6 +349,8 @@ def regenerate_script(store: JobStore, job: Job, revision: str | None = None) ->
     # regenerated script is produced without the feedback that triggered the
     # revision, so the worker re-reads a stale prompt and the loop repeats.
     job.revision = revision
+    job.script_revision_pending = False
+    job.script_revision_chat_id = None
     job.script = None
     job.scenes = []
     job.stages = {}
@@ -356,8 +364,12 @@ def regenerate_script(store: JobStore, job: Job, revision: str | None = None) ->
     job.assigned_worker = None
     job.output_path = None
     job.version += 1
-    store.transition(job, JobStatus.SCRIPT_QUEUED, "SCRIPT REGENERATING")
-    return generate_script(store, job)
+    event = f"SCRIPT REGENERATING by {actor}" if actor else "SCRIPT REGENERATING"
+    return store.transition(job, JobStatus.SCRIPT_QUEUED, event)
+
+
+def regenerate_script(store: JobStore, job: Job, revision: str | None = None) -> Job:
+    return generate_script(store, queue_script_regeneration(store, job, revision))
 
 def queue_storyboard(store: JobStore, job: Job, revision: str | None = None) -> Job:
     from .storyboard import StoryboardService

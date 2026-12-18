@@ -89,7 +89,7 @@ def config_contour(tmp_path, request, record_property):
         roles = execution_profiles(inventory)
         # The node matrix enrolls remote roles with its own measured probes;
         # it does not run the provider-switch contour's local GPU/Voice services.
-        additional_roles = [] if getattr(request, "param", None) == "dependencies" else ["gpu", "voice"]
+        additional_roles = [] if getattr(request, "param", None) == "dependencies" else ["image", "audio"]
         (config / "deployment-plan.json").write_text(json.dumps(create_plan(roles, "core", (ROOT / "VERSION").read_text().strip(), additional_roles)))
     (config / "users.json").write_text("{}", encoding="utf-8")
     core_url = f"http://127.0.0.1:{port()}"

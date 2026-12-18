@@ -21,7 +21,7 @@ def test_all_roles_have_valid_plans():
     planner.loader.exec_module(module)
     inventory = deployment_services(Path("config/deployment-services.json"))
     roles = execution_profiles(inventory)
-    expected_roles = {"core", "gpu", "text", "voice", "publisher", "backup", "monitoring"}
+    expected_roles = {"core", "image", "text", "audio", "publisher", "backup", "monitoring"}
     assert expected_roles.issubset(set(roles.keys()))
     for role in expected_roles:
         plan = module.create_plan(roles, role, "0.0.0.5", inventory=inventory)

@@ -15,7 +15,6 @@ ENGINE_RUNTIMES = {"moneyprinter": {"services": ("moneyprinter", "worker"),
 ENGINE_RUNTIME_SERVICES = frozenset({"moneyprinter"})
 
 ROLE_MODULES = {"gpu": "image", "voice": "audio"}
-_LEGACY_MODULE_ROLES = {module: role for role, module in ROLE_MODULES.items()}
 
 
 def plan_scope(plan: dict) -> tuple[str | None, list[str]]:
@@ -79,16 +78,15 @@ def deployment_services(catalog_path: Path | None = None) -> dict | None:
         return None
 
 
-def execution_profiles(inventory: dict | None, *, legacy: bool = True) -> dict | None:
-    """Expose execution profiles by module id, or by role for schema-1 callers."""
+def execution_profiles(inventory: dict | None) -> dict | None:
+    """Expose execution profiles by module id."""
     if inventory is None or "execution" not in inventory:
         return None
     profiles = {}
     for component, definition in inventory["execution"].items():
-        role = _LEGACY_MODULE_ROLES.get(component, component) if legacy else component
         services = inventory["core"] if component == "core" else list(dict.fromkeys(
             inventory["worker"][:1] + inventory["modules"][component] + inventory["worker"][1:]))
-        profiles[role] = {**definition, "services": services}
+        profiles[component] = {**definition, "services": services}
     return profiles
 
 
@@ -145,7 +143,7 @@ def create_plan(roles: dict, role: str, version: str,
     definition = roles[role]
     if not isinstance(definition, dict) or "services" not in definition:
         raise ValueError(f"Invalid role definition: {role}")
-    extras = sorted({_LEGACY_MODULE_ROLES.get(item, item) for item in additional_roles or []})
+    extras = sorted(set(additional_roles or []))
     if extras and role != "core":
         raise ValueError("Additional roles can only be activated on Core")
     if role in extras or any(extra not in roles or extra == "core" for extra in extras):

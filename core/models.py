@@ -49,7 +49,7 @@ JOB_STATE_TRANSITIONS: dict[JobStatus, set[JobStatus]] = {
     JobStatus.WAITING_FOR_SYSTEM: {JobStatus.SCRIPT_QUEUED, JobStatus.CANCELLED},
     JobStatus.SCRIPT_QUEUED: {JobStatus.SCRIPT_GENERATING, JobStatus.CANCELLED},
     JobStatus.SCRIPT_GENERATING: {JobStatus.SCRIPT_PENDING_APPROVAL, JobStatus.SCRIPT_FAILED, JobStatus.CANCELLED},
-    JobStatus.SCRIPT_PENDING_APPROVAL: {JobStatus.SCRIPT_APPROVED, JobStatus.SCRIPT_REVISION_REQUESTED, JobStatus.SCRIPT_FAILED, JobStatus.CANCELLED},
+    JobStatus.SCRIPT_PENDING_APPROVAL: {JobStatus.SCRIPT_APPROVED, JobStatus.SCRIPT_REVISION_REQUESTED, JobStatus.SCRIPT_QUEUED, JobStatus.SCRIPT_FAILED, JobStatus.CANCELLED},
     # Issue #81 R1: a video revision routed upstream re-enters the script loop,
     # so SCRIPT_REVISION_REQUESTED must be able to reach SCRIPT_QUEUED again.
     JobStatus.SCRIPT_REVISION_REQUESTED: {JobStatus.SCRIPT_GENERATING, JobStatus.SCRIPT_QUEUED,

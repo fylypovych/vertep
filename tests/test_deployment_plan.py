@@ -22,7 +22,7 @@ def test_each_role_has_an_isolated_valid_plan():
         plan = planner.create_plan(roles, role, "1.2.3")
         assert planner.verify_plan(plan)
         assert plan["services"] == definition["services"]
-    assert "postgres" not in planner.create_plan(roles, "gpu", "1.2.3")["services"]
+    assert "postgres" not in planner.create_plan(roles, "image", "1.2.3")["services"]
     assert "worker" not in planner.create_plan(roles, "core", "1.2.3")["services"]
     assert {"ollama", "backup-service", "monitoring"}.isdisjoint(
         planner.create_plan(roles, "core", "1.2.3")["services"])
@@ -85,7 +85,7 @@ def test_core_plan_can_combine_modules_deterministically():
     assert {"image_generation", "text_generation"} <= set(plan["capabilities"])
     assert planner.verify_plan(plan)
     with pytest.raises(ValueError, match="only be activated on Core"):
-        planner.create_plan(roles, "gpu", "1.2.3", ["text"])
+        planner.create_plan(roles, "image", "1.2.3", ["text"])
 
 
 def test_update_agent_has_no_docker_socket():
@@ -144,7 +144,7 @@ def test_packaged_execution_profiles_operate_without_legacy_role_catalog(tmp_pat
     location.write_text(json.dumps(inventory))
     monkeypatch.setenv("NODE_ROLES_FILE", str(tmp_path / "missing-catalog.json"))
     monkeypatch.setenv("VERTEP_DEPLOYMENT_FILE", str(location))
-    assert node_roles()["gpu"]["capabilities"] == inventory["execution"]["image"]["capabilities"]
+    assert node_roles()["image"]["capabilities"] == inventory["execution"]["image"]["capabilities"]
     plan = create_plan({}, "core", "1.2.3", ["text", "voice"], inventory=inventory)
     assert plan["selected_modules"] == ["audio", "text"]
     assert {"text_generation", "speech_synthesis"} <= set(plan["capabilities"])

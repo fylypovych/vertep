@@ -96,6 +96,8 @@ def test_pg_restore_keeps_database_and_config_consistent(
 
     backup = env["backup_client"]
     core = env["core_http"]
+    stale_worker = [False, "health_worker_not_ready"]
+    assert core.get("/api/health").json()["checks"]["local_worker"] == stale_worker
     created = backup.post("/snapshots", json={"job_id": "cpu-module-data"})
     assert created.status_code == 200, created.text
     snapshot = created.json()["snapshot_id"]
@@ -107,6 +109,7 @@ def test_pg_restore_keeps_database_and_config_consistent(
     sql("UPDATE module_fixture.payload SET value = 'live-version'")
     secret_marker.write_text("live-version", encoding="utf-8")
     assert _send_heartbeat(env).status_code == 200
+    assert core.get("/api/health").json()["checks"]["local_worker"][0] is True
     if fail_restore:
         # A live-only dependency blocks DROP in pg_restore --clean without a fake command.
         sql("CREATE VIEW public.live_dependency AS SELECT value FROM module_fixture.payload")
@@ -124,9 +127,20 @@ def test_pg_restore_keeps_database_and_config_consistent(
     else:
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
             future = pool.submit(restore)
-            _wait_for(lambda: core.get("/api/system/state").json().get("state") == "RECOVERING")
-            assert core.get("/api/health").json()["checks"]["local_worker"][0] is False
-            assert not future.done()
+            def waiting_for_fresh_worker():
+                # One health response must show both RECOVERING and the restored stale
+                # heartbeat. Do not send a new heartbeat if restore already returned.
+                assert not future.done(), "Restore returned before a fresh Worker heartbeat"
+                health = core.get("/api/health").json()
+                return (
+                    health.get("system_state") == "RECOVERING"
+                    and health["status"] == "UNHEALTHY"
+                    and health["checks"]["local_worker"] == stale_worker
+                    and health["checks"]["postgres"][0] is True
+                )
+
+            _wait_for(waiting_for_fresh_worker)
+            assert not future.done(), "Restore returned before a fresh Worker heartbeat"
             fresh = _send_heartbeat(env)
             assert fresh.status_code == 200 and fresh.json()["accepted"], fresh.text
             response = future.result(timeout=15)

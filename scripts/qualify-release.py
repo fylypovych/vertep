@@ -26,6 +26,16 @@ FORBIDDEN_BY_ROLE = {
     "monitoring": {"core", "migrate", "postgres", "redis", "comfyui", "ollama", "tts"},
 }
 
+FORBIDDEN_BY_MODULE = {
+    "core": FORBIDDEN_BY_ROLE["core"],
+    "image": FORBIDDEN_BY_ROLE["gpu"],
+    "text": FORBIDDEN_BY_ROLE["text"],
+    "audio": FORBIDDEN_BY_ROLE["voice"],
+    "publisher": FORBIDDEN_BY_ROLE["publisher"],
+    "backup": FORBIDDEN_BY_ROLE["backup"],
+    "monitoring": FORBIDDEN_BY_ROLE["monitoring"],
+}
+
 REQUIRED_IMAGES = {
     "core", "worker", "comfyui", "tts", "publisher-worker", "backup-service",
     "proxy", "postgres", "redis", "ollama", "monitoring", "grafana",
@@ -349,7 +359,8 @@ def qualify(root: Path, run_compose: bool = False, artifact_root: Path | None = 
     record("required_release_files", not missing, ", ".join(missing))
     try:
         roles = modern_profiles or json.loads((root / "config/node_roles.json").read_text(encoding="utf-8"))
-        for role, forbidden in FORBIDDEN_BY_ROLE.items():
+        forbidden_map = FORBIDDEN_BY_MODULE if modern_profiles is not None else FORBIDDEN_BY_ROLE
+        for role, forbidden in forbidden_map.items():
             services = set(roles[role]["services"])
             unexpected = sorted(services & forbidden)
             record(f"role_isolation:{role}", not unexpected, ", ".join(unexpected))
@@ -454,7 +465,8 @@ def qualify(root: Path, run_compose: bool = False, artifact_root: Path | None = 
     arm64_comfyui_detail = ""
     try:
         roles = modern_profiles or json.loads((root / "config/node_roles.json").read_text(encoding="utf-8"))
-        if ("gpu" in roles and "comfyui" in roles["gpu"].get("services", [])
+        image_key = "image" if modern_profiles is not None else "gpu"
+        if (image_key in roles and "comfyui" in roles[image_key].get("services", [])
                 and "comfyui" not in ARM64_EXEMPT_SERVICES):
             arm64_comfyui_issue = True
             arm64_comfyui_detail = "comfyui service present on gpu role but arm64 support not verified"

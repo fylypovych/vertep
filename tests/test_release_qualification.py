@@ -202,7 +202,7 @@ def test_role_isolation_failure_is_reported(tmp_path):
     (tmp_path / "config/deployment-services.json").write_text(deployment)
     report = module().qualify(tmp_path)
     assert not report["passed"]
-    assert next(item for item in report["checks"] if item["name"] == "role_isolation:gpu")["detail"] == "postgres"
+    assert next(item for item in report["checks"] if item["name"] == "role_isolation:image")["detail"] == "postgres"
 
 
 def test_valid_artifact_root_passes_release_gates(tmp_path):

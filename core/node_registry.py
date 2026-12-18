@@ -96,7 +96,7 @@ def registration_capabilities(role: str) -> set[str]:
     if role == UNASSIGNED_NODE_ROLE:
         return set()
     allowed = set(node_roles().get(role, {}).get("capabilities", []))
-    allowed.update(OPTIONAL_ROLE_CAPABILITIES.get(role, ()))
+    allowed.update(OPTIONAL_ROLE_CAPABILITIES.get(role, ()) or OPTIONAL_MODULE_CAPABILITIES.get(role, ()))
     if role == "core":
         from .first_run import config_root
         try:
@@ -110,7 +110,7 @@ def registration_capabilities(role: str) -> set[str]:
         from .deployment_plan import plan_scope
         for additional in plan_scope(plan)[1]:
             allowed.update(node_roles().get(additional, {}).get("capabilities", []))
-            allowed.update(OPTIONAL_ROLE_CAPABILITIES.get(additional, ()))
+            allowed.update(OPTIONAL_ROLE_CAPABILITIES.get(additional, ()) or OPTIONAL_MODULE_CAPABILITIES.get(additional, ()))
         from .deployment_plan import ENGINE_RUNTIMES
         for runtime in plan.get("engine_runtimes", []):
             allowed.update(ENGINE_RUNTIMES.get(runtime, {}).get("capabilities", ()))

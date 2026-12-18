@@ -471,8 +471,8 @@ def _handle_script_callback(callback: dict, chat_id: str, action: str, payload: 
     job = store.jobs.get(job_id)
     if not job:
         return TelegramAdapter().answer_callback(callback_id, "Job не знайдено")
-    from core.pipeline import approve_script, request_script_revision, regenerate_script
-    from core.storyboard_telegram import render_script, script_keyboard
+    from core.knowledge_context import KnowledgeRightsBlocked, KnowledgeVerificationUnavailable
+    from core.pipeline import approve_script, queue_script_regeneration
     try:
         if action == "sc_ok":
             job = approve_script(store, job, f"telegram:{chat_id}")
@@ -488,14 +488,12 @@ def _handle_script_callback(callback: dict, chat_id: str, action: str, payload: 
             store.event(job, f"SCRIPT AWAITS REVISION TEXT")
             text = "Надішліть одним повідомленням, що потрібно змінити у сценарії."
         elif action == "sc_regen":
-            if job.status == JobStatus.SCRIPT_REVISION_REQUESTED:
-                job = regenerate_script(store, job)
-                executor.submit(_prepare_and_dispatch, job)
-                text = "🔄 Перегенеровую сценарій…"
-            elif job.status == JobStatus.SCRIPT_PENDING_APPROVAL:
-                job.script = None
-                job.version += 1
-                store.transition(job, JobStatus.SCRIPT_REVISION_REQUESTED, f"SCRIPT REGENERATION REQUESTED by telegram:{chat_id}")
+            if job.status in {JobStatus.SCRIPT_REVISION_REQUESTED, JobStatus.SCRIPT_PENDING_APPROVAL}:
+                # A regeneration click is a queued attempt, not a request for
+                # another human decision. Dispatch only after the queue state.
+                job = queue_script_regeneration(
+                    store, job, from_approval=True, actor=f"telegram:{chat_id}"
+                )
                 executor.submit(_prepare_and_dispatch, job)
                 text = "🔄 Перегенеровую сценарій…"
             else:
@@ -506,6 +504,10 @@ def _handle_script_callback(callback: dict, chat_id: str, action: str, payload: 
         else:
             text = f"Невідома дія: {action}"
         return TelegramAdapter().answer_callback(callback_id, text)
+    except KnowledgeRightsBlocked:
+        return TelegramAdapter().answer_callback(callback_id, "Дозвіл на повторне використання матеріалів відкликано.")
+    except KnowledgeVerificationUnavailable:
+        return TelegramAdapter().answer_callback(callback_id, "Перевірка дозволів на матеріали недоступна.")
     except ValueError as error:
         return TelegramAdapter().answer_callback(callback_id, str(error))
 

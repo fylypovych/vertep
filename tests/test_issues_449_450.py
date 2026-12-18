@@ -46,7 +46,7 @@ def save_plan(root, extras):
     return plan
 
 
-@pytest.mark.parametrize("role", ["gpu", "voice", "publisher", "text", "backup", "monitoring"])
+@pytest.mark.parametrize("role", ["image", "audio", "publisher", "text", "backup", "monitoring"])
 def test_history_keeps_failures_and_new_unselected_roles_do_not_fail(api, role):
     client, root = api
     save_plan(root, [role])
@@ -119,7 +119,7 @@ def test_daily_rotation_destroys_older_day_and_migrates_legacy_journal(tmp_path)
 
 def test_history_api_returns_incidents_of_unhealthy_journal(api):
     client, root = api
-    save_plan(root, ["gpu"])
+    save_plan(root, ["image"])
     for _ in range(3):
         assert client.get("/api/health").json()["status"] == "UNHEALTHY"
     save_plan(root, [])
@@ -128,11 +128,11 @@ def test_history_api_returns_incidents_of_unhealthy_journal(api):
     assert len(client.get("/api/health/history").json()["history"]) == 3
     incidents = client.get("/api/health/history?changes=10").json()["history"]
     assert [item["status"] for item in incidents] == ["UNHEALTHY"]
-    assert "gpu" in incidents[0]["checks"]["selected_roles"]
+    assert "image" in incidents[0]["checks"]["selected_roles"]
 
 
 @pytest.mark.parametrize("roles,modules", [
-    (["voice"], ["audio"]), (["publisher"], ["publisher"]), (["voice", "publisher"], ["audio", "publisher"]),
+    (["audio"], ["audio"]), (["publisher"], ["publisher"]), (["audio", "publisher"], ["audio", "publisher"]),
 ])
 def test_request_reload_idempotency_and_conflict(api, roles, modules):
     client, root = api
@@ -164,7 +164,7 @@ def test_stalled_executor_keeps_actual_state_and_diagnoses(state, seconds, tmp_p
     assert "progress" not in result
 
 
-@pytest.mark.parametrize("extras", [[], ["voice"], ["publisher"], ["voice", "publisher"], ["text", "backup", "monitoring"]])
+@pytest.mark.parametrize("extras", [[], ["audio"], ["publisher"], ["audio", "publisher"], ["text", "backup", "monitoring"]])
 @pytest.mark.parametrize("failure", [None, "pull", "up", "health", "prerequisite"])
 def test_executor_terminal_results_and_real_phase_boundaries(tmp_path, monkeypatch, extras, failure):
     spec = importlib.util.spec_from_file_location("deployment_450", Path(__file__).parents[1] / "scripts/apply-deployment.py")
@@ -237,7 +237,7 @@ def test_competing_executor_cannot_consume_or_fail_the_owners_request(tmp_path, 
     assert not (config / "deployment-status.json").exists()
 
 
-@pytest.mark.parametrize("role,probe", [("voice", "TTS_HEALTH_URL"), ("publisher", "PUBLISHER_HEALTH_URL")])
+@pytest.mark.parametrize("role,probe", [("audio", "TTS_HEALTH_URL"), ("publisher", "PUBLISHER_HEALTH_URL")])
 def test_local_role_readiness_uses_current_http_result_not_saved_plan(tmp_path, monkeypatch, role, probe):
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from threading import Thread
