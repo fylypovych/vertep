@@ -87,9 +87,10 @@ class TestBootstrapManifest:
         bs = (ROOT / "bootstrap.sh").read_text(encoding="utf-8")
         assert "sha256sum -c -" in bs
 
-    def test_manifest_roles_catalog(self):
+    def test_manifest_signed_deployment_inventory(self):
         bs = (ROOT / "bootstrap.sh").read_text(encoding="utf-8")
-        assert "catalog_sha256" in bs and ".roles.profiles" in bs
+        assert "signed execution definitions" in bs
+        assert ".deployment == $inventory[0]" in bs and ".roles.profiles" not in bs
 
 
 class TestBootstrapSecrets:
@@ -135,32 +136,38 @@ class TestBootstrapManagedEnv:
         assert 'managed_keys = {line.split("=", 1)[0]' in bs
 
     @pytest.mark.parametrize(("plan", "expected"), [
-        (None, "unassigned|"),
-        ({"schema": 1, "role": "worker"}, "worker|"),
+        (None, "setup_pending|"),
+        ({"schema": 1, "role": "worker"}, None),
         ({"schema": 2, "system_components": ["core", "worker"],
-          "selected_modules": ["text", "voice"]}, "core|text voice"),
+          "selected_modules": ["text", "audio"]}, "core|text audio"),
         ({"schema": 2, "system_components": ["worker"],
           "selected_modules": []}, "worker|"),
         ({"schema": 2, "setup_pending": True, "system_components": ["core"],
-          "selected_modules": ["text"]}, "unassigned|"),
+          "selected_modules": []}, "setup_pending|"),
     ])
-    def test_preserves_existing_node_role(self, tmp_path, plan, expected):
+    def test_preserves_native_deployment_and_rejects_old_schema(self, tmp_path, plan, expected):
         if not (shutil.which("bash") and shutil.which("jq")):
             pytest.skip("bootstrap requires bash and jq")
         bs = (ROOT / "bootstrap.sh").read_text(encoding="utf-8")
-        # Run the production role/selection block without executing the installer.
-        selection = bs[bs.index('applied_plan="$INSTALL_ROOT'):bs.index("signed_deployment=false")]
-        (tmp_path / ".env").write_text("NODE_ROLE=backup\n", encoding="utf-8")
+        # Run the production selection block without executing the installer.
+        start = bs.index('applied_plan="$INSTALL_ROOT/config/deployment-plan.json"\nNODE_KIND')
+        selection = bs[start:bs.index("    def services($images):", start)].rsplit("  jq -e", 1)[0]
+        (tmp_path / ".env").write_text("NODE_ROLE=old-selection\n", encoding="utf-8")
         if plan is not None:
             (tmp_path / "config").mkdir()
             (tmp_path / "config" / "deployment-plan.json").write_text(
                 json.dumps(plan), encoding="utf-8")
         result = subprocess.run(
             ["bash", "-c", 'INSTALL_ROOT=$1; fail() { echo "$*" >&2; exit 1; };\n'
-             + selection + 'printf "%s|%s" "$NODE_ROLE" "${selected_modules[*]}"', "_", str(tmp_path)],
-            capture_output=True, text=True, check=True,
+             + selection + 'printf "%s|%s" "$NODE_KIND" "${selected_modules[*]}"', "_", str(tmp_path)],
+            capture_output=True, text=True,
         )
-        assert result.stdout == expected
+        if expected is None:
+            assert result.returncode != 0
+            assert "native deployment plan required" in result.stderr
+        else:
+            assert result.returncode == 0, result.stderr
+            assert result.stdout == expected
 
     def test_preserves_existing_web_domain(self):
         bs = (ROOT / "bootstrap.sh").read_text(encoding="utf-8")
@@ -182,24 +189,22 @@ class TestBootstrapHealthLoop:
 
 
 class TestManifestContract:
-    def test_manifest_has_all_roles(self):
+    def test_manifest_has_system_components_and_all_modules(self):
         manifest = json.loads((ROOT / "installer" / "manifest.json").read_text(encoding="utf-8"))
-        for role in ("core", "gpu", "text", "voice", "publisher", "backup", "monitoring"):
-            assert role in manifest["roles"]
+        assert set(manifest["system_components"]) == {"core", "worker"}
+        assert set(manifest["modules"]) == {"image", "text", "audio", "publisher", "backup", "monitoring"}
+        assert "roles" not in manifest
 
-    def test_core_packages(self):
+    def test_common_packages(self):
         manifest = json.loads((ROOT / "installer" / "manifest.json").read_text(encoding="utf-8"))
         for pkg in ("docker.io", "python3", "ffmpeg", "curl", "ufw"):
-            assert pkg in manifest["roles"]["core"]["packages"]
+            assert pkg in manifest["packages"]
 
-    def test_core_services(self):
+    def test_core_installs_shared_worker_services(self):
         manifest = json.loads((ROOT / "installer" / "manifest.json").read_text(encoding="utf-8"))
-        for svc in ("docker", "vertep-core", "vertep-update.path"):
-            assert svc in manifest["roles"]["core"]["services"]
-
-    def test_profiles_define_includes(self):
-        manifest = json.loads((ROOT / "installer" / "manifest.json").read_text(encoding="utf-8"))
-        assert manifest["profiles"]["core-worker"]["includes"] == ["core", "gpu"]
+        services = set(manifest["system_components"]["core"]["services"]) | set(
+            manifest["system_components"]["worker"]["services"])
+        assert {"docker", "vertep-core", "vertep-update.path"} <= services
 
 
 class TestPreflightScript:
@@ -231,26 +236,25 @@ class TestSetupAPI:
 
     def test_health_check_structure(self, monkeypatch, tmp_path):
         monkeypatch.setenv("CONFIG_ROOT", str(tmp_path))
-        monkeypatch.setenv("NODE_ROLE", "core")
         import core.health_checks as hc
         monkeypatch.setattr(hc, "run_checks",
-                            lambda role: {"role": role, "checked_at": "x",
+                            lambda component, **kwargs: {"component": component, "required": ["docker", "postgres", "redis", "core_api"], "checked_at": "x",
                                           "docker": (True, "ok")})
         monkeypatch.setattr(hc, "health_status", lambda c: "HEALTHY")
         from core.api.setup import first_run_health
-        result = first_run_health()
+        result = first_run_health("install_core")
         assert "ready" in result and "checks" in result
         assert result["checks"]["docker"] == "OK"
         assert result["status"] == "UNHEALTHY"  # Missing required checks cannot disagree with ready=False.
-        assert result["role"] == "core"
+        assert result["setup_action"] == "install_core"
 
     def test_setup_status_when_not_configured(self, monkeypatch, tmp_path):
         monkeypatch.setenv("CONFIG_ROOT", str(tmp_path))
-        monkeypatch.delenv("NODE_ROLE", raising=False)
         from core.api.setup import first_run_status
         result = first_run_status(type("Req", (), {"state": None})())  # unconfigured: no identity needed
         assert result["configured"] is False
-        assert "roles" in result
+        assert result["setup_actions"] == ["install_core", "join_worker"]
+        assert "roles" not in result
 
     def test_server_reads_ai_backend_field(self):
         """i.0.0.0.98: the complete endpoint must read ``ai_backend``."""
@@ -260,16 +264,15 @@ class TestSetupAPI:
     def test_health_uses_shared_health_checks_for_redis_ollama_docker(self, monkeypatch):
         """i.0.0.0.98: setup health must actually probe Redis/Ollama/Docker,
         not infer them from config or a static hardware string."""
-        monkeypatch.setenv("NODE_ROLE", "core")
         monkeypatch.setenv("REDIS_URL", "redis://probe:6379")
         monkeypatch.setenv("OLLAMA_URL", "http://ollama-probe:11434")
         calls = []
         import core.health_checks as hc
 
-        def fake_run_checks(role):
-            calls.append(role)
+        def fake_run_checks(component, **kwargs):
+            calls.append(component)
             return {
-                "role": role,
+                "component": component, "required": ["docker", "postgres", "redis", "core_api"],
                 "checked_at": "2026-01-01T00:00:00+00:00",
                 "docker": (True, "ok"),
                 "postgres": (True, "ok"),
@@ -282,38 +285,36 @@ class TestSetupAPI:
         monkeypatch.setattr(hc, "run_checks", fake_run_checks)
         monkeypatch.setattr(hc, "health_status", lambda checks: "HEALTHY")
         from core.api.setup import first_run_health
-        result = first_run_health()
+        result = first_run_health("install_core")
         assert calls == ["core"]
         assert result["checks"]["redis"] == "OK"
         assert result["checks"]["ollama"] == "OK"
         assert result["checks"]["docker"] == "OK"
         assert result["checks"]["monitoring"] == "OPTIONAL"
         assert result["status"] == "HEALTHY"
-        assert result["role"] == "core"
+        assert result["setup_action"] == "install_core"
 
     def test_health_blocks_on_real_failure(self, monkeypatch):
         """i.0.0.0.98: a genuine OFFLINE/UNAVAILABLE check blocks the ready gate."""
-        monkeypatch.setenv("NODE_ROLE", "core")
         import core.health_checks as hc
-        monkeypatch.setattr(hc, "run_checks", lambda role: {
-            "role": role, "checked_at": "x",
+        monkeypatch.setattr(hc, "run_checks", lambda component, **kwargs: {
+            "component": component, "required": ["docker", "postgres", "redis", "core_api"], "checked_at": "x",
             "docker": (True, "ok"),
             "postgres": (False, "connection refused"),
         })
         monkeypatch.setattr(hc, "health_status", lambda c: "UNHEALTHY")
         from core.api.setup import first_run_health
-        result = first_run_health()
+        result = first_run_health("install_core")
         assert result["ready"] is False
         assert result["checks"]["postgres"].startswith("OFFLINE")
 
-    def test_health_is_role_aware(self, monkeypatch):
-        """i.0.0.0.98: a GPU node must not be asked to probe PostgreSQL/Redis."""
-        monkeypatch.setenv("NODE_ROLE", "gpu")
+    def test_join_worker_health_does_not_probe_core_database(self, monkeypatch):
+        """i.0.0.0.98: A joining Worker does not probe PostgreSQL/Redis."""
         seen = []
         import core.health_checks as hc
         monkeypatch.setattr(hc, "run_checks",
-                            lambda role: seen.append(role) or {
-                                "role": role, "checked_at": "x",
+                            lambda component, **kwargs: seen.append(component) or {
+                                "component": component, "required": ["docker", "postgres", "redis", "core_api"], "checked_at": "x",
                                 "docker": (True, "ok"),
                                 "gpu": (None, "not-applicable"),
                                 "cuda": (None, "not-applicable"),
@@ -321,8 +322,9 @@ class TestSetupAPI:
                             })
         monkeypatch.setattr(hc, "health_status", lambda c: "HEALTHY")
         from core.api.setup import first_run_health
-        first_run_health()
-        assert seen == ["gpu"]
+        result = first_run_health("join_worker")
+        assert seen == ["worker"]
+        assert "postgres" not in result["checks"] and "redis" not in result["checks"]
 
     def test_required_service_not_configured_blocks_ready(self, monkeypatch):
         """i.0.0.1.52: core with PG/Redis unconfigured (None) must NOT be ready.
@@ -331,10 +333,9 @@ class TestSetupAPI:
         Redis readiness is ``None`` previously mapped to OPTIONAL and reported
         ready=True.  Required services must fail the gate when unconfigured.
         """
-        monkeypatch.setenv("NODE_ROLE", "core")
         import core.health_checks as hc
-        monkeypatch.setattr(hc, "run_checks", lambda role: {
-            "role": role, "checked_at": "x",
+        monkeypatch.setattr(hc, "run_checks", lambda component, **kwargs: {
+            "component": component, "required": ["docker", "postgres", "redis", "core_api"], "checked_at": "x",
             "docker": (True, "ok"),
             "core_api": (True, "local"),
             "ollama": (True, "ok"),
@@ -343,7 +344,7 @@ class TestSetupAPI:
         })
         monkeypatch.setattr(hc, "health_status", lambda c: "HEALTHY")
         from core.api.setup import first_run_health
-        result = first_run_health()
+        result = first_run_health("install_core")
         assert result["ready"] is False
         assert result["checks"]["postgres"].startswith("UNKNOWN")
         assert result["checks"]["redis"].startswith("UNKNOWN")
@@ -352,10 +353,9 @@ class TestSetupAPI:
 
     def test_core_ready_when_required_ok_and_optional_absent(self, monkeypatch):
         """i.0.0.1.52: external/skip backend means Ollama is optional on core."""
-        monkeypatch.setenv("NODE_ROLE", "core")
         import core.health_checks as hc
-        monkeypatch.setattr(hc, "run_checks", lambda role: {
-            "role": role, "checked_at": "x",
+        monkeypatch.setattr(hc, "run_checks", lambda component, **kwargs: {
+            "component": component, "required": ["docker", "postgres", "redis", "core_api"], "checked_at": "x",
             "docker": (True, "ok"),
             "core_api": (True, "local"),
             "postgres": (True, "ok"),
@@ -365,17 +365,16 @@ class TestSetupAPI:
         })
         monkeypatch.setattr(hc, "health_status", lambda c: "HEALTHY")
         from core.api.setup import first_run_health
-        result = first_run_health()
+        result = first_run_health("install_core")
         assert result["ready"] is True
         assert result["checks"]["ollama"] == "OPTIONAL"
         assert result["checks"]["monitoring"] == "OPTIONAL"
 
-    def test_gpu_role_missing_gpu_blocks_ready(self, monkeypatch):
-        """i.0.0.1.52: a GPU node without a detected GPU is not ready."""
-        monkeypatch.setenv("NODE_ROLE", "gpu")
+    def test_image_module_missing_gpu_blocks_ready(self, monkeypatch):
+        """i.0.0.1.52: the Image module without a detected GPU is not ready."""
         import core.health_checks as hc
-        monkeypatch.setattr(hc, "run_checks", lambda role: {
-            "role": role, "checked_at": "x",
+        monkeypatch.setattr(hc, "run_checks", lambda component, **kwargs: {
+            "component": component, "required": ["docker", "gpu", "cuda", "comfyui"], "checked_at": "x",
             "docker": (True, "ok"),
             "gpu": (None, "not-applicable: no GPU detected"),
             "cuda": (True, "ok"),
@@ -383,31 +382,29 @@ class TestSetupAPI:
         })
         monkeypatch.setattr(hc, "health_status", lambda c: "HEALTHY")
         from core.api.setup import first_run_health
-        result = first_run_health()
+        result = first_run_health("install_core", selected_modules="image")
         assert result["ready"] is False
         assert result["checks"]["gpu"].startswith("UNKNOWN")
 
-    def test_text_role_requires_ollama(self, monkeypatch):
-        """i.0.0.1.52: Ollama is required on a text node, not optional."""
-        monkeypatch.setenv("NODE_ROLE", "text")
+    def test_text_module_requires_ollama(self, monkeypatch):
+        """i.0.0.1.52: Ollama is required for the Text module, not optional."""
         import core.health_checks as hc
-        monkeypatch.setattr(hc, "run_checks", lambda role: {
-            "role": role, "checked_at": "x",
+        monkeypatch.setattr(hc, "run_checks", lambda component, **kwargs: {
+            "component": component, "required": ["docker", "ollama"], "checked_at": "x",
             "docker": (True, "ok"),
             "ollama": (None, "not-applicable"),
         })
         monkeypatch.setattr(hc, "health_status", lambda c: "HEALTHY")
         from core.api.setup import first_run_health
-        result = first_run_health()
+        result = first_run_health("install_core", selected_modules="text")
         assert result["ready"] is False
         assert result["checks"]["ollama"].startswith("UNKNOWN")
 
     def test_unknown_non_tuple_required_status_blocks_ready(self, monkeypatch):
         """i.0.0.1.52: an UNKNOWN required status never reads as ready."""
-        monkeypatch.setenv("NODE_ROLE", "core")
         import core.health_checks as hc
-        monkeypatch.setattr(hc, "run_checks", lambda role: {
-            "role": role, "checked_at": "x",
+        monkeypatch.setattr(hc, "run_checks", lambda component, **kwargs: {
+            "component": component, "required": ["docker", "postgres", "redis", "core_api"], "checked_at": "x",
             "docker": "UNKNOWN",
             "postgres": (True, "ok"),
             "redis": (True, "ok"),
@@ -415,21 +412,20 @@ class TestSetupAPI:
         })
         monkeypatch.setattr(hc, "health_status", lambda c: "HEALTHY")
         from core.api.setup import first_run_health
-        result = first_run_health()
+        result = first_run_health("install_core")
         assert result["ready"] is False
 
     def test_absent_required_check_blocks_ready(self, monkeypatch):
         """i.0.0.1.52: a required service missing entirely fails the gate."""
-        monkeypatch.setenv("NODE_ROLE", "core")
         import core.health_checks as hc
-        monkeypatch.setattr(hc, "run_checks", lambda role: {
-            "role": role, "checked_at": "x",
+        monkeypatch.setattr(hc, "run_checks", lambda component, **kwargs: {
+            "component": component, "required": ["docker", "postgres", "redis", "core_api"], "checked_at": "x",
             "docker": (True, "ok"),
             # postgres/redis/core_api absent from the report entirely.
         })
         monkeypatch.setattr(hc, "health_status", lambda c: "HEALTHY")
         from core.api.setup import first_run_health
-        result = first_run_health()
+        result = first_run_health("install_core")
         assert result["ready"] is False
 
 
@@ -445,7 +441,7 @@ class TestSetupBackendFieldAlignment:
         source = (ROOT / "web-v2" / "src" / "app" / "setup" / "setup.component.ts").read_text(
             encoding="utf-8")
         complete_call = re.search(
-            r"body: JSON\.stringify\(\{\s*node_role:.*?^\s*\}\),", source.split("private async complete()", 1)[1], re.DOTALL | re.MULTILINE)
+            r"body: JSON\.stringify\(\{\s*setup_action:.*?^\s*\}\),", source.split("private async complete()", 1)[1], re.DOTALL | re.MULTILINE)
         assert complete_call is not None
         payload = complete_call.group(0)
         assert "ai_backend:" in payload
@@ -471,7 +467,7 @@ class TestSetupBackendFieldAlignment:
             base_url = "https://vertep.example/"
 
             async def json(self):
-                return {"node_role": "core", "installation_name": "Vertep",
+                return {"setup_action": "install_core", "installation_name": "Vertep",
                         "username": "admin", "password": "a-secure-password",
                         "password_confirmation": "a-secure-password",
                         "ai_backend": "external", "backend_model": "my-model"}
@@ -504,7 +500,7 @@ class TestSetupBackendFieldAlignment:
             base_url = "https://vertep.example/"
 
             async def json(self):
-                return {"node_role": "core", "installation_name": "Vertep",
+                return {"setup_action": "install_core", "installation_name": "Vertep",
                         "username": "admin", "password": "a-secure-password",
                         "password_confirmation": "a-secure-password",
                         "ai_backend": "ollama"}
@@ -524,7 +520,7 @@ class TestSetupBackendFieldAlignment:
         source = (ROOT / "web-v2" / "src" / "app" / "setup" / "setup.component.ts").read_text(
             encoding="utf-8")
         complete_call = re.search(
-            r"body: JSON\.stringify\(\{\s*node_role:.*?^\s*\}\),", source.split("private async complete()", 1)[1], re.DOTALL | re.MULTILINE)
+            r"body: JSON\.stringify\(\{\s*setup_action:.*?^\s*\}\),", source.split("private async complete()", 1)[1], re.DOTALL | re.MULTILINE)
         assert complete_call is not None
         payload = complete_call.group(0)
         assert "ai_backend: form.backend" in payload

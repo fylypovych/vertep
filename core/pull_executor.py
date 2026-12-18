@@ -194,12 +194,12 @@ def _worker_store() -> Any:
 
 
 def text_nodes() -> dict[str, dict]:
-    """Workers that can host text models (role ``text`` or the capability)."""
+    """Workers allowed to host text models."""
     store = _worker_store()
     nodes: dict[str, dict] = {}
     for name, worker in store.workers.items():
         capabilities = worker.get("capabilities") or []
-        if worker.get("role") == "text" or "text_generation" in capabilities:
+        if "text_generation" in capabilities:
             nodes[name] = worker
     return nodes
 
@@ -558,7 +558,6 @@ def model_placement() -> list[dict[str, Any]]:
         stale = offline or disabled or not catalog_at
         entries.append({
             "node_name": name,
-            "role": worker.get("role"),
             "status": "OFFLINE" if offline else worker.get("status"),
             "desired_state": desired,
             "models": catalog,

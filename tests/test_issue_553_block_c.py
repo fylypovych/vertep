@@ -117,36 +117,42 @@ def test_c14_update_manager_fetches_signed_package_for_same_version_bundled_modu
 # ── C15: rollback dedicated roles & /api/health/ready readiness probe ────
 
 
-@pytest.mark.parametrize("role,expected_service", [
-    ("gpu", "comfyui"),
+@pytest.mark.parametrize("module,expected_service", [
+    ("image", "comfyui"),
     ("text", "ollama"),
-    ("voice", "tts"),
+    ("audio", "tts"),
     ("publisher", "publisher-worker"),
     ("backup", "backup-service"),
     ("monitoring", "grafana"),
-    ("core", "web-ui"),
-    ("worker", "worker"),
 ])
-def test_c15_vertep_rollback_resolves_all_dedicated_roles_and_full_core(tmp_path, role, expected_service, monkeypatch):
-    monkeypatch.setenv("GPU_VENDOR", "nvidia" if role == "gpu" else "none")
+def test_c15_vertep_rollback_resolves_selected_modules_from_the_restored_plan(tmp_path, module, expected_service, monkeypatch):
+    from core.deployment_plan import create_modular_plan, deployment_services
+    monkeypatch.setenv("GPU_VENDOR", "nvidia")
     if shutil.which("bash") is None:
         pytest.skip("requires POSIX bash")
     vertep = (ROOT / "scripts" / "vertep").read_text(encoding="utf-8")
-    func_start = vertep.index("rollback_runtime_services(){")
-    func_end = vertep.index("\n}\n", func_start) + 3
-    func_body = vertep[func_start:func_end]
-    (tmp_path / "config").mkdir()
-    shutil.copy(ROOT / "config" / "deployment-services.json", tmp_path / "config" / "deployment-services.json")
+    func_start = vertep.index("selected_runtime_services(){")
+    func_body = vertep[func_start:vertep.index("\n}\n", func_start) + 3]
+    inventory = deployment_services(ROOT / "config" / "deployment-services.json")
 
-    script = f'ROOT="{tmp_path}"\n{func_body}\nrollback_runtime_services "{role}"\n'
-    res = subprocess.run([shutil.which("bash"), "-c", script], capture_output=True, text=True, check=True)
-    services = res.stdout.splitlines()
-    assert expected_service in services
-    assert "migrate" not in services
+    def resolve(node_kind, modules):
+        plan = tmp_path / f"{node_kind}-{'-'.join(modules)}.json"
+        plan.write_text(json.dumps(create_modular_plan(inventory, node_kind, "0.0.0.1", modules)), encoding="utf-8")
+        script = f'ROOT="{tmp_path}"\n{func_body}\nselected_runtime_services "{plan}"\n'
+        result = subprocess.run([shutil.which("bash"), "-c", script], capture_output=True, text=True, check=True)
+        return result.stdout.splitlines()
 
-    # Unknown role must resolve nothing (so vertep exits 1 cleanly).
+    services = resolve("worker", [module])
+    assert expected_service in services and "worker" in services
+    assert "migrate" not in services and "core" not in services
+    # A full CORE also runs the system Worker and the web UI.
+    assert {"core", "worker"} <= set(resolve("core", []))
+
+    # Without a native schema-2 plan nothing is resolved (so vertep exits 1 cleanly).
+    legacy = tmp_path / "legacy.json"
+    legacy.write_text(json.dumps({"role": "gpu", "services": ["comfyui"]}), encoding="utf-8")
     unknown = subprocess.run(
-        [shutil.which("bash"), "-c", f'ROOT="{tmp_path}"\n{func_body}\nrollback_runtime_services "no-such-role"\n'],
+        [shutil.which("bash"), "-c", f'ROOT="{tmp_path}"\n{func_body}\nselected_runtime_services "{legacy}"\n'],
         capture_output=True, text=True, check=True,
     )
     assert unknown.stdout.strip() == ""
@@ -386,11 +392,11 @@ def test_c30_component_workflow_draft_check_governance_pagination_webui_compat_a
     assert ("GET", "/issues?state=all&per_page=100&page=2") in calls
     assert ("GET", "/issues/201/comments?per_page=100&page=2") in calls
 
-    # web-ui manifest enforces min core version 0.0.3.96.
+    # web-ui manifest enforces min core version 0.0.6.8 (Worker API 2).
     manifest = ModuleManifest.from_dict(bundled_manifest("web-ui"))
-    assert manifest.core_compatibility == {"min": "0.0.3.96"}
-    assert manifest.core_compatible("0.0.3.95") is False
-    assert manifest.core_compatible("0.0.3.96") is True
+    assert manifest.core_compatibility == {"min": "0.0.6.8"}
+    assert manifest.core_compatible("0.0.6.7") is False
+    assert manifest.core_compatible("0.0.6.8") is True
 
     # _safe_extract passes filter="data" without deprecation warning.
     import services.backup_service as bs

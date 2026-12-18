@@ -56,10 +56,10 @@ def health() -> dict:
 
 @router.get("/api/health/control")
 def health_control():
-    """Readiness of the management API, independent of selected generation roles.
+    """Readiness of the management API, independent of active generation modules.
 
-    This endpoint admits setup and administrative recovery, never role tasks.
-    The full role-aware readiness contract remains /api/health/ready.
+    This endpoint admits setup and administrative recovery, never Worker tasks.
+    The full module-aware readiness contract remains /api/health/ready.
     """
     from ..health_checks import run_control_checks
     checks = run_control_checks()
@@ -117,10 +117,18 @@ def health_history(limit: int = 100, changes: int = 0):
     represented by its first original event; the journal itself is not rewritten.
     """
     from ..health_history import incidents, read_lines
+
+    def public(entry: dict) -> dict:
+        output = {key: value for key, value in entry.items() if key != "role"}
+        if isinstance(output.get("checks"), dict):
+            output["checks"] = {key: value for key, value in output["checks"].items()
+                                if key not in {"role", "selected_roles"}}
+        return output
+
     try:
         lines = read_lines(default_update_state_dir())
         if changes > 0:
-            return {"history": incidents(lines, min(changes, 100))}
+            return {"history": [public(entry) for entry in incidents(lines, min(changes, 100))]}
         lines = lines[-max(1, min(limit, 1000)):]
         history = []
         for line in lines:
@@ -129,7 +137,7 @@ def health_history(limit: int = 100, changes: int = 0):
             except ValueError:
                 continue
             if isinstance(entry, dict):
-                history.append(entry)
+                history.append(public(entry))
         return {"history": history}
     except (OSError, ValueError):
         return {"history": []}
@@ -439,8 +447,7 @@ def prometheus_metrics():
     for name, worker in store.workers.items():
         up = 0 if worker.get("status") == "OFFLINE" else 1
         node = _prometheus_label(name)
-        role = _prometheus_label(worker.get("role", ""))
-        lines.append(f'vertep_worker_up{{node="{node}",role="{role}"}} {up}')
+        lines.append(f'vertep_worker_up{{node="{node}"}} {up}')
         for module in worker.get("module_inventory", []):
             label = _prometheus_label(module.get("name", ""))
             for metric in ("executions", "successes", "failures", "latency_seconds"):
@@ -513,12 +520,12 @@ def _reconcile_alerts() -> None:
     from ..deployment_state import stale_failure
     if deployment.get("state") == "FAILED" and not stale_failure(deployment):
         alert_svc.record({
-            "severity": "error", "type": "ROLE_DEPLOYMENT_FAILED",
+            "severity": "error", "type": "MODULE_DEPLOYMENT_FAILED",
             "message": deployment.get("error") or "Не вдалося активувати роль",
             "updated_at": deployment.get("updated_at"),
         })
     else:
-        alert_svc.resolve({"type": "ROLE_DEPLOYMENT_FAILED"}, "deployment recovered")
+        alert_svc.resolve({"type": "MODULE_DEPLOYMENT_FAILED"}, "deployment recovered")
 
     failed_jobs = {job.job_id for job in store.jobs.values() if job.status == JobStatus.FAILED}
     for job_id in failed_jobs:

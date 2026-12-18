@@ -18,7 +18,10 @@ from core import state
 from core.api import workers as worker_routes, workflow_execution as workflow
 from core.dispatcher import Dispatcher
 from core.module import character_engine_text as private, gateway
-from core.node_registry import create_node_csr, create_registration_token, enroll_node
+from core.deployment_plan import create_modular_plan, deployment_services
+from core.node_registry import create_node_csr, create_registration_token, enroll_node, set_node_capabilities
+from core.version import WORKER_API, application_version
+from tests.media_harness import worker_probe
 from core.pipeline import JobStore
 from core.workflow import runtime as workflow_runtime
 from core.workflow.runtime import PollingWorkerTransport, WorkflowRuntime
@@ -95,7 +98,7 @@ def test_gateway_worker_local_ollama_and_no_workflow_checkpoint(monkeypatch, tmp
         node_id=req.headers.get("x-test", "owner"), manifest=manifest))
     credentials = {}
     for node in nodes:
-        token = create_registration_token("text")["token"]
+        token = create_registration_token()["token"]
         identity = enroll_node(token, node, [private.CAPABILITY], {}, "1.0.0",
                                create_node_csr(node, tmp_path / "client" / node))
         # TestClient terminates no TLS. Supply only the actual issued serial and
@@ -115,11 +118,11 @@ def test_gateway_worker_local_ollama_and_no_workflow_checkpoint(monkeypatch, tmp
     with TestClient(app) as client, (nullcontext(real) if real else _ollama(saw)) as origin:
         monkeypatch.setenv("VERTEP_PRIVATE_CHARACTER_OLLAMA", origin)
         for node in nodes:
+            set_node_capabilities(node, [private.CAPABILITY])
             heartbeat = client.post("/api/workers/heartbeat", headers=credentials[node], json={
-                "node_name": node, "role": "text", "status": "READY", "capabilities": [private.CAPABILITY],
-                "private_character_text": node == "eligible", "self_test": {
-                    "role": "text", "status": "PASSED", "checked_at": datetime.now(timezone.utc).isoformat(),
-                },
+                "node_name": node, "status": "READY", "capabilities": [private.CAPABILITY],
+                "worker_api": WORKER_API, "detected_capabilities": [private.CAPABILITY], "private_character_text": node == "eligible",
+                "self_test": worker_probe({"text"}),
             })
             assert heartbeat.status_code == 200 and heartbeat.json()["accepted"], heartbeat.text
         assert set(runtime.transports) == set(nodes)
@@ -149,6 +152,9 @@ def test_gateway_worker_local_ollama_and_no_workflow_checkpoint(monkeypatch, tmp
             "progress_percent": 50,
         })
         assert renewed.json() == {"renewed": True, "cancelled": False}
+        plan = create_modular_plan(deployment_services(), "worker", application_version(), ["text"])
+        (tmp_path / "deployment-plan.json").write_text(json.dumps(plan), encoding="utf-8")
+        monkeypatch.setenv("NODE_CONFIG_PATH", str(tmp_path / "node-credentials.json"))
         result = execute_task(None, task, "eligible")
         if real:
             runtime.dispatcher.heartbeat("eligible")  # production Worker heartbeats during inference
@@ -185,7 +191,7 @@ def test_gateway_worker_local_ollama_and_no_workflow_checkpoint(monkeypatch, tmp
 def test_private_deadline_drops_queued_prompt_without_reassigning():
     dispatch = Dispatcher()
     transport = PollingWorkerTransport()
-    dispatch.register_node("node", {private.CAPABILITY}, {"private_character_text": True}, "text")
+    dispatch.register_node("node", {private.CAPABILITY}, {"private_character_text": True})
     dispatch.register_transport("node", transport)
     registry = SimpleNamespace(dispatch_targets=lambda _: {"node": {"version": "1.0"}})
     seconds = [0]

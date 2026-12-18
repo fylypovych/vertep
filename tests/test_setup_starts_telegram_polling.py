@@ -18,7 +18,7 @@ def test_wizard_bot_token_starts_polling(monkeypatch, tmp_path, token, restarts)
     async def valid(*_):
         return None
     monkeypatch.setattr(setup_api, "_validate_ai_backend", valid)
-    monkeypatch.setattr(setup_api, "create_registration_token", lambda *a: "VT-token")
+    monkeypatch.setattr(setup_api, "create_registration_token", lambda **k: "VT-token")
     monkeypatch.setattr(setup_api, "complete_setup", lambda *a: {"installation_id": "i"})
     monkeypatch.setattr(setup_api, "set_integration_secret", lambda *a: {})
     monkeypatch.setattr(telegram_store, "save_telegram_settings", lambda **k: None)
@@ -27,7 +27,7 @@ def test_wizard_bot_token_starts_polling(monkeypatch, tmp_path, token, restarts)
     monkeypatch.setattr(telegram_pump, "restart_polling", lambda: calls.append(1))
 
     response = TestClient(app).post("/api/setup/complete", headers={"X-Vertep-Setup-Token": "setup-code"},
-                                    json={"node_role": "core", "ai_backend": "skip", "telegram_bot_token": token})
+                                    json={"setup_action": "install_core", "ai_backend": "skip", "telegram_bot_token": token})
     assert response.status_code == 200, response.text
     assert len(calls) == restarts
 

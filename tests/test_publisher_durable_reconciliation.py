@@ -43,7 +43,7 @@ from publishers import (
     TikTokPublisher, YoutubePublisher,
 )
 from publishers.oauth import YouTubeTokenProvider
-from worker.role_executor import execute_role_task
+from tests.media_harness import execute_fixture_task, heartbeat, node_worker_headers
 
 import publishers
 
@@ -398,9 +398,8 @@ def test_oauth_reconnect_invalidates_and_refreshes(monkeypatch):
 
 
 def _register_publisher_worker(client, node_name: str = "pub-worker") -> None:
-    client.post("/api/workers/heartbeat", json={
-        "node_name": node_name, "role": "publisher", "vram_mb": 0,
-        "supported_tasks": ["publish"], "capabilities": ["publishing"]})
+    heartbeat(client, node_name, vram_mb=0, capabilities=["publishing"])
+    client.headers.update(node_worker_headers(node_name))
 
 
 def _set_publisher_transport(channel: str, responses: list) -> None:
@@ -475,7 +474,7 @@ def test_publish_all_platforms_through_real_orchestration(
 
     # Execute via the real role executor with a controlled transport.
     _set_publisher_transport(channel, responses)
-    artifacts = execute_role_task("publisher", task)
+    artifacts = execute_fixture_task("publisher", task)
     receipt_artifact = next(a for a in artifacts if a.get("kind") == "publication_receipt")
     assert receipt_artifact is not None
 
@@ -516,7 +515,7 @@ def test_publish_no_duplicate_after_lost_ack_and_restart(monkeypatch, tmp_path):
         httpx.Response(200, headers={"Location": "https://u.example/1"}),
         httpx.Response(200, json={"id": "yt-id"}),
     ])
-    artifacts = execute_role_task("publisher", task)
+    artifacts = execute_fixture_task("publisher", task)
     receipt = next(a for a in artifacts if a.get("kind") == "publication_receipt")
     submit = client.post("/api/tasks/result", json={
         "job_id": job.job_id, "task_id": task["task_id"], "node_name": "pub-worker",
@@ -568,7 +567,7 @@ def test_publish_measured_backoff_through_real_flow(monkeypatch, tmp_path):
     # Force a transient error from the adapter (empty response -> exception).
     _set_publisher_transport("youtube", [])
     try:
-        execute_role_task("publisher", task)
+        execute_fixture_task("publisher", task)
     except Exception:
         pass  # transient -> the Worker would report success=False to CORE
 

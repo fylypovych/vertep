@@ -11,6 +11,7 @@ from core.dispatcher import available_worker
 from core.models import Job, JobStatus
 from core.node_registry import create_node_csr, create_registration_token, enroll_node
 from core.security import _session_token, session_secret
+from core.version import WORKER_API
 
 
 def _client(tmp_path, monkeypatch, role: str = "admin") -> TestClient:
@@ -40,23 +41,25 @@ def _client(tmp_path, monkeypatch, role: str = "admin") -> TestClient:
 
 def test_universal_node_capabilities_admin_control_and_rbac(tmp_path, monkeypatch):
     admin = _client(tmp_path, monkeypatch, "admin")
-    tok = create_registration_token("worker", 900)["token"]
+    tok = create_registration_token(ttl_seconds=900)["token"]
     csr = create_node_csr("u-node-1", tmp_path / "node-pki")
-    enrolled = enroll_node(tok, "u-node-1", ["text_generation"], {"cpu_cores": 4}, "0.0.4.88", csr, unassigned_only=True)
-    assert enrolled["role"] == "worker"
+    enrolled = enroll_node(tok, "u-node-1", ["text_generation"], {"cpu_cores": 4}, "0.0.4.88", csr)
+    assert "role" not in enrolled
     assert enrolled["configuration"]["capabilities"] == []
 
     now = datetime.now(timezone.utc).isoformat()
     hb_headers = {"X-Vertep-Token": enrolled["jwt"]}
     hb_body = {
+        "worker_api": WORKER_API,
         "node_name": "u-node-1",
-        "role": "worker",
         "status": "FREE",
         "capabilities": [],
         "detected_capabilities": ["text_generation", "video_assembly"],
         "supported_tasks": [],
-        "self_test": {"status": "PASSED", "role": "worker", "checked_at": now},
+        "self_test": {"status": "PASSED", "checked_at": now, "module_results": {"text": {"status": "PASSED"}}},
     }
+    incompatible = admin.post("/api/workers/heartbeat", json={**hb_body, "worker_api": 1}, headers=hb_headers)
+    assert incompatible.status_code == 409
     first = admin.post("/api/workers/heartbeat", json=hb_body, headers=hb_headers)
     assert first.status_code == 200, first.text
     assert first.json()["configuration"]["allowed_capabilities"] == []
@@ -81,6 +84,9 @@ def test_universal_node_capabilities_admin_control_and_rbac(tmp_path, monkeypatc
     assert detail.json()["allowed_capabilities"] == ["text_generation"]
     assert detail.json()["detected_capabilities"] == ["text_generation", "video_assembly"]
 
+    # A Worker only advertises the capability after consuming the config from CORE.
+    hb_body["capabilities"] = ["text_generation"]
+    hb_body["supported_tasks"] = ["text"]
     second = admin.post("/api/workers/heartbeat", json=hb_body, headers=hb_headers)
     assert second.status_code == 200
     assert second.json()["configuration"]["allowed_capabilities"] == ["text_generation"]
@@ -137,24 +143,24 @@ def test_dispatch_policies_rbac_and_worker_filtering(tmp_path, monkeypatch):
     job = Job(job_id="j-pol", topic="t", character_id="c", task_type="text",
               priority=0, status=JobStatus.SCRIPT_QUEUED, created_at=now)
     core_worker = {
-        "node_name": "core-local", "role": "core", "status": "READY", "last_seen": now,
-        "capabilities": ["text_generation"], "tested_capabilities": ["text_generation"],
-        "self_test": {"status": "PASSED", "role": "core", "checked_at": now},
+        "worker_api": WORKER_API, "node_name": "core-local", "is_core_local": True, "status": "READY", "last_seen": now,
+        "capabilities": ["text_generation"], "allowed_capabilities": ["text_generation"], "tested_capabilities": ["text_generation"],
+        "self_test": {"status": "PASSED", "checked_at": now, "module_results": {"text": {"status": "PASSED"}}},
     }
     node_a = {
-        "node_name": "node-a", "role": "worker", "status": "READY", "last_seen": now,
-        "capabilities": ["text_generation"], "tested_capabilities": ["text_generation"],
-        "self_test": {"status": "PASSED", "role": "worker", "checked_at": now},
+        "worker_api": WORKER_API, "node_name": "node-a", "status": "READY", "last_seen": now,
+        "capabilities": ["text_generation"], "allowed_capabilities": ["text_generation"], "tested_capabilities": ["text_generation"],
+        "self_test": {"status": "PASSED", "checked_at": now, "module_results": {"text": {"status": "PASSED"}}},
     }
     node_b_untested = {
-        "node_name": "node-b", "role": "worker", "status": "READY", "last_seen": now,
-        "capabilities": ["text_generation"], "tested_capabilities": [],
-        "self_test": {"status": "FAILED", "role": "worker", "checked_at": now},
+        "worker_api": WORKER_API, "node_name": "node-b", "status": "READY", "last_seen": now,
+        "capabilities": ["text_generation"], "allowed_capabilities": ["text_generation"], "tested_capabilities": [],
+        "self_test": {"status": "FAILED", "checked_at": now},
     }
     node_b_ready = {
         **node_b_untested,
         "tested_capabilities": ["text_generation"],
-        "self_test": {"status": "PASSED", "role": "worker", "checked_at": now},
+        "self_test": {"status": "PASSED", "checked_at": now, "module_results": {"text": {"status": "PASSED"}}},
     }
 
     assert available_worker([core_worker, node_a, node_b_untested], job) is None

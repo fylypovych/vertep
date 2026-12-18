@@ -9,7 +9,7 @@ from tests.test_issue_553_block_a import _client_as
 
 PASSWORD = "VerySecurePass1!"
 # Contract: the only fields an unauthenticated client sees after First Run.
-PUBLIC_SETUP_KEYS = {"configured", "selected_role"}
+PUBLIC_SETUP_KEYS = {"configured", "setup_action"}
 PRIVATE_MARKERS = ("password_hash", "pbkdf2", "administrator", "installation_id",
                    "core_url", "web_domain", "ai_backend")
 
@@ -73,5 +73,5 @@ def test_first_run_wizard_on_a_clean_installation_is_unchanged(monkeypatch, tmp_
     assert response.status_code == 200
     body = response.json()
     assert body["configured"] is False and body["installation"] is None
-    assert {"hardware", "backends", "selected_role"} <= set(body)
+    assert {"hardware", "backends", "setup_action"} <= set(body)
     assert "password_hash" not in response.text

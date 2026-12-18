@@ -52,11 +52,9 @@ def artifact_fixture(tmp_path):
     bundle = tmp_path / "runtime"
     (bundle / "config").mkdir(parents=True)
     version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
-    catalog = execution_profiles(deployment_services(ROOT / "config/deployment-services.json"))
-    catalog_body = {"version": version, **catalog}
-    catalog_body["catalog_sha256"] = hashlib.sha256(
-        json.dumps(catalog, sort_keys=True).encode("utf-8")).hexdigest()
-    (bundle / "config/node_roles.json").write_text(json.dumps(catalog_body, indent=2), encoding="utf-8")
+    deployment = deployment_services(ROOT / "config/deployment-services.json")
+    catalog = execution_profiles(deployment)
+    (bundle / "config/deployment-services.json").write_text(json.dumps(deployment, indent=2), encoding="utf-8")
     (bundle / "VERSION").write_text(version + "\n", encoding="utf-8")
     (bundle / "sbom.cdx.json").write_text(
         json.dumps({"bomFormat": "CycloneDX", "specVersion": "1.6"}), encoding="utf-8")
@@ -132,9 +130,9 @@ def test_actual_bundle_builder_to_qualification_fail_closed(tmp_path, mutation):
 def build_manifest(bundle, private_path, version, sequence, image_lock,
                    issued_at=None, validity_days=30, source_commit_sha="c" * 40):
     contract = contract_builder().build_contract(
-        bundle, version, sequence, "stable", "config/node_roles.json", image_lock,
+        bundle, version, sequence, "stable", image_lock,
         "sbom.cdx.json", issued_at or datetime.now(timezone.utc), validity_days,
-        {"core_api": 1, "worker_api": 1, "database_schema": 9,
+        {"core_api": 2, "worker_api": 2, "database_schema": 9,
          "database_strategy": "expand", "rollback_safe": True,
          "minimum_version": "0.0.0.1"},
         source_commit_sha,
@@ -177,7 +175,7 @@ def test_release_workflow_qualifies_and_preserves_the_built_artifact_root():
     assert "${{ runner.temp }}/runtime" in workflow
 
 
-def test_role_isolation_failure_is_reported(tmp_path):
+def test_component_isolation_failure_is_reported(tmp_path):
     root = ROOT
     deployment_data = json.loads((root / "config/deployment-services.json").read_text(encoding="utf-8"))
     deployment_data["modules"]["image"].append("postgres")
@@ -202,7 +200,7 @@ def test_role_isolation_failure_is_reported(tmp_path):
     (tmp_path / "config/deployment-services.json").write_text(deployment)
     report = module().qualify(tmp_path)
     assert not report["passed"]
-    assert next(item for item in report["checks"] if item["name"] == "role_isolation:image")["detail"] == "postgres"
+    assert next(item for item in report["checks"] if item["name"] == "component_isolation:image")["detail"] == "postgres"
 
 
 def test_valid_artifact_root_passes_release_gates(tmp_path):
@@ -213,7 +211,7 @@ def test_valid_artifact_root_passes_release_gates(tmp_path):
     assert not failures, failures
     for name in ("release_artifact_gates", "manifest_contract_structure",
                  "contract_in_validity_window", "artifact_digests_recomputed",
-                 "role_catalog_bound", "sbom_bound", "manifest_signature_verified",
+                 "deployment_inventory_bound", "sbom_bound", "manifest_signature_verified",
                  "manifest_version_matches_version_file", "manifest_images_match_images_lock",
                  "image_digests_match_manifest", "manifest_sbom_hash_matches_sbom",
                   "manifest_channel_is_stable", "manifest_release_sequence_matches_version",

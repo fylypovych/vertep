@@ -12,7 +12,7 @@ import pytest
 from core.state import store, task_queue
 from tests import test_publisher_durable_reconciliation as setup
 from tests.acceptance_provenance import acceptance_provenance
-from worker.role_executor import execute_role_task
+from tests.media_harness import enroll_fixture_node, execute_fixture_task, node_worker_headers
 
 
 @pytest.fixture(autouse=True)
@@ -33,13 +33,14 @@ def test_actual_publish_result_preserves_owner_until_valid(monkeypatch, tmp_path
     assert client.post(f"/api/jobs/{job.job_id}/publish", json=["youtube"]).status_code == 200
     task = client.post("/api/tasks/claim", json={"node_name": "pub-worker", "vram_mb": 0}).json()["task"]
     setup._set_publisher_transport("youtube", setup._PLATFORMS[0][-1])
-    [artifact] = execute_role_task("publisher", task)
+    [artifact] = execute_fixture_task("publisher", task)
     receipt = json.loads(base64.b64decode(artifact["data_base64"]))
     node = "pub-worker"
     if fault == "missing":
         receipt.pop("video_sha256")
     elif fault == "foreign":
         node = "foreign-worker"
+        enroll_fixture_node(node)
     elif fault == "lease":
         task_queue.ack(task["task_id"])
     elif fault != "valid":
@@ -51,7 +52,7 @@ def test_actual_publish_result_preserves_owner_until_valid(monkeypatch, tmp_path
     before_intent = copy.deepcopy(job.publish_intent)
     inflight = task_queue.inflight_has(task["task_id"])
     response = client.post("/api/tasks/result", json={"node_name": node, "job_id": job.job_id,
-        "task_id": task["task_id"], "success": True, "artifacts": [artifact]})
+        "task_id": task["task_id"], "success": True, "artifacts": [artifact]}, headers=node_worker_headers(node))
     if fault == "valid":
         assert response.status_code == 200, response.text
         assert job.publication_results["youtube"]["status"] == "PUBLISHED"
@@ -80,7 +81,7 @@ def test_actual_claim_time_backoff_exhaustion_and_permanent_failure(monkeypatch,
         return client.post("/api/tasks/claim", json={"node_name": "pub-worker", "vram_mb": 0}).json()["task"]
     task = take()
     setup._set_publisher_transport("youtube", [httpx.Response(503 if outcome == "transient" else 400, json={"error": "controlled failure"})])
-    artifacts = execute_role_task("publisher", task)
+    artifacts = execute_fixture_task("publisher", task)
     started = time.monotonic()
     response = client.post("/api/tasks/result", json={"node_name": "pub-worker", "job_id": job.job_id,
         "task_id": task["task_id"], "success": True, "artifacts": artifacts})

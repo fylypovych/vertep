@@ -23,7 +23,7 @@ def test_first_run_creates_manifest_and_secret_store(monkeypatch, tmp_path):
     result = complete_setup("Vertep Production", "operator", "very-secure-password",
                             "very-secure-password", "ollama")
     assert result["version"] == "1.2.3"
-    assert result["node_role"] == "core"
+    assert "node_role" not in result
     assert result["runtime"]["deployment_plan_sha256"] != "a" * 64
     assert "core" in result["runtime"]["services"]
     deployment_request = json.loads((tmp_path / "deployment-request.json").read_text())

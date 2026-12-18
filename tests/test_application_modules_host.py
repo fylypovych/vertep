@@ -382,8 +382,7 @@ def test_publisher_same_version_application_replaces_bundled_heartbeat(monkeypat
     from worker import migration, node_role
     from worker.module_runtime import merge_application_inventory
 
-    monkeypatch.setattr(node_role, "execution_scope", lambda: ("worker", []))
-    monkeypatch.setattr(node_role, "modular_plan", lambda: None)
+    monkeypatch.setattr(node_role, "modular_plan", lambda: {"schema": 2, "selected_modules": ["publisher"]})
     root = Path(__file__).resolve().parents[1]
     local = migration.inventory()
     role = next(item for item in local if item["name"] == "publisher")
@@ -391,7 +390,7 @@ def test_publisher_same_version_application_replaces_bundled_heartbeat(monkeypat
     app = {**app, "origin": "application", "ready": False, "endpoint": "http://vertep-module-publisher:8080"}
     assert role["version"] == app["version"] and ModuleManifest.from_dict(role).kind == "execution"
 
-    registry = ModuleInstanceRegistry({"core_runtime": "0.0.5.74"})
+    registry = ModuleInstanceRegistry({"core_runtime": "0.0.6.8"})
     registry.report_node("vertep", local)
     with pytest.raises(ValueError, match="Duplicate module instance on node: publisher"):
         registry.report_node("vertep", [*local, app])

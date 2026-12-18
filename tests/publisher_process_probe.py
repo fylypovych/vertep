@@ -5,7 +5,7 @@ from pathlib import Path
 
 import httpx
 from publishers import LIVE_PUBLISHERS, FakeTransport
-from worker.role_executor import execute_role_task
+from tests.media_harness import execute_fixture_task
 
 
 def main():
@@ -19,7 +19,7 @@ def main():
     transport = FakeTransport(responses)
     LIVE_PUBLISHERS[payload["task"]["channel"]].transport = transport
     try:
-        result = {"artifacts": execute_role_task("publisher", payload["task"])}
+        result = {"artifacts": execute_fixture_task("publisher", payload["task"])}
     except RuntimeError as error:
         result = {"error": str(error)}
     Path(payload["output"]).write_text(json.dumps({**result,

@@ -85,7 +85,7 @@ def module_setup_progress() -> dict:
 
 
 def reconcile_initial_modules() -> None:
-    from core.local_node import local_node_id
+    from core.local_node import is_core_local_node, local_node_id
     from core.node_registry import registered_nodes
     from core.health_checks import check_local_worker
     from core.system_state import dispatch_allowed
@@ -95,7 +95,9 @@ def reconcile_initial_modules() -> None:
     installation = _read("installation.json")
     selection = installation.get("initial_modules") or {}
     permissions = selection.get("permissions", {})
-    if not installation.get("completed_at") or installation.get("node_role") != "core" or not permissions:
+    applied = _read("deployment-plan.json")
+    if (not installation.get("completed_at") or not permissions
+            or applied.get("schema") != 2 or "core" not in (applied.get("system_components") or [])):
         return
     progress = module_setup_progress()
     if all(item["state"] in TERMINAL for item in progress.values()) or not dispatch_allowed():
@@ -105,8 +107,8 @@ def reconcile_initial_modules() -> None:
     deployed = (deployment.get("state") == "SUCCEEDED" and deployment.get("runtime_set_verified")
                 and deployment.get("request_id") == selection.get("deployment_request_id"))
     node_id = local_node_id()
-    node_ready = (deployed and node_id
-                  and any(node["node_id"] == node_id and node.get("role") == "core"
+    node_ready = (deployed and is_core_local_node(node_id)
+                  and any(node["node_id"] == node_id
                           and not node.get("revoked_at") for node in registered_nodes())
                   and check_local_worker()[0])
 

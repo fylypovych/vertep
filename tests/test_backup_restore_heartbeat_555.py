@@ -52,12 +52,13 @@ def restore_heartbeat_env(monkeypatch, tmp_path):
 
     (config / "users.json").write_text("{}", encoding="utf-8")
     (config / "installation.json").write_text(
-        json.dumps({"completed_at": "2026-01-01T00:00:00Z", "node_role": "core",
+        json.dumps({"completed_at": "2026-01-01T00:00:00Z",
                     "ai_backend": {"type": "ollama"}}),
         encoding="utf-8",
     )
     (config / "deployment-plan.json").write_text(
-        json.dumps({"role": "core", "additional_roles": ["text", "backup"],
+        json.dumps({"schema": 2, "system_components": ["core", "worker"],
+                    "selected_modules": ["text", "backup"],
                     "services": ["core", "ollama", "worker", "backup-service"]}),
         encoding="utf-8",
     )
@@ -166,9 +167,10 @@ def _send_heartbeat(env: dict, status: str = "READY") -> httpx.Response:
         headers={"x-vertep-token": env["worker_token"]},
         json={
             "node_name": env["node_name"],
-            "role": "text",
+            "worker_api": 2,
             "status": status,
-            "capabilities": ["script_generation"],
+            "self_test": {"status": "PASSED", "checked_at": datetime.now(timezone.utc).isoformat(),
+                          "module_results": {}},
         },
     )
 
@@ -177,9 +179,10 @@ def _write_worker_record(storage: Path, node_name: str, last_seen: datetime) -> 
     record = {
         node_name: {
             "node_name": node_name,
-            "role": "text",
+            "worker_api": 2,
             "status": "READY",
-            "capabilities": ["script_generation"],
+            "self_test": {"status": "PASSED", "checked_at": last_seen.isoformat(),
+                          "module_results": {}},
             "last_seen": last_seen.isoformat(),
         }
     }

@@ -1,21 +1,35 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
-role=
-if [[ -r /etc/vertep/node.conf ]]; then
-  role=$(awk -F= '$1=="ROLE"{print $2}' /etc/vertep/node.conf)
+selection=(core)
+if [[ -f "$root/config/deployment-plan.json" ]]; then
+  values=$(python3 - "$root/config/deployment-plan.json" <<'PYPLAN'
+import json, sys
+from pathlib import Path
+plan = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+components = plan.get("system_components")
+modules = plan.get("selected_modules")
+if (plan.get("schema") != 2 or components not in (["core", "worker"], ["worker"])
+        or not isinstance(modules, list)
+        or any(not isinstance(item, str) or not item.isascii() or not item.replace("-", "").isalnum() for item in modules)):
+    raise SystemExit("A schema-2 deployment plan is required")
+print(*([components[0]] + modules), sep="\n")
+PYPLAN
+  )
+  mapfile -t selection <<< "$values"
 fi
-role=${role:-core}
+component=${selection[0]}
+modules=("${selection[@]:1}")
 echo "VERTEP INSTALLER DRY RUN"
 echo "Manifest: $root/installer/manifest.json"
-echo "Role: $role"
+echo "Component: $component"
 if [[ -r /etc/os-release ]]; then
   . /etc/os-release
   echo "OS: $ID $VERSION_ID"
 else
   echo "OS: unavailable (non-Linux development host)"
 fi
-python3 "$root/installer/role-plan.py" "$root/installer/manifest.json" "$role" packages >/dev/null
+python3 "$root/installer/role-plan.py" "$root/installer/manifest.json" "$component" packages --modules "${modules[@]}" >/dev/null
 echo "Manifest: VALID"
 if git -C "$root" remote get-url origin >/dev/null 2>&1; then
   remote=$(git -C "$root" remote get-url origin)
@@ -55,14 +69,14 @@ if [[ -n "$ssh_home" && -s "$ssh_home/.ssh/authorized_keys" ]]; then
 else
   echo "SSH key for $ssh_user: MISSING (password authentication will remain enabled)"
 fi
-if [[ "$role" == "worker" || "$role" == "core-worker" ]]; then
+if printf "%s\n" "${modules[@]}" | grep -Fxq image; then
   if command -v nvidia-smi >/dev/null 2>&1; then
     "$root/installer/detect-gpu.sh"
   else
     echo "nvidia-smi: MISSING (driver installation/reboot may be required)"
   fi
 fi
-if [[ "$role" == "core" || "$role" == "core-worker" ]] && command -v ss >/dev/null 2>&1; then
+if [[ "$component" == "core" ]] && command -v ss >/dev/null 2>&1; then
   ss -ltn | awk '{print $4}' | grep -Eq '(^|:)8080$' && echo "Port 8080: IN USE" || echo "Port 8080: AVAILABLE"
 fi
 echo "No changes were made."

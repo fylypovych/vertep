@@ -13,7 +13,7 @@ from core.workflow.dsl import validate_workflow
 from core.workflow.engine import WorkflowEngine
 from core.workflow.state import WorkflowState
 from core.dispatcher import Dispatcher
-from worker.protocol.transport import RoleWorkerTransport
+from worker.protocol.transport import WorkerTransport
 
 
 def _drive_worker(engine, job_id):
@@ -146,8 +146,8 @@ def test_workflow_engine_create_and_status(tmp_path):
 def test_workflow_engine_start_and_complete(tmp_path):
     state = WorkflowState(storage_backend="file", state_root=str(tmp_path / "state"))
     dispatcher = Dispatcher()
-    dispatcher.register_node("test-worker", {"text"}, {}, "text")
-    transport = RoleWorkerTransport("text", execute=lambda role, payload: {"text": "worker output"})
+    dispatcher.register_node("test-worker", {"text_generation"}, {})
+    transport = WorkerTransport(execute=lambda payload: {"text": "worker output"})
     dispatcher.register_transport("test-worker", transport)
     engine = WorkflowEngine(state, dispatcher)
     definition = {
@@ -170,8 +170,8 @@ def test_workflow_engine_start_and_complete(tmp_path):
 def test_workflow_engine_pause_resume(tmp_path):
     state = WorkflowState(storage_backend="file", state_root=str(tmp_path / "state"))
     dispatcher = Dispatcher()
-    dispatcher.register_node("test-worker", {"text"}, {}, "text")
-    transport = RoleWorkerTransport("text", execute=lambda role, payload: "resumed output")
+    dispatcher.register_node("test-worker", {"text_generation"}, {})
+    transport = WorkerTransport(execute=lambda payload: "resumed output")
     dispatcher.register_transport("test-worker", transport)
     engine = WorkflowEngine(state, dispatcher)
     definition = {

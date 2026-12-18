@@ -60,7 +60,7 @@ def test_a1_setup_never_exposes_password_hash_and_minimizes_post_setup_output(mo
     resp = anon.get("/api/setup")
     assert resp.status_code == 200
     body = resp.json()
-    assert body == {"configured": True, "selected_role": body["selected_role"]}
+    assert body == {"configured": True, "setup_action": body["setup_action"]}
     assert "installation" not in body and "hardware" not in body and "roles" not in body
     # Post-setup /api/setup/health requires admin auth.
     assert anon.get("/api/setup/health").status_code == 401
@@ -131,7 +131,7 @@ def test_a7_enrollment_reissue_window_and_cleanup_on_self_test_and_rotate(monkey
     monkeypatch.setenv("NODE_CA_CERT_PATH", str(tmp_path / "pki/ca.crt"))
     monkeypatch.setenv("NODE_CRL_PATH", str(tmp_path / "node-ca.crl"))
 
-    token = nr.create_registration_token("gpu", 600)["token"]
+    token = nr.create_registration_token(600)["token"]
     csr = _csr_pem("gpu-a7")
     first = nr.enroll_node(token, "gpu-a7", ["image_generation"], {}, "1.0", csr, enrollment_id="enroll-key-123456")
     assert first["worker_id"] == "gpu-a7"
@@ -146,7 +146,7 @@ def test_a7_enrollment_reissue_window_and_cleanup_on_self_test_and_rotate(monkey
         nr.enroll_node(token, "gpu-a7", ["image_generation"], {}, "1.0", csr, enrollment_id="enroll-key-123456")
 
     # Separate node: rotate_node_credentials also clears enrollment_hash.
-    token2 = nr.create_registration_token("text", 600)["token"]
+    token2 = nr.create_registration_token(600)["token"]
     csr2 = _csr_pem("text-a7")
     nr.enroll_node(token2, "text-a7", ["text_generation"], {}, "1.0", csr2, enrollment_id="enroll-key-654321")
     nr.rotate_node_credentials("text-a7")
@@ -154,7 +154,7 @@ def test_a7_enrollment_reissue_window_and_cleanup_on_self_test_and_rotate(monkey
         nr.enroll_node(token2, "text-a7", ["text_generation"], {}, "1.0", csr2, enrollment_id="enroll-key-654321")
 
     # Separate node: expired reissue window is denied even without self-test.
-    token3 = nr.create_registration_token("voice", 600)["token"]
+    token3 = nr.create_registration_token(600)["token"]
     csr3 = _csr_pem("voice-a7")
     nr.enroll_node(token3, "voice-a7", ["speech_synthesis"], {}, "1.0", csr3, enrollment_id="enroll-key-999999")
     reg = nr._load()

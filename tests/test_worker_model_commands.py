@@ -38,6 +38,15 @@ def _clean_state():
     _reset()
 
 
+def _apply_modules(monkeypatch, tmp_path, *modules):
+    """Host plan a Worker reads from NODE_CONFIG_PATH: the modules CORE applied to this node."""
+    from core.deployment_plan import create_modular_plan, deployment_services
+    from core.version import application_version
+    plan = create_modular_plan(deployment_services(), "worker", application_version(), list(modules))
+    (tmp_path / "deployment-plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    monkeypatch.setenv("NODE_CONFIG_PATH", str(tmp_path / "node-credentials.json"))
+
+
 def _op_id(seed: str = "a") -> str:
     return (seed * 32)[:32]
 
@@ -93,16 +102,15 @@ class _FakeClient:
 # ---------------------------------------------------------------------------
 
 class TestTextModelCatalog:
-    def test_non_text_role_reports_no_catalog(self, monkeypatch):
-        monkeypatch.setenv("NODE_ROLE", "gpu")
+    def test_worker_without_text_module_reports_no_catalog(self, monkeypatch, tmp_path):
+        _apply_modules(monkeypatch, tmp_path, "image")
         monkeypatch.setattr(
             worker_service.httpx, "get",
             lambda *a, **k: (_ for _ in ()).throw(AssertionError("no fetch")))
         assert text_model_catalog() == {}
 
-    def test_text_role_fetches_sorted_catalog(self, monkeypatch):
-        monkeypatch.setenv("NODE_ROLE", "text")
-        monkeypatch.delenv("NODE_CAPABILITIES", raising=False)
+    def test_text_module_fetches_sorted_catalog(self, monkeypatch, tmp_path):
+        _apply_modules(monkeypatch, tmp_path, "text")
         calls = {"n": 0}
 
         def _get(url, **_kwargs):
@@ -115,8 +123,8 @@ class TestTextModelCatalog:
         assert text_model_catalog() == {"models": ["alpha", "zeta"]}
         assert calls["n"] == 1
 
-    def test_catalog_is_cached_between_heartbeats(self, monkeypatch):
-        monkeypatch.setenv("NODE_ROLE", "text")
+    def test_catalog_is_cached_between_heartbeats(self, monkeypatch, tmp_path):
+        _apply_modules(monkeypatch, tmp_path, "text")
         monkeypatch.setenv("MODEL_CATALOG_INTERVAL_SECONDS", "30")
         calls = {"n": 0}
 
@@ -129,8 +137,8 @@ class TestTextModelCatalog:
         assert text_model_catalog() == {"models": ["m1"]}
         assert calls["n"] == 1
 
-    def test_cache_expires_after_interval(self, monkeypatch):
-        monkeypatch.setenv("NODE_ROLE", "text")
+    def test_cache_expires_after_interval(self, monkeypatch, tmp_path):
+        _apply_modules(monkeypatch, tmp_path, "text")
         monkeypatch.setenv("MODEL_CATALOG_INTERVAL_SECONDS", "0")
         calls = {"n": 0}
 
@@ -142,16 +150,15 @@ class TestTextModelCatalog:
         assert text_model_catalog() == {"models": ["m1"]}
         assert text_model_catalog() == {"models": ["m2"]}
 
-    def test_capability_overrides_role(self, monkeypatch):
-        monkeypatch.setenv("NODE_ROLE", "gpu")
-        monkeypatch.setenv("NODE_CAPABILITIES", "text_generation,image_generation")
+    def test_text_module_alongside_other_modules_still_reports_catalog(self, monkeypatch, tmp_path):
+        _apply_modules(monkeypatch, tmp_path, "image", "text")
         monkeypatch.setattr(
             worker_service.httpx, "get",
             lambda *a, **k: _FakeResponse({"models": [{"name": "m"}]}))
         assert text_model_catalog() == {"models": ["m"]}
 
-    def test_runtime_error_keeps_previous_catalog(self, monkeypatch):
-        monkeypatch.setenv("NODE_ROLE", "text")
+    def test_runtime_error_keeps_previous_catalog(self, monkeypatch, tmp_path):
+        _apply_modules(monkeypatch, tmp_path, "text")
         state = {"fail": False}
 
         def _get(*_a, **_k):
@@ -165,8 +172,8 @@ class TestTextModelCatalog:
         monkeypatch.setenv("MODEL_CATALOG_INTERVAL_SECONDS", "0")
         assert text_model_catalog() == {"models": ["m1"]}
 
-    def test_first_failure_reports_empty_catalog(self, monkeypatch):
-        monkeypatch.setenv("NODE_ROLE", "text")
+    def test_first_failure_reports_empty_catalog(self, monkeypatch, tmp_path):
+        _apply_modules(monkeypatch, tmp_path, "text")
         monkeypatch.setattr(
             worker_service.httpx, "get",
             lambda *a, **k: (_ for _ in ()).throw(httpx.ConnectError("down")))

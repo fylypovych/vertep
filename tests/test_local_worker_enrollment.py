@@ -19,8 +19,8 @@ from worker.enrollment import local_core_connection
 
 pytestmark = pytest.mark.skipif(shutil.which("openssl") is None, reason="node PKI needs openssl")
 
-PLAN = {"schema": 1, "role": "core", "services": ["core", "proxy", "worker"],
-        "additional_roles": ["backup", "monitoring", "text"]}
+PLAN = {"schema": 2, "system_components": ["core", "worker"],
+        "services": ["core", "proxy", "worker"], "selected_modules": ["backup", "monitoring", "text"]}
 
 
 @pytest.fixture
@@ -40,7 +40,7 @@ def core_host(monkeypatch, tmp_path):
     return config
 
 
-def test_core_offers_its_worker_a_single_use_enrollment_and_the_worker_enrolls_as_core(core_host, tmp_path):
+def test_core_offers_its_worker_an_enrollment_without_task_rights(core_host, tmp_path):
     result = ensure_local_worker_enrollment()
     assert result["state"] == "offered" and result.get("created")
     offer_path = core_host / ENROLLMENT_FILE
@@ -60,11 +60,11 @@ def test_core_offers_its_worker_a_single_use_enrollment_and_the_worker_enrolls_a
     assert local_core_connection("http://core:8080", core_host / "node-credentials.json") == url
     assert pin.read_text(encoding="utf-8") == "renewed certificate"
 
-    # Enrollment with that token gives the node role core with the roles of its plan.
+    # Enrollment binds a local identity, but the plan does not issue task grants.
     enrolled = enroll_node(offer["token"], "vertep", ["text_generation", "backup"], {}, "0.0.4.23",
                            create_node_csr("vertep", tmp_path / "worker-pki"))
-    assert enrolled["role"] == "core" and enrolled["certificate"].startswith("-----BEGIN CERTIFICATE-----")
-    assert "text_generation" in enrolled["configuration"]["capabilities"]
+    assert "role" not in enrolled and enrolled["certificate"].startswith("-----BEGIN CERTIFICATE-----")
+    assert enrolled["configuration"]["capabilities"] == []
     assert [node["node_id"] for node in registered_nodes()] == ["vertep"]
     monkeypatch_dir = core_host / "pki"
     with pytest.MonkeyPatch.context() as environment:
@@ -73,9 +73,9 @@ def test_core_offers_its_worker_a_single_use_enrollment_and_the_worker_enrolls_a
     assert pin.read_text(encoding="utf-8") == Path(os.environ["CORE_CERTIFICATE_PATH"]).read_text()
 
 
-def test_the_core_role_is_never_offered_through_the_registration_api(core_host):
-    with pytest.raises(ValueError):
-        create_registration_token("core", 900)
+def test_registration_offer_does_not_encode_deployment_selection(core_host):
+    offer = create_registration_token(ttl_seconds=900)
+    assert isinstance(offer["token"], str) and "role" not in offer
 
 
 def test_nothing_changes_without_mtls_or_for_a_configured_remote_node(core_host, monkeypatch):

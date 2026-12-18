@@ -373,26 +373,29 @@ def test_b11_compute_providers_and_execute_image_accept_references(monkeypatch, 
 
 
 # ---------------------------------------------------------------------------
-# B12: execute_role_task("core", ...) authorizes assembly for NODE_ENGINE_RUNTIMES=moneyprinter
+# B12: the applied MoneyPrinter engine runtime authorizes Worker assembly
 # ---------------------------------------------------------------------------
 
 
-def test_b12_core_role_allows_assembly_when_moneyprinter_runtime_enabled(monkeypatch):
+def test_b12_worker_allows_assembly_only_when_applied_runtime_enables_it(monkeypatch, tmp_path):
+    from core.deployment_plan import create_modular_plan, deployment_services
+    from core.version import application_version
     from worker import role_executor
 
-    monkeypatch.setenv("NODE_ADDITIONAL_ROLES", "")
-    monkeypatch.setenv("NODE_ENGINE_RUNTIMES", "moneyprinter")
+    monkeypatch.setenv("NODE_CONFIG_PATH", str(tmp_path / "node-credentials.json"))
+    plan = create_modular_plan(deployment_services(), "core", application_version(), [], ["moneyprinter"])
+    (tmp_path / "deployment-plan.json").write_text(json.dumps(plan), encoding="utf-8")
     monkeypatch.setitem(
         role_executor.EXECUTORS,
         "assembly",
         lambda task: [{"filename": "v.mp4", "kind": "video", "data_base64": "QQ=="}],
     )
 
-    out = role_executor.execute_role_task("core", {"task": "assembly"})
+    out = role_executor.execute_role_task({"task": "assembly"})
     assert out == [{"filename": "v.mp4", "kind": "video", "data_base64": "QQ=="}]
 
     with pytest.raises(PermissionError):
-        role_executor.execute_role_task("core", {"task": "image"})
+        role_executor.execute_role_task({"task": "image"})
 
 
 # ---------------------------------------------------------------------------
@@ -428,9 +431,9 @@ def test_b13_enroll_postgres_updates_crl_and_write_node_crl_is_threadsafe(monkey
 
         def execute(self, sql, params=None):
             if "DELETE FROM node_registration_tokens" in sql:
-                return FakeResult(("gpu",) if self.mode == "new" else None)
+                return FakeResult(("token-hash",) if self.mode == "new" else None)
             if "FROM registered_nodes" in sql and "enrollment_hash" in sql:
-                return FakeResult(("node-1", "gpu", ["image_generation"], datetime.now(timezone.utc)))
+                return FakeResult(("node-1", ["image_generation"], datetime.now(timezone.utc)))
             if "SELECT certificate_serial FROM registered_nodes" in sql:
                 return FakeResult(("ABCD1234",))
             if "RETURNING credential_generation" in sql:
@@ -448,17 +451,19 @@ def test_b13_enroll_postgres_updates_crl_and_write_node_crl_is_threadsafe(monkey
 
     monkeypatch.setattr(node_registry, "_issue_certificate", lambda node_id, csr: ("CERT", "CA", "EF99", "2027-01-01T00:00:00Z"))
     monkeypatch.setattr(node_registry, "_record_revoked_serial", lambda serial, ts, conn=None: None)
-    monkeypatch.setattr(node_registry, "issue_node_token", lambda node_id, role, gen: "jwt-1")
+    monkeypatch.setattr(node_registry, "issue_node_token", lambda node_id, gen: "jwt-1")
+
+    monkeypatch.setattr(node_registry, "_core_certificate_pem", lambda: "CA")
 
     # 1) Normal re-enrollment
     monkeypatch.setattr(node_registry, "_connect", lambda: make_conn("new"))
-    node_registry._enroll_postgres("tok", "node-1", ["image_generation"], {}, "1.0", "CSR", "ehash")
+    node_registry._enroll_postgres("tok", "node-1", {}, "1.0", "CSR", "ehash")
     assert crl_calls == ["called"]
     assert conns[-1].committed is True
 
     # 2) Lost-response reissue
     monkeypatch.setattr(node_registry, "_connect", lambda: make_conn("reissue"))
-    node_registry._enroll_postgres("tok", "node-1", ["image_generation"], {}, "1.0", "CSR", "ehash")
+    node_registry._enroll_postgres("tok", "node-1", {}, "1.0", "CSR", "ehash")
     assert crl_calls == ["called", "called"]
     assert conns[-1].committed is True
 
@@ -504,7 +509,7 @@ def test_b20_async_routes_and_watchdog_offload_blocking_io(monkeypatch):
         offloaded.append(getattr(fn, "__name__", repr(fn)))
         return await real_to_thread(fn, *args, **kwargs)
 
-    def fake_run_checks(role="core"):
+    def fake_run_checks(component="core"):
         return {"api": (True, "ok")}
 
     def fake_publish_job(jid, ch):
@@ -629,8 +634,12 @@ def test_b21_worker_executors_and_self_test_use_provider_layer(monkeypatch):
     voice_art = role_executor.execute_voice({"topic": "say hi", "voice": "uk", "provider": "piper"})
     assert voice_art[0]["contract"]["engine"] == "piper"
 
-    st = service.role_self_test("text", {})
+    st = service.worker_self_test({}, plan={
+        "schema": 2, "system_components": ["worker"], "selected_modules": ["text"],
+        "capabilities": ["text_generation"],
+    })
     assert st["status"] == "PASSED"
+    assert st["module_results"]["text"]["status"] == "PASSED"
     assert [c[1].get("purpose") for c in llm_calls] == ["text", "storyboard", "self_test"]
 
 
@@ -690,7 +699,8 @@ def test_b23_turns_excludes_non_ready_statuses():
 
     now = time.time()
     recent = datetime.fromtimestamp(now, tz=timezone.utc).isoformat()
-    base = {"role": "gpu", "capabilities": ["image"], "supported_tasks": ["image"], "last_seen": recent, "scheduler_last_claim_at": 1.0}
+    base = {"capabilities": ["image_generation"], "supported_tasks": ["image"],
+            "last_seen": recent, "scheduler_last_claim_at": 1.0}
     workers = {
         "me": {**base, "status": "READY", "scheduler_last_claim_at": 10.0},
         "err": {**base, "status": "ERROR"},
@@ -780,8 +790,8 @@ def test_b23_dispatcher_shadow_and_query_methods_acquire_lock():
             return real_lock.__exit__(*args)
 
     dispatcher._lock = SpyLock()
-    dispatcher.record_shadow_result("t-1", "role", {"kind": "image", "filename": "a.png"})
+    dispatcher.record_shadow_result("t-1", "worker", {"kind": "image", "filename": "a.png"})
     dispatcher.get_shadow_parity("t-1")
-    dispatcher.rollback_to_role("t-1")
+    dispatcher.rollback_to_worker("t-1")
     dispatcher.query_worker_status("missing")
     assert len(entered) == 4

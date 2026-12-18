@@ -46,7 +46,29 @@ def _path() -> Path:
 def _load() -> dict:
     try:
         value = json.loads(_path().read_text(encoding="utf-8"))
-        return value if isinstance(value, dict) else {"tokens": {}, "nodes": {}, "revoked_serials": []}
+        if not isinstance(value, dict):
+            return {"tokens": {}, "nodes": {}, "revoked_serials": []}
+        # Universal enrollment never granted permissions from a label. For
+        # other old nodes only retain permissions explicitly set by an admin.
+        for node_id, node in value.get("nodes", {}).items():
+            if "role" in node:
+                previous = node.pop("role")
+                if previous != "worker" and node.get("capabilities_managed") is not True:
+                    # Preserve the old list as non-authorizing evidence in the
+                    # protected file. It must not be used by dispatch or renew.
+                    if node.get("capabilities"):
+                        value.setdefault("unverified_previous_capabilities", {}).setdefault(
+                            node_id, list(node["capabilities"]))
+                    node["capabilities"] = []
+                node["self_test_capabilities"] = []
+                node["last_self_test_at"] = None
+                if node.get("status") != "REVOKED":
+                    node["runtime_status"] = "PENDING_SELF_TEST"
+        tokens = value.get("tokens", {})
+        for key, token in list(tokens.items()):
+            if "role" in token and token.pop("role") != "worker":
+                tokens.pop(key)
+        return value
     except (OSError, ValueError):
         return {"tokens": {}, "nodes": {}, "revoked_serials": []}
 
@@ -78,51 +100,11 @@ def _enrollment_id(value: object) -> str | None:
     return text if re.fullmatch(r"[a-z0-9][a-z0-9-]{7,63}", text) else None
 
 
-OPTIONAL_ROLE_CAPABILITIES = {
-    "voice": {"speech_recognition"},
-    "gpu": {"lora_training", "avatar_lipsync"},
-}
 OPTIONAL_MODULE_CAPABILITIES = {"image": {"lora_training", "avatar_lipsync"}, "audio": {"speech_recognition"}}
-OPTIONAL_MEDIA_CAPABILITIES = set().union(*OPTIONAL_ROLE_CAPABILITIES.values())
-UNASSIGNED_NODE_ROLE = "worker"
+OPTIONAL_MEDIA_CAPABILITIES = set().union(*OPTIONAL_MODULE_CAPABILITIES.values())
 
 
-def registration_capabilities(role: str) -> set[str]:
-    """Capabilities a node of this role may hold.
-
-    The CORE host's own Worker runs the roles of its deployment plan next to CORE
-    (heartbeat applies the same rule), so its registration allows those too.
-    """
-    if role == UNASSIGNED_NODE_ROLE:
-        return set()
-    allowed = set(node_roles().get(role, {}).get("capabilities", []))
-    allowed.update(OPTIONAL_ROLE_CAPABILITIES.get(role, ()) or OPTIONAL_MODULE_CAPABILITIES.get(role, ()))
-    if role == "core":
-        from .first_run import config_root
-        try:
-            plan = json.loads((config_root() / "deployment-plan.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            plan = {}
-        if plan.get("schema") == 2:
-            modules = plan.get("selected_modules") or []
-            return set(plan.get("capabilities") or []).union(
-                *(OPTIONAL_MODULE_CAPABILITIES.get(module, ()) for module in modules))
-        from .deployment_plan import plan_scope
-        for additional in plan_scope(plan)[1]:
-            allowed.update(node_roles().get(additional, {}).get("capabilities", []))
-            allowed.update(OPTIONAL_ROLE_CAPABILITIES.get(additional, ()) or OPTIONAL_MODULE_CAPABILITIES.get(additional, ()))
-        from .deployment_plan import ENGINE_RUNTIMES
-        for runtime in plan.get("engine_runtimes", []):
-            allowed.update(ENGINE_RUNTIMES.get(runtime, {}).get("capabilities", ()))
-    return allowed
-
-
-def create_registration_token(role: str, ttl_seconds: int = 900, push_token: bool = False,
-                              *, local_core: bool = False) -> dict:
-    # "core" is never offered through the API: only CORE itself issues it, for the
-    # Worker on its own host (core.local_node).
-    if (role != UNASSIGNED_NODE_ROLE and role not in node_roles()) or (role == "core" and not local_core):
-        raise ValueError("Unsupported registration role")
+def create_registration_token(ttl_seconds: int = 900, push_token: bool = False) -> dict:
     if not 60 <= ttl_seconds <= 3600:
         raise ValueError("Registration token lifetime must be between 60 and 3600 seconds")
     raw = "VT-" + "-".join(secrets.token_hex(2).upper() for _ in range(3))
@@ -130,17 +112,17 @@ def create_registration_token(role: str, ttl_seconds: int = 900, push_token: boo
     if _postgres_enabled():
         with _connect() as connection:
             connection.execute("DELETE FROM node_registration_tokens WHERE expires_at <= now()")
-            connection.execute("""INSERT INTO node_registration_tokens(token_hash,role,expires_at,push_token)
-                                   VALUES(%s,%s,to_timestamp(%s),%s)""",
-                               (_token_hash(raw), role, expires_at, push_token))
+            connection.execute("""INSERT INTO node_registration_tokens(token_hash,expires_at,push_token)
+                                   VALUES(%s,to_timestamp(%s),%s)""",
+                               (_token_hash(raw), expires_at, push_token))
     else:
         with _lock:
             registry = _load()
-            registry["tokens"][_token_hash(raw)] = {"role": role, "expires_at": expires_at,
+            registry["tokens"][_token_hash(raw)] = {"expires_at": expires_at,
                                                       "created_at": datetime.now(timezone.utc).isoformat(),
                                                       "push_token": push_token}
             _save(registry)
-    return {"token": raw, "role": role, "expires_at": datetime.fromtimestamp(expires_at, timezone.utc).isoformat(),
+    return {"token": raw, "expires_at": datetime.fromtimestamp(expires_at, timezone.utc).isoformat(),
             "push_token": push_token}
 
 
@@ -148,10 +130,10 @@ def _b64(value: bytes) -> str:
     return base64.urlsafe_b64encode(value).decode().rstrip("=")
 
 
-def issue_node_token(node_id: str, role: str, generation: int = 1) -> str:
+def issue_node_token(node_id: str, generation: int = 1) -> str:
     now = int(time.time())
     header = _b64(b'{"alg":"HS256","typ":"JWT"}')
-    payload = _b64(json.dumps({"sub": node_id, "role": role, "iat": now, "nbf": now - 5,
+    payload = _b64(json.dumps({"sub": node_id, "iat": now, "nbf": now - 5,
                                "exp": now + int(os.getenv("NODE_TOKEN_TTL_SECONDS", "86400")),
                                "iss": "vertep-core", "aud": "vertep-node-api",
                                "jti": secrets.token_hex(16), "generation": generation,
@@ -218,8 +200,7 @@ def _certificate_expired(value) -> bool:
 
 
 def enroll_node(token: str, requested_id: str, capabilities: list[str], hardware: dict,
-                version: str, csr: str, enrollment_id: str | None = None, *,
-                unassigned_only: bool = False) -> dict:
+                version: str, csr: str, enrollment_id: str | None = None) -> dict:
     """Enroll a node with a disposable, single-use registration token.
 
     ``enrollment_id`` is an optional client-supplied idempotency key.  A node
@@ -234,21 +215,14 @@ def enroll_node(token: str, requested_id: str, capabilities: list[str], hardware
         raise ValueError("Node ID must contain 3-64 lowercase letters, numbers or hyphens")
     if not isinstance(csr, str) or len(csr) > 16384 or "BEGIN CERTIFICATE REQUEST" not in csr:
         raise ValueError("A PEM certificate signing request is required")
-    clean_capabilities = sorted({item for item in capabilities
-                                 if isinstance(item, str) and re.fullmatch(r"[a-z][a-z0-9_]{1,63}", item)})
     enrollment_key = _enrollment_id(enrollment_id)
     enrollment_hash = _enrollment_hash(enrollment_key) if enrollment_key else None
     if _postgres_enabled():
-        return _enroll_postgres(token, node_id, clean_capabilities, hardware, version, csr,
-                                enrollment_hash, unassigned_only=unassigned_only)
+        return _enroll_postgres(token, node_id, hardware, version, csr, enrollment_hash)
     with _lock:
         registry = _load()
         token_key = _token_hash(token)
         token_record = registry["tokens"].get(token_key)
-        if unassigned_only:
-            identity = token_record or registry["nodes"].get(node_id, {})
-            if identity.get("role") != UNASSIGNED_NODE_ROLE:
-                raise PermissionError("Registration token is not valid for an unassigned node")
         if not token_record or token_record["expires_at"] < time.time():
             # Lost-response retry: the token was already burned by a committed
             # enrollment.  Re-issue only for the same node id and the same
@@ -260,11 +234,7 @@ def enroll_node(token: str, requested_id: str, capabilities: list[str], hardware
             _save(registry)
             write_node_crl()
             return result
-        role = token_record["role"]
-        allowed = registration_capabilities(role)
-        effective = sorted(set(clean_capabilities) & allowed) if clean_capabilities else sorted(allowed)
-        if not effective and role != UNASSIGNED_NODE_ROLE:
-            raise ValueError("Node did not report any capability allowed for its registration role")
+        effective: list[str] = []
         node_secret = secrets.token_urlsafe(48)
         certificate, core_certificate, certificate_serial, certificate_expires_at = _issue_certificate(node_id, csr)
         registry["tokens"].pop(token_key)
@@ -274,20 +244,21 @@ def enroll_node(token: str, requested_id: str, capabilities: list[str], hardware
             registry.setdefault("revoked_serials", []).append(
                 {"serial": previous_node["certificate_serial"],
                  "revoked_at": datetime.now(timezone.utc).isoformat()})
-        registry["nodes"][node_id] = {"node_id": node_id, "role": role,
+        generation = int(previous_node.get("credential_generation", 0)) + 1
+        registry["nodes"][node_id] = {"node_id": node_id,
              "capabilities": effective, "hardware": hardware, "version": version,
              "secret_hash": _token_hash(node_secret),
              "status": "READY", "runtime_status": "PENDING_SELF_TEST",
              "self_test_capabilities": [], "last_self_test_at": None,
              "enrollment_hash": enrollment_hash,
-             "credential_generation": 1,
+             "credential_generation": generation,
              "certificate_serial": certificate_serial, "certificate_expires_at": certificate_expires_at,
              "registered_at": datetime.now(timezone.utc).isoformat()}
         _save(registry)
         if previous_node.get("certificate_serial"):
             write_node_crl()
-    jwt = issue_node_token(node_id, role, 1)
-    return {"worker_id": node_id, "role": role, "status": "READY",
+    jwt = issue_node_token(node_id, generation)
+    return {"worker_id": node_id, "status": "READY",
             "runtime_status": "PENDING_SELF_TEST",
             "self_test_capabilities": [], "last_self_test_at": None,
             "jwt": jwt,
@@ -349,10 +320,10 @@ def _reissue_record(registry: dict, node_id: str) -> dict:
     node = registry["nodes"][node_id]
     node_secret = node.pop("_pending_secret")
     certificate = node.pop("_pending_certificate")
-    result = {"worker_id": node_id, "role": node["role"], "status": "READY",
+    result = {"worker_id": node_id, "status": "READY",
               "runtime_status": "PENDING_SELF_TEST",
               "self_test_capabilities": [], "last_self_test_at": None,
-              "jwt": issue_node_token(node_id, node["role"], node["credential_generation"]),
+              "jwt": issue_node_token(node_id, node["credential_generation"]),
               "worker_secret": node_secret,
               "certificate": certificate, "core_certificate": _core_certificate_pem(),
               "certificate_serial": node["certificate_serial"],
@@ -395,7 +366,7 @@ def rotate_node_credentials(node_id: str) -> dict:
                     runtime_status='PENDING_SELF_TEST',self_test_capabilities='[]'::jsonb,
                     last_self_test_at=NULL,certificate_serial=NULL,certificate_expires_at=NULL
                     WHERE node_id=%s AND status<>'REVOKED'
-                    RETURNING node_id,role,capabilities,hardware,version,status,
+                    RETURNING node_id,capabilities,hardware,version,status,
                     credential_generation,certificate_serial,certificate_expires_at,
                     runtime_status,last_self_test_at,registered_at,revoked_at""",
                     (node_id,)).fetchone()
@@ -435,7 +406,7 @@ def registered_nodes() -> list[dict]:
         from psycopg.rows import dict_row
         with _connect() as connection:
             with connection.cursor(row_factory=dict_row) as cursor:
-                rows = cursor.execute("""SELECT node_id,role,capabilities,hardware,version,status,
+                rows = cursor.execute("""SELECT node_id,capabilities,hardware,version,status,
                     credential_generation,certificate_serial,certificate_expires_at,
                     runtime_status,self_test_capabilities,last_self_test_at,
                     registered_at,revoked_at FROM registered_nodes ORDER BY registered_at""").fetchall()
@@ -451,7 +422,7 @@ def revoke_node(node_id: str) -> dict:
             with connection.cursor(row_factory=dict_row) as cursor:
                 row = cursor.execute("""UPDATE registered_nodes SET status='REVOKED',
                     credential_generation=credential_generation+1,revoked_at=now() WHERE node_id=%s
-                    RETURNING node_id,role,capabilities,hardware,version,status,credential_generation,
+                    RETURNING node_id,capabilities,hardware,version,status,credential_generation,
                     certificate_serial,certificate_expires_at,registered_at,revoked_at""",
                     (node_id,)).fetchone()
                 if row:
@@ -491,13 +462,13 @@ def renew_node(node_id: str, csr: str) -> dict:
                 certificate_expires_at=%s,runtime_status='PENDING_SELF_TEST',
                 self_test_capabilities='[]'::jsonb,last_self_test_at=NULL
                 WHERE node_id=%s AND status<>'REVOKED'
-                RETURNING role,credential_generation,capabilities""",
+                RETURNING credential_generation,capabilities""",
                 (_token_hash(node_secret), serial, expires, node_id)).fetchone()
             if row and previous and previous[0]:
                 _record_revoked_serial(previous[0], datetime.now(timezone.utc), connection)
         if not row:
             raise KeyError(node_id)
-        role, generation, capabilities = row[0], row[1], row[2]
+        generation, capabilities = row[0], row[1]
     else:
         with _lock:
             registry = _load()
@@ -516,10 +487,10 @@ def renew_node(node_id: str, csr: str) -> dict:
                 registry.setdefault("revoked_serials", []).append({
                     "serial": previous_serial, "revoked_at": datetime.now(timezone.utc).isoformat()})
             _save(registry)
-            role, generation, capabilities = node["role"], node["credential_generation"], node["capabilities"]
+            generation, capabilities = node["credential_generation"], node["capabilities"]
     write_node_crl()
-    jwt = issue_node_token(node_id, role, generation)
-    return {"worker_id": node_id, "role": role, "status": "READY",
+    jwt = issue_node_token(node_id, generation)
+    return {"worker_id": node_id, "status": "READY",
             "runtime_status": "PENDING_SELF_TEST",
             "self_test_capabilities": [], "last_self_test_at": None,
             "jwt": jwt, "worker_secret": node_secret,
@@ -573,48 +544,20 @@ def record_self_test(node_id: str, status: str, capabilities: list[str] | None =
 
 
 def gpu_only_capabilities() -> set[str]:
-    """GPU capabilities of the CORE host's Worker that no other planned local role provides."""
-    from .first_run import config_root
+    """Image capabilities not provided by another configured local module."""
+    from .deployment_plan import deployment_services
     try:
         plan = json.loads((config_root() / "deployment-plan.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        plan = {}
-    if plan.get("schema") == 2:
-        from .deployment_plan import deployment_services
-        definitions = (deployment_services() or {}).get("execution", {})
-        others = {cap for item in plan.get("selected_modules", []) if item != "image"
-                  for cap in definitions.get(item, {}).get("capabilities", [])}
-        if plan.get("engine_runtimes"):
-            others.add("video_assembly")
-        return set(definitions.get("image", {}).get("capabilities", [])) - others
-    roles = node_roles()
-    from .deployment_plan import plan_scope
-    others = {capability for role in plan_scope(plan)[1] if role != "gpu"
-              for capability in roles.get(role, {}).get("capabilities", [])}
-    return set(roles.get("gpu", {}).get("capabilities", [])) - others
-
-
-def node_roles() -> dict:
-    from .deployment_plan import deployment_services, execution_profiles
-
-    explicit = os.getenv("NODE_ROLES_FILE")
-    if explicit and not os.getenv("VERTEP_DEPLOYMENT_FILE"):
-        try:
-            value = json.loads(Path(explicit).read_text(encoding="utf-8"))
-            return {name: definition for name, definition in value.items()
-                    if name not in {"version", "catalog_sha256"}} if isinstance(value, dict) else {}
-        except (OSError, ValueError):
-            pass
-    profiles = execution_profiles(deployment_services())
-    if profiles is not None:
-        return profiles
-    fallback = Path(explicit or "config/node_roles.json")
-    try:
-        value = json.loads(fallback.read_text(encoding="utf-8"))
-        return {name: definition for name, definition in value.items()
-                if name not in {"version", "catalog_sha256"}} if isinstance(value, dict) else {}
-    except (OSError, ValueError):
-        return {}
+        return set()
+    if plan.get("schema") != 2:
+        return set()
+    definitions = (deployment_services() or {}).get("execution", {})
+    others = {cap for item in plan.get("selected_modules", []) if item != "image"
+              for cap in definitions.get(item, {}).get("capabilities", [])}
+    if plan.get("engine_runtimes"):
+        others.add("video_assembly")
+    return set(definitions.get("image", {}).get("capabilities", [])) - others
 
 
 def _node_record(node_id: str) -> dict:
@@ -623,18 +566,18 @@ def _node_record(node_id: str) -> dict:
     from psycopg.rows import dict_row
     with _connect() as connection:
         with connection.cursor(row_factory=dict_row) as cursor:
-            row = cursor.execute("""SELECT node_id,role,capabilities,status,credential_generation,secret_hash,
+            row = cursor.execute("""SELECT node_id,capabilities,status,credential_generation,secret_hash,
                 certificate_serial,certificate_expires_at
                 FROM registered_nodes WHERE node_id=%s""", (node_id,)).fetchone()
     return dict(row) if row else {}
 
 
 def known_capabilities() -> set[str]:
-    from .deployment_plan import ENGINE_RUNTIMES
+    from .deployment_plan import ENGINE_RUNTIMES, deployment_services
     from .dispatcher import TASK_REQUIRED_CAPABILITY
 
     known = set(OPTIONAL_MEDIA_CAPABILITIES) | set(TASK_REQUIRED_CAPABILITY.values())
-    for definition in node_roles().values():
+    for definition in (deployment_services() or {}).get("execution", {}).values():
         if isinstance(definition, dict):
             known.update(definition.get("capabilities") or [])
     for runtime in ENGINE_RUNTIMES.values():
@@ -656,13 +599,13 @@ def set_node_capabilities(node_id: str, allowed_capabilities: list[str]) -> dict
         with _connect() as connection:
             row = connection.execute("""UPDATE registered_nodes SET capabilities=%s::jsonb
                 WHERE node_id=%s AND revoked_at IS NULL AND status<>'REVOKED'
-                RETURNING node_id,role,capabilities,hardware,version,status,
+                RETURNING node_id,capabilities,hardware,version,status,
                     runtime_status,self_test_capabilities,last_self_test_at,
                     credential_generation,certificate_serial,certificate_expires_at,registered_at,revoked_at""",
                 (json_module.dumps(clean), node_id)).fetchone()
         if not row:
             raise KeyError("Node is missing or revoked")
-        columns = ("node_id", "role", "capabilities", "hardware", "version", "status",
+        columns = ("node_id", "capabilities", "hardware", "version", "status",
                    "runtime_status", "self_test_capabilities", "last_self_test_at",
                    "credential_generation", "certificate_serial", "certificate_expires_at", "registered_at", "revoked_at")
         record = dict(zip(columns, row))
@@ -679,29 +622,27 @@ def set_node_capabilities(node_id: str, allowed_capabilities: list[str]) -> dict
         return {key: value for key, value in node.items() if key != "secret_hash"}
 
 
-def _enroll_postgres(token: str, node_id: str, clean_capabilities: list[str], hardware: dict,
-                     version: str, csr: str, enrollment_hash: str | None = None, *,
-                     unassigned_only: bool = False) -> dict:
+def _enroll_postgres(token: str, node_id: str, hardware: dict,
+                     version: str, csr: str, enrollment_hash: str | None = None) -> dict:
     import json as json_module
     reissued_response = None
     revoked_previous = False
     with _connect() as connection:
         token_record = connection.execute("""DELETE FROM node_registration_tokens
-            WHERE token_hash=%s AND expires_at>now() AND (NOT %s OR role=%s) RETURNING role""",
-            (_token_hash(token), unassigned_only, UNASSIGNED_NODE_ROLE)).fetchone()
+            WHERE token_hash=%s AND expires_at>now() RETURNING token_hash""",
+            (_token_hash(token),)).fetchone()
         if not token_record:
             # Lost-response retry: token already burned by a committed enrollment.
             row = None
             if enrollment_hash:
-                row = connection.execute("""SELECT node_id,role,capabilities,registered_at FROM registered_nodes
+                row = connection.execute("""SELECT node_id,capabilities,registered_at FROM registered_nodes
                     WHERE node_id=%s AND enrollment_hash=%s AND status<>'REVOKED'""",
                     (node_id, enrollment_hash)).fetchone()
-            if (not row or not _within_reissue_window(row[3])
-                    or (unassigned_only and row[1] != UNASSIGNED_NODE_ROLE)):
+            if not row or not _within_reissue_window(row[2]):
                 raise PermissionError("Registration token is invalid, expired, or already used")
             previous = connection.execute(
                 "SELECT certificate_serial FROM registered_nodes WHERE node_id=%s", (node_id,)).fetchone()
-            role, capabilities = row[1], row[2]
+            capabilities = row[1]
             node_secret = secrets.token_urlsafe(48)
             certificate, _core_certificate, serial, expires = _issue_certificate(node_id, csr)
             row = connection.execute("""UPDATE registered_nodes SET secret_hash=%s,
@@ -717,39 +658,35 @@ def _enroll_postgres(token: str, node_id: str, clean_capabilities: list[str], ha
                 _record_revoked_serial(previous[0], datetime.now(timezone.utc), connection)
                 revoked_previous = True
             generation = row[0]
-            reissued_response = {"worker_id": node_id, "role": role, "status": "READY",
+            reissued_response = {"worker_id": node_id, "status": "READY",
                     "runtime_status": "PENDING_SELF_TEST",
                     "self_test_capabilities": [], "last_self_test_at": None,
-                    "jwt": issue_node_token(node_id, role, generation),
+                    "jwt": issue_node_token(node_id, generation),
                     "worker_secret": node_secret,
                     "certificate": certificate, "core_certificate": _core_certificate_pem(),
                     "certificate_serial": serial, "certificate_expires_at": expires,
                     "configuration": {"capabilities": capabilities, "heartbeat_seconds": 15}}
         else:
-            role = token_record[0]
-            allowed = registration_capabilities(role)
-            effective = sorted(set(clean_capabilities) & allowed) if clean_capabilities else sorted(allowed)
-            if not effective and role != UNASSIGNED_NODE_ROLE:
-                raise ValueError("Node did not report any capability allowed for its registration role")
+            effective: list[str] = []
             node_secret = secrets.token_urlsafe(48)
             certificate, core_certificate, serial, expires = _issue_certificate(node_id, csr)
             # Read the outgoing serial before it is replaced, so re-enrolling a known
             # node cannot leave its previous certificate trusted.
             previous = connection.execute("SELECT certificate_serial FROM registered_nodes WHERE node_id=%s",
                                           (node_id,)).fetchone()
-            connection.execute("""INSERT INTO registered_nodes(node_id,role,capabilities,hardware,version,
+            connection.execute("""INSERT INTO registered_nodes(node_id,capabilities,hardware,version,
                  secret_hash,status,runtime_status,self_test_capabilities,last_self_test_at,
                  enrollment_hash,credential_generation,certificate_serial,certificate_expires_at)
-                 VALUES(%s,%s,%s::jsonb,%s::jsonb,%s,%s,'READY','PENDING_SELF_TEST','[]'::jsonb,NULL,
+                 VALUES(%s,%s::jsonb,%s::jsonb,%s,%s,'READY','PENDING_SELF_TEST','[]'::jsonb,NULL,
                  %s,1,%s,%s)
-                 ON CONFLICT(node_id) DO UPDATE SET role=excluded.role,capabilities=excluded.capabilities,
+                 ON CONFLICT(node_id) DO UPDATE SET capabilities=excluded.capabilities,
                  hardware=excluded.hardware,version=excluded.version,secret_hash=excluded.secret_hash,status='READY',
                  runtime_status='PENDING_SELF_TEST',self_test_capabilities='[]'::jsonb,
                  last_self_test_at=NULL,enrollment_hash=excluded.enrollment_hash,
                  credential_generation=registered_nodes.credential_generation+1,
                  certificate_serial=excluded.certificate_serial,certificate_expires_at=excluded.certificate_expires_at,
                  registered_at=now(),revoked_at=NULL""",
-                  (node_id, role, json_module.dumps(effective), json_module.dumps(hardware), version,
+                  (node_id, json_module.dumps(effective), json_module.dumps(hardware), version,
                    _token_hash(node_secret), enrollment_hash, serial, expires))
             generation = connection.execute("SELECT credential_generation FROM registered_nodes WHERE node_id=%s",
                                             (node_id,)).fetchone()[0]
@@ -760,10 +697,10 @@ def _enroll_postgres(token: str, node_id: str, clean_capabilities: list[str], ha
         write_node_crl()
     if reissued_response is not None:
         return reissued_response
-    return {"worker_id": node_id, "role": role, "status": "READY",
+    return {"worker_id": node_id, "status": "READY",
             "runtime_status": "PENDING_SELF_TEST",
             "self_test_capabilities": [], "last_self_test_at": None,
-            "jwt": issue_node_token(node_id, role, generation), "worker_secret": node_secret,
+            "jwt": issue_node_token(node_id, generation), "worker_secret": node_secret,
             "certificate": certificate, "core_certificate": core_certificate,
             "certificate_serial": serial, "certificate_expires_at": expires,
             "configuration": {"capabilities": effective, "heartbeat_seconds": 15}}

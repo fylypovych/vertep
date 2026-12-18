@@ -1,3 +1,4 @@
+import base64
 import json
 import shutil
 import subprocess
@@ -9,7 +10,7 @@ import pytest
 from core.node_registry import (create_registration_token, enroll_node, registered_nodes,
                                 create_node_csr, record_self_test, renew_node, revoke_node,
                                 verify_node_certificate, verify_node_token,
-                                rotate_node_credentials)
+                                rotate_node_credentials, set_node_capabilities)
 
 
 pytestmark = pytest.mark.skipif(
@@ -19,52 +20,44 @@ pytestmark = pytest.mark.skipif(
 
 def test_unassigned_node_enrolls_without_implicit_workload_permissions(monkeypatch, tmp_path):
     monkeypatch.setenv("CONFIG_ROOT", str(tmp_path))
-    token = create_registration_token("worker")
+    token = create_registration_token()
     csr = create_node_csr("node-01", tmp_path / "client-pki")
-    result = enroll_node(token["token"], "node-01", ["image_generation"], {}, "1.5.0", csr,
-                         unassigned_only=True)
-    assert result["role"] == "worker"
+    result = enroll_node(token["token"], "node-01", ["image_generation"], {}, "1.5.0", csr)
+    assert "role" not in token
+    assert "role" not in result
+    assert "role" not in registered_nodes()[0]
     assert result["configuration"]["capabilities"] == []
     assert registered_nodes()[0]["capabilities"] == []
     assert verify_node_token(result["jwt"], "node-01")
+    claims = result["jwt"].split(".")[1]
+    assert "role" not in json.loads(base64.urlsafe_b64decode(claims + "=" * (-len(claims) % 4)))
 
 
-def test_unassigned_enrollment_cannot_consume_a_role_specific_token(monkeypatch, tmp_path):
+def test_manually_granted_capability_is_preserved_in_registered_node(monkeypatch, tmp_path):
     monkeypatch.setenv("CONFIG_ROOT", str(tmp_path))
-    token = create_registration_token("text")["token"]
+    token = create_registration_token()["token"]
     csr = create_node_csr("node-01", tmp_path / "client-pki")
-    with pytest.raises(PermissionError):
-        enroll_node(token, "node-01", [], {}, "1.5.0", csr, unassigned_only=True)
-    assert enroll_node(token, "node-01", [], {}, "1.5.0", csr)["role"] == "text"
+    initial = enroll_node(token, "node-01", ["image_generation"], {}, "1.5.0", csr)
 
-
-def test_unassigned_node_cannot_change_identity_through_heartbeat(monkeypatch, tmp_path):
-    from fastapi import HTTPException
-    from core.api import workers as worker_routes
-    from core.models import WorkerHeartbeat
-
-    monkeypatch.setenv("CONFIG_ROOT", str(tmp_path))
-    token = create_registration_token("worker")["token"]
-    csr = create_node_csr("node-01", tmp_path / "client-pki")
-    enroll_node(token, "node-01", [], {}, "1.5.0", csr, unassigned_only=True)
-    monkeypatch.setattr(worker_routes, "_valid_worker_request", lambda *_args: True)
-    payload = WorkerHeartbeat(node_name="node-01", role="gpu", capabilities=["image_generation"])
-    with pytest.raises(HTTPException, match="identity") as error:
-        worker_routes.heartbeat(payload, None)
-    assert error.value.status_code == 422
+    set_node_capabilities("node-01", ["image_generation"])
+    path = tmp_path / "node-registry.json"
+    previous_format = json.loads(path.read_text(encoding="utf-8"))
+    previous_format["nodes"]["node-01"]["role"] = "worker"
+    path.write_text(json.dumps(previous_format), encoding="utf-8")
+    record = registered_nodes()[0]
+    assert record["capabilities"] == ["image_generation"]
+    assert record["certificate_serial"] == initial["certificate_serial"]
+    assert verify_node_token(initial["jwt"], "node-01")
+    assert verify_node_certificate("node-01", initial["certificate_serial"])
 
 
 def test_registration_token_is_one_time_and_issues_bound_credentials(monkeypatch, tmp_path):
     monkeypatch.setenv("CONFIG_ROOT", str(tmp_path))
-    token = create_registration_token("gpu", 900)
-    csr = create_node_csr("gpu-01", tmp_path / "client-pki")
+    token = create_registration_token(ttl_seconds=900)
+    csr = create_node_csr("node-image-01", tmp_path / "client-pki")
     assert token["token"].startswith("VT-")
-    # A capability no role declares must be dropped at enrollment: the reported set
-    # is intersected with the registration role. Which capabilities a role owns is a
-    # catalog decision that changes (Issue #122 added `video_generation` and
-    # `video_assembly` to `gpu`), so the filter is proven with a capability that is
-    # outside every role instead of a catalog snapshot.
-    enrolled = enroll_node(token["token"], "gpu-01",
+    # Hardware and advertised capabilities do not authorize any workload.
+    enrolled = enroll_node(token["token"], "node-image-01",
                            ["image_generation", "quantum_ray_tracing"],
                            {"gpu": "Tesla P100", "vram_mb": 16384, "cuda": "12.6"}, "1.3.0", csr)
     assert enrolled["status"] == "READY"
@@ -77,35 +70,35 @@ def test_registration_token_is_one_time_and_issues_bound_credentials(monkeypatch
     details = subprocess.run(["openssl", "x509", "-in", str(certificate), "-text", "-noout"],
                              check=True, capture_output=True, text=True).stdout
     assert "TLS Web Client Authentication" in details
-    assert "spiffe://vertep/node/gpu-01" in details
-    assert verify_node_token(enrolled["jwt"], "gpu-01")
+    assert "spiffe://vertep/node/node-image-01" in details
+    assert verify_node_token(enrolled["jwt"], "node-image-01")
     original_serial = registered_nodes()[0]["certificate_serial"]
-    assert verify_node_certificate("gpu-01", original_serial)
-    assert verify_node_certificate("gpu-01", "0x00" + original_serial.lower())
-    assert not verify_node_certificate("gpu-01", "DEADBEEF")
-    assert not verify_node_token(enrolled["jwt"], "gpu-02")
-    assert verify_node_token(enrolled["worker_secret"], "gpu-01")
+    assert verify_node_certificate("node-image-01", original_serial)
+    assert verify_node_certificate("node-image-01", "0x00" + original_serial.lower())
+    assert not verify_node_certificate("node-image-01", "DEADBEEF")
+    assert not verify_node_token(enrolled["jwt"], "node-image-02")
+    assert verify_node_token(enrolled["worker_secret"], "node-image-01")
     with pytest.raises(PermissionError, match="already used"):
-        enroll_node(token["token"], "gpu-02", [], {}, "1.3.0", create_node_csr("gpu-02", tmp_path / "pki2"))
-    assert registered_nodes()[0]["capabilities"] == ["image_generation"]
+        enroll_node(token["token"], "node-image-02", [], {}, "1.3.0", create_node_csr("node-image-02", tmp_path / "pki2"))
+    assert registered_nodes()[0]["capabilities"] == []
     assert "secret_hash" not in registered_nodes()[0]
     assert token["token"] not in (tmp_path / "node-registry.json").read_text()
-    renewed = renew_node("gpu-01", csr)
+    renewed = renew_node("node-image-01", csr)
     renewed_serial = registered_nodes()[0]["certificate_serial"]
     assert renewed_serial != original_serial
-    assert not verify_node_certificate("gpu-01", original_serial)
-    assert verify_node_certificate("gpu-01", renewed_serial)
+    assert not verify_node_certificate("node-image-01", original_serial)
+    assert verify_node_certificate("node-image-01", renewed_serial)
     assert renewed["jwt"] != enrolled["jwt"]
-    assert not verify_node_token(enrolled["jwt"], "gpu-01")
-    assert verify_node_token(renewed["jwt"], "gpu-01")
+    assert not verify_node_token(enrolled["jwt"], "node-image-01")
+    assert verify_node_token(renewed["jwt"], "node-image-01")
     crl = tmp_path / "node-ca.crl"
     crl_text = subprocess.run(["openssl", "crl", "-in", str(crl), "-text", "-noout"],
                               check=True, capture_output=True, text=True).stdout
     assert original_serial.lower().lstrip("0") in crl_text.lower().replace(":", "").lstrip("0")
-    revoke_node("gpu-01")
-    assert not verify_node_certificate("gpu-01", renewed_serial)
-    assert not verify_node_token(renewed["jwt"], "gpu-01")
-    assert not verify_node_token(renewed["worker_secret"], "gpu-01")
+    revoke_node("node-image-01")
+    assert not verify_node_certificate("node-image-01", renewed_serial)
+    assert not verify_node_token(renewed["jwt"], "node-image-01")
+    assert not verify_node_token(renewed["worker_secret"], "node-image-01")
     crl_text = subprocess.run(["openssl", "crl", "-in", str(crl), "-text", "-noout"],
                               check=True, capture_output=True, text=True).stdout.lower().replace(":", "")
     assert renewed_serial.lower().lstrip("0") in crl_text
@@ -115,17 +108,17 @@ def test_expired_certificate_is_rejected_even_with_matching_serial(monkeypatch, 
     """Issue #84: serial binding alone must not keep an expired certificate
     trusted once the stored expiry is in the past."""
     monkeypatch.setenv("CONFIG_ROOT", str(tmp_path))
-    token = create_registration_token("gpu", 900)
-    csr = create_node_csr("gpu-01", tmp_path / "client-pki")
-    enrolled = enroll_node(token["token"], "gpu-01", ["image_generation"], {}, "1.5.0", csr)
+    token = create_registration_token(ttl_seconds=900)
+    csr = create_node_csr("node-image-01", tmp_path / "client-pki")
+    enrolled = enroll_node(token["token"], "node-image-01", ["image_generation"], {}, "1.5.0", csr)
     serial = registered_nodes()[0]["certificate_serial"]
-    assert verify_node_certificate("gpu-01", serial)
+    assert verify_node_certificate("node-image-01", serial)
 
     registry_path = tmp_path / "node-registry.json"
     registry = json.loads(registry_path.read_text(encoding="utf-8"))
-    registry["nodes"]["gpu-01"]["certificate_expires_at"] = "Aug 20 12:00:00 2020 GMT"
+    registry["nodes"]["node-image-01"]["certificate_expires_at"] = "Aug 20 12:00:00 2020 GMT"
     registry_path.write_text(json.dumps(registry), encoding="utf-8")
-    assert not verify_node_certificate("gpu-01", serial)
+    assert not verify_node_certificate("node-image-01", serial)
 
 
 def test_issued_certificate_carries_san_and_expiry(monkeypatch, tmp_path):
@@ -134,7 +127,7 @@ def test_issued_certificate_carries_san_and_expiry(monkeypatch, tmp_path):
     from cryptography import x509
 
     monkeypatch.setenv("CONFIG_ROOT", str(tmp_path))
-    token = create_registration_token("text", 900)
+    token = create_registration_token(ttl_seconds=900)
     csr = create_node_csr("text-01", tmp_path / "client-pki")
     enrolled = enroll_node(token["token"], "text-01", ["text_generation"], {}, "1.5.0", csr)
     certificate = x509.load_pem_x509_certificate(enrolled["certificate"].encode())
@@ -148,113 +141,104 @@ def test_issued_certificate_carries_san_and_expiry(monkeypatch, tmp_path):
     assert not certificate.extensions.get_extension_for_class(x509.BasicConstraints).value.ca
 
 
-def test_role_catalog_is_extensible_without_registry_changes(monkeypatch, tmp_path):
-    config = tmp_path / "roles.json"
-    config.write_text(json.dumps({"future": {"label": "Future Node", "capabilities": ["new_engine"],
-                                               "modules": ["future_runtime", "update_agent"]}}))
-    monkeypatch.setenv("NODE_ROLES_FILE", str(config))
-    monkeypatch.setenv("CONFIG_ROOT", str(tmp_path / "state"))
-    token = create_registration_token("future", 60)
-    result = enroll_node(token["token"], "future-01", [], {}, "2.0.0",
-                         create_node_csr("future-01", tmp_path / "future-pki"))
-    assert result["configuration"]["capabilities"] == ["new_engine"]
+def test_legacy_record_transition_preserves_only_explicit_capabilities(monkeypatch, tmp_path):
+    from core.node_registry import _load, _save
+
+    monkeypatch.setenv("CONFIG_ROOT", str(tmp_path))
+    registry = _load()
+    registry["nodes"].update({
+        "node-explicit": {"node_id": "node-explicit", "role": "worker",
+                          "capabilities": ["image_generation"], "certificate_serial": "0A",
+                          "credential_generation": 3},
+        "node-unproven": {"node_id": "node-unproven", "role": "text",
+                          "capabilities": ["text_generation"], "certificate_serial": "0B",
+                          "credential_generation": 2},
+        "node-managed": {"node_id": "node-managed", "role": "text",
+                         "capabilities_managed": True, "capabilities": ["text_generation"],
+                         "certificate_serial": "0C", "credential_generation": 4},
+    })
+    _save(registry)
+    records = {record["node_id"]: record for record in registered_nodes()}
+    assert records["node-explicit"]["capabilities"] == ["image_generation"]
+    assert records["node-unproven"]["capabilities"] == []
+    assert records["node-managed"]["capabilities"] == ["text_generation"]
+    assert [(records[n]["certificate_serial"], records[n]["credential_generation"])
+            for n in ("node-explicit", "node-unproven", "node-managed")] == [("0A", 3), ("0B", 2), ("0C", 4)]
+    assert all("role" not in record for record in records.values())
 
 
 def test_self_test_records_runtime_status(monkeypatch, tmp_path):
     monkeypatch.setenv("CONFIG_ROOT", str(tmp_path))
-    token = create_registration_token("gpu", 900)
-    csr = create_node_csr("gpu-01", tmp_path / "client-pki")
-    enroll_node(token["token"], "gpu-01", ["image_generation"],
+    token = create_registration_token(ttl_seconds=900)
+    csr = create_node_csr("node-image-01", tmp_path / "client-pki")
+    enroll_node(token["token"], "node-image-01", ["image_generation"],
                 {"gpu": "RTX 4090", "vram_mb": 24576}, "1.5.0", csr)
     assert registered_nodes()[0]["runtime_status"] == "PENDING_SELF_TEST"
-    record = record_self_test("gpu-01", "passed", ["image_generation", "image_upscale"])
+    record = record_self_test("node-image-01", "passed", ["image_generation", "image_upscale"])
     assert record["runtime_status"] == "ONLINE"
     node = registered_nodes()[0]
     assert node["runtime_status"] == "ONLINE"
     assert node["self_test_capabilities"] == ["image_generation", "image_upscale"]
-    failed = record_self_test("gpu-01", "failed", ["image_generation"])
+    failed = record_self_test("node-image-01", "failed", ["image_generation"])
     assert failed["runtime_status"] == "OFFLINE"
     assert registered_nodes()[0]["runtime_status"] == "OFFLINE"
     with pytest.raises(ValueError):
-        record_self_test("gpu-01", "weird", [])
+        record_self_test("node-image-01", "weird", [])
     with pytest.raises(KeyError):
         record_self_test("no-such-node", "passed", [])
 
 
 def test_workers_listing_propagates_registry_runtime_status(monkeypatch, tmp_path):
-    """Issue #80: the /api/workers listing must surface the durable runtime_status
-    for every role, including nodes whose live heartbeat record is offline."""
+    """Issue #80: list durable self-test status even without a live heartbeat."""
     monkeypatch.setenv("CONFIG_ROOT", str(tmp_path))
-    monkeypatch.setenv("NODE_ROLES_FILE", str(tmp_path / "roles.json"))
-    roles = {
-        "voice": {"label": "Voice Node", "capabilities": ["speech_synthesis"],
-                  "modules": ["tts_runtime", "update_agent"],
-                  "services": ["worker", "tts", "update-agent"]},
-        "publisher": {"label": "Publisher Node", "capabilities": ["publishing"],
-                      "modules": ["publisher_worker", "update_agent"],
-                      "services": ["worker", "publisher-worker", "update-agent"]},
-        "monitoring": {"label": "Monitoring Node", "capabilities": ["metrics", "logs"],
-                       "modules": ["grafana", "prometheus"],
-                       "services": ["worker", "monitoring", "grafana", "update-agent"]},
-        "backup": {"label": "Backup Node", "capabilities": ["backup", "snapshot"],
-                   "modules": ["backup_service", "update_agent"],
-                   "services": ["worker", "backup-service", "update-agent"]},
-        "text": {"label": "Text Node", "capabilities": ["text_generation"],
-                 "modules": ["ollama", "update_agent"],
-                 "services": ["worker", "ollama", "update-agent"]},
-        "gpu": {"label": "GPU Node", "capabilities": ["image_generation"],
-                "modules": ["worker", "comfyui", "update_agent"],
-                "services": ["worker", "comfyui", "update-agent"]},
-    }
-    (tmp_path / "roles.json").write_text(json.dumps(roles), encoding="utf-8")
 
-    from core.node_registry import _save, _load, record_self_test
+    from core.node_registry import _save, _load
     from core.api.workers import workers as workers_listing
 
+    modules = {"audio": "speech_synthesis", "publisher": "publishing",
+               "monitoring": "metrics", "backup": "backup",
+               "text": "text_generation", "image": "image_generation"}
     registry = _load()
-    for role in roles:
-        registry["nodes"][f"{role}-01"] = {
-            "node_id": f"{role}-01", "role": role, "capabilities": roles[role]["capabilities"],
+    for module, capability in modules.items():
+        node_id = f"node-{module}-01"
+        registry["nodes"][node_id] = {
+            "node_id": node_id, "capabilities": [capability],
             "hardware": {}, "version": "1.0.0", "secret_hash": "x", "status": "READY",
             "runtime_status": "PENDING_SELF_TEST", "self_test_capabilities": [],
             "last_self_test_at": None, "credential_generation": 1,
-            "certificate_serial": f"0X{role.upper()}01", "certificate_expires_at": "2030-01-01T00:00:00+00:00",
+            "certificate_serial": "0A", "certificate_expires_at": "2030-01-01T00:00:00+00:00",
             "registered_at": "2026-09-29T00:00:00+00:00"}
     _save(registry)
 
     listed = {item.get("node_id") or item.get("node_name"): item for item in workers_listing()}
-    for role in roles:
-        assert listed[f"{role}-01"]["runtime_status"] == "PENDING_SELF_TEST"
+    for module in modules:
+        assert listed[f"node-{module}-01"]["runtime_status"] == "PENDING_SELF_TEST"
+        assert "role" not in listed[f"node-{module}-01"]
 
-    record_self_test("voice-01", "passed", ["speech_synthesis"])
-    record_self_test("publisher-01", "passed", ["publishing"])
-    record_self_test("monitoring-01", "passed", ["metrics"])
-    record_self_test("backup-01", "passed", ["backup"])
-    record_self_test("text-01", "passed", ["text_generation"])
-    record_self_test("gpu-01", "passed", ["image_generation"])
+    for module, capability in modules.items():
+        record_self_test(f"node-{module}-01", "passed", [capability])
     listed = {item.get("node_id") or item.get("node_name"): item for item in workers_listing()}
-    for role in roles:
-        assert listed[f"{role}-01"]["runtime_status"] == "ONLINE"
+    assert all(listed[f"node-{module}-01"]["runtime_status"] == "ONLINE" for module in modules)
 
 
 def test_lost_response_retry_reissues_credentials_for_same_node(monkeypatch, tmp_path):
     """Issue #80: a node that committed its enrollment but lost the response must be
     able to retry with the same enrollment id instead of deadlocking on a burned token."""
     monkeypatch.setenv("CONFIG_ROOT", str(tmp_path))
-    token = create_registration_token("gpu", 900)
-    csr = create_node_csr("gpu-01", tmp_path / "client-pki")
-    first = enroll_node(token["token"], "gpu-01", ["image_generation"], {}, "1.5.0", csr,
+    token = create_registration_token(ttl_seconds=900)
+    csr = create_node_csr("node-image-01", tmp_path / "client-pki")
+    first = enroll_node(token["token"], "node-image-01", ["image_generation"], {}, "1.5.0", csr,
                         enrollment_id="enroll-abc123")
 
-    second = enroll_node(token["token"], "gpu-01", ["image_generation"], {}, "1.5.0", csr,
+    second = enroll_node(token["token"], "node-image-01", ["image_generation"], {}, "1.5.0", csr,
                          enrollment_id="enroll-abc123")
     assert second["worker_secret"] != first["worker_secret"]
     assert second["jwt"] != first["jwt"]
     assert second["certificate_serial"] != first["certificate_serial"]
-    assert verify_node_token(second["worker_secret"], "gpu-01")
-    assert not verify_node_token(first["worker_secret"], "gpu-01")
-    assert verify_node_certificate("gpu-01", second["certificate_serial"])
-    assert not verify_node_certificate("gpu-01", first["certificate_serial"])
+    assert verify_node_token(second["worker_secret"], "node-image-01")
+    assert not verify_node_token(first["worker_secret"], "node-image-01")
+    assert verify_node_certificate("node-image-01", second["certificate_serial"])
+    assert not verify_node_certificate("node-image-01", first["certificate_serial"])
     assert registered_nodes()[0]["runtime_status"] == "PENDING_SELF_TEST"
     # The enrollment key is stored only as an HMAC.
     assert "enroll-abc123" not in (tmp_path / "node-registry.json").read_text(encoding="utf-8")
@@ -263,17 +247,17 @@ def test_lost_response_retry_reissues_credentials_for_same_node(monkeypatch, tmp
 def test_reenrolling_a_known_node_revokes_its_previous_certificate(monkeypatch, tmp_path):
     """A node re-enrolled with a fresh token must lose the certificate it held."""
     monkeypatch.setenv("CONFIG_ROOT", str(tmp_path))
-    first_token = create_registration_token("gpu", 900)
-    first = enroll_node(first_token["token"], "gpu-01", ["image_generation"], {}, "1.5.0",
-                        create_node_csr("gpu-01", tmp_path / "client-pki"))
-    assert verify_node_certificate("gpu-01", first["certificate_serial"])
+    first_token = create_registration_token(ttl_seconds=900)
+    first = enroll_node(first_token["token"], "node-image-01", ["image_generation"], {}, "1.5.0",
+                        create_node_csr("node-image-01", tmp_path / "client-pki"))
+    assert verify_node_certificate("node-image-01", first["certificate_serial"])
 
-    second_token = create_registration_token("gpu", 900)
-    second = enroll_node(second_token["token"], "gpu-01", ["image_generation"], {}, "1.5.0",
-                         create_node_csr("gpu-01", tmp_path / "client-pki"))
+    second_token = create_registration_token(ttl_seconds=900)
+    second = enroll_node(second_token["token"], "node-image-01", ["image_generation"], {}, "1.5.0",
+                         create_node_csr("node-image-01", tmp_path / "client-pki"))
     assert second["certificate_serial"] != first["certificate_serial"]
-    assert verify_node_certificate("gpu-01", second["certificate_serial"])
-    assert not verify_node_certificate("gpu-01", first["certificate_serial"])
+    assert verify_node_certificate("node-image-01", second["certificate_serial"])
+    assert not verify_node_certificate("node-image-01", first["certificate_serial"])
     from cryptography import x509
     crl = x509.load_pem_x509_crl((tmp_path / "node-ca.crl").read_bytes())
     # CRL serials are rendered as bare hex, so a stored serial with a leading
@@ -297,9 +281,9 @@ def test_postgres_rotation_revokes_the_outgoing_certificate(monkeypatch, tmp_pat
 
     # Materialise a real CA so the CRL rewrite after rotation is exercised.
     monkeypatch.setenv("CONFIG_ROOT", str(tmp_path))
-    token = create_registration_token("gpu", 900)
-    csr = create_node_csr("gpu-01", tmp_path / "client-pki")
-    enroll_node(token["token"], "gpu-01", ["image_generation"], {}, "1.5.0", csr)
+    token = create_registration_token(ttl_seconds=900)
+    csr = create_node_csr("node-image-01", tmp_path / "client-pki")
+    enroll_node(token["token"], "node-image-01", ["image_generation"], {}, "1.5.0", csr)
 
     statements = []
 
@@ -321,7 +305,7 @@ def test_postgres_rotation_revokes_the_outgoing_certificate(monkeypatch, tmp_pat
             if "SELECT certificate_serial FROM registered_nodes" in statements[-1][0]:
                 return {"certificate_serial": "0AABBCC"}
             if "UPDATE registered_nodes SET secret_hash=''" in statements[-1][0]:
-                return {"node_id": "gpu-01", "role": "gpu", "capabilities": ["image_generation"],
+                return {"node_id": "node-image-01", "capabilities": ["image_generation"],
                         "hardware": {}, "version": "1.5.0", "status": "READY",
                         "credential_generation": 2, "certificate_serial": None,
                         "certificate_expires_at": None, "runtime_status": "PENDING_SELF_TEST",
@@ -359,9 +343,9 @@ def test_postgres_rotation_revokes_the_outgoing_certificate(monkeypatch, tmp_pat
     monkeypatch.setitem(sys.modules, "psycopg.rows", rows)
     monkeypatch.setattr(node_registry, "_postgres_enabled", lambda: True)
 
-    result = rotate_node_credentials("gpu-01")
+    result = rotate_node_credentials("node-image-01")
 
-    assert result["node_id"] == "gpu-01"
+    assert result["node_id"] == "node-image-01"
     assert result["credential_generation"] == 2
     # The outgoing certificate must be revoked, and the read must precede the UPDATE.
     crl = [entry for entry in statements if "node_revoked_certificates" in entry[0]]
@@ -376,46 +360,46 @@ def test_postgres_rotation_revokes_the_outgoing_certificate(monkeypatch, tmp_pat
 def test_lost_response_retry_requires_the_same_node_and_key(monkeypatch, tmp_path):
     """A burned token must not become a universal re-enrollment bypass."""
     monkeypatch.setenv("CONFIG_ROOT", str(tmp_path))
-    token = create_registration_token("gpu", 900)
-    csr = create_node_csr("gpu-01", tmp_path / "client-pki")
-    enroll_node(token["token"], "gpu-01", ["image_generation"], {}, "1.5.0", csr,
+    token = create_registration_token(ttl_seconds=900)
+    csr = create_node_csr("node-image-01", tmp_path / "client-pki")
+    enroll_node(token["token"], "node-image-01", ["image_generation"], {}, "1.5.0", csr,
                 enrollment_id="enroll-abc123")
     with pytest.raises(PermissionError, match="already used"):
-        enroll_node(token["token"], "gpu-02", ["image_generation"], {}, "1.5.0",
-                    create_node_csr("gpu-02", tmp_path / "pki2"), enrollment_id="enroll-abc123")
+        enroll_node(token["token"], "node-image-02", ["image_generation"], {}, "1.5.0",
+                    create_node_csr("node-image-02", tmp_path / "pki2"), enrollment_id="enroll-abc123")
     with pytest.raises(PermissionError, match="already used"):
-        enroll_node(token["token"], "gpu-01", ["image_generation"], {}, "1.5.0", csr,
+        enroll_node(token["token"], "node-image-01", ["image_generation"], {}, "1.5.0", csr,
                     enrollment_id="enroll-zzz999")
     with pytest.raises(PermissionError, match="already used"):
-        enroll_node(token["token"], "gpu-01", ["image_generation"], {}, "1.5.0", csr)
+        enroll_node(token["token"], "node-image-01", ["image_generation"], {}, "1.5.0", csr)
 
 
 def test_rotate_invalidates_credentials_until_the_node_renews(monkeypatch, tmp_path):
     """Issue #80: the advertised `rotate` action must actually work end to end."""
     monkeypatch.setenv("CONFIG_ROOT", str(tmp_path))
-    token = create_registration_token("gpu", 900)
-    csr = create_node_csr("gpu-01", tmp_path / "client-pki")
-    enrolled = enroll_node(token["token"], "gpu-01", ["image_generation"], {}, "1.5.0", csr)
+    token = create_registration_token(ttl_seconds=900)
+    csr = create_node_csr("node-image-01", tmp_path / "client-pki")
+    enrolled = enroll_node(token["token"], "node-image-01", ["image_generation"], {}, "1.5.0", csr)
     serial = registered_nodes()[0]["certificate_serial"]
 
-    rotated = rotate_node_credentials("gpu-01")
-    assert rotated["node_id"] == "gpu-01"
+    rotated = rotate_node_credentials("node-image-01")
+    assert rotated["node_id"] == "node-image-01"
     assert rotated["runtime_status"] == "PENDING_SELF_TEST"
-    assert not verify_node_token(enrolled["jwt"], "gpu-01")
-    assert not verify_node_token(enrolled["worker_secret"], "gpu-01")
-    assert not verify_node_certificate("gpu-01", serial)
+    assert not verify_node_token(enrolled["jwt"], "node-image-01")
+    assert not verify_node_token(enrolled["worker_secret"], "node-image-01")
+    assert not verify_node_certificate("node-image-01", serial)
     crl_text = subprocess.run(["openssl", "crl", "-in", str(tmp_path / "node-ca.crl"),
                                "-text", "-noout"], check=True,
                               capture_output=True, text=True).stdout.lower().replace(":", "")
     assert serial.lower().lstrip("0") in crl_text
 
-    renewed = renew_node("gpu-01", csr)
-    assert verify_node_token(renewed["worker_secret"], "gpu-01")
+    renewed = renew_node("node-image-01", csr)
+    assert verify_node_token(renewed["worker_secret"], "node-image-01")
     with pytest.raises(KeyError):
         rotate_node_credentials("no-such-node")
-    revoke_node("gpu-01")
+    revoke_node("node-image-01")
     with pytest.raises(KeyError):
-        rotate_node_credentials("gpu-01")
+        rotate_node_credentials("node-image-01")
 
 
 def test_rotate_action_endpoint_succeeds(monkeypatch, tmp_path):
@@ -427,19 +411,19 @@ def test_rotate_action_endpoint_succeeds(monkeypatch, tmp_path):
     from core.state import store
 
     monkeypatch.setenv("CONFIG_ROOT", str(tmp_path))
-    token = create_registration_token("gpu", 900)
-    csr = create_node_csr("gpu-01", tmp_path / "client-pki")
-    enroll_node(token["token"], "gpu-01", ["image_generation"], {}, "1.5.0", csr)
-    store.save_worker({"node_id": "gpu-01", "node_name": "gpu-01", "role": "gpu",
+    token = create_registration_token(ttl_seconds=900)
+    csr = create_node_csr("node-image-01", tmp_path / "client-pki")
+    enroll_node(token["token"], "node-image-01", ["image_generation"], {}, "1.5.0", csr)
+    store.save_worker({"node_id": "node-image-01", "node_name": "node-image-01",
                        "status": "READY", "last_seen": "2026-09-29T00:00:00+00:00",
                        "capabilities": ["image_generation"]})
     try:
-        result = control_node("gpu-01", NodeAction(action="rotate", reason="compromise"))
-        assert result["node_id"] == "gpu-01"
+        result = control_node("node-image-01", NodeAction(action="rotate", reason="compromise"))
+        assert result["node_id"] == "node-image-01"
         assert registered_nodes()[0]["runtime_status"] == "PENDING_SELF_TEST"
         # A rotate for an unknown node is a 404, never a silent success.
         with pytest.raises(HTTPException) as error:
             control_node("no-such-node", NodeAction(action="rotate"))
         assert error.value.status_code == 404
     finally:
-        store.workers.pop("gpu-01", None)
+        store.workers.pop("node-image-01", None)

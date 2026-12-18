@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Monitoring Worker role hook: configure monitoring directories.
+# Monitoring module hook: configure monitoring directories.
 set -euo pipefail
 ROOT=$1
-ROLE=$2
-if [[ "$ROLE" != "monitoring" ]]; then
+MODULE=$2
+if [[ "$MODULE" != "monitoring" ]]; then
   exit 0
 fi
 echo "Configuring Monitoring Worker..."

@@ -531,8 +531,7 @@ def drain_is_coordinated_elsewhere() -> bool:
     from core.deployment_plan import deployed_node_kind
 
     root = Path(os.getenv("VERTEP_ROOT", Path(__file__).resolve().parents[1]))
-    role = deployed_node_kind(root / "config") or _installation_value("ROLE", "NODE_ROLE")
-    return bool(role) and role != "unknown" and not role.startswith("core")
+    return deployed_node_kind(root / "config") == "worker"
 
 
 def verify_restored_release() -> None:

@@ -1,4 +1,4 @@
-"""Single-owner role/module switch, provider-replayed shadow parity and telemetry."""
+"""Single-owner executor/module switch, provider-replayed shadow parity and telemetry."""
 
 from copy import deepcopy
 from importlib import import_module
@@ -14,11 +14,11 @@ _lock = RLock()
 _active = set()
 _modules = {}
 _metrics = {}
-ROUTES = {"text": ("text", "TextModule", {"text", "script", "storyboard"}),
-          "gpu": ("image", "ImageModule", {"image", "video"}),
-          "voice": ("audio", "AudioModule", {"voice"}),
-          "publisher": ("publisher", "PublisherModule", {"publish"}),
-          "backup": ("backup", "BackupModule", {"backup"})}
+ROUTES = {"text": ("TextModule", {"text", "script", "storyboard"}),
+          "image": ("ImageModule", {"image", "video"}),
+          "audio": ("AudioModule", {"voice"}),
+          "publisher": ("PublisherModule", {"publish"}),
+          "backup": ("BackupModule", {"backup"})}
 
 
 def enabled(name, suffix="ENABLED"):
@@ -37,36 +37,36 @@ def digest(value):
     return hashlib.sha256(json.dumps(normalized(value), sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
 
 
-def execute(role, task, legacy):
-    name, class_name, kinds = ROUTES[role]
-    if task.get("task", role) not in kinds:
-        return legacy(role, task, _migration=True)
+def execute(name, task, builtin):
+    class_name, kinds = ROUTES[name]
+    if task.get("task") not in kinds:
+        return builtin(task, _migration=True)
     key = (str(task.get("task_id", "")), str(task.get("lease_id", "")))
     with _lock:
         if key[0] and key in _active:
             raise RuntimeError("Task already has an execution owner")
         _active.add(key)
-        module = _modules.get(role)
+        module = _modules.get(name)
         if module is None:
             cls = getattr(import_module(f"modules.{name}.{name}_module"), class_name)
-            module = cls(executor=lambda value: legacy(role, value, _migration=True))
-            _modules[role] = module
+            module = cls(executor=lambda value: builtin(value, _migration=True))
+            _modules[name] = module
     started = monotonic()
     # CORE binds a task to a lifecycle-managed module (#497); the env flag stays as legacy control.
-    selected = "module" if enabled(name) or task.get("module_routed") is True else "role"
-    record = {"task_id": key[0], "lease_id": key[1], "owner": os.getenv("NODE_NAME", role), "path": selected}
+    selected = "module" if enabled(name) or task.get("module_routed") is True else "executor"
+    record = {"task_id": key[0], "lease_id": key[1], "owner": os.getenv("NODE_NAME", "worker"), "path": selected}
     try:
         if enabled(name, "SHADOW"):
             trace = []
             with recording(trace):
-                primary = legacy(role, deepcopy(task), _migration=True)
+                primary = builtin(deepcopy(task), _migration=True)
             with recording(trace, replay=True):
                 shadow = module.execute(deepcopy(task))
             record.update(path="shadow", parity=digest(primary) == digest(shadow),
-                          role_sha256=digest(primary), module_sha256=digest(shadow), external_effects=len(trace))
+                          executor_sha256=digest(primary), module_sha256=digest(shadow), external_effects=len(trace))
             result = primary
         else:
-            result = module.execute(task) if selected == "module" else legacy(role, task, _migration=True)
+            result = module.execute(task) if selected == "module" else builtin(task, _migration=True)
         record.update(success=True, output_sha256=digest(result))
         return result
     except Exception as exc:
@@ -89,13 +89,12 @@ def overview():
 
 
 def inventory():
-    from worker.node_role import execution_scope, modular_plan
+    from worker.node_role import effective_modules
 
     result = []
-    primary, selected = execution_scope()
-    roles = {primary, *selected}
-    for role, (name, _, _) in ROUTES.items():
-        if (modular_plan() is not None and name not in selected) or (modular_plan() is None and primary and primary != "worker" and role not in roles):
+    selected = effective_modules()
+    for name in ROUTES:
+        if name not in selected:
             continue
         flagged = enabled(name) or enabled(name, "SHADOW")
         from pathlib import Path
@@ -105,7 +104,7 @@ def inventory():
         resources = data.get("resources", {})
         result.append({**data, "dependencies": data.get("depends_on", []), "resource_requirements": {
             "min_vram_mb": resources.get("min_vram_mb", 0), "min_cpu_cores": resources.get("cpu_cores", 0), "min_ram_mb": resources.get("ram_mb", 0)},
-            # Reported for the node role even without the env flag; CORE treats it
+            # Reported for an applied module even without the env flag; CORE treats it
             # as executable only when flagged or managed by the module lifecycle.
             "ready": True, "origin": "bundled", "enabled": flagged, "metrics": overview().get(name, {})})
     return result

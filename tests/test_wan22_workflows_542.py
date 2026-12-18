@@ -65,21 +65,25 @@ def test_wan22_placeholder_substitution_resolves_all_tokens(monkeypatch):
 
 
 def test_dispatcher_enforces_wan22_vram_requirements_for_5b_and_14b():
+    from core.version import WORKER_API
+    from tests.media_harness import worker_probe
+
     now = datetime.now(timezone.utc).isoformat()
 
     def gpu_worker(name: str, vram_mb: int) -> dict:
         return {
             "node_name": name,
-            "role": "gpu",
+            "worker_api": WORKER_API,
             "status": "READY",
             "gpu_available": True,
             "vram_mb": vram_mb,
             "free_vram_mb": vram_mb,
             "supported_tasks": ["video", "image"],
             "capabilities": ["video_generation", "image_generation"],
+            "allowed_capabilities": ["video_generation", "image_generation"],
             "tested_capabilities": ["video_generation", "image_generation"],
             "last_seen": now,
-            "self_test": {"status": "PASSED", "tested_at": now, "capabilities": ["video_generation", "image_generation"]},
+            "self_test": worker_probe({"image"}),
         }
 
     w8 = gpu_worker("gpu-8g", 8192)

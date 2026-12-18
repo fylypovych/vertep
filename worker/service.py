@@ -1,7 +1,6 @@
 import os
 import signal
 import time
-import base64
 import hashlib
 import subprocess
 import json
@@ -13,7 +12,7 @@ import secrets
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack
 import httpx
 from adapters.comfyui import PromptCancelledError
@@ -25,15 +24,15 @@ from core.gpu_profiles import gpu_profile
 from core.logging_config import configure_logging
 from worker.role_executor import execute_role_task
 from worker.node_role import (  # noqa: F401
-    configured_role,
     detect_hardware_capabilities,
-    execution_scope,
+    effective_modules,
+    engine_runtimes,
+    modular_plan,
+    module_probe_names,
     node_capabilities,
     read_synced_allowed_capabilities,
-    requires_gpu,
     save_synced_node_config,
-    supported_tasks as role_supported_tasks,
-    system_worker_only,
+    supported_tasks,
 )
 from worker.model_commands import (  # noqa: F401
     _MODEL_CATALOG_CACHE,
@@ -64,12 +63,12 @@ logger = configure_logging("worker")
 pending_logs: list[dict] = []
 
 def verify_gpu_runtime_inventory() -> dict | None:
-    """Check the GPU node against its pinned ComfyUI runtime inventory.
+    """Check the GPU-capable Worker against its pinned ComfyUI runtime inventory.
 
     Fail-closed: a missing inventory, a component that drifted from its pin or a
     workflow/model whose checksum no longer matches must keep the node out of
     dispatch, because an unpinned GPU runtime silently changes what Vertep
-    produces.  On a production GPU node (``DEMO_MODE`` off) a missing inventory
+    produces.  On a production GPU-capable Worker (``DEMO_MODE`` off) a missing inventory
     is itself a readiness failure (Issue #120); a bare development checkout in
     demo mode keeps working.
     """
@@ -92,171 +91,121 @@ def require_image_model(adapter) -> None:
         raise ImageModelMissing(f"Модель зображень {name} не встановлена в ComfyUI")
 
 
-def role_self_test(role: str, metrics: dict, adapter: ComputeProvider | None = None) -> dict:
-    started = time.monotonic()
-    evidence = {}
-    try:
-        from worker.node_role import engine_runtimes, modular_plan
-        modern = modular_plan()
-        if modern is not None and role in {"core", "worker"}:
-            modules = set(execution_scope()[1])
-            evidence["runtime"] = role
-            if "moneyprinter" in engine_runtimes():
-                response = httpx.get(os.getenv("MONEY_PRINTER_HEALTH_URL", "http://moneyprinter:8098/health"), timeout=15)
-                response.raise_for_status()
-                evidence["moneyprinter"] = {"http_status": response.status_code,
-                                            "sha256": hashlib.sha256(response.content).hexdigest()}
-            probes = {"text": ("OLLAMA_HEALTH_URL", "http://ollama:11434/api/tags"),
-                      "audio": ("TTS_HEALTH_URL", "http://tts:8090/health"),
-                      "publisher": ("PUBLISHER_HEALTH_URL", "http://publisher-worker:8091/health"),
-                      "monitoring": ("PROMETHEUS_URL", "http://monitoring:9090/-/healthy")}
-            for module in sorted(modules & probes.keys()):
-                if module == "audio" and os.getenv("TTS_PROVIDER", "").strip().lower() in {"none", "disabled", "off"}:
-                    evidence["voice_disabled"] = "TTS provider disabled"
-                    continue
-                variable, default = probes[module]
-                httpx.get(os.getenv(variable, default), timeout=15).raise_for_status()
-            if "image" in modules:
-                result = role_self_test("gpu", metrics, adapter)  # existing image probe, not the node identity
-                if result.get("not_ready") == "image_model_missing" and role == "core":
-                    evidence["gpu"] = {"status": "NOT_READY", "reason": "image_model_missing", "error": result.get("error")}
-                elif result["status"] != "PASSED":
-                    raise RuntimeError(result.get("error", "Image self-test failed"))
-                else:
-                    evidence["gpu"] = result["evidence"]
-            if "backup" in modules:
-                result = role_self_test("backup", metrics, adapter)
-                if result["status"] != "PASSED":
-                    raise RuntimeError(result.get("error", "Backup self-test failed"))
-                evidence["backup"] = result["evidence"]
-        elif role == "worker" or (role == "core" and system_worker_only()):
-            evidence["runtime"] = "worker"
-        elif role == "core":
-            additional = set(execution_scope()[1])
-            runtimes = {item.strip() for item in os.getenv("NODE_ENGINE_RUNTIMES", "").split(",") if item.strip()}
-            if not additional and not runtimes:
-                raise RuntimeError("Core has no local worker roles")
-            if "moneyprinter" in runtimes:
-                # The local engine runtime answers healthy only after its own self-test (#456).
-                response = httpx.get(os.getenv("MONEY_PRINTER_HEALTH_URL", "http://moneyprinter:8098/health"), timeout=15)
-                response.raise_for_status()
-                evidence["moneyprinter"] = {"http_status": response.status_code,
-                                            "sha256": hashlib.sha256(response.content).hexdigest()}
-            health_urls = {
-                "gpu": os.getenv("COMFYUI_HEALTH_URL", "http://comfyui:8188/system_stats"),
-                "text": os.getenv("OLLAMA_HEALTH_URL", "http://ollama:11434/api/tags"),
-                "voice": os.getenv("TTS_HEALTH_URL", "http://tts:8090/health"),
-                "publisher": os.getenv("PUBLISHER_HEALTH_URL", "http://publisher-worker:8091/health"),
-                "monitoring": os.getenv("PROMETHEUS_URL", "http://monitoring:9090/-/healthy"),
-            }
-            for selected in additional & health_urls.keys():
-                if selected == "voice" and os.getenv("TTS_PROVIDER", "").strip().lower() in {"none", "disabled", "off"}:
-                    evidence["voice_disabled"] = f"TTS_PROVIDER={os.getenv('TTS_PROVIDER', 'none').strip().lower()}"
-                    continue
-                httpx.get(health_urls[selected], timeout=15).raise_for_status()
-            if "gpu" in additional:
-                gpu_test = role_self_test("gpu", metrics, adapter)
-                if gpu_test.get("not_ready") == "image_model_missing":
-                    # Owner decision 01.12.2026: without an image model only the GPU functions
-                    # wait; the CORE host's other roles stay ready (CORE drops the GPU ones).
-                    evidence["gpu"] = {"status": "NOT_READY", "reason": "image_model_missing",
-                                       "error": gpu_test.get("error")}
-                elif gpu_test["status"] != "PASSED":
-                    raise RuntimeError(gpu_test.get("error", "GPU self-test failed"))
-                else:
-                    evidence["gpu"] = gpu_test["evidence"]
-            if "backup" in additional:
-                Path(os.getenv("BACKUP_ROOT", str(_PROJECT_ROOT / "backups"))).mkdir(parents=True, exist_ok=True)
-        elif role in {"gpu", "image"}:
-            if os.getenv("DEMO_MODE", "false").lower() != "true" and not metrics.get("gpu_available"):
-                raise RuntimeError("NVIDIA GPU/driver is unavailable")
-            verify_gpu_runtime_inventory()
-            adapter = adapter or providers.compute()
-            require_image_model(adapter)
-            data, _, kind = adapter.generate_output(os.getenv("SELF_TEST_WORKFLOW", "workflows/image/demo.json"),
-                                                     "Vertep worker self-test", "image")
-            if kind != "image" or len(data) < 16:
-                raise RuntimeError("GPU workflow returned no image")
-            evidence = {"kind": kind, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
-        elif role == "text":
-            text = providers.llm().complete(
-                "Reply OK",
-                purpose="self_test",
-                timeout=60,
-                post=lambda url, **kwargs: httpx.post(url, **kwargs),
-            )
-            if not text:
-                raise RuntimeError("Ollama returned no text")
-            evidence = {"text_sha256": hashlib.sha256(text.encode()).hexdigest()}
-        elif role in {"voice", "audio"}:
-            tts_backend = os.getenv("TTS_PROVIDER", "").strip().lower()
-            if tts_backend in {"none", "disabled", "off"}:
-                raise RuntimeError(f"TTS backend is disabled (TTS_PROVIDER={tts_backend})")
-            url = os.getenv("TTS_HEALTH_URL")
-            if not url or httpx.get(url, timeout=15).status_code >= 400:
-                raise RuntimeError("TTS runtime health check failed")
-            synthesis_url = url.replace("/health", "/synthesize") if url.endswith("/health") else url.rstrip("/") + "/synthesize"
-            response = httpx.post(synthesis_url, json={"text": "OK", "voice": os.getenv("TTS_VOICE", "default")}, timeout=60)
-            response.raise_for_status()
-            if "audio" not in response.headers.get("content-type", "").lower():
-                encoded = response.json().get("audio_base64")
-                if not isinstance(encoded, str) or not encoded:
-                    raise RuntimeError("TTS runtime did not return audio")
-                audio = base64.b64decode(encoded, validate=True)
-            else:
-                audio = response.content
-            if not audio:
-                raise RuntimeError("TTS runtime returned empty audio")
-            evidence = {"bytes": len(audio), "sha256": hashlib.sha256(audio).hexdigest()}
-        elif role == "publisher":
-            if not os.getenv("PUBLISHER_HEALTH_URL"):
-                raise RuntimeError("Publisher runtime is not configured")
-            httpx.get(os.environ["PUBLISHER_HEALTH_URL"], timeout=15).raise_for_status()
-            evidence = publisher_readiness()
-        elif role == "monitoring":
-            response = httpx.get(os.getenv("PROMETHEUS_URL", "http://monitoring:9090/-/healthy"), timeout=15)
-            response.raise_for_status()
-            evidence = {"http_status": response.status_code, "sha256": hashlib.sha256(response.content).hexdigest()}
-        elif role == "backup":
-            root = Path(os.getenv("BACKUP_ROOT", str(_PROJECT_ROOT / "backups")))
-            root.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(dir=root, delete=False) as output:
-                output.write(b"vertep-backup-self-test")
-                output.flush()
-                os.fsync(output.fileno())
-                path = Path(output.name)
-            if path.read_bytes() != b"vertep-backup-self-test":
+def _probe_module(module: str, metrics: dict, adapter: ComputeProvider | None) -> dict:
+    if module == "image":
+        if os.getenv("DEMO_MODE", "false").lower() != "true" and not metrics.get("gpu_available"):
+            raise RuntimeError("GPU/driver is unavailable")
+        verify_gpu_runtime_inventory()
+        adapter = adapter or providers.compute()
+        require_image_model(adapter)
+        data, _, kind = adapter.generate_output(os.getenv("SELF_TEST_WORKFLOW", "workflows/image/demo.json"),
+                                                 "Vertep worker self-test", "image")
+        if kind != "image" or len(data) < 16:
+            raise RuntimeError("Image workflow returned no image")
+        return {"kind": kind, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    if module == "text":
+        text = providers.llm().complete(
+            "Reply OK", purpose="self_test", timeout=60,
+            post=lambda url, **kwargs: httpx.post(url, **kwargs),
+        )
+        if not text:
+            raise RuntimeError("Configured text provider returned no text")
+        return {"text_sha256": hashlib.sha256(text.encode()).hexdigest()}
+    if module == "backup":
+        root = Path(os.getenv("BACKUP_ROOT", str(_PROJECT_ROOT / "backups")))
+        root.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=root) as output:
+            output.write(b"vertep-backup-self-test")
+            output.flush()
+            os.fsync(output.fileno())
+            output.seek(0)
+            data = output.read()
+            if data != b"vertep-backup-self-test":
                 raise RuntimeError("Backup storage read-after-write failed")
-            evidence = {"operation": "write-fsync-read", "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
-            path.unlink()
-        else:
-            raise RuntimeError(f"No self-test is implemented for role {role}")
+        return {"operation": "write-fsync-read", "sha256": hashlib.sha256(data).hexdigest()}
+    urls = {"audio": ("TTS_HEALTH_URL", "http://tts:8090/health"),
+            "publisher": ("PUBLISHER_HEALTH_URL", "http://publisher-worker:8091/health"),
+            "monitoring": ("PROMETHEUS_URL", "http://monitoring:9090/-/healthy"),
+            "moneyprinter": ("MONEY_PRINTER_HEALTH_URL", "http://moneyprinter:8098/health")}
+    variable, default = urls[module]
+    response = httpx.get(os.getenv(variable, default), timeout=15)
+    response.raise_for_status()
+    evidence = {"http_status": response.status_code}
+    if module in {"monitoring", "moneyprinter"}:
+        evidence["sha256"] = hashlib.sha256(response.content).hexdigest()
+    return evidence
+
+
+def worker_self_test(metrics: dict, adapter: ComputeProvider | None = None, *, plan: dict | None = None) -> dict:
+    """Check the system Worker, with independent receipts for configured modules."""
+    from core.logging_config import secret_redact
+    started = time.monotonic()
+    evidence = {"runtime": "worker"}
+    module_results = {}
+    plan = modular_plan() if plan is None else plan
+    components = plan.get("system_components") if isinstance(plan, dict) else None
+    status = ("PASSED" if plan and plan.get("schema") == 2 and isinstance(components, list)
+              and "worker" in components else "FAILED")
+    if status == "PASSED":
+        available = effective_modules(plan, metrics)
+        selected = plan.get("selected_modules")
+        expected = {item for item in selected if isinstance(item, str)} if isinstance(selected, list) else set()
+        if plan.get("setup_pending"):
+            expected = set()
+        for module in sorted(expected | engine_runtimes(plan)):
+            if module == "audio" and os.getenv("TTS_PROVIDER", "").strip().lower() in {"none", "disabled", "off"}:
+                module_results[module] = {"status": "SKIPPED", "reason": "tts_disabled"}
+                continue
+            if module == "image" and module not in available:
+                module_results[module] = {"status": "NOT_READY", "reason": "gpu_unavailable"}
+                continue
+            try:
+                module_results[module] = {"status": "PASSED", "evidence": _probe_module(module, metrics, adapter)}
+            except ImageModelMissing as error:
+                module_results[module] = {"status": "NOT_READY", "reason": "image_model_missing",
+                                          "error": secret_redact(str(error))[:500]}
+            except Exception as error:
+                module_results[module] = {"status": "FAILED", "error": secret_redact(str(error))[:500]}
         optional_runtimes = {
-            "speech_recognition": ("STT_URL", "http://stt:8099"),
-            "lora_training": ("LORA_TRAINER_URL", "http://lora-trainer:8101"),
-            "avatar_lipsync": ("MUSETALK_URL", "http://musetalk:8102"),
+            "speech_recognition": ("audio", "STT_URL", "http://stt:8099"),
+            "lora_training": ("image", "LORA_TRAINER_URL", "http://lora-trainer:8101"),
+            "avatar_lipsync": ("image", "MUSETALK_URL", "http://musetalk:8102"),
         }
         tested_media = []
-        for capability in set(node_capabilities()) & optional_runtimes.keys():
-            variable, default = optional_runtimes[capability]
+        for capability in sorted(set(plan.get("capabilities") or ()) & optional_runtimes.keys()):
+            module, variable, default = optional_runtimes[capability]
+            if module_results.get(module, {}).get("status") != "PASSED":
+                continue
             try:
                 probe = httpx.get(os.getenv(variable, default).rstrip("/") + "/health", timeout=15)
                 probe.raise_for_status()
                 if probe.json().get("status") == "HEALTHY":
                     tested_media.append(capability)
-            except (httpx.HTTPError, ValueError):
+            except (httpx.HTTPError, ValueError, AttributeError):
                 continue
         if tested_media:
-            evidence["media_capabilities"] = sorted(tested_media)
-        return {"status": "PASSED", "role": role, "checked_at": datetime.now(timezone.utc).isoformat(),
-                "duration_ms": int((time.monotonic() - started) * 1000), "evidence": evidence}
-    except Exception as error:
-        from core.logging_config import secret_redact
-        failed = {"status": "FAILED", "role": role, "checked_at": datetime.now(timezone.utc).isoformat(),
-                  "duration_ms": int((time.monotonic() - started) * 1000), "error": secret_redact(str(error))[:500]}
-        if isinstance(error, ImageModelMissing):
-            failed["not_ready"] = "image_model_missing"
-        return failed
+            evidence["media_capabilities"] = tested_media
+    receipt = {"status": status, "checked_at": datetime.now(timezone.utc).isoformat(),
+               "duration_ms": int((time.monotonic() - started) * 1000), "evidence": evidence,
+               "module_results": module_results}
+    if status == "FAILED":
+        receipt["error"] = "The applied schema-2 plan does not contain a system Worker"
+    return receipt
+
+
+def worker_rollout_self_test(metrics: dict | None = None) -> dict:
+    """Required applied-module readiness for the CORE rollout coordinator."""
+    plan = modular_plan()
+    receipt = worker_self_test(gpu_info() if metrics is None else metrics, plan=plan)
+    is_local_core = "core" in (plan or {}).get("system_components", [])
+    for module, result in receipt["module_results"].items():
+        status, reason = result["status"], result.get("reason")
+        if status == "PASSED" or (module == "audio" and reason == "tts_disabled"):
+            continue
+        if is_local_core and module == "image" and reason == "image_model_missing":
+            continue
+        receipt.update(status="FAILED", error=f"Required module self-test did not pass: {module}")
+    return receipt
 
 
 def bind_self_test(test: dict, request: dict | None, version: str | None) -> dict:
@@ -784,11 +733,11 @@ def execute_task(adapter: ComputeProvider, task: dict, node_name: str) -> dict:
     try:
         if task.get("architecture_workflow"):
             from worker.workflow_inputs import prepare_workflow_task, require_published
-            artifacts = execute_role_task(configured_role(), prepare_workflow_task(task))
+            artifacts = execute_role_task(prepare_workflow_task(task))
             require_published(task, artifacts)
             return {"job_id": task["job_id"], "task_id": task["task_id"], "node_name": node_name,
                     "success": True, "artifacts": artifacts}
-        artifacts = execute_role_task(configured_role(), task)
+        artifacts = execute_role_task(task)
         images = [{"filename": item["filename"], "image_base64": item["data_base64"]}
                   for item in artifacts if item["kind"] == "image"]
         return {"job_id": task["job_id"], "task_id": task["task_id"], "node_name": node_name, "success": True,
@@ -887,15 +836,63 @@ def claim_video_engine_state() -> dict:
         }
 
 
+def _package_module_receipts(inventory: list[dict]) -> dict:
+    """Map verified installed packages/services to their own readiness results."""
+    return {
+        module_id: {"status": "PASSED" if item.get("ready") is True else "NOT_READY",
+                    "evidence": {"version": item.get("version")}}
+        for item in inventory
+        if item.get("origin") != "bundled"
+        and isinstance((module_id := item.get("module_id") or item.get("name")), str)
+    }
+
+
+def _package_task_capabilities(inventory: list[dict]) -> set[str]:
+    return {
+        cap for item in inventory
+        if item.get("origin") != "bundled" and item.get("kind") != "application"
+        and item.get("ready") is True
+        for cap in item.get("capabilities", ())
+        if isinstance(cap, str)
+    }
+
+
+def _authorized_task(task: dict, claims: set[str], inventory: list[dict]) -> bool:
+    """The authenticated CORE lease is additionally fenced by the local grant snapshot."""
+    from core.dispatcher import TASK_REQUIRED_CAPABILITY
+    task_type = task.get("task")
+    if not isinstance(task_type, str):
+        return False
+    required = TASK_REQUIRED_CAPABILITY.get(task_type) or {
+        "script": "text_generation", "storyboard": "text_generation",
+        "knowledge_extract": "text_generation", "backup": "backup",
+    }.get(task_type)
+    if required:
+        return required in claims
+    module = task.get("module_name")
+    return bool(isinstance(module, str) and any(
+        item.get("ready") is True and item.get("kind") != "application"
+        and item.get("origin") != "bundled"
+        and (item.get("module_id") or item.get("name")) == module
+        and task_type in set(item.get("capabilities", ())) & claims
+        for item in inventory
+    ))
+
+
+def _has_node_configuration(control: dict) -> bool:
+    configuration = control.get("configuration")
+    return isinstance(configuration, dict) and isinstance(configuration.get("allowed_capabilities"), list)
+
+
 def _sync_node_config(control: dict, synced_path: Path, payload: dict, detected: list[str]) -> bool:
     configuration = control.get("configuration")
-    if not isinstance(configuration, dict) or not isinstance(configuration.get("allowed_capabilities"), list):
-        return bool(payload.get("capabilities")) and not system_worker_only()
+    if not _has_node_configuration(control):
+        return bool(payload.get("capabilities"))
     save_synced_node_config(configuration, synced_path)
     allowed = {str(item).strip() for item in configuration["allowed_capabilities"] if isinstance(item, str) and item.strip()}
     payload["capabilities"] = sorted(set(detected) & allowed)
-    payload["supported_tasks"] = role_supported_tasks() if payload["capabilities"] else []
-    return bool(payload["capabilities"]) and not system_worker_only()
+    payload["supported_tasks"] = supported_tasks() if payload["capabilities"] else []
+    return bool(payload["capabilities"])
 
 
 def main() -> None:
@@ -908,31 +905,26 @@ def main() -> None:
     snapshot = _provider_snapshot(snapshot_path)
     if snapshot:
         apply_provider_config(snapshot["config"], snapshot["revision"])
-    supported_tasks = role_supported_tasks()
-    role = configured_role()
-    workload_enabled = bool(supported_tasks) and not system_worker_only()
+    task_types = supported_tasks()
     supported_workflows = [item.strip() for item in os.getenv("SUPPORTED_WORKFLOWS", "*").split(",") if item.strip()]
     metrics = gpu_info()
-    require_gpu = requires_gpu()
     detected_capabilities = detect_hardware_capabilities(metrics)
-    capabilities = node_capabilities()
     synced_allowed = read_synced_allowed_capabilities(synced_path)
-    if synced_allowed is not None:
-        capabilities = sorted(set(detected_capabilities) & set(synced_allowed))
-        workload_enabled = bool(capabilities) and not system_worker_only()
+    capabilities = sorted(set(detected_capabilities) & set(synced_allowed or ()))
+    workload_enabled = bool(capabilities)
     from worker.private_character_text import configured_origin
     payload = {"private_character_text": configured_origin() is not None,
-               "node_name": os.getenv("NODE_NAME", "gpu-01"),
+               "node_name": os.getenv("NODE_NAME", "worker"),
                "runtime_instance_id": uuid.uuid4().hex, **metrics, **host_metrics(),
-               "status": worker_status(metrics, require_gpu),
-               "supported_tasks": supported_tasks if workload_enabled else [], "supported_workflows": supported_workflows,
-               "role": role, "capabilities": capabilities,
+               "status": worker_status(metrics, False),
+               "supported_tasks": task_types if workload_enabled else [], "supported_workflows": supported_workflows,
+               "capabilities": capabilities,
                "detected_capabilities": detected_capabilities,
                "scheduler_tags": [tag.strip() for tag in os.getenv("SCHEDULER_TAGS", "").split(",") if tag.strip()],
-               "voice_catalog": voice_catalog() if "speech_synthesis" in capabilities else {},
+               "voice_catalog": {},
                "version": os.getenv("VERTEP_VERSION"), "worker_api": WORKER_API}
     adapter = providers.compute()
-    self_test = role_self_test(configured_role(), metrics, adapter)
+    self_test = worker_self_test(metrics, adapter)
     payload["self_test"] = self_test
     if self_test["status"] != "PASSED":
         payload["status"] = "ERROR"
@@ -944,7 +936,7 @@ def main() -> None:
         raise RuntimeError("CORE_CA_PATH is required to pin Core before sending a registration token")
     from worker.enrollment import core_tls
     with httpx.Client(timeout=5, **core_tls(enrollment_verify or True)) as enrollment_client:
-        credential = enroll(enrollment_client, core, payload["node_name"], metrics, capabilities)
+        credential = enroll(enrollment_client, core, payload["node_name"], metrics, [])
     pki = config_path.parent / "pki"
     credential = renew_if_needed(core, payload["node_name"], credential, enrollment_verify or True,
                                  pki, config_path)
@@ -961,6 +953,9 @@ def main() -> None:
     with ExitStack() as connection:
         client = connection.enter_context(httpx.Client(**client_options))
         desired_state = None
+        claim_control_seen = False
+        voice_catalog_revision = None
+        next_voice_catalog = 0.0
         workflow_execution_enabled = False
         active_self_test_request: dict | None = None
         next_self_test = time.monotonic() + (15 if self_test["status"] != "PASSED"
@@ -996,6 +991,20 @@ def main() -> None:
                     except (httpx.HTTPError, OSError, subprocess.SubprocessError) as error:
                         # Application containers never block the Worker's own heartbeat.
                         logger.warning("Application module reconcile failed", extra={"error": str(error)})
+                detected_capabilities = sorted(set(detect_hardware_capabilities(metrics))
+                                               | _package_task_capabilities(payload["module_inventory"]))
+                payload["detected_capabilities"] = detected_capabilities
+                payload["capabilities"] = sorted(set(detected_capabilities) & set(read_synced_allowed_capabilities(synced_path) or ()))
+                payload["supported_tasks"] = supported_tasks() if payload["capabilities"] else []
+                if claim_control_seen and "speech_synthesis" in payload["capabilities"]:
+                    if voice_catalog_revision != _PROVIDER_CONFIG_REVISION or time.monotonic() >= next_voice_catalog:
+                        payload["voice_catalog"] = voice_catalog()
+                        voice_catalog_revision = _PROVIDER_CONFIG_REVISION
+                        next_voice_catalog = time.monotonic() + 300
+                else:
+                    payload["voice_catalog"] = {}
+                    next_voice_catalog = 0.0
+                workload_enabled = bool(payload["capabilities"])
                 payload["protocol_version"] = "1.0.0"
                 payload["cpu_cores"] = os.cpu_count() or 1
                 payload["provider_config"] = executor_provider_config()
@@ -1004,10 +1013,19 @@ def main() -> None:
                 payload["provider_engine_revision"] = executor_engine_revision()
                 if future is None and time.monotonic() >= next_self_test:
                     payload["self_test"] = bind_self_test(
-                        role_self_test(configured_role(), metrics, adapter),
+                        worker_self_test(metrics, adapter),
                         active_self_test_request, payload.get("version"))
                     next_self_test = time.monotonic() + (15 if payload["self_test"]["status"] != "PASSED"
                                                          else float(os.getenv("SELF_TEST_INTERVAL_SECONDS", "300")))
+                # Package health is observed live, not inferred from a manifest
+                # or a successful probe preceding replacement of the module.
+                current_test = payload["self_test"]
+                applied_module_ids = module_probe_names()
+                current_test["module_results"] = {
+                    **_package_module_receipts(payload["module_inventory"]),
+                    **{name: result for name, result in current_test["module_results"].items()
+                       if name in applied_module_ids},
+                }
                 if payload.get("self_test", {}).get("status") != "PASSED":
                     payload.update({"status": "ERROR", "current_job": None, "current_task": None})
                     response = client.post(f"{core}/api/workers/heartbeat", json=payload)
@@ -1018,13 +1036,8 @@ def main() -> None:
                     adapter = providers.compute()
                     time.sleep(15)
                     continue
-                if future is None and worker_status(metrics, require_gpu) == "ERROR":
-                    payload.update({"status": "ERROR", "current_job": None, "current_task": None})
-                    client.post(f"{core}/api/workers/heartbeat", json=payload).raise_for_status()
-                    time.sleep(15)
-                    continue
                 if future is None:
-                    payload["status"] = worker_status(metrics, require_gpu)
+                    payload["status"] = worker_status(metrics, False)
                 if future and future.done():
                     result = future.result()
                     if active_task and active_task.get("architecture_workflow"):
@@ -1034,8 +1047,7 @@ def main() -> None:
                     payload["current_task"] = None
                     future = None
                     active_task = None
-                if (workload_enabled and future is None
-                        and (not gpu_seen or metrics["gpu_available"])
+                if (claim_control_seen and workload_enabled and future is None
                         and desired_state not in {"DRAINING", "QUARANTINED", "UPDATING", "ROLLBACK", "DISABLED", "RESTARTING", "REVOKED"}):
                     # Also check node status to prevent claims on DISABLED/RESTARTING/REVOKED
                     if payload.get("status") in {"DISABLED", "RESTARTING", "REVOKED", "OFFLINE", "ERROR", "QUARANTINED"}:
@@ -1046,12 +1058,12 @@ def main() -> None:
                                                                           "gpu_name": payload["gpu_name"],
                                                                           "vram_mb": payload["vram_mb"],
                                                                           "free_vram_mb": payload.get("free_vram_mb"),
-                                                                          "supported_tasks": supported_tasks,
+                                                                          "supported_tasks": payload["supported_tasks"],
                                                                           "publish_channel_id_contract": True,
                                                                           "supported_workflows": supported_workflows,
-                                                                          "capabilities": capabilities,
+                                                                          "capabilities": payload["capabilities"],
                                                                           "video_engine": (claim_video_engine_state()
-                                                                                           if "assembly" in supported_tasks
+                                                                                           if "assembly" in payload["supported_tasks"]
                                                                                            else None),
                                                                            "voice_catalog": payload.get("voice_catalog")}).json().get("task")
                         if not task and workflow_execution_enabled:
@@ -1062,7 +1074,13 @@ def main() -> None:
                             logger.info("Task claimed", extra={"job_id": task["job_id"], "node_name": payload["node_name"]})
                             payload.update({"current_job": task["job_id"], "current_task": task["task_id"], "status": "BUSY"})
                             active_task = task
-                            future = pool.submit(execute_task, adapter, task, payload["node_name"])
+                            if _authorized_task(task, set(payload["capabilities"]), payload["module_inventory"]):
+                                future = pool.submit(execute_task, adapter, task, payload["node_name"])
+                            else:
+                                future = Future()
+                                future.set_result({"job_id": task["job_id"], "task_id": task["task_id"],
+                                                   "node_name": payload["node_name"], "success": False,
+                                                   "error": "Task requires a current Worker capability grant"})
                 if future is not None and active_task and not active_task.get("lease_lost"):
                     cancellations = renew_active_task(client, core, payload["node_name"], active_task)
                     if any(item["task_id"] == active_task["task_id"] for item in cancellations):
@@ -1097,6 +1115,9 @@ def main() -> None:
                 heartbeat_response.raise_for_status()
                 control = heartbeat_response.json()
                 workload_enabled = _sync_node_config(control, synced_path, payload, detected_capabilities)
+                # A rolled-forward Worker may still have the older cached permissions.
+                # Wait for the first authenticated confirmation in this process.
+                claim_control_seen = claim_control_seen or _has_node_configuration(control)
                 workflow_execution_enabled = bool(control.get("workflow_execution_enabled"))
                 fence_ack = sync_cancel_fence(control)
                 if fence_ack:

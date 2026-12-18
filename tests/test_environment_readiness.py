@@ -31,8 +31,6 @@ def client(monkeypatch, tmp_path):
     from core.api import setup, observability
     monkeypatch.setenv('CONFIG_ROOT', str(tmp_path))
     monkeypatch.setenv('UPDATE_STATE_DIR', str(tmp_path / 'update'))
-    monkeypatch.setenv('NODE_ROLE', 'core')
-    monkeypatch.delenv('NODE_ADDITIONAL_ROLES', raising=False)
     monkeypatch.setattr(hc, 'check_postgres', lambda: (True, 'ok'))
     monkeypatch.setattr(hc, 'check_redis', lambda: (True, 'ok'))
     monkeypatch.setattr(hc, 'check_ollama', lambda url=None: (False, 'health_endpoint_unavailable'))
@@ -41,6 +39,19 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setattr(observability, '_run_health_checks', hc.run_checks)
     monkeypatch.setattr(observability, '_health_status', hc.health_status)
     monkeypatch.delenv('CORE_ADDRESS', raising=False)
+    from core import node_registry
+    from core.state import store
+    from core.version import WORKER_API, application_version
+    from datetime import datetime, timezone
+
+    monkeypatch.setenv("NODE_NAME", "local-worker")
+    stamp = datetime.now(timezone.utc).isoformat()
+    monkeypatch.setattr(node_registry, "registered_nodes", lambda: [{"node_id": "local-worker", "status": "READY"}])
+    monkeypatch.setattr(store, "load_workers", lambda: [{
+        "node_name": "local-worker", "status": "READY", "last_seen": stamp,
+        "worker_api": WORKER_API, "version": application_version(),
+        "self_test": {"status": "PASSED", "checked_at": stamp, "module_results": {}},
+    }])
     path = tmp_path / 'host-health' / 'observation.json'
     monkeypatch.setenv('HOST_HEALTH_OBSERVATION', str(path))
     write_observation(path, {'docker': True, 'gpu': True, 'cuda': True})
@@ -109,11 +120,10 @@ def test_container_without_host_source_does_not_fallback_to_local_cli(monkeypatc
     ('skip', ['image'], False), ('external', ['image'], False), ('openai', [], False),
     ('ollama', [], True), ('external', ['text'], True),
 ])
-def test_selected_roles_and_backend_drive_api_gate(client, backend, extras, ollama_required):
-    from core.deployment_plan import create_plan
-    from core.node_registry import node_roles
+def test_selected_modules_and_backend_drive_api_gate(client, backend, extras, ollama_required):
+    from core.deployment_plan import create_modular_plan, deployment_services
     api, root, _ = client
-    plan = create_plan(node_roles(), 'core', '0.0.3.57', extras)
+    plan = create_modular_plan(deployment_services(), 'core', '0.0.3.57', extras)
     (root / 'deployment-plan.json').write_text(json.dumps(plan), encoding='utf-8')
     (root / 'installation.json').write_text(json.dumps({'ai_backend': {'type': backend}}), encoding='utf-8')
     report = api.get('/api/setup/health').json()
@@ -131,7 +141,7 @@ def test_wizard_selection_changes_and_preserves_additional_gpu(client, monkeypat
     plan = create_modular_plan(deployment_services(), 'core', '0.0.3.57', ['image'])
     (root / 'deployment-plan.json').write_text(json.dumps(plan), encoding='utf-8')
     for backend in ['skip', 'ollama', 'external']:
-        response = api.post('/api/setup/selection', json={'node_role': 'core', 'ai_backend': backend})
+        response = api.post('/api/setup/selection', json={'setup_action': 'install_core', 'ai_backend': backend})
         assert response.status_code == 200
         request = json.loads((root / 'deployment-request.json').read_text())
         assert 'image' in request['selected_modules']
@@ -146,7 +156,7 @@ def test_wizard_selection_changes_and_preserves_additional_gpu(client, monkeypat
 def test_selected_gpu_failure_is_required_and_worker_separate(client):
     api, _, path = client
     write_observation(path, {'docker': True, 'gpu': True, 'cuda': False})
-    report = api.get('/api/setup/health?additional_roles=gpu&backend=skip').json()
+    report = api.get('/api/setup/health?selected_modules=image&backend=skip').json()
     assert not report['ready']
     assert report['checks']['gpu'] == 'OK' and report['checks']['comfyui'] == 'OK'
     assert report['checks']['cuda'].startswith('OFFLINE')
@@ -156,39 +166,36 @@ def test_selected_gpu_failure_is_required_and_worker_separate(client):
 
 def test_wizard_checks_contain_only_probes_not_selection_metadata(client):
     api, _, _ = client
-    report = api.get('/api/setup/health?additional_roles=gpu&backend=skip').json()
+    report = api.get('/api/setup/health?selected_modules=image&backend=skip').json()
     assert report['ready'] is True
-    assert 'selected_roles' not in report['checks'] and 'selected_roles' not in report['details']
+    assert 'selected_modules' not in report['checks'] and 'selected_modules' not in report['details']
     assert all(value == 'OK' or value == 'OPTIONAL' for value in report['checks'].values())
 
 
 def test_applied_plan_supersedes_stale_environment_and_pending_selection(client, monkeypatch):
-    from core.deployment_plan import create_plan
-    from core.node_registry import node_roles
+    from core.deployment_plan import create_modular_plan, deployment_services
     api, root, _ = client
     monkeypatch.setenv('NODE_ADDITIONAL_ROLES', 'gpu,text')
     (root / 'installation.json').write_text(json.dumps({'completed_at': 'now', 'ai_backend': {'type': 'external'}}))
-    (root / 'setup-selection.json').write_text(json.dumps({'role': 'core', 'additional_roles': ['gpu', 'text']}))
-    (root / 'deployment-plan.json').write_text(json.dumps(create_plan(node_roles(), 'core', '0.0.3.57')))
+    (root / 'setup-selection.json').write_text(json.dumps({'setup_action': 'install_core', 'selected_modules': ['image', 'text']}))
+    (root / 'deployment-plan.json').write_text(json.dumps(create_modular_plan(deployment_services(), 'core', '0.0.3.57', [])))
     report = api.get('/api/setup/health').json()
     assert report['ready'] and 'cuda' not in report['required'] and 'ollama' not in report['required']
 
 
-@pytest.mark.parametrize('plan_doc,ai_backend,ollama_required', [
-    ({'schema': 1, 'role': 'unassigned', 'services': ['core', 'postgres', 'redis', 'proxy']},
-     {'type': 'ollama', 'url': None, 'model': 'llama3.2'}, False),
-    ({'schema': 1, 'role': 'core', 'additional_roles': [], 'services': ['core', 'postgres', 'redis', 'proxy']},
-     {'type': 'ollama', 'url': None, 'model': 'llama3.2'}, False),
-    ({'schema': 1, 'role': 'core', 'additional_roles': ['text'], 'services': ['core', 'postgres', 'redis', 'ollama']},
-     {'type': 'ollama', 'url': None, 'model': 'llama3.2'}, True),
-    ({'schema': 1, 'role': 'core', 'additional_roles': [], 'services': ['core', 'postgres', 'redis', 'proxy']},
-     {'type': 'ollama', 'url': 'http://ollama-remote:11434', 'model': 'llama3.2'}, True),
+@pytest.mark.parametrize('selected,backend_url,ollama_required', [
+    ([], None, False),
+    (['text'], None, True),
+    ([], 'http://ollama-remote:11434', True),
 ])
-def test_completed_core_managed_ollama_follows_applied_plan(client, plan_doc, ai_backend, ollama_required):
+def test_completed_core_managed_ollama_follows_applied_plan(client, selected, backend_url, ollama_required):
+    from core.deployment_plan import create_modular_plan, deployment_services
     api, root, _ = client
+    plan_doc = create_modular_plan(deployment_services(), 'core', '0.0.3.57', selected)
+    ai_backend = {'type': 'ollama', 'url': backend_url, 'model': 'llama3.2'}
     (root / 'deployment-plan.json').write_text(json.dumps(plan_doc), encoding='utf-8')
     (root / 'installation.json').write_text(
-        json.dumps({'completed_at': 'now', 'node_role': 'core', 'ai_backend': ai_backend}),
+        json.dumps({'completed_at': 'now', 'setup_action': 'install_core', 'ai_backend': ai_backend}),
         encoding='utf-8',
     )
     ready = api.get('/api/health/ready')
@@ -201,29 +208,29 @@ def test_selection_refuses_the_gpu_module_on_a_host_without_gpu(client):
     must not stage the GPU module where bootstrap detected no GPU."""
     api, root, _ = client
     (root / 'hardware.json').write_text(json.dumps({'gpu': {'vendor': 'none'}}))
-    response = api.post('/api/setup/selection', json={'node_role': 'core', 'ai_backend': 'skip',
-                                                       'additional_roles': ['gpu', 'voice']})
+    response = api.post('/api/setup/selection', json={'setup_action': 'install_core', 'ai_backend': 'skip',
+                                                       'selected_modules': ['image', 'audio']})
     assert response.status_code == 422 and 'GPU' in response.json()['detail']
     assert not (root / 'deployment-request.json').exists()
-    assert api.post('/api/setup/selection', json={'node_role': 'core', 'ai_backend': 'skip',
-                                                  'additional_roles': ['voice']}).status_code == 200
+    assert api.post('/api/setup/selection', json={'setup_action': 'install_core', 'ai_backend': 'skip',
+                                                  'selected_modules': ['audio']}).status_code == 200
 
 
 def test_health_reports_the_deployment_state_of_the_selected_services(client):
     api, root, _ = client
     (root / 'deployment-status.json').write_text(json.dumps(
         {'state': 'FAILED', 'phase': 'VERIFYING', 'error': 'Вибрані сервіси не в робочому стані: comfyui'}))
-    report = api.get('/api/setup/health', params={'backend': 'skip', 'additional_roles': ''}).json()
+    report = api.get('/api/setup/health', params={'backend': 'skip', 'selected_modules': ''}).json()
     assert report['deployment'] == {'state': 'FAILED', 'phase': 'VERIFYING',
                                     'error': 'Вибрані сервіси не в робочому стані: comfyui'}
     (root / 'deployment-request.json').write_text('{}')
-    assert api.get('/api/setup/health', params={'backend': 'skip', 'additional_roles': ''}).json()[
+    assert api.get('/api/setup/health', params={'backend': 'skip', 'selected_modules': ''}).json()[
         'deployment']['state'] == 'PENDING'
 
 
 def test_wizard_selection_does_not_persist_backend_key(client):
     api, root, _ = client
-    response = api.post('/api/setup/selection', json={'ai_backend': 'external', 'backend_api_key': 'secret-key'})
+    response = api.post('/api/setup/selection', json={'setup_action': 'install_core', 'ai_backend': 'external', 'backend_api_key': 'secret-key'})
     assert response.status_code == 200
     assert 'secret-key' not in response.text
     for path in root.glob('*.json'):
@@ -278,7 +285,7 @@ def test_host_probe_runs_inside_actual_comfyui_and_publishes_no_secrets(tmp_path
 
 def test_invalid_selection_does_not_write_request(client):
     api, root, _ = client
-    for body in ({'node_role': 'bogus'}, {'ai_backend': 'unknown'},
+    for body in ({'setup_action': 'bogus'}, {'ai_backend': 'unknown'},
                  {'backend_url': 'https://user:password@example.com'}):
         assert api.post('/api/setup/selection', json=body).status_code == 422
     assert not (root / 'deployment-request.json').exists()
@@ -297,7 +304,7 @@ def test_setup_selects_modules_from_the_packaged_inventory(client, monkeypatch):
     assert {item["id"]: item["availability"] for item in status["other_official_modules"]} == {
         "web-ui": "system", "lab": "separate",
     }
-    payload = {"node_role": "core", "ai_backend": "skip"}
+    payload = {"setup_action": "install_core", "ai_backend": "skip"}
     assert api.post("/api/setup/selection", json={**payload, "selected_modules": ["core"]}).status_code == 422
     assert api.post("/api/setup/selection", json={**payload, "selected_modules": ["text"]}).status_code == 200
     request = json.loads((root / "deployment-request.json").read_text(encoding="utf-8"))
@@ -305,7 +312,7 @@ def test_setup_selects_modules_from_the_packaged_inventory(client, monkeypatch):
     assert request["request_id"]
     assert api.post("/api/setup/selection", json={**payload, "selected_modules": ["text"]}).status_code == 200
     assert json.loads((root / "deployment-request.json").read_text()) == request
-    response = api.get("/api/setup/health", params={"role": "core", "backend": "skip",
+    response = api.get("/api/setup/health", params={"setup_action": "install_core", "backend": "skip",
                                                     "selected_modules": "text,brands,characters,storyboard"})
     assert response.status_code == 200 and "ollama" in response.json()["required"]
 
@@ -340,7 +347,7 @@ def test_character_engine_wizard_offer_is_opt_in_and_bound_to_signed_digest(clie
     assert "character_engine" not in status["selected_modules"]
     assert status["deployment_module_permissions"]["character_engine"] == offer["manifest"]["permissions"]
     digests = status["deployment_signed_package_sha256"]
-    selection = {"node_role": "core", "ai_backend": "skip", "selected_modules": ["character_engine"]}
+    selection = {"setup_action": "install_core", "ai_backend": "skip", "selected_modules": ["character_engine"]}
     assert api.post("/api/setup/selection", json=selection).status_code == 409
     assert api.post("/api/setup/selection", json={**selection, "signed_package_sha256": digests}).status_code == 422
     selection["selected_modules"] += ["characters", "text"]
@@ -384,16 +391,16 @@ def test_reconcile_initial_modules_continues_after_module_failure(client, monkey
     monkeypatch.setenv("VERTEP_MODULE_PLACEMENT_FILE", str(root / "module-placement.json"))
     monkeypatch.setenv("NODE_NAME", "local-worker")
     monkeypatch.setattr(system_state, "dispatch_allowed", lambda: True)
-    node = {"node_id": "local-worker", "role": "core"}
+    node = {"node_id": "local-worker", "status": "READY"}
     monkeypatch.setattr(node_registry, "registered_nodes", lambda: [node])
     worker = {**node, "node_name": "local-worker", "status": "READY"}
     monkeypatch.setattr(store, "load_workers", lambda: [worker])
 
-    response = api.post("/api/setup/selection", json={"node_role": "core", "ai_backend": "skip",
+    response = api.post("/api/setup/selection", json={"setup_action": "install_core", "ai_backend": "skip",
                                                      "selected_modules": ["text", "monitoring", "brands"]})
     assert response.status_code == 200, response.text
     password = "Strong-setup-password-2026"
-    response = api.post("/api/setup/complete", json={"node_role": "core", "ai_backend": "skip",
+    response = api.post("/api/setup/complete", json={"setup_action": "install_core", "ai_backend": "skip",
                         "installation_name": "Test CORE", "username": "admin", "password": password,
                         "password_confirmation": password})
     assert response.status_code == 200, response.text
@@ -444,13 +451,13 @@ def test_setup_activates_all_selected_application_modules_only_after_the_local_w
     monkeypatch.setenv("NODE_NAME", "local-worker")
     monkeypatch.setenv("VERTEP_MODULE_DATABASE_URL", module_postgres)
     monkeypatch.setattr(system_state, "dispatch_allowed", lambda: True)
-    node = {"node_id": "local-worker", "role": "core"}
+    node = {"node_id": "local-worker", "status": "READY"}
     monkeypatch.setattr(node_registry, "registered_nodes", lambda: [node])
     worker = {**node, "node_name": "local-worker", "status": "READY"}
     monkeypatch.setattr(store, "load_workers", lambda: [worker])
 
     selected_modules = ["brands", "characters", "storyboard", "monitoring"]
-    response = api.post("/api/setup/selection", json={"node_role": "core", "ai_backend": "skip",
+    response = api.post("/api/setup/selection", json={"setup_action": "install_core", "ai_backend": "skip",
                                                      "selected_modules": selected_modules})
     assert response.status_code == 200, response.text
     assert set(api.get("/api/setup").json()["selected_modules"]) == set(selected_modules)
@@ -458,7 +465,7 @@ def test_setup_activates_all_selected_application_modules_only_after_the_local_w
     assert not {"brands", "characters", "storyboard"} & deployed_modules
     assert "monitoring" in deployed_modules
     password = "Strong-setup-password-2026"
-    response = api.post("/api/setup/complete", json={"node_role": "core", "ai_backend": "skip",
+    response = api.post("/api/setup/complete", json={"setup_action": "install_core", "ai_backend": "skip",
                         "installation_name": "Test CORE", "username": "admin", "password": password,
                         "password_confirmation": password})
     assert response.status_code == 200, response.text
@@ -495,7 +502,10 @@ def test_setup_activates_all_selected_application_modules_only_after_the_local_w
     reconcile_initial_modules()
     assert not runtime.modules.placement.placement
     from datetime import datetime, timezone
+    from core.version import WORKER_API, application_version
     worker["last_seen"] = datetime.now(timezone.utc).isoformat()
+    worker.update(worker_api=WORKER_API, version=application_version(),
+                  self_test={"status": "PASSED", "checked_at": worker["last_seen"], "module_results": {}})
     reconcile_initial_modules()
     assert runtime.modules.placement.placement == {name: ["local-worker"] for name in selected_modules}
     assert runtime.modules.placement.approvals["monitoring"] == ["monitoring.read"]
@@ -538,13 +548,16 @@ def test_gpu_worker_gate_uses_local_enrollment_and_measured_self_test(monkeypatc
     from core.state import store
     stamp = datetime.now(timezone.utc)
     checked_at = stamp - timedelta(hours=1) if fault == 'stale' else stamp
-    worker = {'node_name': 'local-worker', 'role': 'core', 'status': 'READY',
+    from core.version import WORKER_API, application_version
+    worker = {'node_name': 'local-worker', 'status': 'READY', 'worker_api': WORKER_API,
+              'version': application_version(),
               'last_seen': stamp.isoformat(), 'capabilities': ['image_generation'],
               'tested_capabilities': ['image_generation'],
-              'self_test': {'role': 'core', 'status': 'PASSED', 'checked_at': checked_at.isoformat(),
-                            'evidence': {'gpu': {'kind': 'image', 'bytes': 32, 'sha256': 'a' * 64}}}}
+              'self_test': {'status': 'PASSED', 'checked_at': checked_at.isoformat(),
+                            'module_results': {'image': {'status': 'PASSED', 'evidence':
+                                {'kind': 'image', 'bytes': 32, 'sha256': 'a' * 64}}}}}
     records = [{'node_id': 'local-worker', 'status': 'READY'}]
-    if fault == 'http_only': worker['self_test']['evidence'] = {}
+    if fault == 'http_only': worker['self_test']['module_results']['image']['evidence'] = {}
     if fault == 'revoked': records[0]['revoked_at'] = stamp.isoformat()
     if fault == 'missing_registration': records = []
     if fault == 'unrelated_node': worker['node_name'] = 'another-worker'
@@ -574,19 +587,22 @@ def test_core_gpu_self_test_executes_gpu_workflow_not_just_http(monkeypatch, tmp
             self.calls += 1
             return b'a' * 32, 'image/png', 'image'
     compute = Compute()
-    result = service.role_self_test('core', {'gpu_available': True}, compute)
+    result = service.worker_self_test({'gpu_available': True}, compute)
     assert result['status'] == 'PASSED' and compute.calls == 1
-    assert result['evidence']['gpu']['bytes'] == 32
-    failed = service.role_self_test('core', {'gpu_available': False}, compute)
-    assert failed['status'] == 'FAILED'
+    assert result['module_results']['image']['evidence']['bytes'] == 32
+    failed = service.worker_self_test({'gpu_available': False}, compute)
+    assert failed['status'] == 'PASSED'
+    assert failed['module_results']['image'] == {'status': 'NOT_READY', 'reason': 'gpu_unavailable'}
 
 
-def test_core_without_an_image_model_keeps_its_other_roles_ready(monkeypatch, tmp_path):
+def test_core_without_an_image_model_keeps_its_other_modules_ready(monkeypatch, tmp_path):
     """Owner decision 01.12.2026: a clean install has no image model yet; only the GPU
-    functions wait for it, the CORE host's Text/Voice/... roles stay dispatchable."""
+    functions wait for it, the CORE host’s other modules stay dispatchable."""
     from worker import service
     from core import node_registry
     _gpu_plan(tmp_path, monkeypatch, 'text')
+    monkeypatch.setattr(service, 'providers', SimpleNamespace(
+        llm=lambda: SimpleNamespace(complete=lambda *a, **k: 'OK')))
     monkeypatch.setenv('DEMO_MODE', 'false')
     monkeypatch.setattr(service.httpx, 'get', lambda *a, **k: SimpleNamespace(raise_for_status=lambda: None))
     monkeypatch.setattr(service, 'verify_gpu_runtime_inventory', lambda: None)
@@ -595,15 +611,19 @@ def test_core_without_an_image_model_keeps_its_other_roles_ready(monkeypatch, tm
             return name == 'model.safetensors'
         def generate_output(self, *args):
             raise AssertionError('no generation without a model')
-    result = service.role_self_test('core', {'gpu_available': True}, Compute())
+    result = service.worker_self_test({'gpu_available': True}, Compute())
     assert result['status'] == 'PASSED'
-    assert result['evidence']['gpu']['status'] == 'NOT_READY'
-    assert result['evidence']['gpu']['reason'] == 'image_model_missing'
+    assert result['module_results']['image']['status'] == 'NOT_READY'
+    assert result['module_results']['image']['reason'] == 'image_model_missing'
+    assert result['module_results']['text']['status'] == 'PASSED'
     # A standalone GPU node without a model is simply not ready, with the same reason.
-    gpu = service.role_self_test('gpu', {'gpu_available': True}, Compute())
-    assert gpu['status'] == 'FAILED' and gpu['not_ready'] == 'image_model_missing'
-    # CORE keeps the capabilities other local roles provide (video_assembly is also Text's).
-    monkeypatch.setattr('core.first_run.config_root', lambda: tmp_path)
+    from core.deployment_plan import create_modular_plan, deployment_services
+    plan = create_modular_plan(deployment_services(), 'worker', '0.0.3.57', ['image'])
+    gpu = service.worker_self_test({'gpu_available': True}, Compute(), plan=plan)
+    assert gpu['status'] == 'PASSED'
+    assert gpu['module_results']['image']['reason'] == 'image_model_missing'
+    # CORE keeps the capabilities other local modules provide (video_assembly is also Text's).
+    monkeypatch.setenv('CONFIG_ROOT', str(tmp_path))
     gpu_only = node_registry.gpu_only_capabilities()
     assert 'image_generation' in gpu_only and 'video_assembly' not in gpu_only
 
@@ -624,9 +644,12 @@ def test_health_names_a_missing_image_model(monkeypatch):
     from datetime import datetime, timezone
     from core import health_checks as hc, node_registry
     from core.state import store
-    worker = {'node_name': 'local-worker', 'role': 'core', 'status': 'READY',
-              'last_seen': datetime.now(timezone.utc).isoformat(),
-              'self_test': {'evidence': {'gpu': {'status': 'NOT_READY', 'reason': 'image_model_missing'}}}}
+    from core.version import WORKER_API, application_version
+    stamp = datetime.now(timezone.utc).isoformat()
+    worker = {'node_name': 'local-worker', 'status': 'READY', 'worker_api': WORKER_API,
+              'version': application_version(), 'last_seen': stamp,
+              'self_test': {'status': 'PASSED', 'checked_at': stamp, 'module_results':
+                            {'image': {'status': 'NOT_READY', 'reason': 'image_model_missing'}}}}
     monkeypatch.setenv('NODE_NAME', 'local-worker')
     monkeypatch.setattr(store, 'load_workers', lambda: [worker])
     monkeypatch.setattr(node_registry, 'registered_nodes', lambda: [{'node_id': 'local-worker'}])
@@ -712,14 +735,14 @@ def test_signed_bundle_contains_complete_observer_contract(tmp_path):
         validate_release_contract(manifest, bundle, public)
 
 
-def test_explicit_text_role_not_dropped_after_managed_text_selection(client):
-    """Previously staged managed_text must not strip an explicitly chosen 'text' role."""
+def test_explicit_text_module_not_dropped_after_managed_text_selection(client):
+    """Previously staged managed_text must not strip an explicitly chosen Text module."""
     api, root, _ = client
-    assert api.post('/api/setup/selection', json={'node_role': 'core', 'ai_backend': 'ollama'}).status_code == 200
+    assert api.post('/api/setup/selection', json={'setup_action': 'install_core', 'ai_backend': 'ollama'}).status_code == 200
     assert json.loads((root / 'setup-selection.json').read_text())['managed_text'] is True
 
     resp = api.post('/api/setup/selection', json={
-        'node_role': 'core',
+        'setup_action': 'install_core',
         'ai_backend': 'skip',
         'selected_modules': ['audio', 'backup', 'publisher', 'text'],
     })
@@ -733,16 +756,15 @@ def test_explicit_text_role_not_dropped_after_managed_text_selection(client):
 def test_universal_worker_wizard_preflights_without_stopping_setup(client, monkeypatch):
     from core import deployment_plan
 
-    monkeypatch.setenv("NODE_ROLE", "unassigned")
     api, root, _ = client
     inventory = json.loads((ROOT / "config/deployment-services.json").read_text(encoding="utf-8"))
     monkeypatch.setattr(deployment_plan, "deployment_services", lambda: inventory)
-    assert set(api.get("/api/setup").json()["roles"]) == {"core", "worker"}
-    selection = {"node_role": "worker", "ai_backend": "skip", "core_url": "https://core.example"}
+    assert set(api.get("/api/setup").json()["setup_actions"]) == {"install_core", "join_worker"}
+    selection = {"setup_action": "join_worker", "ai_backend": "skip", "core_url": "https://core.example"}
     assert api.post("/api/setup/selection", json={**selection, "selected_modules": ["text"]}).status_code == 422
     assert api.post("/api/setup/selection", json={**selection, "selected_modules": []}).status_code == 200
     assert not (root / "deployment-request.json").exists()
-    response = api.get("/api/setup/health", params={"role": "worker", "selected_modules": ""})
+    response = api.get("/api/setup/health", params={"setup_action": "join_worker", "selected_modules": ""})
     assert response.status_code == 200
     assert response.json()["required"] == ["docker"]
 
@@ -754,7 +776,6 @@ def test_universal_worker_wizard_saves_credentials_before_deployment(client, mon
     from core.api import setup
 
     api, root, _ = client
-    monkeypatch.setenv("NODE_ROLE", "unassigned")
     inventory = json.loads((ROOT / "config/deployment-services.json").read_text(encoding="utf-8"))
     monkeypatch.setattr(deployment_plan, "deployment_services", lambda: inventory)
     monkeypatch.setattr(first_run, "deployment_services", lambda: inventory)
@@ -765,7 +786,7 @@ def test_universal_worker_wizard_saves_credentials_before_deployment(client, mon
     tls = object()
     monkeypatch.setattr(setup.ssl, "create_default_context", lambda *, cadata: tls)
     certificate = "-----BEGIN CERTIFICATE-----\nPEM fixture\n-----END CERTIFICATE-----"
-    credentials = {"worker_id": "node-01-0123456789abcdef", "role": "worker", "jwt": "enrolled-token",
+    credentials = {"worker_id": "node-01-0123456789abcdef", "jwt": "enrolled-token",
                    "certificate": certificate, "core_certificate": certificate}
     calls = []
 
@@ -778,7 +799,7 @@ def test_universal_worker_wizard_saves_credentials_before_deployment(client, mon
     monkeypatch.setattr(setup, "_enroll_with_retry", enroll)
     monkeypatch.setattr(setup, "_setup_completion_lock", asyncio.Lock())
     password = "T3mp0rary-Strong-Key!"
-    payload = {"node_role": "worker", "installation_name": "Node 01", "username": "operator",
+    payload = {"setup_action": "join_worker", "installation_name": "Node 01", "username": "operator",
                "password": password, "password_confirmation": password, "core_url": "https://core.example",
                "core_certificate": certificate, "registration_token": "one-time", "ai_backend": "skip"}
     assert api.post("/api/setup/complete", json={**payload, "password_confirmation": ""}).status_code == 422
@@ -793,7 +814,7 @@ def test_universal_worker_wizard_saves_credentials_before_deployment(client, mon
     responses = asyncio.run(submit_twice())
     assert sorted(response.status_code for response in responses) == [200, 409]
     response = next(response for response in responses if response.status_code == 200)
-    assert calls[0]["unassigned_only"] is True
+    assert {"role", "unassigned_only"}.isdisjoint(calls[0])
     assert calls[0]["capabilities"] == []
     assert json.loads((root / "node-credentials.json").read_text()) == credentials
     assert (root / "pki/node.crt").read_text() == certificate
@@ -802,7 +823,7 @@ def test_universal_worker_wizard_saves_credentials_before_deployment(client, mon
     assert request["system_components"] == ["worker"]
     assert request["selected_modules"] == []
     assert {"role", "additional_roles"}.isdisjoint(request)
-    assert request["plan_sha256"] == deployment_plan.create_plan({}, "worker", request["version"], inventory=inventory)["sha256"]
+    assert request["plan_sha256"] == deployment_plan.create_modular_plan(inventory, "worker", request["version"], [])["sha256"]
     assert "enrolled-token" not in response.text
     assert len(calls) == 1
 

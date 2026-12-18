@@ -214,7 +214,7 @@ def test_core_caller_fences_writers_and_unhealthy_restore_cannot_enter_normal(ba
     token = response.json()["confirmation_token"]
     assert api.get("/api/system/state").json()["state"] == "MAINTENANCE"
     assert api.post("/api/jobs", json={"topic": "must not be written"}).status_code == 423
-    assert api.post("/api/workers/heartbeat", json={"node_name": "blocked", "role": "gpu"}).status_code == 423
+    assert api.post("/api/workers/heartbeat", json={"node_name": "blocked"}).status_code == 423
     data.write_bytes(b"mutated disposable record")
     response = api.post(f"/api/system/backups/{sid}/restore/confirm", params={"token": token})
     # The deliberately unavailable Ollama endpoint makes actual CORE unhealthy.

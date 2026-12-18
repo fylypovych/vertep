@@ -4,7 +4,7 @@ import { BACKGROUND_REQUEST } from '../interceptors/auth.interceptor';
 import { Observable } from 'rxjs';
 import { catchError } from 'rxjs/operators';
 import { BaseApiService } from './base-api.service';
-import { SystemStatus, HealthCheck, UpdateStatus, SystemState, SystemRolesResponse, SecretStatus, TelegramStatus, RollingUpdateRequest, MetricsResponse, OperationAck, SystemStateDTO, HealthHistoryResponse, SecurityCheckResponse } from '../models';
+import { SystemStatus, HealthCheck, UpdateStatus, SystemState, SecretStatus, TelegramStatus, RollingUpdateRequest, MetricsResponse, OperationAck, SystemStateDTO, HealthHistoryResponse, SecurityCheckResponse } from '../models';
 
 export interface PostSetupState { pending: boolean; telegram: boolean; backup_key: boolean; }
 
@@ -20,7 +20,7 @@ export interface SystemSelfTestResult {
   scope: 'quick' | 'full';
   result: string;
   checks: Record<string, [boolean | null, string]>;
-  nodes?: Array<{ node_id?: string; role?: string; status?: string }>;
+  nodes?: Array<{ node_id?: string; is_core_local?: boolean; status?: string }>;
   certificates?: { total?: number; expiring_soon?: number; expired?: number };
   storage?: { writable?: boolean; path?: string };
   task_results?: { completed?: number; failed?: number; pending?: number };

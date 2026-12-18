@@ -3,7 +3,6 @@ import { TPipe } from '../../core/i18n/t.pipe';
 import { CommonModule } from '@angular/common';
 import { RouterModule } from '@angular/router';
 import { VertepDatePipe } from '../../shared/vertep-date.pipe';
-import { presentNodeSelfTest } from './mc-node-self-test';
 import { WorkerDetailController } from '../../worker-detail/worker-detail.controller';
 
 @Component({
@@ -60,7 +59,7 @@ import { WorkerDetailController } from '../../worker-detail/worker-detail.contro
               <h3 class="text-sm font-medium text-muted-foreground mb-3">{{ 'Інформація про вузол' | t }}</h3>
               <dl class="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
                 <div><dt class="text-muted-foreground">ID</dt><dd class="font-mono text-xs">{{ node()!.node_id }}</dd></div>
-                <div><dt class="text-muted-foreground">{{ 'Тип вузла' | t }}</dt><dd>{{ (nodeTypeLabel(node()!.role)) | t }}</dd></div>
+                <div><dt class="text-muted-foreground">{{ 'Тип вузла' | t }}</dt><dd>{{ (nodeTypeLabel(node()!.is_core_local)) | t }}</dd></div>
                 <div><dt class="text-muted-foreground">{{ 'Статус' | t }}</dt><dd>{{ (nodeStatus(node()!.status)) | t }}</dd></div>
                 <div><dt class="text-muted-foreground">{{ 'Runtime статус' | t }}</dt><dd>{{ (node()!.runtime_status || '—') | t }}</dd></div>
                 <div><dt class="text-muted-foreground">{{ 'Runtime версія' | t }}</dt><dd>{{ node()!.runtime_version || node()!.version || '—' }}</dd></div>
@@ -103,7 +102,7 @@ import { WorkerDetailController } from '../../worker-detail/worker-detail.contro
               <h3 class="text-sm font-medium text-muted-foreground mb-3">{{ 'Самодіагностика (self-test)' | t }}</h3>
               @if (selfTestReport(); as report) {
                 <div class="space-y-2 text-sm" data-testid="node-self-test-report">
-                  <p class="font-semibold">{{ report.label | t }}</p>
+                  <p class="font-semibold">Worker: {{ report.label | t }}</p>
                   @if (report.checkedAt) {
                     <p class="text-xs text-muted-foreground">{{ 'Остання перевірка' | t }}: {{ report.checkedAt | vertepDate }}</p>
                   }
@@ -188,8 +187,5 @@ import { WorkerDetailController } from '../../worker-detail/worker-detail.contro
   `,
 })
 export class McWorkerDetailComponent extends WorkerDetailController {
-  protected readonly selfTestReport = computed(() => {
-    const node = this.node();
-    return presentNodeSelfTest(node?.runtime?.self_test ?? node?.self_test, !!node?.update_state?.self_test_requested_at);
-  });
+
 }

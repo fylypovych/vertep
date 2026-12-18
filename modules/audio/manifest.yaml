@@ -1,7 +1,8 @@
+schema_version: "2.0"
 name: audio
-version: "0.0.2.91"
+version: "0.0.2.92"
+min_core_version: "0.0.6.8"
 label: Audio Module
-role: voice
 capabilities:
   - speech_synthesis
 entrypoint: modules.audio.audio_module:AudioModule
@@ -14,9 +15,7 @@ resources:
   cpu_cores: 1
   ram_mb: 1024
   gpu_required: false
-coexists_with:
-  - voice_node
 feature_flag: VERTEP_AUDIO_MODULE_ENABLED
 description: >
-  Аудіо модуль (Audio Module) як паралельна альтернатива Voice Node.
+  Аудіо модуль (Audio Module).
   Чиста бізнес-логіка у audio_logic.py, виклики TTS — через провайдерів.

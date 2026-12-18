@@ -123,7 +123,7 @@ def signed_fixture(tmp_path):
     image_lock = bundle / "images.json"
     image_lock.write_text(json.dumps(images))
     contract = contract_builder().build_contract(
-        bundle, "0.0.5.70", 570, "stable", "node_roles.json", image_lock,
+        bundle, "0.0.5.70", 570, "stable", image_lock,
         "sbom.cdx.json", datetime.now(timezone.utc), 30,
         {"core_api": 1, "worker_api": 1, "database_schema": 7,
          "database_strategy": "expand", "rollback_safe": True, "minimum_version": "0.0.0.5"},

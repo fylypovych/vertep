@@ -9,7 +9,7 @@ from core.dispatcher import Dispatcher
 from core.workflow.dsl import parse_workflow
 from core.workflow.engine import WorkflowEngine
 from core.workflow.state import WorkflowState
-from worker.protocol.transport import RoleWorkerTransport
+from worker.protocol.transport import WorkerTransport
 
 TEMPLATE = Path("deploy/workflow-definitions/standard.yaml")
 
@@ -25,15 +25,15 @@ def _run(tmp_path, params):
         task.pop("approval_required", None)
     order = []
 
-    def execute(role, task):
+    def execute(task):
         order.append(task["task"] if "task" in task else task["stage"])
         return {"done": True}
 
     for task in definition["tasks"]:
         task["input"] = {"stage": task["id"]}
     dispatcher = Dispatcher()
-    transport = RoleWorkerTransport("all", execute=execute)
-    dispatcher.register_node("all", types, {"vram_mb": 48000}, "all")
+    transport = WorkerTransport(execute=execute)
+    dispatcher.register_node("all", types, {"vram_mb": 48000})
     dispatcher.register_transport("all", transport)
     engine = WorkflowEngine(WorkflowState(state_root=tmp_path), dispatcher)
     try:

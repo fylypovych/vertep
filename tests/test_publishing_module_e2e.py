@@ -38,9 +38,8 @@ def env(tmp_path, monkeypatch):
     set_integration_secret("telegram_publisher_bot_token", "GLOBAL-TOKEN")
     from core.app import app
     client = TestClient(app)
-    client.post("/api/workers/heartbeat", headers=WORKER, json={
-        "node_name": "pub-worker", "vram_mb": 0, "role": "publisher",
-        "capabilities": ["publishing"], "supported_tasks": ["publish"]})
+    from tests import media_harness as media
+    media.heartbeat(client, "pub-worker", vram_mb=0, capabilities=["publishing"], supported_tasks=["publish"])
     return {"client": client, "tmp": tmp_path}
 
 

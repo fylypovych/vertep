@@ -27,7 +27,9 @@ from core.dispatcher import available_worker
 from core.models import Job, JobStatus
 from core.outbound_only import inbound_port_violations
 from services import lora_trainer_service
-from worker.role_executor import execute_role_task
+from core.protocol.task import PROTOCOL_VERSION
+from core.version import WORKER_API, application_version
+from tests.media_harness import enroll_fixture_node, execute_fixture_task, heartbeat, node_worker_headers, worker_probe
 
 ROOT = Path(__file__).resolve().parents[1]
 PNG_SAMPLE = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
@@ -125,7 +127,7 @@ def test_lora_trainer_service_and_worker_execution(monkeypatch, tmp_path):
         "steps": 250,
         "rank": 16,
     }
-    artifacts = execute_role_task("gpu", task, _migration=True)
+    artifacts = execute_fixture_task("image", task)
     assert len(artifacts) == 1
     art = artifacts[0]
     assert art["kind"] == "lora"
@@ -140,9 +142,9 @@ def test_lora_trainer_service_and_worker_execution(monkeypatch, tmp_path):
     substituted = _substitute_placeholders({"1": {"inputs": {"lora_name": "{{LORA_MODEL}}"}}}, placeholder_values("t"))
     assert substituted["1"]["inputs"]["lora_name"] == art["contract"]["comfyui_lora_name"]
 
-    # Unauthorized non-GPU role refused
+    # Worker without image is refused
     with pytest.raises(PermissionError):
-        execute_role_task("voice", task, _migration=True)
+        execute_fixture_task("audio", task)
 
 
 def test_lora_dispatcher_capability_and_outbound_only_compose():
@@ -158,24 +160,27 @@ def test_lora_dispatcher_capability_and_outbound_only_compose():
         created_at=now,
     )
     gpu_no_lora = {
+        "worker_api": WORKER_API, "protocol_version": PROTOCOL_VERSION, "version": application_version(),
         "node_name": "gpu-gen",
-        "role": "gpu",
         "status": "READY",
         "vram_mb": 24576,
         "free_vram_mb": 24576,
         "capabilities": ["image_generation"],
+        "allowed_capabilities": ["image_generation"],
+        "self_test": {**worker_probe({'image'}), "evidence": {"media_capabilities": []}},
         "tested_capabilities": ["image_generation"],
         "supported_tasks": ["image"],
         "last_seen": now,
-        "self_test": {"status": "PASSED", "tested_at": now, "capabilities": ["image_generation"]},
     }
     gpu_lora = {
         **gpu_no_lora,
+        "worker_api": WORKER_API, "protocol_version": PROTOCOL_VERSION, "version": application_version(),
         "node_name": "gpu-lora",
         "capabilities": ["image_generation", "lora_training"],
+        "allowed_capabilities": ["image_generation", "lora_training"],
+        "self_test": {**worker_probe({'image'}), "evidence": {"media_capabilities": ['lora_training']}},
         "tested_capabilities": ["image_generation", "lora_training"],
         "supported_tasks": ["image", "lora_train"],
-        "self_test": {"status": "PASSED", "tested_at": now, "capabilities": ["image_generation", "lora_training"]},
     }
     assert available_worker([gpu_no_lora], job, task_type="lora_train") is None
     assert available_worker([gpu_no_lora, gpu_lora], job, task_type="lora_train")["node_name"] == "gpu-lora"
@@ -215,10 +220,11 @@ def test_core_queues_lora_and_imports_model_metadata(monkeypatch):
     name = "stabilityai/stable-diffusion-xl-base-1.0"
     queued = client.post(route, json={"base_model": name, "steps": 50})
     assert queued.status_code == 202, queued.text
-    worker = {"node_name": "test-lora", "role": "gpu", "vram_mb": 24576,
+    worker = {"node_name": "test-lora", "vram_mb": 24576,
               "capabilities": ["lora_training"], "supported_tasks": ["lora_train"]}
-    assert client.post("/api/workers/heartbeat", json=worker).status_code == 200
-    task = client.post("/api/tasks/claim", json=worker).json()["task"]
+    heartbeat(client, **worker)
+    worker_client = TestClient(app, headers=node_worker_headers(worker["node_name"]))
+    task = worker_client.post("/api/tasks/claim", json=worker).json()["task"]
     assert task["task_id"] == queued.json()["task_id"]
     assert task["character_references"][0]["filename"] == "portrait.png"
     header = b'{"lora":{"dtype":"F32","shape":[1],"data_offsets":[0,4]}}'
@@ -227,7 +233,7 @@ def test_core_queues_lora_and_imports_model_metadata(monkeypatch):
                 "base_model": name, "base_model_license": validate_base_model(name)["license"],
                 "comfyui_lora_name": "did_samogon/model.safetensors", "size": len(data),
                 "sha256": hashlib.sha256(data).hexdigest()}
-    result = client.post("/api/tasks/result", json={
+    result = worker_client.post("/api/tasks/result", json={
         "job_id": job.job_id, "task_id": task["task_id"], "node_name": "test-lora", "success": True,
         "artifacts": [{"contract": contract, "data_base64": base64.b64encode(data).decode()}],
     })

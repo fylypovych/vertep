@@ -1,8 +1,7 @@
 import { test, expect } from '@playwright/test';
 
-const status = { configured: false, selected_role: null, hardware: { architecture: 'x86_64' }, backends: ['ollama'],
-  roles: { core: { label: 'Основний сервер', modules: ['core'], capabilities: [] },
-           gpu: { label: 'GPU', modules: ['worker'], capabilities: ['image_generation'] } } };
+const status = { configured: false, setup_action: null, hardware: { architecture: 'x86_64' },
+  backends: ['ollama'], deployment_modules: ['image'] };
 const completed = { installation_id: 'id-1', installation_name: 'Vertep', manifest_sha256: 'abc', core_url: 'https://core',
   registration_token: 'VT-1', core_certificate: 'CERT', backup_key: 'SECRET-KEY' };
 
@@ -189,23 +188,23 @@ test('панель не веде на старий інтерфейс', async ({
   await expect(page.locator('text=Класичний дизайн')).toHaveCount(0);
 });
 
-test('можна вручну вимкнути недоступну GPU роль зі збереженням даних майстра', async ({ page }) => {
-  let selected: string[] = ['gpu'];
+test('можна вручну вимкнути недоступний модуль зображень зі збереженням даних майстра', async ({ page }) => {
+  let selected: string[] = ['image'];
   await page.route('**/api/setup', route => route.fulfill({ json: {
-    ...status, selected_role: 'core', selected_additional_roles: ['gpu'],
+    ...status, setup_action: 'install_core', selected_modules: ['image'],
   } }));
   await page.route('**/api/setup/selection', route => {
-    selected = route.request().postDataJSON()['additional_roles'];
+    selected = route.request().postDataJSON()['selected_modules'];
     return route.fulfill({ json: { accepted: true } });
   });
   await page.route('**/api/setup/health*', route => route.fulfill({ json: {
-    ready: !selected.includes('gpu'), required: selected.includes('gpu') ? ['gpu'] : ['core_api'],
-    checks: selected.includes('gpu') ? { gpu: 'OFFLINE' } : { core_api: 'OK' },
+    ready: !selected.includes('image'), required: selected.includes('image') ? ['gpu'] : ['core_api'],
+    checks: selected.includes('image') ? { gpu: 'OFFLINE' } : { core_api: 'OK' },
     details: { gpu: { code: 'health_gpu_unavailable' } },
   } }));
   await page.goto('/setup?token=abc');
-  await expect(page.locator('#nodeRole')).toBeDisabled();
-  await expect(page.locator('#setup-role-gpu')).toBeChecked();
+  await expect(page.locator('#setupAction')).toBeDisabled();
+  await expect(page.locator('#setup-module-image')).toBeChecked();
   const next = page.locator('#next');
   await next.click();
   await page.fill('#name', 'Тестова VM');
@@ -222,7 +221,7 @@ test('можна вручну вимкнути недоступну GPU роль
   await expect(next).toBeDisabled();
   await expect(page.locator('#health')).toContainText('GPU недоступний');
   for (let i = 0; i < 7; i++) await page.locator('#back').click();
-  await page.locator('#setup-role-gpu').uncheck();
+  await page.locator('#setup-module-image').uncheck();
   await next.click();
   await expect(page.locator('#name')).toHaveValue('Тестова VM');
   await next.click();
@@ -236,7 +235,7 @@ test('без виявленого GPU модуль зображень вимкн
   let selected: string[] = [];
   await page.route('**/api/setup', route => route.fulfill({ json: {
     ...status, hardware: { architecture: 'x86_64', gpu: { vendor: 'none' } },
-    selected_role: 'core', deployment_modules: ['image', 'text', 'brands', 'characters', 'storyboard'], selected_modules: ['image'],
+    setup_action: 'install_core', deployment_modules: ['image', 'text', 'brands', 'characters', 'storyboard'], selected_modules: ['image'],
   } }));
   await page.route('**/api/setup/selection', route => {
     selected = route.request().postDataJSON()['selected_modules'];
@@ -266,7 +265,7 @@ test('без виявленого GPU модуль зображень вимкн
 test('з модулем зображень GPU Worker чекає реєстрації після завершення, а не «Не застосовується»', async ({ page }) => {
   await page.route('**/api/setup', route => route.fulfill({ json: {
     ...status, hardware: { architecture: 'x86_64', gpu: { vendor: 'nvidia', name: 'RTX' } },
-    selected_role: 'core', deployment_modules: ['image', 'text'], selected_modules: ['image'],
+    setup_action: 'install_core', deployment_modules: ['image', 'text'], selected_modules: ['image'],
   } }));
   await page.route('**/api/setup/selection', route => route.fulfill({ json: { accepted: true } }));
   await page.route('**/api/setup/health*', route => route.fulfill({ json: {
@@ -322,9 +321,7 @@ test('універсальний вузол передає одноразови�
   let selection: Record<string, unknown> = {};
   let completion: Record<string, unknown> = {};
   await page.route('**/api/setup', route => route.fulfill({ json: {
-    ...status, deployment_modules: ['text'], selected_modules: [], roles: {
-      core: status.roles.core, worker: { label: 'Приєднати вузол', modules: [], capabilities: [] },
-    },
+    ...status, deployment_modules: ['text'], selected_modules: [],
   } }));
   await page.route('**/api/setup/health*', route => route.fulfill({
     json: { ready: true, required: ['docker'], checks: { docker: 'OK' } },
@@ -336,12 +333,12 @@ test('універсальний вузол передає одноразови�
   await page.route('**/api/setup/complete', route => {
     completion = route.request().postDataJSON();
     return route.fulfill({ json: {
-      installation_id: 'node-01', node_role: 'worker',
+      installation_id: 'node-01', setup_action: 'join_worker',
       core_url: 'https://core.example', installation_name: 'Node 01',
     } });
   });
   await page.goto('/setup?token=abc');
-  await page.selectOption('#nodeRole', 'worker');
+  await page.selectOption('#setupAction', 'join_worker');
   await page.fill('#coreUrl', 'https://core.example');
   await page.fill('#coreCertificate', 'PEM');
   await page.fill('#registrationToken', 'VT-ONE-TIME');
@@ -355,12 +352,14 @@ test('універсальний вузол передає одноразови�
   for (let step = 0; step < 3; step++) await next.click();
   await expect(page.locator('#health')).toBeVisible();
   await expect(next).toBeEnabled();
-  expect(selection).toMatchObject({ node_role: 'worker', selected_modules: [], ai_backend: 'skip' });
+  expect(selection).toMatchObject({ setup_action: 'join_worker', selected_modules: [], ai_backend: 'skip' });
   expect(selection).not.toHaveProperty('registration_token');
+  expect(selection).not.toHaveProperty('node_role');
   await next.click();
   await expect(page.locator('#manifest')).toBeVisible();
   expect(completion).toMatchObject({
-    node_role: 'worker', core_url: 'https://core.example',
+    setup_action: 'join_worker', core_url: 'https://core.example',
     core_certificate: 'PEM', registration_token: 'VT-ONE-TIME', ai_backend: 'skip',
   });
+  expect(completion).not.toHaveProperty('node_role');
 });

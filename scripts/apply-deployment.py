@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from adapters.comfyui_runtime import (build_expected_inventory, write_expected_inventory)
-from core.deployment_plan import ENGINE_RUNTIME_SERVICES, ENGINE_RUNTIMES, create_modular_plan, create_plan, deployment_request_fields, deployment_services, execution_profiles, plan_scope
+from core.deployment_plan import ENGINE_RUNTIME_SERVICES, ENGINE_RUNTIMES, create_modular_plan, deployment_request_fields, deployment_services, verify_plan
 from core.deployment_state import previous_selection_fields, selection_fields
 from core.persistent_data import (
     LEGACY_EPHEMERAL_ROOTS,
@@ -29,8 +29,8 @@ BOOTSTRAP_SERVICES = {"proxy", "core", "license-manager", "dispatcher", "schedul
                       "certificate-manager", "migrate", "postgres", "redis", "update-agent"}
 SAFE_VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z._+-]{0,63}")
 SAFE_MODEL = re.compile(r"[0-9A-Za-z][0-9A-Za-z._:/+-]{0,127}")
-ROLE_TASKS = {"gpu": {"image", "video", "assembly"}, "text": {"text", "assembly"}, "voice": {"voice"},
-              "publisher": {"publish"}, "backup": {"backup"}}
+MODULE_TASKS = {"image": {"image", "video", "assembly"}, "text": {"text", "assembly"},
+                "audio": {"voice"}, "publisher": {"publish"}, "backup": {"backup"}}
 
 
 def env_value(value: object, name: str) -> str:
@@ -89,7 +89,7 @@ def atomic_json(path: Path, value: dict) -> None:
     _atomic_write_text(path, json.dumps(value, ensure_ascii=False, indent=2) + "\n", 0o600)
 
 
-def runtime_inventory(root: Path, compose: list[str], selected: set[str], role: str,
+def runtime_inventory(root: Path, compose: list[str], selected: set[str], plan: dict,
                       version: str, runner=subprocess.run) -> dict:
     result = runner([*compose, "ps", "--all", "--format", "json", "--no-trunc"], check=True, timeout=120,
                     capture_output=True, text=True)
@@ -110,7 +110,7 @@ def runtime_inventory(root: Path, compose: list[str], selected: set[str], role: 
             rows.append({"service": item.get("Service"), "image": item.get("Image"),
                          "image_digest": digest, "state": item.get("State"),
                          "health": item.get("Health") or ""})
-    inventory = {"schema": 1, "version": version, "role": role,
+    inventory = {"schema": 2, "version": version, **selection_fields(plan),
                  "generated_at": datetime.now(timezone.utc).isoformat(),
                  "services": sorted(selected), "containers": rows}
     atomic_json(root / "config/runtime-inventory.json", inventory)
@@ -118,7 +118,7 @@ def runtime_inventory(root: Path, compose: list[str], selected: set[str], role: 
 
 
 def gpu_runtime_inventory(root: Path) -> dict | None:
-    """Write the expected ComfyUI runtime inventory of the GPU node.
+    """Write the expected ComfyUI runtime inventory of the GPU-capable Worker.
 
     The immutable component pins travel with the runtime bundle; the workflow and
     model digests are taken from the roots this deployment serves.  The Worker
@@ -385,7 +385,7 @@ def _module_status(containers: list[dict], modules: list[str]) -> dict:
 
 
 def _refresh_inventory_after_rollback(root: Path, compose: list[str], selected: set[str],
-                                      role: str, version: str, runner=subprocess.run) -> None:
+                                      plan: dict, version: str, runner=subprocess.run) -> None:
     """Rewrite runtime-inventory.json from the runtime that is actually present."""
     # Probe every service involved in the apply/rollback so the inventory
     # describes the real runtime set instead of the failed new plan.
@@ -394,7 +394,7 @@ def _refresh_inventory_after_rollback(root: Path, compose: list[str], selected: 
                    "state": item.get("State"), "health": item.get("Health") or ""}
                   for item in rows]
     previous = sorted(item.get("service") for item in containers if item.get("service"))
-    inventory = {"schema": 1, "version": version, "role": role,
+    inventory = {"schema": 2, "version": version, **selection_fields(plan),
                  "generated_at": datetime.now(timezone.utc).isoformat(),
                  "services": previous, "containers": containers,
                  "runtime_set_verified": True, "after_rollback": True}
@@ -454,67 +454,45 @@ def _apply(root: Path, runner=subprocess.run) -> dict:
     request_path = root / "config/deployment-request.json"
     original_request = request_path.read_bytes()
     request = json.loads(original_request)
-    if not isinstance(request, dict) or request.get("schema", 1) not in (1, 2):
-        raise ValueError("Непідтримуваний формат запиту розгортання")
+    if not isinstance(request, dict) or request.get("schema") != 2:
+        raise ValueError("Непідтримуваний формат запиту розгортання: потрібна схема 2")
     inventory = deployment_services(root / "config/deployment-services.json")
-    catalog_path = root / "config/node_roles.json"
-    modular_request = request.get("schema") == 2
-    if modular_request:
-        modules = request.get("selected_modules")
-        if (inventory is None or {"role", "additional_roles"} & request.keys()
-                or request.get("system_components") not in (["core", "worker"], ["worker"])
-                or not isinstance(modules, list)
-                or any(not isinstance(module, str) or module not in inventory["modules"] for module in modules)):
-            raise ValueError("Некоректний вибір системних компонентів або модулів")
-    role, additional_roles = plan_scope(request) if not modular_request else (request["system_components"][0], [])
-    roles = {}
-    if not modular_request:
-        roles = execution_profiles(inventory)
-        if roles is None:
-            roles = json.loads(catalog_path.read_text(encoding="utf-8"))
+    modules = request.get("selected_modules")
+    components = request.get("system_components")
+    if (inventory is None or {"role", "additional_roles"} & request.keys()
+            or components not in (["core", "worker"], ["worker"])
+            or not isinstance(modules, list)
+            or any(not isinstance(module, str) or module not in inventory["modules"] for module in modules)):
+        raise ValueError("Некоректний вибір системних компонентів або модулів")
+    node_kind = components[0]
     version = request.get("version")
     if not isinstance(version, str) or not SAFE_VERSION.fullmatch(version):
         raise ValueError("Deployment request містить некоректну версію")
     if version != current_version(root / ".env"):
         raise RuntimeError("Запит на розгортання створено для іншої версії Vertep")
-    if not modular_request:
-        additional_roles = request.get("additional_roles", [])
-    if not isinstance(additional_roles, list) or any(not isinstance(item, str) for item in additional_roles):
-        raise ValueError("Некоректний список додаткових ролей")
     engine_runtimes = request.get("engine_runtimes", [])
     if not isinstance(engine_runtimes, list) or any(not isinstance(item, str) for item in engine_runtimes):
         raise ValueError("Некоректний список runtime движків")
-    if modular_request:
-        plan = create_modular_plan(inventory, role, version, modules, engine_runtimes)
-        active_modules = [name for name in modules if name != "image"
-                          or environment_value(root / ".env", "GPU_VENDOR") != "none"]
-        executions = [inventory["execution"][name] for name in active_modules]
-        enabled_tasks = {"image": {"image", "video", "assembly"}, "audio": {"voice"},
-                         **{name: ROLE_TASKS[name] for name in ("text", "publisher", "backup")}}
-        tasks = {task for module in active_modules for task in enabled_tasks.get(module, ())}
-    else:
-        plan = create_plan(roles, role, version, additional_roles, engine_runtimes, inventory=inventory)
-        legacy_selection = [role] if role != "core" else additional_roles
-        executions = [roles.get(name, {}) for name in legacy_selection]
-        tasks = {task for name in legacy_selection for task in ROLE_TASKS.get(name, ())}
-    if modular_request and any(request.get(key) != value for key, value in deployment_request_fields(plan).items()):
+    plan = create_modular_plan(inventory, node_kind, version, modules, engine_runtimes)
+    active_modules = [name for name in modules if name != "image"
+                      or environment_value(root / ".env", "GPU_VENDOR") != "none"]
+    executions = [inventory["execution"][name] for name in active_modules]
+    tasks = {task for module in active_modules for task in MODULE_TASKS.get(module, ())}
+    if any(request.get(key) != value for key, value in deployment_request_fields(plan).items()):
         raise RuntimeError("Запит на розгортання не відповідає підписаному плану")
-    if request.get("plan_sha256") != plan["sha256"]:
-        # Schema-1 clients still correlate this legacy diagnostic.
-        raise RuntimeError("Запит на розгортання не відповідає підписаному каталогу ролей")
     core_url = request.get("core_url") or ""
-    if role != "core":
+    if node_kind == "worker":
         core_url = env_value(core_url, "CORE_URL").rstrip("/")
         parsed = urlsplit(core_url)
         if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
-                or (role == "worker" and not re.fullmatch(
-                    r"https://(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?", core_url))):
+                or not re.fullmatch(
+                    r"https://(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?", core_url)):
             raise ValueError("Вузол Worker потребує коректний HTTPS CORE URL")
     worker_env = {}
-    if role == "worker":
+    if node_kind == "worker":
         credentials = json.loads((root / "config/node-credentials.json").read_text(encoding="utf-8"))
         worker_id = env_value(credentials.get("worker_id"), "NODE_NAME")
-        if not worker_id or credentials.get("role") != role or not credentials.get("jwt"):
+        if not worker_id or not credentials.get("jwt"):
             raise ValueError("Вузол має пройти реєстрацію перед розгортанням")
         worker_env = {"NODE_NAME": worker_id, "CORE_CA_PATH": "/data/config/core-onboarding.crt"}
     model = request.get("ollama_model", "llama3.2")
@@ -526,11 +504,9 @@ def _apply(root: Path, runner=subprocess.run) -> dict:
     plan_path = root / "config/deployment-plan.json"
     previous_env = env_path.read_text(encoding="utf-8") if env_path.exists() else ""
     previous_plan = plan_path.read_text(encoding="utf-8") if plan_path.exists() else ""
-    try:
-        applied = json.loads(previous_plan) if previous_plan else {}
-        applied = applied if isinstance(applied, dict) else {}
-    except ValueError:
-        applied = {}
+    applied = json.loads(previous_plan) if previous_plan else {}
+    if previous_plan and (not isinstance(applied, dict) or not verify_plan(applied)):
+        raise ValueError("Попередній план не підтримується: потрібен валідний план схеми 2")
     previous_services = set(applied.get("services") or [])
     new_services = set(plan["services"])
     if environment_value(env_path, "GPU_VENDOR") == "none":
@@ -538,8 +514,8 @@ def _apply(root: Path, runner=subprocess.run) -> dict:
         new_services.discard("comfyui")
     status = {"state": "APPLYING", "phase": "PREPARING", "version": version,
               "request_id": request.get("request_id"), "plan_sha256": plan["sha256"],
-              **selection_fields(plan if modular_request else request),
-              **previous_selection_fields(applied, modular_request), "services": sorted(new_services),
+              **selection_fields(plan),
+              **previous_selection_fields(applied), "services": sorted(new_services),
               "updated_at": datetime.now(timezone.utc).isoformat()}
 
     def phase(name):
@@ -589,9 +565,7 @@ def _apply(root: Path, runner=subprocess.run) -> dict:
         return _restore_runtime(compose_command(), previous_services, new_services, runner)
 
     runtimes = [ENGINE_RUNTIMES[runtime] for runtime in plan.get("engine_runtimes", [])]
-    modular = plan["schema"] == 2
     update_env(env_path, {
-        **({} if modular else {"NODE_ROLE": role}),
         # The local Worker executes the assembly of an engine runtime in the plan (#456).
         "NODE_ENGINE_RUNTIMES": ",".join(plan.get("engine_runtimes", [])),
         "NODE_CAPABILITIES": ",".join(sorted({capability
@@ -600,23 +574,18 @@ def _apply(root: Path, runner=subprocess.run) -> dict:
                                               | {capability for runtime in runtimes for capability in runtime["capabilities"]})),
         "SUPPORTED_TASKS": ",".join(sorted(tasks
                                            | {task for runtime in runtimes for task in runtime["tasks"]})),
-        "WORKER_REQUIRE_GPU": "false" if role == "core" else
-                              ("true" if ("image" in active_modules if modular_request else role == "gpu") else "false"),
+        "WORKER_REQUIRE_GPU": "true" if node_kind == "worker" and "image" in active_modules else "false",
         "CORE_URL": core_url,
         "CORE_ADDRESS": core_url,
         "REGISTRATION_TOKEN": "",
         **worker_env,
-    }, obsolete=frozenset({"NODE_ADDITIONAL_ROLES", "NODE_ROLE"} if modular else {"NODE_ADDITIONAL_ROLES"}))
+    }, obsolete=frozenset({"NODE_ADDITIONAL_ROLES", "NODE_ROLE"}))
     atomic_json(plan_path, plan)
     compose = compose_command()
     selected = new_services
     # Engine runtimes are managed too, so removing one from the plan stops it (#456).
-    if inventory is not None:
-        packaged_services = {*inventory["core"], *inventory["worker"],
-                             *(service for services in inventory["modules"].values() for service in services)}
-    else:
-        packaged_services = {service for definition in roles.values() if isinstance(definition, dict)
-                             for service in definition["services"]}
+    packaged_services = {*inventory["core"], *inventory["worker"],
+                         *(service for services in inventory["modules"].values() for service in services)}
     all_services = BOOTSTRAP_SERVICES | ENGINE_RUNTIME_SERVICES | packaged_services
     unwanted = sorted(all_services - selected)
     # Rescue legacy ephemeral roots from the live containers before any
@@ -652,10 +621,10 @@ def _apply(root: Path, runner=subprocess.run) -> dict:
         # The CORE host's own Worker can enroll only after the First Run Wizard completes
         # (CORE answers 503 until then), so waiting for it here would roll the wizard's own
         # deployment back. After completion its readiness is the required local_worker check.
-        awaiting_enrollment = ({"worker"} if role == "core" and "worker" in selected
+        awaiting_enrollment = ({"worker"} if node_kind == "core" and "worker" in selected
                                and not (root / "config/installation.json").is_file() else set())
         wait_for_healthy(compose, selected - awaiting_enrollment, runner)
-        inventory = runtime_inventory(root, compose, selected, role, version, runner)
+        inventory = runtime_inventory(root, compose, selected, plan, version, runner)
         # Set-equality: the observed runtime set must match the intended plan.
         observed = {item["service"] for item in inventory["containers"]}
         missing = selected - observed
@@ -720,7 +689,7 @@ def _apply(root: Path, runner=subprocess.run) -> dict:
             try:
                 _refresh_inventory_after_rollback(
                     root, compose, selected | set(rollback_result.get("expected_services", [])),
-                    role, version, runner)
+                    applied, version, runner)
                 rollback_result["inventory_refreshed"] = True
             except Exception as inventory_error:  # pragma: no cover - defensive
                 rollback_result["inventory_refreshed"] = False
@@ -1006,7 +975,7 @@ def main() -> None:
     if modules_requested:
         try:
             apply_modules(root)
-        except Exception as error:  # the role deployment below must still run
+        except Exception as error:  # the system deployment below must still run
             print(f"Запуск модулів не вдався: {error}", file=sys.stderr)
     if (root / "config/deployment-request.json").is_file() or not modules_requested:
         try:

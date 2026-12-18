@@ -9,6 +9,9 @@ from pathlib import Path
 from adapters.comfyui import _substitute_placeholders, placeholder_values
 from core.dispatcher import available_worker
 from core.models import Job, JobStatus
+from core.protocol.task import PROTOCOL_VERSION
+from core.version import WORKER_API, application_version
+from tests.media_harness import worker_probe
 from core.workflows import WorkflowRegistry, workflow_min_vram_mb
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -55,10 +58,11 @@ def test_dispatcher_requires_32gb_for_ltx23():
 
     def gpu(name: str, vram: int) -> dict:
         return {
-            "node_name": name, "role": "gpu", "status": "READY", "gpu_available": True,
+            "node_name": name, "status": "READY", "gpu_available": True,
             "vram_mb": vram, "free_vram_mb": vram, "supported_tasks": ["video"],
             "capabilities": ["video_generation"], "tested_capabilities": ["video_generation"], "last_seen": now,
-            "self_test": {"status": "PASSED", "tested_at": now, "capabilities": ["video_generation"]},
+            "worker_api": WORKER_API, "protocol_version": PROTOCOL_VERSION, "version": application_version(),
+            "allowed_capabilities": ["video_generation"], "self_test": worker_probe({"image"}),
         }
 
     job = Job(job_id="job-ltx", topic="t", character_id="c1", priority=5, status=JobStatus.NEW,

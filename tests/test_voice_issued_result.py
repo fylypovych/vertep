@@ -12,6 +12,7 @@ Criteria covered:
 from __future__ import annotations
 
 import base64
+from tests.media_harness import execute_fixture_task, ready_worker
 import hashlib
 import io
 import json
@@ -127,14 +128,14 @@ def test_dispatcher_refuses_unsupported_espeak_provider():
     advertised must be refused at dispatch time."""
     job = Job(job_id="j1", topic="t", character_id="c", priority=1,
               status=JobStatus.NEW, created_at=utc_now())
-    real = {
+    real = ready_worker("audio", **{
         "node_name": "real-voice", "last_seen": utc_now(),
         "status": "FREE", "capabilities": ["speech_synthesis"],
         "supported_tasks": ["voice"], "voice_catalog": {
             "voices": ["uk"], "models": ["uk_male"],
             "languages": ["uk"], "providers": ["espeak-ng"],
         }, "vram_mb": 0,
-    }
+    })
     # "none" / "mock" are not backed by the espeak runtime → refused.
     assert available_worker([real], job, task_type="voice",
                             voice_requirements={"voice": "uk", "provider": "none"}) is None
@@ -151,7 +152,7 @@ def test_dispatcher_rejects_unsupported_speed_outside_runtime_range():
     """Issue #165.1: speed outside the espeak range (80..450) is refused."""
     job = Job(job_id="j2", topic="t", character_id="c", priority=1,
               status=JobStatus.NEW, created_at=utc_now())
-    full = {
+    full = ready_worker("audio", **{
         "node_name": "full-voice", "last_seen": utc_now(),
         "status": "FREE", "capabilities": ["speech_synthesis"],
         "supported_tasks": ["voice"], "voice_catalog": {
@@ -159,7 +160,7 @@ def test_dispatcher_rejects_unsupported_speed_outside_runtime_range():
             "languages": ["uk"], "providers": ["espeak-ng"],
             "speed_range": {"min": 80, "max": 450},
         }, "vram_mb": 0,
-    }
+    })
     assert available_worker([full], job, task_type="voice",
                             voice_requirements={"voice": "uk", "speed": 500}) is None
     assert available_worker([full], job, task_type="voice",
@@ -279,7 +280,7 @@ def test_voice_worker_produces_verifiable_audio_contract(monkeypatch, tmp_path):
     monkeypatch.setattr(role_executor.httpx, "post", lambda *args, **kwargs:
                         _Response({"audio_base64": base64.b64encode(audio).decode(),
                                    "mime_type": "audio/wav", "engine": "espeak-ng"}))
-    artifacts = role_executor.execute_role_task("voice", task)
+    artifacts = execute_fixture_task("audio", task)
     assert len(artifacts) == 1
     artifact = artifacts[0]
     assert artifact["kind"] == "audio"
@@ -309,5 +310,5 @@ def test_voice_disabled_provider_is_rejected_without_runtime_call(monkeypatch):
     monkeypatch.setattr(role_executor.httpx, "post", _post)
     task = {"task": "voice", "topic": "x", "provider": "disabled"}
     with pytest.raises(RuntimeError, match="disabled"):
-        role_executor.execute_role_task("voice", task)
+        execute_fixture_task("audio", task)
     assert called["post"] is False

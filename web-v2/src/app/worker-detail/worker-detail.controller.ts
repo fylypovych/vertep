@@ -9,8 +9,9 @@ import { WorkersApiService } from '../core/api/workers.api';
 import { ToastService } from '../core/services/toast.service';
 import { PolicyService } from '../core/services/policy.service';
 import { NodeDetail, NodeActionPayload } from '../core/models';
-import { percentLabel, roleLabel, workerStatusLabel } from '../core/presentation';
+import { percentLabel, nodePlacementLabel, workerStatusLabel } from '../core/presentation';
 import { VertepDatePipe } from '../shared/vertep-date.pipe';
+import { presentNodeSelfTest } from '../mc/pages/mc-node-self-test';
 
 @Directive()
 export abstract class WorkerDetailController implements OnInit, OnDestroy {
@@ -73,7 +74,7 @@ export abstract class WorkerDetailController implements OnInit, OnDestroy {
     return workerStatusLabel(n.status);
   });
 
-  nodeTypeLabel(role: string): string { return roleLabel(role); }
+  nodeTypeLabel = nodePlacementLabel;
   nodeStatus(status: string): string { return workerStatusLabel(status); }
   percent(value?: number | null): string { return percentLabel(value) ?? '—'; }
   capabilityBackends(): Array<{ capability: string; backend: string }> {
@@ -93,12 +94,9 @@ export abstract class WorkerDetailController implements OnInit, OnDestroy {
     return diffMin + 'хв';
   });
 
-  selfTestStatus = computed(() => {
-    const n = this.node();
-    if (!n) return null;
-    const combined = n.runtime?.self_test || n.self_test;
-    if (!combined || typeof combined !== 'object') return null;
-    return JSON.stringify(combined, null, 2);
+  readonly selfTestReport = computed(() => {
+    const node = this.node();
+    return presentNodeSelfTest(node?.runtime?.self_test ?? node?.self_test, !!node?.update_state?.self_test_requested_at);
   });
 
   isBusy = computed(() => {

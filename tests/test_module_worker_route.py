@@ -56,10 +56,14 @@ def runtimes():
         server.shutdown(); server.server_close(); thread.join(timeout=3)
 
 
-@pytest.mark.parametrize("role,name,task_type", [("text", "text", "text"), ("gpu", "image", "image"), ("voice", "audio", "voice")])
-def test_stock_worker_shadow_switch_rollback(role, name, task_type, runtimes, tmp_path, monkeypatch):
+@pytest.mark.parametrize("name,task_type", [("text", "text"), ("image", "image"), ("audio", "voice")])
+def test_stock_worker_shadow_switch_rollback(name, task_type, runtimes, tmp_path, monkeypatch):
     url, calls = runtimes
-    monkeypatch.setenv("NODE_ROLE", role)
+    from core.deployment_plan import create_modular_plan, deployment_services
+    from core.version import application_version
+    plan = create_modular_plan(deployment_services(), "worker", application_version(), [name])
+    (tmp_path / "deployment-plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    monkeypatch.setenv("NODE_CONFIG_PATH", str(tmp_path / "node-credentials.json"))
     monkeypatch.setenv("NODE_NAME", "controlled-worker")
     monkeypatch.setenv("DEMO_MODE", "false")
     monkeypatch.setenv("OLLAMA_URL", url)
@@ -76,10 +80,10 @@ def test_stock_worker_shadow_switch_rollback(role, name, task_type, runtimes, tm
     (workflows / "image/demo.json").write_text('{"1":{"inputs":{"text":"{{TOPIC}}"}}}')
     monkeypatch.setenv("WORKFLOWS_ROOT", str(workflows))
     outputs = []
-    for index, mode in enumerate(("role", "shadow", "module", "role")):
+    for index, mode in enumerate(("executor", "shadow", "module", "executor")):
         monkeypatch.setenv(f"VERTEP_{name.upper()}_MODULE_ENABLED", str(mode == "module").lower())
         monkeypatch.setenv(f"VERTEP_{name.upper()}_MODULE_SHADOW", str(mode == "shadow").lower())
-        result = execute_task(None, {"task": task_type, "task_id": f"migration-{role}-{index}", "job_id": "migration-job",
+        result = execute_task(None, {"task": task_type, "task_id": f"migration-{name}-{index}", "job_id": "migration-job",
             "lease_id": f"lease-{index}", "topic": "Actual migration", "voice": "uk", "provider": "controlled",
             "workflow": "workflows/image/demo.json"}, "controlled-worker")
         assert result["success"], result
@@ -92,4 +96,4 @@ def test_stock_worker_shadow_switch_rollback(role, name, task_type, runtimes, tm
     assert len(set(outputs)) == 1
     assert len(calls) == 4  # Shadow computes business logic twice, provider only once.
     state = json.loads((tmp_path / "module-state" / name / "state.json").read_text())
-    assert state["last_task"] == f"migration-{role}-2"
+    assert state["last_task"] == f"migration-{name}-2"

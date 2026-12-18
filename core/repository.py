@@ -30,7 +30,7 @@ class StateRepository(ABC):
     def save_worker(self, worker: dict) -> None: ...
 
     @abstractmethod
-    def load_workers(self, role: str | None = None, status: str | None = None, capability: str | None = None) -> Iterable[dict]: ...
+    def load_workers(self, status: str | None = None, capability: str | None = None) -> Iterable[dict]: ...
 
     @abstractmethod
     def append_event(self, job_id: str, created_at: str, message: str) -> None: ...
@@ -121,14 +121,12 @@ class FileRepository(StateRepository):
             current[worker["node_name"]] = worker
             atomic_write_json(self.worker_file, current)
 
-    def load_workers(self, role: str | None = None, status: str | None = None, capability: str | None = None) -> Iterable[dict]:
+    def load_workers(self, status: str | None = None, capability: str | None = None) -> Iterable[dict]:
         with _workers_io_lock:
             try:
                 workers = list(json.loads(self.worker_file.read_text(encoding="utf-8")).values())
             except (OSError, ValueError):
                 workers = []
-        if role:
-            workers = [worker for worker in workers if worker.get("role") == role]
         if status:
             workers = [worker for worker in workers if worker.get("status") == status]
         if capability:
@@ -213,10 +211,8 @@ class MemoryRepository(StateRepository):
     def save_worker(self, worker: dict) -> None:
         self.workers[worker["node_name"]] = dict(worker)
 
-    def load_workers(self, role: str | None = None, status: str | None = None, capability: str | None = None) -> Iterable[dict]:
+    def load_workers(self, status: str | None = None, capability: str | None = None) -> Iterable[dict]:
         workers = list(self.workers.values())
-        if role:
-            workers = [worker for worker in workers if worker.get("role") == role]
         if status:
             workers = [worker for worker in workers if worker.get("status") == status]
         if capability:
@@ -317,12 +313,10 @@ class PostgresRepository(StateRepository):
                 capabilities=excluded.capabilities""", (worker["node_name"], worker["status"], worker["last_seen"],
                                                          json.dumps(worker)))
 
-    def load_workers(self, role: str | None = None, status: str | None = None, capability: str | None = None) -> Iterable[dict]:
+    def load_workers(self, status: str | None = None, capability: str | None = None) -> Iterable[dict]:
         with self.psycopg.connect(self.dsn) as connection, connection.cursor() as cursor:
             cursor.execute("SELECT capabilities FROM workers")
             workers = [row[0] for row in cursor.fetchall()]
-            if role:
-                workers = [worker for worker in workers if worker.get("role") == role]
             if status:
                 workers = [worker for worker in workers if worker.get("status") == status]
             if capability:

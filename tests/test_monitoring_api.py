@@ -39,7 +39,7 @@ def _worker_headers(node_name: str = "test-node") -> dict:
 
 def test_watchdog_accepts_valid_body_and_persists(monkeypatch, tmp_path):
     client, update_dir = _client(monkeypatch, tmp_path, NODE_API_TOKEN=None)
-    payload = {"role": "gpu", "restarted": True, "checks": {"gpu": ["True", "Tesla T4"]}}
+    payload = {"system_components": ["worker"], "restarted": True, "checks": {"gpu": ["True", "Tesla T4"]}}
     resp = client.post("/api/watchdog/report", json=payload, headers=_worker_headers())
     assert resp.status_code == 200
     assert resp.json() == {"accepted": True}
@@ -52,7 +52,7 @@ def test_watchdog_accepts_valid_body_and_persists(monkeypatch, tmp_path):
 
 def test_watchdog_rejects_invalid_worker_token(monkeypatch, tmp_path):
     client, update_dir = _client(monkeypatch, tmp_path, NODE_API_TOKEN="some-expected-token")
-    resp = client.post("/api/watchdog/report", json={"role": "text"},
+    resp = client.post("/api/watchdog/report", json={"system_components": ["worker"]},
                        headers={"x-vertep-node-name": "text-1",
                                 "x-vertep-token": "wrong-token"})
     assert resp.status_code == 401
@@ -83,7 +83,7 @@ def test_watchdog_reports_accumulate_history(monkeypatch, tmp_path):
 def _patch_checks(monkeypatch, checks):
     # Falsy lists/tuples are not required for testenv; force a fully controlled result.
     status = "UNHEALTHY" if any(isinstance(v, tuple) and v[0] is False for v in checks.values()) else "HEALTHY"
-    monkeypatch.setattr("core.api.observability._run_health_checks", lambda _role=None: checks)
+    monkeypatch.setattr("core.api.observability._run_health_checks", lambda _component=None: checks)
     monkeypatch.setattr("core.api.observability._health_status", lambda c: status)
     return status
 
@@ -231,10 +231,15 @@ def test_acknowledge_alert_endpoint(monkeypatch, tmp_path):
 # node entity, an operator acknowledges it, and the node's return resolves the
 # same durable alert (history kept).  The real Monitoring Node stays in ir #54.
 
-def _heartbeat_gpu(client, node_name):
+def _heartbeat_worker(client, node_name):
+    from datetime import datetime, timezone
+    from core.version import WORKER_API
+
     return client.post("/api/workers/heartbeat", json={
-        "node_name": node_name, "role": "gpu", "status": "FREE",
-        "vram_mb": 8192, "capabilities": ["image_generation"],
+        "node_name": node_name, "worker_api": WORKER_API, "status": "FREE",
+        "vram_mb": 8192, "capabilities": [],
+        "self_test": {"status": "PASSED", "checked_at": datetime.now(timezone.utc).isoformat(),
+                      "module_results": {}},
     }, headers=_worker_headers(node_name))
 
 
@@ -244,7 +249,7 @@ def test_disposable_worker_failure_alert_ack_and_resolution(monkeypatch, tmp_pat
     client, _ = _client(monkeypatch, tmp_path, NODE_API_TOKEN=None)
     node = "gpu-disposable"
 
-    assert _heartbeat_gpu(client, node).status_code == 200
+    assert _heartbeat_worker(client, node).status_code == 200
 
     # Heartbeat goes stale -> probe/listing reports OFFLINE and reconcile raises
     # a firing WORKER_OFFLINE alert bound to the node entity.
@@ -265,7 +270,7 @@ def test_disposable_worker_failure_alert_ack_and_resolution(monkeypatch, tmp_pat
 
     # The node returns -> reconcile resolves the *same* alert and keeps history.
     monkeypatch.setenv("HEARTBEAT_TIMEOUT", "3600")
-    assert _heartbeat_gpu(client, node).status_code == 200
+    assert _heartbeat_worker(client, node).status_code == 200
     resolved = [a for a in client.get("/api/alerts").json() if a["id"] == alert_id]
     assert resolved and resolved[0]["state"] == "resolved"
 
@@ -477,7 +482,7 @@ def test_full_alert_lifecycle_e2e(monkeypatch, tmp_path):
 
     # 4) Simulate recovery: worker returns online so reconcile resolves the alert.
     monkeypatch.setattr("core.api.observability.workers", lambda *a, **k: [{
-        "node_name": "gpu-1", "role": "gpu", "status": "ONLINE", "capabilities": [],
+        "node_name": "gpu-1", "status": "ONLINE", "capabilities": [],
         "hardware": {}, "version": "1.0.0",
     }])
     # Trigger reconciliation via GET /api/alerts.
@@ -576,13 +581,10 @@ def test_prometheus_metrics_re_exports_worker_availability(monkeypatch, tmp_path
     """CORE aggregates outbound-only workers so Prometheus can alert on them."""
     from core.telegram.handlers import store
     client, _ = _client(monkeypatch, tmp_path, NODE_API_TOKEN=None)
-    for node, role in (("gpu-1", "gpu"), ("text-1", "text")):
-        resp = client.post("/api/workers/heartbeat", json={
-            "node_name": node, "role": role, "vram_mb": 0,
-            "capabilities": [], "supported_tasks": []},
-            headers=_worker_headers(node))
+    for node in ("gpu-1", "text-1"):
+        resp = _heartbeat_worker(client, node)
         assert resp.status_code == 200, resp.text
     text = client.get("/metrics").text
     assert f"vertep_workers_expected {len(store.workers)}" in text
-    assert 'vertep_worker_up{node="gpu-1",role="gpu"} 1' in text
-    assert 'vertep_worker_up{node="text-1",role="text"} 1' in text
+    assert 'vertep_worker_up{node="gpu-1"} 1' in text
+    assert 'vertep_worker_up{node="text-1"} 1' in text

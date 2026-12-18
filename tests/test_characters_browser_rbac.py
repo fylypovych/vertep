@@ -38,7 +38,7 @@ def test_owner_non_owner_and_admin_through_the_gateway_in_the_browser(module_run
     c = config_contour
     url, api = c["url"], c["api"]
     done = httpx.post(url + "/api/setup/complete", headers=SETUP, timeout=60, json={
-        "node_role": "core", "installation_name": "CORE", "username": "admin", "password": PASSWORD,
+        "setup_action": "install_core", "installation_name": "CORE", "username": "admin", "password": PASSWORD,
         "password_confirmation": PASSWORD, "ai_backend": "skip"})
     assert done.status_code == 200, done.text
     for brand in ("brand-a", "brand-b"):
@@ -50,13 +50,16 @@ def test_owner_non_owner_and_admin_through_the_gateway_in_the_browser(module_run
 
     # -- the node that runs the module container: enrollment and its own service ----
     from core.node_registry import create_node_csr
-    token = api.post("/api/nodes/registration-tokens", json={"role": "text"}).json()["token"]
+    from core.version import WORKER_API
+    token = api.post("/api/nodes/registration-tokens", json={}).json()["token"]
     enrolled = httpx.post(url + "/api/nodes/register", timeout=30, json={
         "registration_token": token, "node_id": "cpu-node", "csr": create_node_csr("cpu-node", tmp_path / "pki"),
         "capabilities": ["text_generation"], "version": "test", "enrollment_id": "cpu-node-characters",
         "hardware": {"gpu_available": False, "vram_mb": 0, "cpu_cores": 4, "ram_mb": 8192}})
     assert enrolled.status_code == 200, enrolled.text
     node_auth = {"X-Vertep-Token": enrolled.json()["jwt"]}
+    granted = api.put("/api/nodes/cpu-node/capabilities", json={"allowed_capabilities": ["text_generation"]})
+    assert granted.status_code == 200, granted.text
     monkeypatch.setenv("VERTEP_CORE_URL", url)
     monkeypatch.setenv("VERTEP_MODULE_TOKEN", "pending")
     monkeypatch.setenv("CHARACTERS_ROOT", str(tmp_path / "module-data" / "characters"))
@@ -72,10 +75,11 @@ def test_owner_non_owner_and_admin_through_the_gateway_in_the_browser(module_run
 
     def heartbeat():
         return httpx.post(url + "/api/workers/heartbeat", headers=node_auth, timeout=30, json={
-            "node_name": "cpu-node", "role": "text", "status": "FREE", "runtime_instance_id": "cpu-node-1",
+            "node_name": "cpu-node", "worker_api": WORKER_API, "status": "FREE", "runtime_instance_id": "cpu-node-1",
             "capabilities": ["text_generation"], "gpu_available": False, "vram_mb": 0, "cpu_cores": 4,
             "ram_mb": 8192, "module_inventory": inventory,
-            "self_test": {"status": "PASSED", "role": "text", "checked_at": datetime.now(timezone.utc).isoformat()}})
+            "self_test": {"status": "PASSED", "checked_at": datetime.now(timezone.utc).isoformat(),
+                          "module_results": {"text": {"status": "PASSED"}}}})
 
     def keep_reporting():
         while not stop.wait(1):

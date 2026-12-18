@@ -13,7 +13,7 @@ async function openModules(page: import('@playwright/test').Page, gpuInstance: (
       return route.fulfill({ json: { node_ids: placement } });
     }
     if (path.endsWith('/nodes/module-catalog')) return route.fulfill({ json: {
-      modules: [{ module_id: 'image', label: 'GPU Node', version: '1.0.0', bundled: true,
+      modules: [{ module_id: 'image', label: 'Зображення та відео', version: '1.0.0', bundled: true,
         state: 'INSTALLED', requires_gpu: true, placement, permissions: [],
         nodes: [
           { node_id: 'gpu', compatible_reasons: [], runtime_missing: false, instance: gpuInstance() },
@@ -21,9 +21,9 @@ async function openModules(page: import('@playwright/test').Page, gpuInstance: (
             instance: { state: 'NOT_READY', reasons: ['self_test_not_passed'], version: '1.0.0' } },
         ],
       }],
-      nodes: [{ node_id: 'gpu', role: 'gpu', gpu_available: gpuAvailable }, { node_id: 'cpu', role: 'core' }],
+      nodes: [{ node_id: 'gpu', is_core_local: false, gpu_available: gpuAvailable }, { node_id: 'cpu', is_core_local: true }],
     } });
-    if (path.endsWith('/system/roles')) return route.fulfill({ json: { active_roles: [], queued: false, deployment: null } });
+    if (path.endsWith('/system/modules')) return route.fulfill({ json: { active_modules: [], queued: false, deployment: null } });
     return route.fulfill({ json: {} });
   });
   await page.goto('/modules');
@@ -86,23 +86,23 @@ test('підготовка GPU на CORE передає лише каноніч�
     const request = route.request();
     const path = new URL(request.url()).pathname;
     if (path.endsWith('/session')) return route.fulfill({ json: { authenticated: true, user: 'admin', username: 'admin', role: 'admin' } });
-    if (path.endsWith('/system/roles')) {
+    if (path.endsWith('/system/modules')) {
       if (request.method() === 'POST') {
-        events.push(['prepare', request.postDataJSON().roles]);
+        events.push(['prepare', request.postDataJSON().selected_modules]);
         return route.fulfill({ json: { state: 'QUEUED' } });
       }
-      return route.fulfill({ json: { active_roles: ['audio', 'image'], queued: false, deployment: null } });
+      return route.fulfill({ json: { active_modules: ['audio', 'image'], queued: false, deployment: null } });
     }
     if (path.endsWith('/nodes/module-registry/placement/image')) {
       events.push(['placement', request.postDataJSON().node_ids]);
       return route.fulfill({ json: { node_ids: ['core'] } });
     }
     if (path.endsWith('/nodes/module-catalog')) return route.fulfill({ json: {
-      modules: [{ module_id: 'image', label: 'GPU Node', version: '1.0.0', bundled: true,
-        state: 'INSTALLED', runtime_role: 'gpu', requires_gpu: true, placement: [], permissions: [],
+      modules: [{ module_id: 'image', label: 'Зображення та відео', version: '1.0.0', bundled: true,
+        state: 'INSTALLED', runtime_module: 'image', requires_gpu: true, placement: [], permissions: [],
         nodes: [{ node_id: 'core', compatible_reasons: [], runtime_missing: true, instance: null }],
       }],
-      nodes: [{ node_id: 'core', role: 'core', gpu_available: true }],
+      nodes: [{ node_id: 'core', is_core_local: true, gpu_available: true }],
     } });
     return route.fulfill({ json: {} });
   });

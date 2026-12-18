@@ -23,7 +23,7 @@ def test_installation_manifest_filters_administrator_from_file(monkeypatch, tmp_
     resp = client.get("/api/system/installation-manifest")
     assert resp.status_code == 200
     data = resp.json()
-    assert data.get("node_role") == "core"
+    assert "node_role" not in data
     assert "administrator" not in data
 
 

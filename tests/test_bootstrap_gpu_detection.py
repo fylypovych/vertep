@@ -133,7 +133,7 @@ def test_hardware_recheck_removes_stale_comfyui_even_if_plan_selected_it(tmp_pat
 
 def test_dropped_services_are_removed_after_the_selected_services_start():
     position = REMOVE_DROPPED.search(BOOTSTRAP).start()
-    assert BOOTSTRAP.index('"${compose[@]}" up -d --remove-orphans "${role_services[@]}"') < position
+    assert BOOTSTRAP.index('"${compose[@]}" up -d --remove-orphans "${selected_services[@]}"') < position
     assert position < BOOTSTRAP.index("deadline=$((SECONDS+600))")
 
 

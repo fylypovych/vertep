@@ -18,6 +18,8 @@ import io
 from types import SimpleNamespace
 
 import pytest
+
+from tests import media_harness
 from fastapi.testclient import TestClient
 
 from adapters.ffmpeg import FFmpegAdapter
@@ -83,9 +85,7 @@ def _write_character(root, character_id, voice=None):
 
 
 def _heartbeat(client, node_name, **overrides):
-    payload = {"node_name": node_name, "vram_mb": 4096}
-    payload.update(overrides)
-    return client.post("/api/workers/heartbeat", json=payload, headers=_worker_headers())
+    return media_harness.heartbeat(client, node_name, **overrides)
 
 
 class _Response:
@@ -161,7 +161,7 @@ def _new_voice_job(client, monkeypatch, tmp_path, character_id="voicechar"):
     _setup_e2e(monkeypatch)
     _heartbeat(client, "image-worker", supported_tasks=["image"],
                capabilities=["image_generation"])
-    _heartbeat(client, "voice-worker", supported_tasks=["voice"], role="voice",
+    _heartbeat(client, "voice-worker", supported_tasks=["voice"],
                capabilities=["speech_synthesis"],
                voice_catalog={"voices": ["uk"], "models": ["uk_male"]})
     return client.post("/api/jobs", json={"topic": "Acceptance",
@@ -169,8 +169,8 @@ def _new_voice_job(client, monkeypatch, tmp_path, character_id="voicechar"):
 
 
 def _complete_script_task(client, job_id, node_name="text-worker"):
-    _heartbeat(client, node_name, role="text",
-               capabilities=["text_generation"], supported_tasks=["text"])
+    _heartbeat(client, node_name,
+               capabilities=["text_generation"], supported_tasks=["script", "storyboard"])
     task = None
     for _ in range(100):
         resp = client.post("/api/tasks/claim",
@@ -180,7 +180,7 @@ def _complete_script_task(client, job_id, node_name="text-worker"):
             break
         time.sleep(0.01)
     assert task and task.get("task") == "script"
-    [artifact] = role_executor.execute_role_task("text", task)
+    [artifact] = media_harness.execute_fixture_task("text", task)
     resp = client.post("/api/tasks/result", json={
         "job_id": job_id, "task_id": task["task_id"],
         "node_name": node_name, "success": True, "artifacts": [artifact]})
@@ -369,7 +369,7 @@ class TestContractMandatory:
                             lambda *a, **k: _Response(
                                 {"audio_base64": base64.b64encode(audio).decode(),
                                  "mime_type": "audio/wav", "engine": "espeak-ng"}))
-        [artifact] = role_executor.execute_role_task("voice", {
+        [artifact] = media_harness.execute_fixture_task("audio", {
             "task": "voice", "topic": "привіт", "provider": "mock",
             "voice": "uk", "language": "uk", "model": "uk_male",
             "scene_id": "sc-1", "character_id": "ch-1", "speed": 160})
@@ -432,7 +432,7 @@ class TestTTSDuplicateResult:
                             lambda *a, **k: _Response(
                                 {"audio_base64": base64.b64encode(_make_wav()).decode(),
                                  "mime_type": "audio/wav", "engine": "espeak-ng"}))
-        [artifact] = role_executor.execute_role_task("voice", tts_task)
+        [artifact] = media_harness.execute_fixture_task("audio", tts_task)
         resp1 = client.post("/api/tasks/result", json={
             "job_id": job_id, "task_id": tts_task["task_id"],
             "node_name": "voice-worker", "success": True,
@@ -526,7 +526,7 @@ class TestTTSTaskMetadataFlow:
     def test_disabled_provider_rejects(self, monkeypatch):
         monkeypatch.setattr(role_executor.httpx, "post", lambda *a, **k: (_ for _ in ()).throw(AssertionError("should not be called")))
         try:
-            role_executor.execute_role_task("voice", {
+            media_harness.execute_fixture_task("audio", {
                 "task": "voice", "topic": "x", "provider": "disabled"})
         except RuntimeError as e:
             assert "disabled" in str(e)

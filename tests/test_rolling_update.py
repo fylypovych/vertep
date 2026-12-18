@@ -1,10 +1,10 @@
 from core.rolling_update import cancel_rollout, promote_rollout, reconcile_rollout, rollout_status, start_rollout
 
 
-def _inject_self_test(workers, node_id, *, checked_at, status="PASSED", role="gpu"):
+def _inject_self_test(workers, node_id, *, checked_at, status="PASSED"):
     node = next(item for item in rollout_status()["nodes"] if item["node_id"] == node_id)
     request = node.get("self_test_request") or {}
-    test = {"status": status, "role": role, "checked_at": checked_at}
+    test = {"status": status, "module_results": {}, "checked_at": checked_at}
     if request:
         test.update({"nonce": request.get("nonce"),
                      "operation_id": request.get("operation_id"),
@@ -167,7 +167,7 @@ def test_wrong_version_self_test_does_not_approve(monkeypatch, tmp_path):
     reconcile_rollout(workers)  # DRAINING -> UPDATING
     # Worker is still at 1.0.0 (never updated to target 2.0.0)
     workers["gpu-1"]["self_test"] = {
-        "status": "PASSED", "role": "gpu",
+        "status": "PASSED", "module_results": {},
         "checked_at": "2099-12-31T23:59:59+00:00",
     }
     reconcile_rollout(workers)  # Should stay in UPDATING, not advance to SELF_TESTING

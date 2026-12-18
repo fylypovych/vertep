@@ -17,6 +17,7 @@ import pytest
 from tests.test_node_process_acceptance import (  # noqa: F401  (fixtures)
     config_contour, module_postgres, node_dependencies, redis_url, requires_openssl)
 from tests.test_text_redis_process import wait
+from core.version import WORKER_API, application_version
 
 SETUP = {"X-Vertep-Setup-Token": "setup-acceptance-code"}
 
@@ -35,6 +36,17 @@ def module_runtime_env(tmp_path, monkeypatch):
                         "VERTEP_MODULE_AUDIT_FILE": str(tmp_path / "module-audit.jsonl"),
                         "VERTEP_MODULE_DRAIN_SECONDS": "1"}.items():
         monkeypatch.setenv(name, value)
+
+
+def _worker_plan(tmp_path, monkeypatch, modules):
+    """Applied schema-2 Worker plan under NODE_CONFIG_PATH, as a real Worker reads it from its host."""
+    from core.deployment_plan import create_modular_plan, deployment_services
+    root = tmp_path / "worker-config"
+    root.mkdir(exist_ok=True)
+    plan = create_modular_plan(deployment_services(), "worker", application_version(), modules)
+    (root / "deployment-plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    monkeypatch.setenv("NODE_CONFIG_PATH", str(root / "node-credentials.json"))
+    return plan
 
 
 def _entry(api, module_id):
@@ -59,26 +71,26 @@ def test_first_install_join_retry_module_placement_readiness_and_revoke(module_r
     url = c["url"]
     # -- AC1: the first central machine installs CORE with the chosen modules --------
     status = httpx.get(url + "/api/setup", headers=SETUP, timeout=30).json()
-    assert set(status["roles"]) == {"core", "worker"}
+    assert status["setup_actions"] == ["install_core", "join_worker"]
     assert "text" in status["deployment_modules"]
     chosen = httpx.post(url + "/api/setup/selection", headers=SETUP, timeout=30,
-                        json={"node_role": "core", "ai_backend": "skip", "selected_modules": ["text"]})
+                        json={"setup_action": "install_core", "ai_backend": "skip", "selected_modules": ["text"]})
     assert chosen.status_code == 200, chosen.text
     request = json.loads((c["config"] / "deployment-request.json").read_text())
     assert request["system_components"] == ["core", "worker"] and request["selected_modules"] == ["text"]  # no second CORE, no LAB
     from tests.test_provider_process_acceptance import PASSWORD
     completed = httpx.post(url + "/api/setup/complete", headers=SETUP, timeout=60, json={
-        "node_role": "core", "installation_name": "Перша машина", "username": "admin", "password": PASSWORD,
+        "setup_action": "install_core", "installation_name": "Перша машина", "username": "admin", "password": PASSWORD,
         "password_confirmation": PASSWORD, "ai_backend": "skip"})
     assert completed.status_code == 200, completed.text
     assert completed.json()["registration_token"]["token"]
-    assert completed.json()["registration_token"]["role"] == "worker"
-    again = httpx.post(url + "/api/setup/complete", headers=SETUP, timeout=30, json={"node_role": "core"})
+    assert "role" not in completed.json()["registration_token"]
+    again = httpx.post(url + "/api/setup/complete", headers=SETUP, timeout=30, json={"setup_action": "install_core"})
     assert again.status_code in {401, 403, 409}, again.text  # single use: no second install over the first
     api = c["api"]  # the administrator created above
 
     # -- AC1/AC6: a new CPU machine joins through one-time enrollment, with retry -------
-    token = api.post("/api/nodes/registration-tokens", json={"role": "text"}).json()["token"]
+    token = api.post("/api/nodes/registration-tokens", json={}).json()["token"]
     from core.node_registry import create_node_csr
     csr = create_node_csr("cpu-node", tmp_path / "joining-node" / "pki")
     enroll = {"registration_token": token, "node_id": "cpu-node", "csr": csr, "capabilities": ["text_generation"],
@@ -95,19 +107,22 @@ def test_first_install_join_retry_module_placement_readiness_and_revoke(module_r
     assert reused.status_code == 401, reused.text  # the token is single use
     jwt = retried.json()["jwt"]
 
-    # The joining Worker reports its own built-in module inventory for its role.
-    monkeypatch.setenv("NODE_ROLE", "text")
+    # The joining Worker reports the module inventory of its applied schema-2 plan.
+    from tests.media_harness import worker_probe
     from worker.migration import inventory
+    worker_plan = _worker_plan(tmp_path, monkeypatch, ["text"])
     worker_inventory = inventory()
     assert [item["name"] for item in worker_inventory] == ["text"]
 
     def heartbeat(credential):
         return httpx.post(url + "/api/workers/heartbeat", headers={"X-Vertep-Token": credential}, timeout=30, json={
-            "node_name": "cpu-node", "role": "text", "status": "FREE", "runtime_instance_id": "cpu-node-1",
-            "capabilities": ["text_generation"], "gpu_available": False, "vram_mb": 0, "cpu_cores": 4,
-            "ram_mb": 8192, "module_inventory": worker_inventory,
-            "self_test": {"status": "PASSED", "role": "text", "checked_at": datetime.now(timezone.utc).isoformat()}})
+            "node_name": "cpu-node", "worker_api": WORKER_API, "status": "FREE", "runtime_instance_id": "cpu-node-1",
+            "version": application_version(), "capabilities": ["text_generation"],
+            "detected_capabilities": ["text_generation"], "gpu_available": False, "vram_mb": 0, "cpu_cores": 4,
+            "ram_mb": 8192, "module_inventory": worker_inventory, "self_test": worker_probe({"text"})})
     assert heartbeat(first.json()["jwt"]).status_code == 401  # superseded by the retry
+    granted = api.put("/api/nodes/cpu-node/capabilities", json={"allowed_capabilities": ["text_generation"]})
+    assert granted.status_code == 200, granted.text  # CORE grants capabilities after the first heartbeat
     accepted = heartbeat(jwt)
     assert accepted.status_code == 200, accepted.text
 
@@ -189,9 +204,9 @@ def test_browser_first_install_module_choice_join_and_placement(module_runtime_e
         try:
             # -- First Run Wizard: CORE with the Text module ---------------------------
             page.goto(url + "/setup?token=setup-acceptance-code")
-            expect(page.locator("#nodeRole")).to_be_visible(timeout=20000)
-            page.locator("#nodeRole").select_option("core")
-            expect(page.locator("#additionalRoles")).to_be_visible()
+            expect(page.locator("#setupAction")).to_be_visible(timeout=20000)
+            page.locator("#setupAction").select_option("install_core")
+            expect(page.locator("#selectedModules")).to_be_visible()
             # The selected module's service must pass the health step before completion.
             page.locator("#setup-module-publisher").check()
             # Monitoring is on by default and also deploys host services; this scenario checks Publisher only.
@@ -234,7 +249,6 @@ def test_browser_first_install_module_choice_join_and_placement(module_runtime_e
             assert admin_page.request.post(url + "/api/session", headers={"Authorization": auth}).status == 200
             admin_page.goto(url + "/workers")
             admin_page.get_by_test_id("create-worker-button").click(timeout=20000)
-            expect(admin_page.get_by_test_id("worker-role-select")).to_have_value("worker")
             admin_page.get_by_test_id("generate-token-button").click()
             display = admin_page.get_by_test_id("token-display").first
             expect(display).to_be_visible(timeout=20000)
@@ -250,17 +264,21 @@ def test_browser_first_install_module_choice_join_and_placement(module_runtime_e
             assert httpx.post(url + "/api/nodes/register", json=enroll, timeout=30).status_code == 200
             retried = httpx.post(url + "/api/nodes/register", json=enroll, timeout=30)
             assert retried.status_code == 200, retried.text
-            monkeypatch.setenv("NODE_ROLE", "worker")
+            from tests.media_harness import worker_probe
             from worker.migration import inventory
+            _worker_plan(tmp_path, monkeypatch, ["text"])
             beat = lambda: httpx.post(url + "/api/workers/heartbeat", timeout=30,
                 headers={"X-Vertep-Token": retried.json()["jwt"]}, json={
-                    "node_name": "cpu-node", "role": "worker", "status": "FREE", "runtime_instance_id": "cpu-1",
-                    "capabilities": ["text_generation"], "gpu_available": False, "vram_mb": 0, "cpu_cores": 4,
-                    "ram_mb": 8192, "module_inventory": inventory(),
-                    "self_test": {"status": "PASSED", "role": "worker", "checked_at": datetime.now(timezone.utc).isoformat()}})
+                    "node_name": "cpu-node", "worker_api": WORKER_API, "status": "FREE", "runtime_instance_id": "cpu-1",
+                    "version": application_version(), "capabilities": ["text_generation"],
+                    "detected_capabilities": ["text_generation"], "gpu_available": False, "vram_mb": 0, "cpu_cores": 4,
+                    "ram_mb": 8192, "module_inventory": inventory(), "self_test": worker_probe({"text"})})
             assert beat().status_code == 200
+            granted = c["api"].put("/api/nodes/cpu-node/capabilities", json={"allowed_capabilities": ["text_generation"]})
+            assert granted.status_code == 200, granted.text  # CORE grants capabilities to the universal Worker
             nodes = c["api"].get("/api/nodes").json()
-            assert [n["role"] for n in nodes if n["node_id"] == "cpu-node"] == ["worker"]
+            assert [n["node_id"] for n in nodes if n["node_id"] == "cpu-node"] == ["cpu-node"]
+            assert all("role" not in n for n in nodes)
 
             # -- «Модулі»: install, honest GPU refusal, placement, activation, ready ----
             admin_page.goto(url + "/modules")

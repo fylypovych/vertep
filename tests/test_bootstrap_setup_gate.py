@@ -25,7 +25,7 @@ INSTALL_ROOT=$1
 installation_complete=$2
 core_failed=$3
 runtime_health_path=/api/health/ready
-role_services=(proxy core migrate comfyui)
+selected_services=(proxy core migrate comfyui)
 BOOTSTRAP_SERVICES=(proxy core migrate)
 compose=(fake_compose)
 fake_compose(){ printf '%s\\n' "${@: -1}"; }

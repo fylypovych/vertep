@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Backup Worker role hook: configure backup directories and schedules.
+# Backup module hook: configure backup directories and schedules.
 set -euo pipefail
 ROOT=$1
-ROLE=$2
-if [[ "$ROLE" != "backup" ]]; then
+MODULE=$2
+if [[ "$MODULE" != "backup" ]]; then
   exit 0
 fi
 echo "Configuring Backup Worker..."

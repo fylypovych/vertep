@@ -2,6 +2,8 @@
 import importlib.util
 from pathlib import Path
 
+import json
+
 import pytest
 
 from core.system_state import STATE_OPERATION_POLICY, SystemState, jobs_may_be_created, set_system_state
@@ -39,11 +41,19 @@ def test_safe_release_does_not_mark_the_database_for_restore():
     assert script.index('-f "$backup/database-restore-required"') < script.index("DROP SCHEMA public")
 
 
-@pytest.mark.parametrize("role,skip", [
-    ("worker", True), ("gpu", True), ("core", False), ("core-worker", False), ("unknown", False), ("", False)])
-def test_only_core_nodes_wait_for_drain(monkeypatch, role, skip):
-    monkeypatch.setenv("ROLE", role)
-    monkeypatch.delenv("NODE_ROLE", raising=False)
+@pytest.mark.parametrize("plan,skip", [
+    ({"schema": 2, "system_components": ["worker"]}, True),
+    ({"schema": 2, "system_components": ["worker"], "selected_modules": ["image"]}, True),
+    ({"schema": 2, "system_components": ["core", "worker"]}, False),
+    ({"schema": 2, "system_components": ["core"], "setup_pending": True}, False),
+    ({"schema": 1, "system_components": ["worker"]}, False),
+    ({"schema": 2, "system_components": []}, False),
+    (None, False)])
+def test_only_core_nodes_wait_for_drain(monkeypatch, tmp_path, plan, skip):
+    if plan is not None:
+        (tmp_path / "config").mkdir()
+        (tmp_path / "config" / "deployment-plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    monkeypatch.setenv("VERTEP_ROOT", str(tmp_path))
     assert agent.drain_is_coordinated_elsewhere() is skip
 
 

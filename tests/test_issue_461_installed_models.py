@@ -13,8 +13,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from core.api import system
-from core.deployment_plan import create_plan
-from core.node_registry import node_roles
+from core.deployment_plan import create_modular_plan, deployment_services, deployment_request_fields
 
 
 class FakeOllama:
@@ -60,7 +59,7 @@ def api(tmp_path, monkeypatch):
     monkeypatch.setenv("CONFIG_ROOT", str(tmp_path))
     monkeypatch.setenv("NODE_ROLE", "core")
     monkeypatch.delenv("NODE_ADDITIONAL_ROLES", raising=False)
-    (tmp_path / "installation.json").write_text(json.dumps({"completed_at": "now", "node_role": "core",
+    (tmp_path / "installation.json").write_text(json.dumps({"completed_at": "now", "system_components": ["core", "worker"],
                                                              "ai_backend": {"type": "skip"}}))
     app = FastAPI()
     app.include_router(system.router)
@@ -70,7 +69,7 @@ def api(tmp_path, monkeypatch):
 
 
 def _select_text(root, selected=True):
-    plan = create_plan(node_roles(), "core", system.application_version(), ["text"] if selected else [])
+    plan = create_modular_plan(deployment_services(), "core", system.application_version(), ["text"] if selected else [])
     (root / "deployment-plan.json").write_text(json.dumps(plan))
 
 
@@ -146,7 +145,7 @@ def test_active_model_is_shown_and_selection_persists(api, monkeypatch):
     _select_text(root)
     monkeypatch.setenv("OLLAMA_URL", ollama.url)
     monkeypatch.setenv("OLLAMA_MODEL", "")  # undone after the test: selection writes os.environ
-    (root / "installation.json").write_text(json.dumps({"completed_at": "now", "node_role": "core",
+    (root / "installation.json").write_text(json.dumps({"completed_at": "now", "system_components": ["core", "worker"],
                                                          "ai_backend": {"type": "ollama", "model": "llama3.2:1b"}}))
     assert client.get("/api/system/models").json()["active"] == "llama3.2:1b"  # the First Run Wizard model
     assert client.post("/api/system/models/active", json={"name": "bad name"}).status_code == 422

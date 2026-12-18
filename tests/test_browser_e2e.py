@@ -152,10 +152,7 @@ def test_setup_page_loads():
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
         page_errors, console_errors = _attach_error_collector(page)
-        page.route("**/api/setup", lambda route: route.fulfill(json={
-            "configured": False, "selected_role": None, "hardware": {},
-            "roles": {"core": {"label": "Основний сервер", "modules": [], "capabilities": []}},
-        }))
+        _mock_setup(page, hardware={})
         page.goto(f"{BASE_URL}/setup?token=ci")
         assert "Vertep" in page.title()
         expect(page.locator("body")).to_contain_text("Перший запуск")
@@ -267,7 +264,7 @@ def test_character_create_and_edit_use_localized_form():
         browser.close()
 
 
-def test_worker_wizard_role_labels_are_ukrainian():
+def test_worker_wizard_universal_node_label_is_ukrainian():
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
@@ -280,10 +277,8 @@ def test_worker_wizard_role_labels_are_ukrainian():
         page.locator("[data-testid='create-worker-button']").click()
         expect(page.locator("[data-testid='worker-wizard-modal']")).to_be_visible()
         expect(page.locator("[data-testid='worker-wizard-modal'] h3")).to_have_text("Додати вузол")
-        expect(page.locator("[data-testid='worker-role-select']")).to_have_value("worker")
-        expect(page.locator("[data-testid='worker-role-select'] option")).to_have_count(1)
-        expect(page.locator("[data-testid='worker-role-select'] option")).to_have_text([
-            "Універсальний вузол"])
+        expect(page.get_by_test_id("worker-enrollment-type")).to_have_text("Універсальний вузол")
+        expect(page.get_by_test_id("worker-wizard-modal").get_by_role("combobox")).to_have_count(0)
         _assert_no_js_errors(page_errors, console_errors)
         browser.close()
 
@@ -929,9 +924,9 @@ def test_dashboard_architecture_shows_core_and_workers():
             "update": {"current_version": "0.0.1.19", "state": "IDLE"},
         }))
         page.route("**/api/workers*", lambda route: route.fulfill(json=[
-            {"node_id": "w1", "node_name": "GPU-Node-1", "role": "gpu", "status": "ONLINE",
+            {"node_id": "w1", "node_name": "GPU-Node-1", "status": "ONLINE",
              "capabilities": ["image_generation", "video_generation"]},
-            {"node_id": "w2", "node_name": "Text-Node-1", "role": "text", "status": "ONLINE",
+            {"node_id": "w2", "node_name": "Text-Node-1", "status": "ONLINE",
              "capabilities": ["llm"]},
         ]))
         page.route("**/api/jobs*", lambda route: route.fulfill(json=[]))
@@ -1112,7 +1107,7 @@ def test_workers_page_loads():
         _mock_session(page)
         _mock_status(page)
         page.route("**/api/workers**", lambda route: route.fulfill(json=[
-            {"node_id": "n1", "node_name": "GPU-Node-1", "role": "gpu", "status": "ONLINE",
+            {"node_id": "n1", "node_name": "GPU-Node-1", "status": "ONLINE",
              "capabilities": ["image_generation"], "vram_mb": 8192, "gpu_name": "RTX 4090"},
         ]))
         page.goto(f"{BASE_URL}/workers")
@@ -1131,7 +1126,7 @@ def test_worker_detail_page_loads():
         _mock_session(page)
         _mock_status(page)
         page.route("**/api/nodes/n1**", lambda route: route.fulfill(json={
-            "node_id": "n1", "node_name": "GPU-Node-1", "role": "gpu", "status": "ONLINE",
+            "node_id": "n1", "node_name": "GPU-Node-1", "status": "ONLINE",
             "capabilities": ["image_generation"], "vram_mb": 8192, "gpu_name": "RTX 4090",
             "ram_mb": 16384, "disk_free_mb": 500000, "cpu_load": 1.34765625, "gpu_load": 45,
             "temperature": 65, "version": "0.0.1.22", "current_job": None, "current_task": None,
@@ -1155,7 +1150,7 @@ def test_worker_settings_open_capability_editor_and_save():
         page.clock.install()
         _mock_session(page)
         _mock_status(page)
-        node = {"node_id": "n1", "node_name": "Test node", "role": "worker", "status": "READY",
+        node = {"node_id": "n1", "node_name": "Test node", "status": "READY",
                 "capabilities": ["image_generation"], "allowed_capabilities": [], "update_state": {}}
         page.route("**/api/workers", lambda route: route.fulfill(json=[node]))
         page.route("**/api/nodes/n1", lambda route: route.fulfill(json=node))
@@ -1751,7 +1746,7 @@ def test_worker_wizard_opens_and_shows_token():
             "update": {"current_version": "0.0.1.99", "state": "IDLE"},
         }))
         page.route("**/api/nodes/registration-tokens", lambda route: route.fulfill(json={
-            "token": "VT-AAAA-BBBB-CCCC", "role": "gpu",
+            "token": "VT-AAAA-BBBB-CCCC",
             "expires_at": "2026-09-08T12:00:00Z", "push_token": False,
         }))
         page.goto(f"{BASE_URL}/workers")
@@ -1772,7 +1767,7 @@ def test_worker_detail_shows_hardware_and_actions():
         _mock_session(page)
         _mock_status(page)
         page.route("**/api/nodes/n1**", lambda route: route.fulfill(json={
-            "node_id": "n1", "node_name": "GPU-Node-1", "role": "gpu", "status": "ONLINE",
+            "node_id": "n1", "node_name": "GPU-Node-1", "status": "ONLINE",
             "capabilities": ["image_generation"], "vram_mb": 8192, "gpu_name": "RTX 4090",
             "ram_mb": 16384, "disk_free_mb": 500000, "cpu_load": 15, "gpu_load": 45,
             "temperature": 65, "version": "0.0.1.22", "current_job": None, "current_task": None,
@@ -1800,14 +1795,14 @@ def test_modules_shows_deployment_status():
         _mock_status(page)
         text_placement = []
         placement_writes = []
-        page.route("**/api/system/roles", lambda route: route.fulfill(json={
-            "active_roles": [], "queued": True,
+        page.route("**/api/system/modules", lambda route: route.fulfill(json={
+            "active_modules": [], "queued": True,
             "deployment": {"state": "APPLYING", "phase": "VERIFYING"},
         }))
 
         def catalog(route):
             route.fulfill(json={
-                "nodes": [{"node_id": "core", "role": "core"}],
+                "nodes": [{"node_id": "core", "is_core_local": True}],
                 "modules": [{
                     "module_id": "image", "label": "Image", "version": "1.0.0",
                     "state": "INSTALLED", "requires_gpu": True, "placement": [], "permissions": [],
@@ -1815,7 +1810,7 @@ def test_modules_shows_deployment_status():
                                "runtime_missing": False, "instance": None}],
                 }, {
                     "module_id": "text", "label": "Text", "version": "1.0.0", "kind": "application",
-                    "bundled": True, "state": "INSTALLED", "runtime_role": None, "requires_gpu": False,
+                    "bundled": True, "state": "INSTALLED", "runtime_module": None, "requires_gpu": False,
                     "target": "any", "scaling": "single_owner", "resources": {}, "dependencies": [],
                     "permissions": [], "approved_permissions": [], "placement": text_placement,
                     "nodes": [{"node_id": "core", "compatible_reasons": [],
@@ -2083,29 +2078,21 @@ def test_storyboard_stale_version_conflict():
 
 # ── First Run Wizard Browser E2E ────────────────────────────────────
 
-SETUP_ROLES = {
-    "core": {"label": "Основний сервер", "modules": ["proxy", "core", "postgres"],
-             "capabilities": ["scheduling", "api"]},
-    "gpu": {"label": "GPU Worker", "modules": ["comfyui"],
-            "capabilities": ["image_generation", "video_generation"]},
-    "text": {"label": "Text Worker", "modules": ["ollama"],
-             "capabilities": ["text_generation"]},
-}
-
-
-def _setup_api_response(configured=False, selected_role=None, hardware=None):
+def _setup_api_response(configured=False, setup_action=None, hardware=None):
     return {
-        "configured": configured, "selected_role": selected_role,
+        "configured": configured,
+        "setup_action": setup_action,
+        "setup_actions": ["install_core", "join_worker"],
+        "deployment_modules": ["image", "text"],
         "hardware": hardware or {"cpu": "x86_64", "ram_mb": 8192,
                                   "gpu": {"vendor": "none", "name": "N/A"},
                                   "docker_version": "24.0.7"},
-        "roles": SETUP_ROLES,
     }
 
 
-def _mock_setup(page, configured=False, selected_role=None, hardware=None):
+def _mock_setup(page, configured=False, setup_action=None, hardware=None):
     page.route("**/api/setup", lambda route: route.fulfill(
-        json=_setup_api_response(configured, selected_role, hardware)))
+        json=_setup_api_response(configured, setup_action, hardware)))
 
 
 def test_setup_wizard_navigates_all_steps():
@@ -2202,7 +2189,7 @@ def test_setup_wizard_model_pull_progress_cancel_retry(ollama_available):
 
 
 def test_setup_wizard_core_hides_connection_fields():
-    """Core role selection hides core connection form."""
+    """CORE installation action hides core connection form."""
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
@@ -2211,11 +2198,11 @@ def test_setup_wizard_core_hides_connection_fields():
         page.goto(f"{BASE_URL}/setup?token=ci")
         core_conn = page.locator("#coreConnection")
         expect(core_conn).to_have_css("display", "none")
-        page.locator("#nodeRole").select_option("gpu")
+        page.locator("#setupAction").select_option("join_worker")
         page.wait_for_timeout(100)
         expect(core_conn).to_have_css("display", "block")
         expect(page.locator("#coreUrl")).to_be_visible()
-        page.locator("#nodeRole").select_option("core")
+        page.locator("#setupAction").select_option("install_core")
         page.wait_for_timeout(100)
         expect(core_conn).to_have_css("display", "none")
         _assert_no_js_errors(page_errors, console_errors)
@@ -2264,7 +2251,7 @@ def test_setup_wizard_health_check_displays_results():
         page_errors, console_errors = _attach_error_collector(page)
         _mock_session(page)
         _mock_setup(page)
-        page.route("**/api/setup/health", lambda route: route.fulfill(json={
+        page.route(re.compile(r"/api/setup/health\?"), lambda route: route.fulfill(json={
             "ready": True, "checks": {"core": "OK", "postgresql": "OK", "redis": "OK"}
         }))
         page.goto(f"{BASE_URL}/setup?token=ci")
@@ -2365,12 +2352,12 @@ def test_fleet_enrollment_issues_token_and_shows_core_url():
         page.route("**/api/**", lambda route: route.fulfill(json={}))
         _mock_session(page)
         _mock_status(page)
-        requested_roles = []
+        token_requests = []
 
         def handle_token(route):
-            requested_roles.append(route.request.post_data_json)
+            token_requests.append(route.request.post_data_json)
             route.fulfill(json={
-                "token": "VT-ENR-LL-ROLE01", "role": "gpu",
+                "token": "VT-ENRL-UNIC-0001",
                 "expires_at": "2026-09-08T12:00:00Z", "push_token": False,
             })
 
@@ -2380,14 +2367,13 @@ def test_fleet_enrollment_issues_token_and_shows_core_url():
         expect(page.locator("[data-testid='workers-page']")).to_be_visible()
 
         page.locator("[data-testid='create-worker-button']").click()
-        page.locator("[data-testid='worker-role-select']").select_option("worker")
         page.locator("[data-testid='generate-token-button']").click()
-        expect(page.locator("[data-testid='token-display']")).to_contain_text("VT-ENR-LL-ROLE01")
+        expect(page.locator("[data-testid='token-display']")).to_contain_text("VT-ENRL-UNIC-0001")
         core_url = urlsplit(BASE_URL)
         expect(page.locator("[data-testid='token-display'] p").filter(has_text="Core URL:")).to_have_text(
             f"Core URL: {core_url.scheme}://{core_url.netloc}"
         )
-        assert requested_roles, "registration-tokens POST was not made"
+        assert token_requests == [{}]
         assert page_errors == [], f"pageerror: {page_errors}"
         assert console_errors == [], f"console.error: {console_errors}"
         _assert_no_js_errors(page_errors, console_errors)
@@ -3486,7 +3472,6 @@ def test_setup_wizard_application_modules_ready_and_relaunch_no_reinstall():
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
-        page.add_init_script("localStorage.setItem('vertep_ui_version', 'v2')")
         page_errors, console_errors = _attach_error_collector(page)
         permissions = {
             "brands": [],
@@ -3500,7 +3485,7 @@ def test_setup_wizard_application_modules_ready_and_relaunch_no_reinstall():
 
         def setup_status(route):
             route.fulfill(json={
-                **_setup_api_response(configured=bool(completions)),
+                **_setup_api_response(configured=bool(completions), setup_action="install_core"),
                 "deployment_modules": list(permissions),
                 "selected_modules": list(permissions),
                 "deployment_module_permissions": permissions,
@@ -3565,9 +3550,12 @@ def test_setup_wizard_application_modules_ready_and_relaunch_no_reinstall():
         finish_btn = page.get_by_role("button", name="Завершити налаштування")
         expect(finish_btn).to_be_enabled()
         assert len(selections) == 1
+        assert selections[0]["setup_action"] == "install_core"
         assert set(selections[0]["selected_modules"]) == set(permissions)
         finish_btn.click()
         expect(page.get_by_role("heading", name="Підсумок налаштувань")).to_be_visible()
+        assert completions[0]["setup_action"] == "install_core"
+        assert set(completions[0]["selected_modules"]) == set(permissions)
         next_btn.click()  # Installation manifest
         next_btn.click()  # Backup key (the fixture returns no key)
         summary = page.locator("section").filter(

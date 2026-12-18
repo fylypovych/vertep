@@ -139,8 +139,8 @@ def default_host(root: Path, state_dir: Path) -> Host:
         return all(not worker.get("current_task") for worker in workers)
 
     def self_test(request: dict | None, version: str) -> dict:
-        from worker.service import bind_self_test, role_self_test
-        return bind_self_test(role_self_test("core", {}), request, version)
+        from worker.service import bind_self_test, worker_rollout_self_test
+        return bind_self_test(worker_rollout_self_test(), request, version)
 
     return Host(
         root=root,

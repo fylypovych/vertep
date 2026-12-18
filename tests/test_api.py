@@ -74,68 +74,39 @@ def _mock_storyboard_for_api(monkeypatch):
     monkeypatch.setattr(_StoryboardServiceOrig, "queue", _mock_storyboard_queue)
 
 
+def _text_worker(client, name):
+    from tests import media_harness as media
+    media.heartbeat(client, name, vram_mb=0, capabilities=["text_generation"], supported_tasks=["text"])
+
+
 def _complete_script_task(client, job_id, node_name="text-worker", headers=None):
-    """Register a text worker, claim/execute the script task, and submit the result."""
-    if headers is None:
-        headers = {}
-    client.post("/api/workers/heartbeat", json={
-        "node_name": node_name, "vram_mb": 0,
-        "capabilities": ["text_generation"], "supported_tasks": ["text"], "role": "text",
-    }, headers=headers)
-    task = None
-    for _ in range(100):
-        resp = client.post("/api/tasks/claim", json={"node_name": node_name, "vram_mb": 0}, headers=headers)
-        task = resp.json().get("task")
-        if task and task.get("task") == "script" and task.get("job_id") == job_id:
-            break
-        time.sleep(0.01)
-    assert task and task.get("task") == "script"
-    [artifact] = role_executor.execute_role_task("text", task)
+    """Use an enrolled Worker with an explicit text grant and module receipt."""
+    from tests import media_harness as media
+
+    media.heartbeat(client, node_name, vram_mb=0, capabilities=["text_generation"], supported_tasks=["text"])
+    task = media.claim_task(client, job_id, node_name, task="script")
+    [artifact] = media.execute_fixture_task("text", task)
     response = client.post("/api/tasks/result", json={
         "job_id": job_id, "task_id": task["task_id"], "node_name": node_name,
-        "success": True, "artifacts": [artifact]}, headers=headers)
+        "success": True, "artifacts": [artifact]}, headers=media.node_worker_headers(node_name))
     assert response.status_code == 200
     return artifact
 
 
 def _complete_assembly_task(client, job_id, node_name="assembly-worker", headers=None):
-    """Act as a real assembly Worker: authenticate, claim, render and submit (#498).
-
-    Final assembly runs on a Worker, so CORE only hands the task to a node that is
-    authenticated and reports the exact engine configuration of the attempt. The
-    render itself goes through the Worker executor, not through a fabricated artifact.
-    """
-    from unittest.mock import patch as _patch
+    """Act as an enrolled CPU Worker running the exact assembly attempt (#498)."""
+    from tests import media_harness as media
     from worker.service import claim_video_engine_state
 
-    env = {}
-    if headers is None:
-        token = f"{node_name}-token"
-        env["WORKER_TOKENS"] = ",".join(
-            item for item in (os.getenv("WORKER_TOKENS", ""), f"{node_name}:{token}") if item)
-        headers = {"X-Vertep-Token": token}
-    with _patch.dict(os.environ, env):
-        heartbeat = client.post("/api/workers/heartbeat", json={
-            "node_name": node_name, "vram_mb": 0,
-            "capabilities": ["video_assembly"], "supported_tasks": ["assembly"], "role": "gpu",
-        }, headers=headers)
-        assert heartbeat.status_code == 200, heartbeat.text
-        task = None
-        for _ in range(100):
-            resp = client.post("/api/tasks/claim", json={
-                "node_name": node_name, "vram_mb": 0,
-                "video_engine": claim_video_engine_state()}, headers=headers)
-            task = resp.json().get("task")
-            if task and task.get("task") == "assembly" and task.get("job_id") == job_id:
-                break
-            time.sleep(0.01)
-        assert task and task.get("task") == "assembly", resp.json()
-        artifacts = role_executor.execute_role_task("gpu", task)
-        response = client.post("/api/tasks/result", json={
-            "job_id": job_id, "task_id": task["task_id"], "node_name": node_name,
-            "success": True, "artifacts": artifacts}, headers=headers)
-        assert response.status_code == 200, response.text
+    media.heartbeat(client, node_name, vram_mb=0, capabilities=["video_assembly"], supported_tasks=["assembly"])
+    task = media.claim_task(client, job_id, node_name, task="assembly", video_engine=claim_video_engine_state())
+    artifacts = media.execute_fixture_task("text", task)
+    response = client.post("/api/tasks/result", json={
+        "job_id": job_id, "task_id": task["task_id"], "node_name": node_name,
+        "success": True, "artifacts": artifacts}, headers=media.node_worker_headers(node_name))
+    assert response.status_code == 200, response.text
     return artifacts[0]
+
 
 
 def _create_job_in_store(topic="Test topic", min_vram_mb=0, character_id="did_samogon", priority=5):
@@ -361,7 +332,7 @@ def test_telegram_deduplicates_and_worker_status(monkeypatch, tmp_path):
         assert [job.job_id for job in store.jobs.values() if job.topic == "Telegram topic"] == [job_id]
         fourth = client.post("/api/telegram/webhook", json=update, headers={"x-telegram-bot-api-secret-token": "s"}).json()
         assert fourth.get("status") == "brand_selection"
-    heartbeat = client.post("/api/workers/heartbeat", json={"node_name": "gpu-test", "gpu_name": "stub"},
+    heartbeat = client.post("/api/workers/heartbeat", json={"node_name": "gpu-test", "gpu_name": "stub", "worker_api": 2},
                             headers={"X-Vertep-Token": "worker-token"})
     assert heartbeat.status_code == 200
     assert any(worker["node_name"] == "gpu-test" for worker in client.get("/api/workers").json())
@@ -679,11 +650,18 @@ def test_telegram_polling_idempotent_callback_not_processed_twice(tmp_path, monk
     assert restarted.offset == 501
 
 
+def _image_worker(**fields):
+    from core.version import WORKER_API, application_version
+    from tests.media_harness import worker_probe
+    return {"last_seen": utc_now(), "worker_api": WORKER_API, "version": application_version(),
+            "capabilities": ["image_generation"], "allowed_capabilities": ["image_generation"],
+            "self_test": worker_probe({"image"}), **fields}
+
+
 def test_dispatcher_respects_vram():
     job = Job(job_id="2026-999999", topic="image", character_id="did_samogon", priority=5,
               status=JobStatus.NEW, created_at="2026-01-01T00:00:00+00:00", min_vram_mb=6000)
-    worker = {"node_name": "gpu-01", "status": "ONLINE", "vram_mb": 6144,
-              "last_seen": utc_now()}
+    worker = _image_worker(node_name="gpu-01", status="ONLINE", vram_mb=6144)
     assert available_worker([worker], job)["node_name"] == "gpu-01"
     worker["vram_mb"] = 4096
     assert available_worker([worker], job) is None
@@ -693,9 +671,8 @@ def test_dispatcher_respects_worker_workflow_capability():
     job = Job(job_id="2026-999998", topic="image", character_id="did_samogon", priority=5,
               status=JobStatus.NEW, created_at="2026-01-01T00:00:00+00:00",
               workflow="workflows/image/demo.json")
-    worker = {"node_name": "gpu-01", "status": "ONLINE", "vram_mb": 6144,
-              "last_seen": utc_now(), "supported_tasks": ["image"],
-              "supported_workflows": ["workflows/image/custom.json"]}
+    worker = _image_worker(node_name="gpu-01", status="ONLINE", vram_mb=6144, supported_tasks=["image"],
+                           supported_workflows=["workflows/image/custom.json"])
     assert available_worker([worker], job) is None
     worker["supported_workflows"] = ["*"]
     assert available_worker([worker], job) is worker
@@ -705,13 +682,11 @@ def test_distributed_worker_result(monkeypatch):
     monkeypatch.setenv("NODE_API_TOKEN", "worker-token")
     client = TestClient(app)
     headers = {"X-Vertep-Token": "worker-token"}
-    # Register GPU worker for image generation
-    heartbeat = client.post("/api/workers/heartbeat", json={
-        "node_name": "gpu-real", "gpu_name": "GTX 1060", "vram_mb": 6144,
-        "capabilities": ["image_generation", "video_generation", "video_assembly"],
-        "supported_tasks": ["image", "video", "assembly"], "role": "gpu",
-    }, headers=headers)
-    assert heartbeat.status_code == 200
+    from tests import media_harness as media
+    media.heartbeat(client, "gpu-real", gpu_name="GTX 1060", vram_mb=6144,
+                    gpu_available=True, capabilities=["image_generation", "video_generation", "video_assembly"],
+                    supported_tasks=["image", "video", "assembly"])
+    headers = media.node_worker_headers("gpu-real")
     created = client.post("/api/jobs", json={"topic": "Distributed topic", "min_vram_mb": 128}).json()
     job_id = created["job_id"]
     for _ in range(200):
@@ -767,7 +742,7 @@ def test_admin_and_node_auth(monkeypatch, tmp_path):
     client = TestClient(app)
     assert client.get("/api/jobs").status_code == 401
     assert client.get("/api/jobs", auth=("admin", "admin-secret")).status_code == 200
-    payload = {"node_name": "secured-worker", "gpu_name": "test"}
+    payload = {"node_name": "secured-worker", "gpu_name": "test", "worker_api": 2}
     assert client.post("/api/workers/heartbeat", json=payload).status_code == 401
     assert client.post("/api/workers/heartbeat", json=payload,
                        headers={"X-Vertep-Token": "node-secret"}).status_code == 200
@@ -833,11 +808,8 @@ def test_storyboard_result_rejected_when_caller_does_not_hold_claim(monkeypatch)
     monkeypatch.setenv("NODE_API_TOKEN", "worker-token")
     client = TestClient(app)
     headers = {"X-Vertep-Token": "worker-token"}
-    for name in ("text-a", "text-b"):
-        client.post("/api/workers/heartbeat", json={
-            "node_name": name, "vram_mb": 0,
-            "capabilities": ["text_generation"], "supported_tasks": ["text"], "role": "text",
-        }, headers=headers)
+    # text-b joins after the claim: fair turns (core/turns.py) would otherwise give it priority.
+    _text_worker(client, "text-a")
     created = client.post("/api/jobs", json={"topic": "Stolen result", "min_vram_mb": 0}).json()
     job_id = created["job_id"]
     job = store.jobs[job_id]
@@ -872,6 +844,7 @@ def test_storyboard_result_rejected_when_caller_does_not_hold_claim(monkeypatch)
     claimed = client.post("/api/tasks/claim", json={"node_name": "text-a", "vram_mb": 0}, headers=headers).json()
     assert claimed["task"] and claimed["task"]["task_id"] == task_id
     assert job.status == JobStatus.STORYBOARD_GENERATING
+    _text_worker(client, "text-b")
 
     # text-b (who never claimed) submits a result — must be rejected.
     artifact = _storyboard_artifact(1)
@@ -904,10 +877,7 @@ def test_storyboard_expired_lease_requeues_within_budget(monkeypatch):
     monkeypatch.setenv("NODE_API_TOKEN", "worker-token")
     client = TestClient(app)
     headers = {"X-Vertep-Token": "worker-token"}
-    client.post("/api/workers/heartbeat", json={
-        "node_name": "text-a", "vram_mb": 0,
-        "capabilities": ["text_generation"], "supported_tasks": ["text"], "role": "text",
-    }, headers=headers)
+    _text_worker(client, "text-a")
     job = _create_job_in_store(topic="Crashed worker", min_vram_mb=0)
     job_id = job.job_id
     job = store.jobs[job_id]
@@ -952,10 +922,7 @@ def test_storyboard_expired_lease_exhausts_budget(monkeypatch):
     monkeypatch.setenv("NODE_API_TOKEN", "worker-token")
     client = TestClient(app)
     headers = {"X-Vertep-Token": "worker-token"}
-    client.post("/api/workers/heartbeat", json={
-        "node_name": "text-a", "vram_mb": 0,
-        "capabilities": ["text_generation"], "supported_tasks": ["text"], "role": "text",
-    }, headers=headers)
+    _text_worker(client, "text-a")
     job = _create_job_in_store(topic="Unreliable worker", min_vram_mb=0)
     job_id = job.job_id
     job = store.jobs[job_id]
@@ -982,10 +949,7 @@ def test_storyboard_expired_lease_exhausts_budget(monkeypatch):
     # Second expired lease on the new task -> exhausted (attempt 2 == 2).
     # Re-claim the requeued task so it has an inflight lease to expire.
     # The worker's last_seen ages during the test, so refresh it first.
-    client.post("/api/workers/heartbeat", json={
-        "node_name": "text-a", "vram_mb": 0,
-        "capabilities": ["text_generation"], "supported_tasks": ["text"], "role": "text",
-    }, headers=headers)
+    _text_worker(client, "text-a")
     new_task_id = store.jobs[job_id].storyboard_task_id
     claimed = client.post("/api/tasks/claim", json={"node_name": "text-a", "vram_mb": 0}, headers=headers).json()
     assert claimed["task"] and claimed["task"]["task_id"] == new_task_id, (
@@ -1035,10 +999,7 @@ def test_storyboard_task_lifecycle_audit_matches_repository_and_queue(monkeypatc
     monkeypatch.setenv("NODE_API_TOKEN", "worker-token")
     client = TestClient(app)
     headers = {"X-Vertep-Token": "worker-token"}
-    client.post("/api/workers/heartbeat", json={
-        "node_name": "text-a", "vram_mb": 0,
-        "capabilities": ["text_generation"], "supported_tasks": ["text"], "role": "text",
-    }, headers=headers)
+    _text_worker(client, "text-a")
     job = _create_job_in_store(topic="Lifecycle audit", min_vram_mb=0)
     job_id = job.job_id
     job = store.jobs[job_id]
@@ -1102,10 +1063,7 @@ def test_storyboard_claim_is_exclusive_and_transitions_generating(monkeypatch):
     client = TestClient(app)
     headers = {"X-Vertep-Token": "worker-token"}
     for name in ("text-a", "text-b"):
-        client.post("/api/workers/heartbeat", json={
-            "node_name": name, "vram_mb": 0,
-            "capabilities": ["text_generation"], "supported_tasks": ["text"], "role": "text",
-        }, headers=headers)
+        _text_worker(client, name)
     job = _create_job_in_store(topic="Concurrent storyboard", min_vram_mb=0)
     job_id = job.job_id
     job = store.jobs[job_id]
@@ -2148,10 +2106,7 @@ def test_storyboard_lease_loss_releases_worker_and_records_repository(monkeypatc
     monkeypatch.setenv("OLLAMA_STORYBOARD_MAX_RETRIES", "3")
     client = TestClient(app)
     headers = {"X-Vertep-Token": "worker-token"}
-    client.post("/api/workers/heartbeat", json={
-        "node_name": "text-a", "vram_mb": 0,
-        "capabilities": ["text_generation"], "supported_tasks": ["text"], "role": "text",
-    }, headers=headers)
+    _text_worker(client, "text-a")
     job = _create_job_in_store(topic="Lease loss audit", min_vram_mb=0)
     job_id = job.job_id
     job = store.jobs[job_id]
@@ -2217,7 +2172,7 @@ def test_enrollment_production_handler_lost_response_retry_and_revoke(monkeypatc
         json.dumps({"installation_id": "e2e", "installation_name": "e2e",
                     "completed_at": "2024-01-01T00:00:00+00:00"}), encoding="utf-8")
 
-    issued = _tc.post("/api/nodes/registration-tokens", json={"role": "gpu"})
+    issued = _tc.post("/api/nodes/registration-tokens", json={})
     assert issued.status_code == 200, issued.text
     token = issued.json()["token"]
     csr = create_node_csr("gpu-http-01", tmp_path / "client-pki")

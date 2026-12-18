@@ -116,13 +116,13 @@ def _moment(entry: dict) -> datetime | None:
 
 
 def signature(entry: dict) -> str:
-    """Same identity as the Health page: role, outcome, selection and service check tuples."""
+    """Same identity as the Health page: component, outcome, selection and service check tuples."""
     checks = entry.get("checks") if isinstance(entry.get("checks"), dict) else {}
     tuples = [[name, value] for name, value in checks.items()
               if isinstance(value, list) and len(value) == 2
               and (value[0] is None or isinstance(value[0], bool)) and isinstance(value[1], str)]
-    return json.dumps([entry.get("role"), entry.get("status"), checks.get("required"),
-                       checks.get("selected_roles"), tuples], ensure_ascii=False)
+    return json.dumps([entry.get("component"), entry.get("status"), checks.get("required"),
+                       checks.get("selected_modules"), tuples], ensure_ascii=False)
 
 
 def _same_incident(older: dict, newer: dict) -> bool:

@@ -22,7 +22,7 @@ recovery = _load()
 
 def _root(tmp_path, services):
     (tmp_path / "config").mkdir()
-    (tmp_path / "config" / "deployment-plan.json").write_text(json.dumps({"services": services}))
+    (tmp_path / "config" / "deployment-plan.json").write_text(json.dumps({"schema": 2, "services": services}))
     (tmp_path / "docker-compose.yml").write_text("services: {}\n")
     return tmp_path
 

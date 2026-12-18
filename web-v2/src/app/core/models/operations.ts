@@ -198,7 +198,6 @@ export interface HealthCheck {
 
 export interface RegistrationTokenResponse {
   token: string;
-  role: string;
   expires_at: string;
   push_token: boolean;
 }
@@ -214,7 +213,6 @@ export interface NodeRegisterRequest {
 
 export interface NodeRegisterResponse {
   worker_id: string;
-  role: string;
   status: string;
   jwt: string;
   worker_secret: string;
@@ -253,7 +251,7 @@ export interface QueueState {
 
 export interface HealthHistoryEntry {
   timestamp: string;
-  role: string;
+  component: string;
   status: string;
   checks: Record<string, unknown>;
 }
@@ -286,6 +284,7 @@ export interface RuntimeMetrics {
 }
 
 export interface SelfTestResult {
+  module_results?: Record<string, { status: string; evidence?: unknown; error?: string; reason?: string }>;
   status: string;
   passed?: boolean;
   duration_seconds?: number;
@@ -321,7 +320,7 @@ export interface ChangePasswordResponse {
 export interface InstallationManifest {
   installation_id: string;
   version: string;
-  role: string;
+  setup_action: SetupAction;
   node_id?: string;
   created_at: string;
   hardware?: Record<string, unknown>;
@@ -416,8 +415,9 @@ export interface SetupOfficialModule {
   availability: 'catalog' | 'system' | 'separate';
 }
 
+export type SetupAction = 'install_core' | 'join_worker';
+
 export interface SetupStatus {
-  selected_additional_roles?: string[];
   deployment_signed_package_sha256?: Record<string, string>;
   deployment_modules?: string[];
   deployment_module_permissions?: Record<string, string[]>;
@@ -427,8 +427,7 @@ export interface SetupStatus {
   installation: string | null;
   hardware: Record<string, unknown>;
   backends: string[];
-  selected_role: string | null;
-  roles: Record<string, { label: string; modules: string[]; capabilities: string[] }>;
+  setup_action: SetupAction | null;
 }
 
 export interface SetupHealth {
@@ -438,6 +437,7 @@ export interface SetupHealth {
 
 export interface SetupCompleteResult {
   installation_id: string;
+  setup_action?: SetupAction;
   core_url?: string;
   core_certificate?: string;
   registration_token?: string;
@@ -445,7 +445,7 @@ export interface SetupCompleteResult {
 
 export interface HealthHistoryEntry {
   timestamp: string;
-  role: string;
+  component: string;
   status: string;
   checks: Record<string, unknown>;
 }

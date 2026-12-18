@@ -66,9 +66,9 @@ def shared(monkeypatch):
         job.active_video_version = 1
         job.output_path = str(video)
         store.update(job, JobStatus.READY, "READY (test material)")
-    TestClient(app).post("/api/workers/heartbeat", headers=WORKER, json={
-        "node_name": "pub-worker", "vram_mb": 0, "role": "publisher",
-        "capabilities": ["publishing"], "supported_tasks": ["publish"]})
+    from tests import media_harness as media
+    media.heartbeat(TestClient(app), "pub-worker", vram_mb=0, capabilities=["publishing"],
+                    supported_tasks=["publish"])
     return {"a": a, "b": b, "job": job, "digest": digest, "video": video}
 
 

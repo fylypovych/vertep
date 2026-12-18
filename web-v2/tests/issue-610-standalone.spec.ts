@@ -17,9 +17,9 @@ test.beforeEach(async ({ page }) => {
     }];
     else if (path.endsWith('/brands')) data = [{ id: 'fixture', name: 'Тестовий бренд' }];
     else if (path.endsWith('/nodes/fixture-worker')) data = {
-      node_id: 'fixture-worker', node_name: 'fixture-worker', status: 'READY', role: 'gpu', capabilities: [],
+      node_id: 'fixture-worker', node_name: 'fixture-worker', status: 'READY', is_core_local: false, capabilities: [],
     };
-    else if (path.endsWith('/workers')) data = [{ node_name: 'fixture-worker', role: 'gpu', status: 'READY' }];
+    else if (path.endsWith('/workers')) data = [{ node_name: 'fixture-worker', is_core_local: false, status: 'READY' }];
     else if (path.endsWith('/modules/ui-extensions')) data = { extensions: [{ module_id: 'storyboard', url: '/api/modules/ui/storyboard/index.html' }] };
     return route.fulfill({ json: data });
   });

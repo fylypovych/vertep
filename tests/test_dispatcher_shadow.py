@@ -8,7 +8,7 @@ from core.dispatcher import TaskRequest
 
 def test_dispatcher_assign_task_normal():
     dispatcher = Dispatcher()
-    dispatcher.register_node("node-1", {"text_generation"}, {"vram_mb": 0}, "text")
+    dispatcher.register_node("node-1", {"text_generation"}, {"vram_mb": 0})
     task = TaskRequest(
         task_id="task-1", task_type="text",
         capabilities_required={"text_generation"},
@@ -21,7 +21,7 @@ def test_dispatcher_assign_task_normal():
 
 def test_dispatcher_assign_task_no_candidate():
     dispatcher = Dispatcher()
-    dispatcher.register_node("node-1", {"image_generation"}, {"vram_mb": 0}, "gpu")
+    dispatcher.register_node("node-1", {"image_generation"}, {"vram_mb": 0})
     task = TaskRequest(
         task_id="task-1", task_type="text",
         capabilities_required={"text_generation"},

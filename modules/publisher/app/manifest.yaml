@@ -4,10 +4,10 @@
 schema_version: "2.0"
 name: publisher
 module_id: publisher
-version: "0.0.3.99"
+version: "0.0.4.0"
 kind: application
 label: Публікація
-core_compatibility: {min: "0.0.4.30", max: "0.0.9.99"}
+core_compatibility: {min: "0.0.6.8", max: "0.0.9.99"}
 dependencies: []
 capabilities:
   - publishing

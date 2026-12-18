@@ -8,7 +8,18 @@ import sys
 
 import pytest
 
-from tests.test_text_redis_process import contour, heartbeat, ROOT, TOKEN
+from tests.test_text_redis_process import contour, heartbeat, process_worker_heartbeat, ROOT, TOKEN
+
+
+def worker_environment(root) -> dict:
+    """Environment of a disposable Worker process whose host plan applies the Text module."""
+    from core.deployment_plan import create_modular_plan, deployment_services
+    from core.version import application_version
+    config = root / "worker-config"
+    config.mkdir(exist_ok=True)
+    plan = create_modular_plan(deployment_services(), "worker", application_version(), ["text"])
+    (config / "deployment-plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    return {**os.environ, "NODE_API_TOKEN": TOKEN, "NODE_CONFIG_PATH": str(config / "node-credentials.json")}
 
 
 def staged_requests(context, text_tasks: int) -> int:
@@ -39,7 +50,7 @@ def test_core_worker_http_dispatch_approval_restart(workflow_contour):
 
     def worker():
         process = subprocess.run([sys.executable, "tests/workflow_worker_process.py", str(api.base_url).rstrip("/")],
-            cwd=ROOT, env={**os.environ, "NODE_API_TOKEN": TOKEN, "NODE_ROLE": "text"},
+            cwd=ROOT, env=worker_environment(context["root"]),
             capture_output=True, text=True, timeout=35)
         assert process.returncode == 0, process.stderr
         return json.loads(process.stdout.splitlines()[-1])
@@ -108,7 +119,6 @@ def test_signed_module_discovery_dispatch_and_uninstall(workflow_contour, monkey
     from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
     from core.module.packages import ModulePackages
     from worker.module_runtime import inventory
-    from datetime import datetime, timezone
     context = workflow_contour
     api = context["api"]
     key = Ed25519PrivateKey.generate()
@@ -131,16 +141,16 @@ def test_signed_module_discovery_dispatch_and_uninstall(workflow_contour, monkey
     manager.install(package)
     (context["root"] / "dag/module.json").write_text(json.dumps({"name": "Module", "tasks": [{"id": "module", "type": "custom", "module": "example", "input": {"text": "actual module"}}]}))
     def report():
-        response = api.post("/api/workers/heartbeat", json={"node_name": "text-process", "role": "text", "status": "FREE", "cpu_cores": 2,
-            "capabilities": ["text_generation"], "module_inventory": inventory(),
-            "self_test": {"status": "PASSED", "role": "text", "checked_at": datetime.now(timezone.utc).isoformat()}})
-        assert response.status_code == 200, response.text
+        process_worker_heartbeat(api, "text-process", {"text"}, ["text_generation"], ["text"],
+                                 cpu_cores=2, module_inventory=inventory())
     report()
+    # A reported module runs only where the administrator placed it.
+    assert api.put("/api/nodes/module-registry/placement/example", json={"node_ids": ["text-process"]}).status_code == 200
     response = api.post("/api/jobs", json={"topic": "module", "workflow_template": "module"})
     assert response.status_code == 200, response.text
     job = response.json()["job_id"]
     process = subprocess.run([sys.executable, "tests/workflow_worker_process.py", str(api.base_url).rstrip("/")], cwd=ROOT,
-        env={**os.environ, "NODE_API_TOKEN": TOKEN, "NODE_ROLE": "text"}, capture_output=True, text=True, timeout=35)
+        env=worker_environment(context["root"]), capture_output=True, text=True, timeout=35)
     assert process.returncode == 0, process.stderr
     completed = api.get(f"/api/workflow-execution/{job}").json()
     assert completed["status"] == "COMPLETED"

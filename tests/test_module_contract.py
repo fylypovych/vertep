@@ -108,6 +108,8 @@ def test_instances_on_several_nodes_do_not_overwrite_each_other(tmp_path):
     reg = registry(tmp_path)
     reg.report_node("gpu-a", [item("image", "1.0.0")])
     reg.report_node("gpu-b", [item("image", "1.1.0")])
+    assert reg.dispatch_targets("image") == {}
+    reg.set_placement("image", ["gpu-a", "gpu-b"])
     assert set(reg.dispatch_targets("image")) == {"gpu-a", "gpu-b"}
     assert reg.dispatch_targets("image")["gpu-a"]["version"] == "1.0.0"
     reg.report_node("gpu-b", [])  # node b removed its instance
@@ -145,6 +147,9 @@ def test_single_owner_application_has_explicit_ownership_boundary(tmp_path):
 def test_readiness_requires_self_test_core_compatibility_and_placement(tmp_path):
     reg = registry(tmp_path, core="0.0.3.88")
     reg.report_node("n", [item("untested", ready=False), v2("future", core_compatibility={"min": "0.0.4.0"}), item("ok")])
+    assert "placement_required" in states(reg)[("n", "ok")][1]
+    for module in ("untested", "future", "ok"):
+        reg.set_placement(module, ["n"])
     current = states(reg)
     assert current[("n", "untested")] == ("NOT_READY", ("self_test_not_passed",))
     assert current[("n", "future")] == ("NOT_READY", ("core_incompatible",))
@@ -168,6 +173,8 @@ def test_dependencies_versions_cycles_interfaces_and_conflicts_are_rejected(tmp_
         v2("dup2", api={"namespace": "shared", "version": "1.0", "routes": []}),
         item("chain", dependencies=["needs_new"]),
     ])
+    for instance in reg.instances():
+        reg.set_placement(instance.module_id, ["n"])
     current = states(reg)
     ready = {module for (_, module), (state, _) in current.items() if state == "READY"}
     assert ready == {"base", "needs_ok", "events", "consumer_ok"}
@@ -235,6 +242,7 @@ def test_a_lab_node_hosts_the_lab_and_no_production_module(tmp_path):
 
 @pytest.fixture
 def runtime(tmp_path, monkeypatch):
+    from core.node_registry import create_node_csr, create_registration_token, enroll_node, set_node_capabilities
     from core.state import store
     from core.workflow.runtime import WorkflowRuntime
     root = tmp_path / "dag"
@@ -242,6 +250,14 @@ def runtime(tmp_path, monkeypatch):
     (root / "module.json").write_text(json.dumps({"name": "Module", "tasks": [{"id": "render", "type": "custom", "module": "imagemod"}]}))
     monkeypatch.setenv("WORKFLOW_STATE_ROOT", str(tmp_path / "state"))
     monkeypatch.setenv("VERTEP_MODULE_PLACEMENT_FILE", str(tmp_path / "placement.json"))
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / "installation.json").write_text(json.dumps({"completed_at": "2026-11-24T00:00:00Z"}))
+    monkeypatch.setenv("CONFIG_ROOT", str(config))
+    for name in ("node-a", "node-b"):
+        enroll_node(create_registration_token()["token"], name, [], {}, "1.0.0",
+                    create_node_csr(name, tmp_path / "pki"))
+        set_node_capabilities(name, ["image_generation"])
     instance = WorkflowRuntime(root)
     monkeypatch.setattr("core.system_state.dispatch_allowed", lambda: True)
     yield instance, store
@@ -250,27 +266,42 @@ def runtime(tmp_path, monkeypatch):
 
 
 def worker(name, inventory):
+    from core.node_registry import registered_nodes
+    from core.version import WORKER_API
+
     now = datetime.now(timezone.utc).isoformat()
-    return {"node_name": name, "role": "gpu", "status": "READY", "last_seen": now, "cpu_cores": 4, "ram_mb": 8192,
-            "vram_mb": 8192, "capabilities": ["image_generation"], "tested_capabilities": ["image_generation"],
-            "self_test": {"status": "PASSED", "role": "gpu", "checked_at": now}, "module_inventory": inventory}
+    grants = next(row["capabilities"] for row in registered_nodes() if row["node_id"] == name)
+    receipts = {entry["name"]: {"status": "PASSED" if entry["ready"] else "NOT_READY"}
+                for entry in inventory}
+    return {"node_name": name, "worker_api": WORKER_API, "status": "READY", "last_seen": now,
+            "cpu_cores": 4, "ram_mb": 8192, "vram_mb": 8192,
+            "capabilities": ["image_generation"], "allowed_capabilities": grants,
+            "self_test": {"status": "PASSED", "checked_at": now,
+                          "module_results": {"image": {"status": "PASSED"}, **receipts}},
+            "module_inventory": inventory}
 
 
 def test_runtime_dispatches_one_owner_only_to_placed_ready_instances(runtime):
     instance, store = runtime
-    a = worker("node-a", [item("imagemod", "1.0.0")])
-    b = worker("node-b", [item("imagemod", "1.1.0")])
+    a = worker("node-a", [item("imagemod", "1.0.0", capabilities=["image_generation"])])
+    b = worker("node-b", [item("imagemod", "1.1.0", capabilities=["image_generation"])])
     for record in (a, b):
         store.workers[record["node_name"]] = record
     transports = {record["node_name"]: instance.register(record) for record in (a, b)}
     # Registering b did not erase a's instance.
+    assert instance.modules.dispatch_targets("imagemod") == {}
+    instance.modules.set_placement("imagemod", ["node-a", "node-b"])
     assert set(instance.modules.dispatch_targets("imagemod")) == {"node-a", "node-b"}
 
     instance.modules.set_placement("imagemod", ["node-b"])
+    assert set(instance.modules.dispatch_targets("imagemod")) == {"node-b"}
+    # A fresh Worker receipt after admin placement refreshes dispatch evidence.
+    transports["node-b"] = instance.register(b)
     job = instance.create("module", {})
     instance.tick()
     assert transports["node-a"].poll() is None  # not placed there
     task = transports["node-b"].poll()
+    assert task is not None, instance.engine.get_job_status(job)
     assert task["module_name"] == "imagemod" and task["module_version"] == "1.1.0"
     assert "module_targets" not in task
     instance.tick()
@@ -299,7 +330,7 @@ def test_placement_api_is_admin_only_and_validates(runtime, monkeypatch):
     import hashlib
     import hmac
     from core.app import app
-    from core.security import _session_token
+    from core.security import _session_token, session_secret
     instance, store = runtime
     monkeypatch.setattr("core.workflow.runtime.workflow_runtime", lambda: instance)
     record = worker("node-a", [item("imagemod")])
@@ -312,10 +343,10 @@ def test_placement_api_is_admin_only_and_validates(runtime, monkeypatch):
     ok = client.put("/api/nodes/module-registry/placement/imagemod", json={"node_ids": ["node-a"]})
     assert ok.status_code == 200 and ok.json()["node_ids"] == ["node-a"]
     monkeypatch.setenv("ADMIN_PASSWORD", "rbac-fallback-password")
-    monkeypatch.delenv("CONFIG_ROOT", raising=False)
     monkeypatch.setenv("USERS_JSON", json.dumps({"reader": {"password_hash": "x", "role": "moderator"}}))
     token = _session_token("reader", "moderator")
-    csrf = hmac.new(b"rbac-fallback-password", token.encode(), hashlib.sha256).hexdigest()
+    secret = session_secret()
+    csrf = hmac.new(secret.encode() if isinstance(secret, str) else secret, token.encode(), hashlib.sha256).hexdigest()
     moderator = TestClient(app, headers={"Authorization": ""})
     denied = moderator.put("/api/nodes/module-registry/placement/imagemod", json={"node_ids": []},
                         cookies={"vertep_session": token, "vertep_csrf": csrf}, headers={"x-csrf-token": csrf})

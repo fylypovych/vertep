@@ -1,6 +1,5 @@
 """#432 AC3: simultaneous HTTP claims against the real queue and the real claim code."""
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
 from threading import Barrier
 
 import pytest
@@ -12,14 +11,14 @@ from core.api import tasks
 from core.models import JobStatus
 from core.pipeline import JobStore
 from core.queue import TaskQueue
+from tests.media_harness import ready_worker
 
 WORKERS = "abcdef"
 
 
 def _worker(name):
-    return {"node_name": name, "role": "text", "capabilities": ["text_generation"],
-            "supported_tasks": ["text"], "vram_mb": 0, "status": "READY",
-            "last_seen": datetime.now(timezone.utc).isoformat()}
+    return ready_worker("text", node_name=name, capabilities=["text_generation"],
+                        supported_tasks=["text"], vram_mb=0, status="READY")
 
 
 @pytest.fixture

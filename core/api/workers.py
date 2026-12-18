@@ -13,7 +13,7 @@ from fastapi import APIRouter, HTTPException, Request
 from ..first_run import config_root
 from ..health_checks import health_status as _health_status
 from ..models import ModelProgressReport, WorkerHeartbeat, worker_transition_allowed, utc_now
-from ..node_registry import node_roles, registered_nodes, record_self_test
+from ..node_registry import registered_nodes, record_self_test
 from ..provider_switch import provider_executor_config, provider_config_revision, _PROVIDER_EXECUTOR_ENV_ALLOWLIST
 from ..provider_switch import reconcile_provider_activation
 from ..pull_executor import ingest_model_progress, pending_model_command
@@ -33,6 +33,12 @@ _MODEL_LIFECYCLE_FIELDS = ("model_command", "model_command_ack",
                            "cancel_fence_ack", "cancel_fence_ack_at")
 
 
+def _is_core_local(node_id: str | None) -> bool:
+    from ..local_node import is_core_local_node
+
+    return is_core_local_node(node_id)
+
+
 @router.post("/api/workers/heartbeat")
 def heartbeat(payload: WorkerHeartbeat, request: Request):
     if not _valid_worker_request(payload.node_name, request):
@@ -40,80 +46,32 @@ def heartbeat(payload: WorkerHeartbeat, request: Request):
     from core.protocol.task import compatible_protocol
     if not compatible_protocol(payload.protocol_version):
         raise HTTPException(409, "Incompatible worker protocol")
+    from ..version import worker_incompatibility
+
     data = payload.model_dump()
+    if problem := worker_incompatibility(data):
+        raise HTTPException(409, problem)
     if data["status"] in {"ONLINE", "FREE"}:
         data["status"] = "READY"
-    from ..dispatcher import TASK_REQUIRED_CAPABILITY
-    from ..node_registry import (OPTIONAL_MEDIA_CAPABILITIES, UNASSIGNED_NODE_ROLE,
-                                 _node_record, registration_capabilities)
-    record = _node_record(payload.node_name)
-    registered_role = record.get("role")
-    detected = sorted({item for item in (data.get("detected_capabilities") or data.get("capabilities") or [])
-                       if isinstance(item, str) and item.strip()})
-    data["detected_capabilities"] = detected
-    allowed_for_node: set[str] | None = None
-    system_only = False
-    if registered_role == UNASSIGNED_NODE_ROLE:
-        allowed_for_node = set(record.get("capabilities") or [])
-        from core.workflow.runtime import module_runtime
-        mod_runtime = module_runtime()
-        if mod_runtime is not None:
-            allowed_for_node.update(mod_runtime.modules.node_capabilities(payload.node_name))
-        system_only = not bool(allowed_for_node)
-    elif registered_role == "core":
-        from ..deployment_plan import is_core_system_worker
-        from ..first_run import _read
-        from ..local_node import local_node_id
+    from ..dispatcher import current_tested_capabilities, worker_self_test_fresh
+    from ..node_registry import _node_record
 
-        plan = _read("deployment-plan.json")
-        if plan.get("schema") == 2 and (_read("hardware.json").get("gpu") or {}).get("vendor") == "none":
-            plan = {**plan, "selected_modules": [module for module in plan.get("selected_modules", []) if module != "image"]}
-        system_only = payload.node_name == local_node_id() and is_core_system_worker(plan)
-    if record and registered_role != UNASSIGNED_NODE_ROLE and record.get("capabilities_managed"):
-        allowed_for_node = set(record.get("capabilities") or [])
-    if system_only and data["role"] != registered_role:
-        raise HTTPException(422, "Node identity does not match the enrollment")
-    data["system_only"] = system_only
-    if system_only:
-        # A registered but unconfigured node cannot acquire dispatch rights by
-        # advertising a list of tasks without a capability.
-        data["supported_tasks"] = []
-        data["capabilities"] = []
-        allowed_for_node = set()
-    if allowed_for_node is not None:
-        data["allowed_capabilities"] = sorted(allowed_for_node)
-        declared = set(detected) & allowed_for_node
-        if registered_role == UNASSIGNED_NODE_ROLE and declared and not data.get("supported_tasks"):
-            cap_tasks: dict[str, set[str]] = {}
-            for task_name, cap_name in TASK_REQUIRED_CAPABILITY.items():
-                cap_tasks.setdefault(cap_name, set()).add(task_name)
-            cap_tasks.setdefault("text_generation", set()).update({"script", "storyboard"})
-            data["supported_tasks"] = sorted({task for cap in declared for task in cap_tasks.get(cap, set())})
-    else:
-        declared = set(data.get("capabilities", [])) & registration_capabilities(data["role"])
+    record = _node_record(payload.node_name)
+    allowed_for_node = set(record.get("capabilities") or []) if record and not record.get("revoked_at") else set()
+    detected = set(data.get("detected_capabilities") or [])
+    data["detected_capabilities"] = sorted(detected)
+    data["allowed_capabilities"] = sorted(allowed_for_node)
+    data["is_core_local"] = _is_core_local(payload.node_name)
+    data["system_only"] = not bool(allowed_for_node)
+    # Discovery, the Worker-advertised set and placement do not issue grants.
+    data["capabilities"] = sorted(allowed_for_node & detected & set(data.get("capabilities") or []))
     self_test = data.get("self_test") or {}
-    data["capabilities"] = sorted(declared)
-    evidence = self_test.get("evidence") or {}
-    optional_ready = set(evidence.get("media_capabilities") or []) if isinstance(evidence, dict) else set()
-    tested = (declared - OPTIONAL_MEDIA_CAPABILITIES) | (declared & optional_ready)
-    # The worker's own backend (its executor config / self-test), never CORE's environment.
-    tts_backend = str((data.get("executor_config") or {}).get("TTS_PROVIDER") or "").strip().lower()
-    if tts_backend in {"none", "disabled", "off"} or (
-        isinstance(evidence, dict) and evidence.get("voice_disabled")
-    ):
-        tested.discard("speech_synthesis")
-    gpu = evidence.get("gpu") if isinstance(evidence, dict) else None
-    if data["role"] == "core" and isinstance(gpu, dict) and gpu.get("status") == "NOT_READY":
-        # Only the GPU functions wait for their image model; the other local roles stay ready.
-        from ..node_registry import gpu_only_capabilities
-        tested -= gpu_only_capabilities()
-    data["tested_capabilities"] = (sorted(tested) if self_test.get("status") == "PASSED"
-                                    and self_test.get("role") == data["role"] else [])
-    data["runtime_status"] = ("ONLINE" if self_test.get("status") == "PASSED"
-                              and self_test.get("role") == data["role"] else "PENDING_SELF_TEST")
-    if (os.getenv("REQUIRE_WORKER_SELF_TEST", "false").lower() == "true"
-            and data["status"] == "READY" and not data["tested_capabilities"]
-            and not (system_only and data["runtime_status"] == "ONLINE")):
+    data["tested_capabilities"] = sorted(current_tested_capabilities(data))
+    ready = worker_self_test_fresh(data)
+    data["runtime_status"] = "ONLINE" if ready else "PENDING_SELF_TEST"
+    if not data["capabilities"]:
+        data["supported_tasks"] = []
+    if data["status"] == "READY" and not ready:
         data["status"] = "ERROR"
     previous = next((worker for worker in store.load_workers()
                      if worker.get("node_name") == payload.node_name), None)
@@ -219,7 +177,7 @@ def heartbeat(payload: WorkerHeartbeat, request: Request):
         if registered and not registered.get("revoked_at"):
             from ..dispatcher import current_tested_capabilities
             attested = current_tested_capabilities(data)
-            passed = bool(attested) or (system_only and data["runtime_status"] == "ONLINE")
+            passed = worker_self_test_fresh(data)
             runtime_status = "ONLINE" if passed else "OFFLINE"
             if (registered.get("runtime_status") != runtime_status or
                     (previous or {}).get("self_test", {}).get("checked_at") != self_test.get("checked_at")):
@@ -270,7 +228,7 @@ def heartbeat(payload: WorkerHeartbeat, request: Request):
             "provider_config": provider_executor_config(),
             "provider_config_revision": provider_config_revision(),
             "configuration": {
-                "allowed_capabilities": sorted(allowed_for_node) if allowed_for_node is not None else sorted(declared),
+                "allowed_capabilities": sorted(allowed_for_node),
                 "heartbeat_seconds": 15,
             }}
 
@@ -309,7 +267,7 @@ def update_workers(payload: dict):
     if worker is None:
         raise HTTPException(404, "Unknown worker")
     allowed = {"status", "desired_state", "current_job", "current_task", "last_seen",
-               "capabilities", "supported_tasks", "hardware", "version", "role"}
+               "hardware", "version"}
     for key, value in payload.items():
         if key in allowed:
             worker[key] = value
@@ -318,14 +276,14 @@ def update_workers(payload: dict):
 
 
 @router.get("/api/workers")
-def workers(role: str | None = None, status: str | None = None, capability: str | None = None):
+def workers(status: str | None = None, capability: str | None = None):
     _recover_stale_workers()
     now = datetime.now(timezone.utc)
     timeout = int(os.getenv("HEARTBEAT_TIMEOUT", "45"))
     registry = {node["node_id"]: node for node in registered_nodes()}
     result = []
-    for worker in store.load_workers(role=role, status=status, capability=capability):
-        item = dict(worker)
+    for worker in store.load_workers(status=status, capability=capability):
+        item = {key: value for key, value in worker.items() if key != "role"}
         try:
             last_seen = datetime.fromisoformat(str(worker["last_seen"]))
         except (KeyError, TypeError, ValueError):
@@ -334,6 +292,9 @@ def workers(role: str | None = None, status: str | None = None, capability: str 
             item["status"] = "OFFLINE"
         node_id = item.get("node_id") or item.get("node_name")
         item["node_id"] = node_id
+        if isinstance(item.get("self_test"), dict):
+            item["self_test"] = {key: value for key, value in item["self_test"].items() if key != "role"}
+        item["is_core_local"] = _is_core_local(node_id)
         record = registry.get(node_id, {})
         if record.get("revoked_at") or record.get("status") == "REVOKED":
             item["status"] = "REVOKED"
@@ -355,10 +316,8 @@ def workers(role: str | None = None, status: str | None = None, capability: str 
         item["self_test_capabilities"] = record.get("self_test_capabilities") or []
         item["last_self_test_at"] = record.get("last_self_test_at")
         if record and item.get("status") not in {"REVOKED", "OFFLINE", "BUSY"}:
-            from ..dispatcher import current_tested_capabilities
-            if not current_tested_capabilities(item) and not (
-                item.get("system_only") and item.get("runtime_status") == "ONLINE"
-            ):
+            from ..dispatcher import worker_self_test_fresh
+            if not worker_self_test_fresh(item):
                 item["status"] = "ERROR"
                 item["runtime_status"] = "UNKNOWN"
         item["update_state"] = {
@@ -374,19 +333,15 @@ def workers(role: str | None = None, status: str | None = None, capability: str 
     for node_id, record in registry.items():
         if node_id in seen or record.get("revoked_at"):
             continue
-        if role and record.get("role") != role:
-            continue
         if status and status != "OFFLINE":
             continue
         if capability and capability not in (record.get("capabilities") or []):
             continue
-        definition = node_roles().get(record.get("role", ""), {})
         result.append({
             **record,
             "node_name": node_id,
             "status": "OFFLINE",
-            "modules": definition.get("modules", []),
-            "services": definition.get("services", []),
+            "is_core_local": _is_core_local(node_id),
             "update_state": {},
         })
     return result
@@ -400,14 +355,12 @@ def workers_health():
     result = []
     for worker in store.workers.values():
         last_seen = datetime.fromisoformat(worker["last_seen"])
-        role = worker.get("role", "unknown")
         checks = {"status": "OFFLINE" if (now - last_seen).total_seconds() > timeout else worker.get("status", "UNKNOWN"),
-                  "role": role, "last_seen": worker["last_seen"],
+                  "is_core_local": _is_core_local(worker.get("node_name")), "last_seen": worker["last_seen"],
                   "gpu_name": worker.get("gpu_name"), "vram_mb": worker.get("vram_mb"),
-                  "cuda_version": worker.get("cuda_version"), "capabilities": worker.get("capabilities", [])}
-        if role == "gpu":
-            checks["gpu_available"] = worker.get("gpu_available", False)
-            checks["free_vram_mb"] = worker.get("free_vram_mb")
+                  "cuda_version": worker.get("cuda_version"), "capabilities": worker.get("capabilities", []),
+                  "gpu_available": worker.get("gpu_available", False), "free_vram_mb": worker.get("free_vram_mb"),
+                  "module_results": (worker.get("self_test") or {}).get("module_results", {})}
         result.append({"node_id": worker.get("node_id"), "node_name": worker.get("node_name"), "checks": checks})
     return {"status": _health_status({item["node_name"]: tuple(item["checks"].values())[0] for item in result}), "workers": result}
 

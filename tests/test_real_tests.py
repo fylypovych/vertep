@@ -982,10 +982,10 @@ def test_gpu_scenario_is_not_applicable_on_a_stand_without_gpu(monkeypatch, tmp_
     from core.real_tests.models import CheckStatus
     monkeypatch.setattr("core.first_run.runtime_hardware", lambda: {"gpu": {"vendor": "none"}})
     monkeypatch.setattr("core.first_run.config_root", lambda: tmp_path)
-    (tmp_path / "deployment-plan.json").write_text(json.dumps({"role": "core", "additional_roles": ["text"]}))
+    (tmp_path / "deployment-plan.json").write_text(json.dumps({"schema": 2, "system_components": ["core", "worker"], "selected_modules": ["text"]}))
     passed, detail = scenarios._check_gpu_probe()
     assert passed is None and detail.startswith(scenarios.NOT_APPLICABLE)
-    (tmp_path / "deployment-plan.json").write_text(json.dumps({"role": "core", "additional_roles": ["gpu"]}))
+    (tmp_path / "deployment-plan.json").write_text(json.dumps({"schema": 2, "system_components": ["core", "worker"], "selected_modules": ["image"]}))
     assert scenarios._gpu_stand() is True
     assert CheckStatus.NOT_APPLICABLE.value == "NOT_APPLICABLE"
 

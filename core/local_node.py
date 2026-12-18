@@ -8,8 +8,7 @@ refused (401) on every heartbeat, so a single-server installation had no node at
 CORE now hands its own Worker a single-use registration token through the shared
 ``config`` volume. The Worker enrolls like any node (its key never leaves it), then
 talks to CORE through the proxy with its certificate. Nothing is weakened: the token
-is single-use, short-lived, readable only by root (0600) and the ``core`` role is
-never offered through the registration API.
+is single-use, short-lived, readable only by root (0600), and conveys no execution permission.
 """
 
 from __future__ import annotations
@@ -71,7 +70,12 @@ def _plan_runs_worker(config: Path) -> bool:
     except (OSError, ValueError):
         return False
     services = plan.get("services") or []
-    return "core" in services and "worker" in services
+    return plan.get("schema") == 2 and "core" in services and "worker" in services
+
+
+def is_core_local_node(node_id: str | None) -> bool:
+    from .first_run import config_root
+    return bool(node_id and node_id == local_node_id() and _plan_runs_worker(config_root()))
 
 
 def ensure_local_worker_enrollment(now: float | None = None) -> dict:
@@ -93,7 +97,7 @@ def ensure_local_worker_enrollment(now: float | None = None) -> dict:
     now = time.time() if now is None else now
     try:
         offer = json.loads(path.read_text(encoding="utf-8"))
-        current = (offer.get("pin_certificate") is True
+        current = (offer.get("format") == 2 and offer.get("pin_certificate") is True
                    and offer.get("core_url") == os.getenv("VERTEP_LOCAL_CORE_URL", "https://proxy:8443"))
         # An offer from 0.0.4.23 (public address, no pinning) is replaced at once.
         if current and offer.get("node_id") == node_id and datetime.fromisoformat(offer["expires_at"]).timestamp() > now + 60:
@@ -105,8 +109,8 @@ def ensure_local_worker_enrollment(now: float | None = None) -> dict:
         core_ca = certificate.read_text(encoding="utf-8")
     except OSError:
         return {"state": "no_core_certificate"}
-    token = create_registration_token("core", TOKEN_TTL_SECONDS, local_core=True)
-    offer = {"node_id": node_id, "token": token["token"], "expires_at": token["expires_at"],
+    token = create_registration_token(TOKEN_TTL_SECONDS)
+    offer = {"format": 2, "node_id": node_id, "token": token["token"], "expires_at": token["expires_at"],
              # The proxy is the only place that verifies node certificates. The Worker reaches it
              # inside the Docker network: the public address (WEB_DOMAIN, often the host name or a
              # VPN address) is not reachable from a container on every host (20.11.2026 stand).

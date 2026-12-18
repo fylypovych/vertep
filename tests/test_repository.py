@@ -183,8 +183,8 @@ class TestRepositoryInterface:
 class TestFileRepositoryWorkers:
     def test_save_and_load_workers(self, tmp_path):
         repo = FileRepository(tmp_path)
-        w1 = {"node_name": "w1", "role": "gpu", "status": "READY", "capabilities": ["image_generation"]}
-        w2 = {"node_name": "w2", "role": "text", "status": "BUSY", "capabilities": ["text_generation"]}
+        w1 = {"node_name": "w1", "status": "READY", "capabilities": ["image_generation"]}
+        w2 = {"node_name": "w2", "status": "BUSY", "capabilities": ["text_generation"]}
         repo.save_worker(w1)
         repo.save_worker(w2)
         workers = list(repo.load_workers())
@@ -192,12 +192,12 @@ class TestFileRepositoryWorkers:
 
     def test_load_workers_with_filters(self, tmp_path):
         repo = FileRepository(tmp_path)
-        repo.save_worker({"node_name": "w1", "role": "gpu", "status": "READY", "capabilities": ["image_generation"]})
-        repo.save_worker({"node_name": "w2", "role": "gpu", "status": "BUSY", "capabilities": ["image_generation"]})
-        repo.save_worker({"node_name": "w3", "role": "text", "status": "READY", "capabilities": ["text_generation"]})
+        repo.save_worker({"node_name": "w1", "status": "READY", "capabilities": ["image_generation"]})
+        repo.save_worker({"node_name": "w2", "status": "BUSY", "capabilities": ["image_generation"]})
+        repo.save_worker({"node_name": "w3", "status": "READY", "capabilities": ["text_generation"]})
 
-        gpu_workers = list(repo.load_workers(role="gpu"))
-        assert len(gpu_workers) == 2
+        image_workers = list(repo.load_workers(capability="image_generation"))
+        assert len(image_workers) == 2
 
         ready_workers = list(repo.load_workers(status="READY"))
         assert len(ready_workers) == 2

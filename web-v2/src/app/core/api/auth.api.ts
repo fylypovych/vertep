@@ -6,6 +6,7 @@ import type {
   ChangePasswordRequest,
   ChangePasswordResponse,
   SessionEnvelope,
+  SetupAction,
   UpdateProfileRequest,
   UserProfile,
 } from '../models';
@@ -18,8 +19,7 @@ export interface SetupStatus {
   installation: string | null;
   hardware: Record<string, unknown>;
   backends: string[];
-  selected_role: string | null;
-  roles: Record<string, { label: string; modules: string[]; capabilities: string[] }>;
+  setup_action: SetupAction | null;
 }
 
 export interface SetupHealth {
@@ -134,10 +134,10 @@ export class AuthApiService {
     }).pipe(catchError(this.handleError));
   }
 
-  getSetupHealth(token: string, role?: string): Observable<SetupHealth> {
+  getSetupHealth(token: string, setupAction?: SetupAction, selectedModules: string[] = []): Observable<SetupHealth> {
     return this.http.get<SetupHealth>(`${this.baseUrl}/setup/health`, {
       headers: { ...this.getHeaders(), 'X-Vertep-Setup-Token': token },
-      params: role ? { role } : {},
+      params: setupAction ? { setup_action: setupAction, selected_modules: selectedModules.join(',') } : {},
     }).pipe(catchError(this.handleError));
   }
 

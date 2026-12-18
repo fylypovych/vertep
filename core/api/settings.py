@@ -205,13 +205,11 @@ def switch_provider_backend(slot: str, payload: dict):
         if not state["available"]:
             raise HTTPException(409, "Local engine runtime is not available on this server")
         if state["deploying"] or not state["in_plan"]:
-            from ..deployment_plan import plan_scope
             from .system import _read_optional_json, request_core_deployment
             current = _read_optional_json(config_root() / "deployment-plan.json")
             runtimes = sorted(set(current.get("engine_runtimes", [])) | {LOCAL_ENGINE_RUNTIMES[backend]})
             deployment = request_core_deployment(
-                current.get("selected_modules", []) if current.get("schema") == 2 else plan_scope(current)[1],
-                runtimes, modules=current.get("schema") == 2)
+                current.get("selected_modules", []), runtimes)
             return JSONResponse({"state": "RUNTIME_DEPLOYING", "deployment": deployment,
                                  "local_runtime": local_runtime_state(backend)}, status_code=202)
         endpoint = state["endpoint"]
@@ -235,7 +233,7 @@ def _comfyui_applicable() -> bool:
     """#553 AC10: ComfyUI is probed only where it can exist.
 
     It applies when COMFYUI_URL points at an explicitly configured host, when the applied
-    deployment plan has the ``gpu`` role or a ``comfyui`` service, or when a GPU worker is
+    deployment plan has the image module or a ComfyUI service, or when a compatible worker is
     registered. Without any plan (development/tests) the former behaviour is kept.
     """
     explicit = os.getenv("COMFYUI_URL", "").strip().rstrip("/")
@@ -245,16 +243,14 @@ def _comfyui_applicable() -> bool:
     plan = _read_optional_json(config_root() / "deployment-plan.json")
     if not isinstance(plan, dict) or not plan:
         return True
-    from ..deployment_plan import plan_scope
-    local_role, extras = plan_scope(plan) if plan.get("schema") != 2 else (None, [])
-    roles = {local_role, *extras}
     services = set(plan.get("services") or [])
-    if "gpu" in roles or "comfyui" in services or "comfyui-amd" in services:
+    if "image" in plan.get("selected_modules", []) or {"comfyui", "comfyui-amd"} & services:
         return True
     try:
         from ..state import store
-        return any(item.get("role") == "gpu" for item in store.load_workers())
-    except Exception:  # noqa: BLE001 - an unreadable registry must not hide a real GPU node
+        return any({"image_generation", "video_generation"} & set(item.get("capabilities") or [])
+                   for item in store.load_workers())
+    except Exception:  # noqa: BLE001 - an unreadable registry must not hide a real GPU-capable Worker
         return False
 
 

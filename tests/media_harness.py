@@ -1,7 +1,7 @@
 """Issue #82 -> reusable driver for the real media acceptance harness.
 
 Nothing in the orchestration layer is stubbed here. Jobs are created through the
-real FastAPI app, workers register by heartbeat, tasks travel through the real
+real FastAPI app, workers enroll and report readiness by heartbeat, tasks travel through the real
 ``claim``/``renew``/``result`` endpoints and results are imported by the real CORE
 boundaries. Only *generators and external providers* are replaced -> the LLM, the
 ComfyUI compute provider, the TTS HTTP runtime, the FFmpeg binary and the
@@ -30,7 +30,9 @@ import wave
 import uuid
 from pathlib import Path
 from contextlib import contextmanager
-from unittest.mock import Mock
+from datetime import datetime, timezone
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock, patch
 
 from adapters.ffmpeg import FFmpegAdapter
 from core.script_agent import ScriptAgent
@@ -228,11 +230,94 @@ def worker_headers() -> dict:
     return {"x-vertep-token": token} if token else {}
 
 
+def enroll_fixture_node(node_name: str, *, hardware: dict | None = None) -> dict:
+    """Enroll through the real registry, using only a temporary test identity."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from core.node_registry import _node_record, create_registration_token, enroll_node, issue_node_token
+    from core.version import application_version
+
+    existing = _node_record(node_name)
+    if existing:
+        generation = existing["credential_generation"]
+        return {**existing, "worker_id": node_name, "jwt": issue_node_token(node_name, generation=generation)}
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    csr = (x509.CertificateSigningRequestBuilder()
+           .subject_name(x509.Name([x509.NameAttribute(x509.oid.NameOID.COMMON_NAME, node_name)]))
+           .sign(key, hashes.SHA256()).public_bytes(serialization.Encoding.PEM).decode("utf-8"))
+    return enroll_node(create_registration_token()["token"], node_name, [],
+                       hardware or {"cpu_cores": 4, "ram_mb": 8192},
+                       application_version(), csr)
+
+
+def node_worker_headers(node_name: str) -> dict:
+    from core.node_registry import _node_record, issue_node_token
+    record = _node_record(node_name)
+    if not record:
+        raise AssertionError(f"Fixture Worker {node_name} has not enrolled")
+    return {"x-vertep-token": issue_node_token(node_name, generation=record["credential_generation"])}
+
+
+def _worker_post(client, route: str, *, json: dict, headers: dict | None = None):
+    return client.post(route, json=json, headers={**(headers or {}), **node_worker_headers(json["node_name"])})
+
+
+def worker_probe(module_ids: set[str] = frozenset()) -> dict:
+    """Provider readiness is the only substituted input to the Worker receipt."""
+    return {"status": "PASSED", "checked_at": datetime.now(timezone.utc).isoformat(),
+            "evidence": {"runtime": "worker"},
+            "module_results": {name: {"status": "PASSED"} for name in sorted(module_ids)}}
+
+
+def ready_worker(*module_ids: str, **fields) -> dict:
+    """A Worker record that passes dispatch: current API, CORE grant and module receipt."""
+    from core.version import WORKER_API, application_version
+    capabilities = fields.get("capabilities", [])
+    return {"last_seen": datetime.now(timezone.utc).isoformat(), "worker_api": WORKER_API,
+            "version": application_version(), "allowed_capabilities": list(capabilities),
+            "self_test": worker_probe(set(module_ids)), **fields}
+
+
+_CAPABILITY_MODULE = {"text_generation": "text", "video_assembly": "text",
+                      "image_generation": "image", "video_generation": "image",
+                      "speech_synthesis": "audio", "publishing": "publisher",
+                      "speech_recognition": "audio", "lora_training": "image", "avatar_lipsync": "image"}
+_MEDIA_CAPABILITIES = {"speech_recognition", "lora_training", "avatar_lipsync"}
+
+
 def heartbeat(client, node_name: str, **overrides):
-    payload = {"node_name": node_name, "vram_mb": 4096}
+    from core.node_registry import set_node_capabilities
+    from core.protocol.task import PROTOCOL_VERSION
+    from core.version import WORKER_API, application_version
+
+    enroll_fixture_node(node_name)
+    capabilities = list(overrides.get("capabilities", []))
+    set_node_capabilities(node_name, capabilities)
+    module_ids = {_CAPABILITY_MODULE[cap] for cap in capabilities if cap in _CAPABILITY_MODULE}
+    probe = worker_probe(module_ids)
+    probe["evidence"]["media_capabilities"] = sorted(set(capabilities) & _MEDIA_CAPABILITIES)
+    payload = {"node_name": node_name, "vram_mb": 4096,
+               "worker_api": WORKER_API, "protocol_version": PROTOCOL_VERSION,
+               "version": application_version(), "detected_capabilities": capabilities,
+               "self_test": probe}
     payload.update(overrides)
-    return client.post("/api/workers/heartbeat", json=payload,
-                       headers=worker_headers())
+    response = _worker_post(client, "/api/workers/heartbeat", json=payload)
+    assert response.status_code == 200, response.text
+    return response
+
+
+def execute_fixture_task(module_id: str, task: dict) -> list[dict]:
+    """Apply the same module selection a real Worker reads from its host plan."""
+    from core.deployment_plan import create_modular_plan, deployment_services
+    from core.version import application_version
+
+    plan = create_modular_plan(deployment_services(), "worker", application_version(), [module_id])
+    with TemporaryDirectory(prefix="media-worker-config-") as directory:
+        root = Path(directory)
+        (root / "deployment-plan.json").write_text(json.dumps(plan), encoding="utf-8")
+        with patch.dict(os.environ, {"NODE_CONFIG_PATH": str(root / "node-credentials.json")}):
+            return role_executor.execute_role_task(task)
 
 
 def register_fleet(client, *, characters_root, character_id: str,
@@ -245,13 +330,13 @@ def register_fleet(client, *, characters_root, character_id: str,
     write_character(characters_root, character_id)
     if monkeypatch is not None:
         install_generator_stubs(monkeypatch, scenes=scenes, on_render=on_render)
-    heartbeat(client, TEXT_NODE, role="text", vram_mb=0, supported_tasks=["text"],
+    heartbeat(client, TEXT_NODE, vram_mb=0, supported_tasks=["text"],
               capabilities=["text_generation"])
     heartbeat(client, IMAGE_NODE, supported_tasks=["image"],
               capabilities=["image_generation"])
     heartbeat(client, ASSEMBLY_NODE, supported_tasks=["assembly"],
               capabilities=["video_assembly"])
-    heartbeat(client, VOICE_NODE, supported_tasks=["voice"], role="voice", vram_mb=0,
+    heartbeat(client, VOICE_NODE, supported_tasks=["voice"], vram_mb=0,
               capabilities=["speech_synthesis"],
               voice_catalog={"voices": ["uk"], "models": ["uk_male"]})
 
@@ -314,7 +399,7 @@ def create_telegram_job_via_webhook(*, topic: str = 'Telegram topic',
 
 
 def register_publisher(client, *, node_name: str = PUBLISHER_NODE) -> None:
-    heartbeat(client, node_name, role="publisher", vram_mb=0,
+    heartbeat(client, node_name, vram_mb=0,
               supported_tasks=["publish"], capabilities=["publishing"])
 
 
@@ -328,7 +413,7 @@ def claim_task(client, job_id: str, node_name: str, *, task: str | None = None,
     """Claim through ``/api/tasks/claim``; workers are registered per task type."""
     last: dict = {}
     for _ in range(attempts):
-        body = client.post("/api/tasks/claim",
+        body = _worker_post(client, "/api/tasks/claim",
                            json={"node_name": node_name, "vram_mb": 0, **claim}).json()
         candidate = body.get("task")
         last = body
@@ -352,14 +437,14 @@ def claim_task(client, job_id: str, node_name: str, *, task: str | None = None,
 def run_script_task(client, job_id: str, *, node_name: str = TEXT_NODE,
                     expect_revision: str | None = None) -> dict:
     """Text Worker generates the script; the revision must travel with the task."""
-    heartbeat(client, node_name, role="text", vram_mb=0,
+    heartbeat(client, node_name, vram_mb=0,
               capabilities=["text_generation"], supported_tasks=["text"])
     task = claim_task(client, job_id, node_name, task="script")
     if expect_revision is not None:
         assert task.get("revision") == expect_revision, (
             f"revision did not reach the Text Worker: {task.get('revision')!r}")
-    [artifact] = role_executor.execute_role_task("text", task)
-    response = client.post("/api/tasks/result", json={
+    [artifact] = execute_fixture_task("text", task)
+    response = _worker_post(client, "/api/tasks/result", json={
         "job_id": job_id, "task_id": task["task_id"], "node_name": node_name,
         "success": True, "artifacts": [artifact]})
     assert response.status_code == 200, response.text
@@ -370,7 +455,7 @@ def submit_image(client, job_id: str, *, node_name: str = IMAGE_NODE) -> dict:
     task = claim_task(client, job_id, node_name, task="image",
                       supported_tasks=["image"], capabilities=["image_generation"])
     ppm = b"P6\n2 2\n255\n" + bytes((0, 0, 255)) * 4
-    response = client.post("/api/tasks/result", json={
+    response = _worker_post(client, "/api/tasks/result", json={
         "job_id": job_id, "task_id": task["task_id"], "node_name": node_name,
         "success": True, "filename": "scene.ppm",
         "image_base64": base64.b64encode(ppm).decode()})
@@ -387,8 +472,8 @@ def submit_tts(client, job_id: str, monkeypatch, *, node_name: str = VOICE_NODE)
                         lambda *args, **kwargs: StubHTTPResponse(
                             {"audio_base64": base64.b64encode(audio).decode(),
                              "mime_type": "audio/wav", "engine": "espeak-ng"}))
-    [artifact] = role_executor.execute_role_task("voice", task)
-    response = client.post("/api/tasks/result", json={
+    [artifact] = execute_fixture_task("audio", task)
+    response = _worker_post(client, "/api/tasks/result", json={
         "job_id": job_id, "task_id": task["task_id"], "node_name": node_name,
         "success": True, "artifacts": [artifact]})
     assert response.status_code == 200, response.text
@@ -405,7 +490,7 @@ SUPPORTED_VOICE_PARAMS = {"voice": "uk", "provider": "espeak-ng",
 
 
 def _claim_voice(client, job_id: str, *, node_name: str = VOICE_NODE) -> dict:
-    heartbeat(client, node_name, role="voice", vram_mb=0,
+    heartbeat(client, node_name, vram_mb=0,
               capabilities=["speech_synthesis"], supported_tasks=["voice"],
               voice_catalog={"voices": ["uk"], "models": ["uk_male"]})
     return claim_task(client, job_id, node_name, task="voice",
@@ -443,7 +528,7 @@ def voice_reconnect_row(client, job_id: str, *, node_name: str = VOICE_NODE) -> 
     metadata is the same one the worker advertised.
     """
     from core.configuration import load_character
-    heartbeat(client, node_name, role="voice", vram_mb=0,
+    heartbeat(client, node_name, vram_mb=0,
               capabilities=["speech_synthesis"], supported_tasks=["voice"],
               voice_catalog={"voices": ["uk"], "models": ["uk_male"]})
     job = client.get(f"/api/jobs/{job_id}", headers=worker_headers()).json()
@@ -474,11 +559,11 @@ def voice_duplicate_row(client, job_id: str, *, node_name: str = VOICE_NODE) -> 
                 "language": "uk", "model": "uk_male", "speed": 160}
     artifact = role_executor._artifact("scene.wav", "voice", audio)
     artifact["contract"] = contract
-    first = client.post("/api/tasks/result", json={
+    first = _worker_post(client, "/api/tasks/result", json={
         "job_id": job_id, "task_id": task["task_id"], "node_name": node_name,
         "success": True, "artifacts": [artifact]})
     assert first.status_code == 200, first.text
-    second = client.post("/api/tasks/result", json={
+    second = _worker_post(client, "/api/tasks/result", json={
         "job_id": job_id, "task_id": task["task_id"], "node_name": node_name,
         "success": True, "artifacts": [artifact]})
     return {"task": task, "refused": second.status_code != 200,
@@ -494,7 +579,7 @@ def voice_stale_row(client, job_id: str, *, node_name: str = VOICE_NODE) -> dict
     _recover_stale_workers({node_name})
     audio = make_wav()
     artifact = role_executor._artifact("scene.wav", "voice", audio)
-    late = client.post("/api/tasks/result", json={
+    late = _worker_post(client, "/api/tasks/result", json={
         "job_id": job_id, "task_id": task["task_id"], "node_name": node_name,
         "success": True, "artifacts": [artifact]})
     return {"task": task, "refused": late.status_code != 200,
@@ -519,7 +604,7 @@ def run_storyboard_task(client, job_id: str, monkeypatch, *, node_name: str = TE
     Only the Ollama HTTP runtime is replaced; the task is claimed by the node and
     its result is imported by ``StoryboardService.handle_result``.
     """
-    heartbeat(client, node_name, role="text", vram_mb=0,
+    heartbeat(client, node_name, vram_mb=0,
               capabilities=["text_generation"], supported_tasks=["text"])
     task = claim_task(client, job_id, node_name, task="storyboard")
     if expect_revision is not None:
@@ -530,8 +615,8 @@ def run_storyboard_task(client, job_id: str, monkeypatch, *, node_name: str = TE
         role_executor.httpx, "post",
         lambda *args, **kwargs: StubHTTPResponse(
             {"response": json.dumps(board, ensure_ascii=False)}))
-    [artifact] = role_executor.execute_role_task("text", task)
-    response = client.post("/api/tasks/result", json={
+    [artifact] = execute_fixture_task("text", task)
+    response = _worker_post(client, "/api/tasks/result", json={
         "job_id": job_id, "task_id": task["task_id"], "node_name": node_name,
         "success": True, "artifacts": [artifact]})
     assert response.status_code == 200, response.text
@@ -541,7 +626,7 @@ def run_storyboard_task(client, job_id: str, monkeypatch, *, node_name: str = TE
 def claim_storyboard_preview(client, job_id: str, *, node_name: str = IMAGE_NODE,
                              attempts: int = WAIT_ATTEMPTS) -> dict:
     for _ in range(attempts):
-        body = client.post("/api/tasks/claim", json={
+        body = _worker_post(client, "/api/tasks/claim", json={
             "node_name": node_name, "vram_mb": 4096,
             "supported_tasks": ["image"], "capabilities": ["image_generation"]}).json()
         task = body.get("task")
@@ -559,7 +644,7 @@ def submit_storyboard_previews(client, job_id: str, *, count: int = 2,
     for index in range(count):
         task = claim_storyboard_preview(client, job_id, node_name=node_name)
         png = make_png(rgb=(20 + index * 10, 90, 70))
-        response = client.post("/api/tasks/result", json={
+        response = _worker_post(client, "/api/tasks/result", json={
             "job_id": job_id, "task_id": task["task_id"], "node_name": node_name,
             "success": True, "filename": f"scene-{index}.png",
             "image_base64": base64.b64encode(png).decode()})
@@ -692,7 +777,7 @@ def run_assembly(client, job_id: str, *, expected_status: int = 200) -> bool:
     if ASSEMBLY_NODE not in store.workers:
         registered = heartbeat(client, ASSEMBLY_NODE, supported_tasks=["assembly"], capabilities=["video_assembly"])
         assert registered.status_code == 200, registered.text
-    response = client.post("/api/tasks/claim", json={
+    response = _worker_post(client, "/api/tasks/claim", json={
         "node_name": ASSEMBLY_NODE, "vram_mb": 0,
         "supported_tasks": ["assembly"], "capabilities": ["video_assembly"],
         "video_engine": {**engine_snapshot_fields(role_executor.providers.video_engine()), "ready": True},
@@ -702,9 +787,9 @@ def run_assembly(client, job_id: str, *, expected_status: int = 200) -> bool:
     if task is None:
         return False
     assert task["job_id"] == job_id and task["task"] == "assembly", task
-    response = client.post("/api/tasks/result", json={
+    response = _worker_post(client, "/api/tasks/result", json={
         "job_id": job_id, "task_id": task["task_id"], "node_name": ASSEMBLY_NODE,
-        "success": True, "artifacts": role_executor.execute_role_task("gpu", task),
+        "success": True, "artifacts": execute_fixture_task("text", task),
     }, headers=worker_headers())
     assert response.status_code == expected_status, response.text
     return True
@@ -794,7 +879,7 @@ def regenerate_video(client, job_id: str, *, min_version: int) -> dict:
 def claim_publish(client, job_id: str, *, node_name: str = PUBLISHER_NODE,
                   channel: str | None = None, attempts: int = WAIT_ATTEMPTS) -> dict:
     for _ in range(attempts):
-        body = client.post("/api/tasks/claim",
+        body = _worker_post(client, "/api/tasks/claim",
                            json={"node_name": node_name, "vram_mb": 0}).json()
         task = body.get("task")
         if not task or task.get("job_id") != job_id or task.get("task") != "publish":
@@ -829,7 +914,7 @@ def submit_publish_receipt(client, job_id: str, task: dict, receipt: dict, *,
                            node_name: str = PUBLISHER_NODE) -> str:
     payload = json.dumps(receipt, sort_keys=True).encode("utf-8")
     artifact = role_executor._artifact("publication.json", "publication_receipt", payload)
-    response = client.post("/api/tasks/result", json={
+    response = _worker_post(client, "/api/tasks/result", json={
         "job_id": job_id, "task_id": task["task_id"], "node_name": node_name,
         "success": True, "artifacts": [artifact]})
     assert response.status_code == 200, response.text
@@ -1011,43 +1096,23 @@ def register_text_node(client, *, node_name: str = TEXT_READINESS_NODE,
     is generated in-process with ``cryptography`` so the row stays portable
     across environments that do not ship the ``openssl`` CLI.
     """
-    from cryptography import x509
-    from cryptography.hazmat.primitives import hashes, serialization
-    from cryptography.hazmat.primitives.asymmetric import rsa
-    from core.node_registry import (create_registration_token, enroll_node)
-
-    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    csr = (x509.CertificateSigningRequestBuilder()
-           .subject_name(x509.Name([x509.NameAttribute(
-               x509.oid.NameOID.COMMON_NAME, node_name)]))
-           .sign(key, hashes.SHA256()))
-    csr_pem = csr.public_bytes(serialization.Encoding.PEM).decode("utf-8")
-    token = create_registration_token("text", ttl_seconds=900)["token"]
-    record = enroll_node(token, node_name, capabilities or ["text_generation"],
-                         {"cpu": 1, "ram_mb": 4096}, "test", csr_pem)
-    response = client.post("/api/workers/heartbeat", json={
-        "node_name": node_name, "vram_mb": 0, "role": "text",
-        "capabilities": capabilities or ["text_generation"],
-        "supported_tasks": ["text"],
-        "voice_catalog": {"voices": ["uk"], "models": [model]},
-    }, headers=worker_headers())
-    assert response.status_code == 200, response.text
+    record = enroll_fixture_node(node_name, hardware={"cpu_cores": 1, "ram_mb": 4096})
+    heartbeat(client, node_name, vram_mb=0, capabilities=capabilities or ["text_generation"],
+              supported_tasks=["text"], voice_catalog={"voices": ["uk"], "models": [model]},
+              self_test={})
     return record["worker_id"]
 
 
 def submit_self_test(client, node_name: str, *, status: str = "passed",
                      capabilities: list[str] | None = None) -> dict:
-    """Drive the real ``/api/nodes/{node_id}/self-test`` endpoint.
-
-    Runtime readiness is measured, never implied by a heartbeat alone, so the
-    row must go through the same endpoint the production worker uses.
-    """
-    response = client.post(
-        f"/api/nodes/{node_name}/self-test",
-        json={"status": status, "capabilities": capabilities or ["text_generation"]},
-        headers=worker_headers())
-    assert response.status_code == 200, response.text
-    return response.json()
+    """Send an isolated provider probe through the real Worker heartbeat."""
+    module_status = status.upper()
+    receipt = worker_probe({"text"})
+    receipt["status"] = module_status
+    receipt["module_results"]["text"]["status"] = module_status
+    voice_catalog = store.workers.get(node_name, {}).get("voice_catalog")
+    return heartbeat(client, node_name, vram_mb=0, capabilities=capabilities or ["text_generation"],
+                     supported_tasks=["text"], voice_catalog=voice_catalog, self_test=receipt).json()
 
 
 def node_readiness(client, node_name: str) -> dict:
@@ -1059,13 +1124,8 @@ def node_readiness(client, node_name: str) -> dict:
 
 def text_model_routing(client, node_name: str, *, model: str = "uk_male") -> dict:
     """Register a Text Worker advertising a concrete model in its catalog."""
-    response = client.post("/api/workers/heartbeat", json={
-        "node_name": node_name, "vram_mb": 0, "role": "text",
-        "capabilities": ["text_generation"], "supported_tasks": ["text"],
-        "voice_catalog": {"voices": ["uk"], "models": [model]},
-    }, headers=worker_headers())
-    assert response.status_code == 200, response.text
-    return response.json()
+    return heartbeat(client, node_name, vram_mb=0, capabilities=["text_generation"],
+                     supported_tasks=["text"], voice_catalog={"voices": ["uk"], "models": [model]}).json()
 
 
 def text_retry_row(client, job_id: str, *, node_name: str = TEXT_NODE,
@@ -1079,14 +1139,14 @@ def text_retry_row(client, job_id: str, *, node_name: str = TEXT_NODE,
     budget = int(os.getenv("OLLAMA_STORYBOARD_MAX_RETRIES", "3"))
     last = {}
     for attempt in range(1, budget + 1):
-        heartbeat(client, node_name, role="text", vram_mb=0,
+        heartbeat(client, node_name, vram_mb=0,
                   capabilities=["text_generation"], supported_tasks=["text"])
         try:
             task = claim_task(client, job_id, node_name, task="storyboard")
         except AssertionError as exc:
             last = {"error": f"no storyboard task offered on attempt {attempt}: {exc}"}
             break
-        response = client.post("/api/tasks/result", json={
+        response = _worker_post(client, "/api/tasks/result", json={
             "job_id": job_id, "task_id": task["task_id"], "node_name": node_name,
             "success": False, "error": "text worker simulated failure"})
         last = {"task": task, "status_code": response.status_code,
@@ -1099,7 +1159,7 @@ def text_retry_row(client, job_id: str, *, node_name: str = TEXT_NODE,
 def text_cancel_row(client, job_id: str, *, node_name: str = TEXT_NODE) -> dict:
     """Cancel a Job while a Text Worker owns the storyboard lease; the
     cancelled task must be released and the result discarded."""
-    heartbeat(client, node_name, role="text", vram_mb=0,
+    heartbeat(client, node_name, vram_mb=0,
               capabilities=["text_generation"], supported_tasks=["text"])
     task = claim_task(client, job_id, node_name, task="storyboard")
     response = client.post(f"/api/jobs/{job_id}/cancel", json={},
@@ -1112,7 +1172,7 @@ def text_restart_row(client, job_id: str, *, node_name: str = TEXT_NODE) -> dict
     """Restart CORE while a Text Worker owns the storyboard lease; the stale
     claim must be released and the Job must replay from NEW."""
     from core.orchestration import recover_after_restart
-    heartbeat(client, node_name, role="text", vram_mb=0,
+    heartbeat(client, node_name, vram_mb=0,
               capabilities=["text_generation"], supported_tasks=["text"])
     task = claim_task(client, job_id, node_name, task="storyboard")
     from core.telegram.handlers import store

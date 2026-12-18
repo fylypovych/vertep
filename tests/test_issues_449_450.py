@@ -11,9 +11,8 @@ from fastapi.testclient import TestClient
 
 from core import health_checks as hc
 from core.api import observability, system
-from core.deployment_plan import create_plan
+from core.deployment_plan import create_modular_plan, deployment_services, deployment_request_fields
 from core.deployment_state import operation_state
-from core.node_registry import node_roles
 from core.version import application_version
 
 
@@ -27,13 +26,14 @@ def api(tmp_path, monkeypatch):
     monkeypatch.setattr(hc, "check_docker", lambda: (True, "health_probe_ok"))
     monkeypatch.setattr(hc, "check_postgres", lambda: (True, "ok"))
     monkeypatch.setattr(hc, "check_redis", lambda: (True, "ok"))
+    monkeypatch.setattr(hc, "check_local_worker", lambda: (True, "ok"))
     for name in ["gpu", "cuda", "comfyui", "gpu_worker", "tts", "publisher", "monitoring", "backup"]:
         monkeypatch.setattr(hc, "check_" + name, lambda: (False, "health_endpoint_unavailable"))
     monkeypatch.setattr(hc, "check_ollama", lambda url=None: (False, "health_endpoint_unavailable"))
     monkeypatch.setattr(observability, "_run_health_checks", hc.run_checks)
     monkeypatch.setattr(observability, "_health_status", hc.health_status)
     monkeypatch.setattr(system, "update_status", lambda: {})
-    (tmp_path / "installation.json").write_text(json.dumps({"completed_at": "now", "node_role": "core", "ai_backend": {"type": "skip"}}))
+    (tmp_path / "installation.json").write_text(json.dumps({"completed_at": "now", "system_components": ["core", "worker"], "ai_backend": {"type": "skip"}}))
     app = FastAPI()
     app.include_router(observability.router)
     app.include_router(system.router)
@@ -41,7 +41,7 @@ def api(tmp_path, monkeypatch):
 
 
 def save_plan(root, extras):
-    plan = create_plan(node_roles(), "core", application_version(), extras)
+    plan = create_modular_plan(deployment_services(), "core", application_version(), extras)
     (root / "deployment-plan.json").write_text(json.dumps(plan))
     return plan
 
@@ -54,12 +54,12 @@ def test_history_keeps_failures_and_new_unselected_roles_do_not_fail(api, role):
     save_plan(root, [])
     current = client.get("/api/health").json()
     assert current["status"] == "HEALTHY"
-    assert current["checks"]["selected_roles"] == ["core"]
+    assert current["checks"]["selected_modules"] == []
     assert hc.health_status(current["checks"]) == "HEALTHY"  # JSON list tuples
     history = client.get("/api/health/history").json()["history"]
     # Only unhealthy events are journaled; the recorded failure keeps its own selection.
     assert [entry["status"] for entry in history] == ["UNHEALTHY"]
-    assert role in history[0]["checks"]["selected_roles"]
+    assert role in history[0]["checks"]["selected_modules"]
 
 
 def test_history_skips_partial_line_without_losing_valid_failures(api):
@@ -128,7 +128,7 @@ def test_history_api_returns_incidents_of_unhealthy_journal(api):
     assert len(client.get("/api/health/history").json()["history"]) == 3
     incidents = client.get("/api/health/history?changes=10").json()["history"]
     assert [item["status"] for item in incidents] == ["UNHEALTHY"]
-    assert "image" in incidents[0]["checks"]["selected_roles"]
+    assert "image" in incidents[0]["checks"]["selected_modules"]
 
 
 @pytest.mark.parametrize("roles,modules", [
@@ -137,26 +137,26 @@ def test_history_api_returns_incidents_of_unhealthy_journal(api):
 def test_request_reload_idempotency_and_conflict(api, roles, modules):
     client, root = api
     save_plan(root, [])
-    assert client.post("/api/system/roles", json={"roles": roles}).json()["state"] == "QUEUED"
+    assert client.post("/api/system/modules", json={"selected_modules": roles}).json()["state"] == "QUEUED"
     path = root / "deployment-request.json"
     original = path.read_bytes()
     request = json.loads(original)
     assert request["request_id"] and request["requested_at"]
-    assert client.post("/api/system/roles", json={"roles": roles}).json()["state"] == "QUEUED"
+    assert client.post("/api/system/modules", json={"selected_modules": roles}).json()["state"] == "QUEUED"
     assert path.read_bytes() == original
-    assert client.post("/api/system/roles", json={"roles": ["text"]}).status_code == 409
-    status = client.get("/api/system/roles").json()
-    assert status["requested_roles"] == modules and status["active_roles"] == []
+    assert client.post("/api/system/modules", json={"selected_modules": ["text"]}).status_code == 409
+    status = client.get("/api/system/modules").json()
+    assert status["requested_modules"] == modules and status["active_modules"] == []
     assert status["deployment"]["state"] == "QUEUED"
     save_plan(root, roles)  # executor stages its target plan before verification
-    (root / "deployment-status.json").write_text(json.dumps({"state": "APPLYING", "request_id": request["request_id"], "previous_roles": [], "additional_roles": roles}))
-    assert client.get("/api/system/roles").json()["active_roles"] == []
+    (root / "deployment-status.json").write_text(json.dumps({"state": "APPLYING", "request_id": request["request_id"], "previous_selected_modules": [], "selected_modules": roles}))
+    assert client.get("/api/system/modules").json()["active_modules"] == []
 
 
 @pytest.mark.parametrize("state,seconds", [("QUEUED", 121), ("APPLYING", 14401)])
 def test_stalled_executor_keeps_actual_state_and_diagnoses(state, seconds, tmp_path):
     old = (datetime.now(timezone.utc) - timedelta(seconds=seconds)).isoformat()
-    request = {"request_id": "new", "requested_at": old, "additional_roles": ["voice"]}
+    request = {"request_id": "new", "requested_at": old, "schema": 2, "system_components": ["core", "worker"], "selected_modules": ["audio"]}
     status = {"request_id": "new", "state": state, "updated_at": old}
     result = operation_state(request, status if state == "APPLYING" else {}, tmp_path / "request.json")
     assert result["stalled"] and result["message"]
@@ -175,11 +175,11 @@ def test_executor_terminal_results_and_real_phase_boundaries(tmp_path, monkeypat
     root = tmp_path
     config = root / "config"
     config.mkdir()
-    catalog = node_roles()
-    plan = create_plan(catalog, "core", "0.0.4.0", extras)
+    catalog = deployment_services()
+    plan = create_modular_plan(catalog, "core", "0.0.4.0", extras)
     (root / ".env").write_text("VERTEP_VERSION=0.0.4.0\n")
-    (config / "node_roles.json").write_text(json.dumps(catalog))
-    request = {"role": "core", "version": "0.0.4.0", "additional_roles": extras,
+    (config / "deployment-services.json").write_text(json.dumps(catalog))
+    request = {**deployment_request_fields(plan),
                "plan_sha256": "bad" if failure == "prerequisite" else plan["sha256"], "request_id": "op", "ai_backend": "skip"}
     (config / "deployment-request.json").write_text(json.dumps(request))
     calls, phases = [], []
@@ -259,14 +259,17 @@ def test_local_role_readiness_uses_current_http_result_not_saved_plan(tmp_path, 
     monkeypatch.delenv("CORE_ADDRESS", raising=False)
     monkeypatch.setenv(probe, f"http://127.0.0.1:{server.server_port}/health")
     monkeypatch.setattr(hc, "check_docker", lambda: (True, "ok"))
+    monkeypatch.setattr(hc, "check_postgres", lambda: (True, "ok"))
+    monkeypatch.setattr(hc, "check_redis", lambda: (True, "ok"))
+    monkeypatch.setattr(hc, "check_local_worker", lambda: (True, "ok"))
     plan = save_plan(tmp_path, [role])
     (tmp_path / "runtime-inventory.json").write_text(json.dumps({"containers": [
         {"service": service, "state": "running", "health": "healthy"} for service in plan["services"]]}))
     try:
-        assert role_runtime.role_runtime_status(role)["runtime_status"] == "DEGRADED"
+        assert role_runtime.module_runtime_status(role)["runtime_status"] == "DEGRADED"
         response["code"] = 200
-        assert role_runtime.role_runtime_status(role)["runtime_status"] == "READY"
-        assert role_runtime._additional_roles() == {role}
+        assert role_runtime.module_runtime_status(role)["runtime_status"] == "READY"
+        assert role_runtime.locally_deployed_modules() == {role}
     finally:
         server.shutdown()
         server.server_close()

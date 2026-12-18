@@ -63,43 +63,42 @@ def test_failed_apply_preserves_a_new_pending_request(tmp_path, monkeypatch):
     assert not (root / "config/deployment-failed").exists()
 
 
-def fixture(tmp_path, role="gpu"):
+def native_plan(root, node_kind="worker", selected_modules=("image",)):
+    catalog = json.loads((root / "config/deployment-services.json").read_text(encoding="utf-8"))
+    return module().create_modular_plan(catalog, node_kind, "0.0.0.20", list(selected_modules))
+
+
+def fixture(tmp_path, selected_module="image"):
     root = tmp_path / "vertep"
     (root / "config").mkdir(parents=True)
-    roles = {
-        "core": {"services": ["proxy", "core", "postgres", "ollama"],
-                 "capabilities": ["scheduling"], "modules": ["core"]},
-        "gpu": {"services": ["worker", "comfyui", "update-agent"],
-            "capabilities": ["image_generation", "video_assembly"], "modules": ["worker", "comfyui"]},
-        "text": {"services": ["worker", "ollama", "update-agent"],
-             "capabilities": ["text_generation", "video_assembly"], "modules": ["worker", "ollama"]},
+    inventory = {
+        "core": ["proxy", "core", "postgres"],
+        "worker": ["worker", "update-agent"],
+        "modules": {"image": ["comfyui"], "text": ["ollama"]},
+        "execution": {
+            "core": {"capabilities": ["scheduling"], "modules": ["core"]},
+            "image": {"capabilities": ["image_generation", "video_assembly"], "modules": ["worker", "comfyui"]},
+            "text": {"capabilities": ["text_generation", "video_assembly"], "modules": ["worker", "ollama"]},
+        },
     }
-    (root / "config/node_roles.json").write_text(json.dumps(roles), encoding="utf-8")
+    (root / "config/deployment-services.json").write_text(json.dumps(inventory), encoding="utf-8")
+    (root / "config/node-credentials.json").write_text(
+        json.dumps({"worker_id": "node-01", "jwt": "test-token"}), encoding="utf-8")
     (root / ".env").write_text(
         "VERTEP_VERSION=0.0.0.20\nNODE_ROLE=unassigned\nREGISTRATION_TOKEN=sensitive\n",
         encoding="utf-8")
-    plan = module().create_plan(roles, role, "0.0.0.20")
+    node_kind = "core" if selected_module == "core" else "worker"
+    plan = native_plan(root, node_kind, ("text" if selected_module == "core" else selected_module,))
     (root / "config/deployment-request.json").write_text(json.dumps({
-        "schema": 1, "role": role, "version": "0.0.0.20", "ai_backend": "ollama",
-        "core_url": None if role == "core" else "https://core.example",
-        "plan_sha256": plan["sha256"], "ollama_model": "llama3.2",
+        **module().deployment_request_fields(plan), "ai_backend": "ollama",
+        "core_url": None if node_kind == "core" else "https://core.example",
+        "ollama_model": "llama3.2",
     }), encoding="utf-8")
     return root
 
 
-@pytest.mark.parametrize("packaged_inventory", [False, True])
-def test_apply_deployment_uses_only_selected_services_and_erases_token(tmp_path, packaged_inventory):
+def test_apply_deployment_uses_only_selected_services_and_erases_token(tmp_path):
     root = fixture(tmp_path)
-    if packaged_inventory:
-        catalog = json.loads((root / "config/node_roles.json").read_text(encoding="utf-8"))
-        inventory = {"core": catalog["core"]["services"], "worker": ["worker", "update-agent"],
-                     "modules": {"image": ["comfyui"], "text": ["ollama"]}}
-        (root / "config/deployment-services.json").write_text(json.dumps(inventory), encoding="utf-8")
-        request_path = root / "config/deployment-request.json"
-        request = json.loads(request_path.read_text(encoding="utf-8"))
-        plan = module().create_plan(catalog, "gpu", request["version"], inventory=inventory)
-        request["plan_sha256"] = plan["sha256"]
-        request_path.write_text(json.dumps(request), encoding="utf-8")
     commands = []
     selected = {"comfyui", "update-agent", "worker"}
 
@@ -117,17 +116,13 @@ def test_apply_deployment_uses_only_selected_services_and_erases_token(tmp_path,
     assert result["state"] == "SUCCEEDED"
     assert result["services"] == ["comfyui", "update-agent", "worker"]
     applied = json.loads((root / "config/deployment-plan.json").read_text(encoding="utf-8"))
-    if packaged_inventory:
-        assert applied["system_components"] == ["worker"]
-        assert applied["selected_modules"] == ["image"]
-        assert {"role", "additional_roles"}.isdisjoint(applied)
+    assert applied["system_components"] == ["worker"]
+    assert applied["selected_modules"] == ["image"]
+    assert {"role", "additional_roles"}.isdisjoint(applied)
     assert not (root / "config/deployment-request.json").exists()
     environment = (root / ".env").read_text(encoding="utf-8")
-    if packaged_inventory:
-        assert "NODE_ROLE=" not in environment
-        assert "NODE_ADDITIONAL_ROLES=" not in environment
-    else:
-        assert "NODE_ROLE=gpu" in environment
+    assert "NODE_ROLE=" not in environment
+    assert "NODE_ADDITIONAL_ROLES=" not in environment
     assert "CORE_URL=https://core.example" in environment
     assert "REGISTRATION_TOKEN=\n" in environment
     pull = next(c for c in commands if c[:2] == ["docker", "compose"] and "pull" in c)
@@ -141,7 +136,7 @@ def test_apply_deployment_rejects_tampered_plan(tmp_path):
     request = json.loads((root / "config/deployment-request.json").read_text())
     request["plan_sha256"] = "0" * 64
     (root / "config/deployment-request.json").write_text(json.dumps(request), encoding="utf-8")
-    with pytest.raises(RuntimeError, match="підписаному каталогу"):
+    with pytest.raises(RuntimeError, match="підписаному плану"):
         module().apply(root, runner=lambda *args, **kwargs: None)
 
 
@@ -186,7 +181,7 @@ def test_text_deployment_provisions_selected_model(tmp_path):
 def test_core_deployment_provisions_managed_ollama_model(tmp_path):
     root = fixture(tmp_path, "core")
     commands = []
-    selected = {"core", "ollama", "postgres", "proxy", "update-agent"}
+    selected = {"core", "ollama", "postgres", "proxy", "update-agent", "worker"}
 
     def runner(command, **kwargs):
         commands.append(command)
@@ -207,18 +202,11 @@ def test_core_deployment_provisions_managed_ollama_model(tmp_path):
 @pytest.mark.parametrize("vendor", ["nvidia", "none"])
 def test_core_deployment_activates_selected_modules_and_discards_old_roles(tmp_path, vendor):
     root = fixture(tmp_path, "core")
-    roles = json.loads((root / "config/node_roles.json").read_text())
-    inventory = {"core": roles["core"]["services"], "worker": ["worker", "update-agent"],
-                 "modules": {"image": ["comfyui"], "text": ["ollama"]},
-                 "execution": {"core": roles["core"], "image": roles["gpu"], "text": roles["text"]}}
-    (root / "config/deployment-services.json").write_text(json.dumps(inventory))
     env_path = root / ".env"
     env_path.write_text(env_path.read_text() + f"\nNODE_ADDITIONAL_ROLES=publisher\nGPU_VENDOR={vendor}\n")
-    plan = module().create_modular_plan(inventory, "core", "0.0.0.20", ["image", "text"])
+    plan = native_plan(root, "core", ("image", "text"))
     request_path = root / "config/deployment-request.json"
     request = {**json.loads(request_path.read_text()), **module().deployment_request_fields(plan)}
-    request.pop("role", None)
-    request.pop("additional_roles", None)
     request_path.write_text(json.dumps(request), encoding="utf-8")
     commands = []
     selected = {"core", "worker", "comfyui", "postgres", "proxy", "ollama", "update-agent"}
@@ -239,8 +227,6 @@ def test_core_deployment_activates_selected_modules_and_discards_old_roles(tmp_p
     assert result["selected_modules"] == ["image", "text"]
     assert result["previous_selected_modules"] == []
     assert {"role", "additional_roles", "previous_roles"}.isdisjoint(result)
-    from core.deployment_state import legacy_status_view
-    assert legacy_status_view(result)["additional_roles"] == ["image", "text"]
     assert {"core", "worker", "ollama"} <= set(result["services"])
     assert ("comfyui" in result["services"]) == (vendor == "nvidia")
     environment = (root / ".env").read_text(encoding="utf-8")
@@ -250,25 +236,13 @@ def test_core_deployment_activates_selected_modules_and_discards_old_roles(tmp_p
     assert "text_generation" in environment
 
 
-@pytest.mark.parametrize("modular", [False, True], ids=["legacy", "modular"])
 @pytest.mark.parametrize("wizard_completed", [False, True])
-def test_core_worker_is_not_awaited_before_the_wizard_completes(tmp_path, wizard_completed, modular):
+def test_core_worker_is_not_awaited_before_the_wizard_completes(tmp_path, wizard_completed):
     """The CORE host's Worker enrolls only after the First Run Wizard; before that the
     wizard's own deployment must not wait for it (it would time out and roll back)."""
     root = fixture(tmp_path, "core")
     deployment = module()
-    roles = json.loads((root / "config/node_roles.json").read_text(encoding="utf-8"))
-    if modular:
-        inventory = {
-            "core": roles["core"]["services"],
-            "worker": ["worker", "update-agent"],
-            "modules": {"image": ["comfyui"]},
-            "execution": {"core": roles["core"], "image": roles["gpu"]},
-        }
-        (root / "config/deployment-services.json").write_text(json.dumps(inventory), encoding="utf-8")
-        plan = deployment.create_modular_plan(inventory, "core", "0.0.0.20", ["image"])
-    else:
-        plan = deployment.create_plan(roles, "core", "0.0.0.20", ["gpu"])
+    plan = native_plan(root, "core", ("image",))
     request = {
         **deployment.deployment_request_fields(plan),
         "ai_backend": "ollama",
@@ -426,7 +400,7 @@ def test_apply_deployment_rolls_back_env_and_plan_on_failure(tmp_path):
     original_env = (root / ".env").read_text(encoding="utf-8")
     mod = module()
     # First create a valid deployment-plan.json
-    plan = mod.create_plan(json.loads((root / "config/node_roles.json").read_text()), "gpu", "0.0.0.20")
+    plan = native_plan(root)
     (root / "config/deployment-plan.json").write_text(json.dumps(plan), encoding="utf-8")
     original_plan = (root / "config/deployment-plan.json").read_text(encoding="utf-8")
 
@@ -472,9 +446,10 @@ def test_apply_deployment_preserves_status_progress_result_on_failure(tmp_path):
     assert status["state"] == "FAILED"
     assert "error" in status
     assert "updated_at" in status
-    assert status["role"] == "gpu"
+    assert status["system_components"] == ["worker"]
+    assert status["selected_modules"] == ["image"]
     assert "services" in status
-    assert "additional_roles" in status
+    assert "additional_roles" not in status
 def test_restore_runtime_reports_unverified_health_when_wait_fails(tmp_path):
     """M6: a rollback whose restarted set never becomes healthy must not claim success."""
     mod = module()
@@ -513,8 +488,7 @@ def test_failed_apply_records_explicit_rollback_attestation(tmp_path):
     """M6: deployment-status.json records whether the rollback health was verified."""
     root = fixture(tmp_path)
     mod = module()
-    roles = json.loads((root / "config/node_roles.json").read_text())
-    previous = mod.create_plan(roles, "text", "0.0.0.20")
+    previous = native_plan(root, "worker", ("text",))
     (root / "config/deployment-plan.json").write_text(json.dumps(previous), encoding="utf-8")
     def runner(command, **kwargs):
         if "ps" in command:
@@ -531,7 +505,7 @@ def test_failed_apply_records_explicit_rollback_attestation(tmp_path):
     assert status["rollback"]["health_verified"] is False
     assert status["rollback"]["restarted"] == sorted(previous["services"])
     assert status["rollback"]["removed"] == sorted(
-        set(mod.create_plan(roles, "gpu", "0.0.0.20")["services"]) - set(previous["services"]))
+        set(native_plan(root)["services"]) - set(previous["services"]))
 
 
 def test_wait_for_healthy_rejects_missing_health_evidence(tmp_path):
@@ -554,8 +528,7 @@ def test_apply_rolls_back_previous_runtime_set_after_partial_compose(tmp_path):
     """A failed apply re-starts the previous service set and removes superseded services."""
     root = fixture(tmp_path)
     mod = module()
-    roles = json.loads((root / "config/node_roles.json").read_text(encoding="utf-8"))
-    previous = mod.create_plan(roles, "text", "0.0.0.20")
+    previous = native_plan(root, "worker", ("text",))
     (root / "config/deployment-plan.json").write_text(json.dumps(previous), encoding="utf-8")
 
     recorded = []
@@ -575,15 +548,16 @@ def test_apply_rolls_back_previous_runtime_set_after_partial_compose(tmp_path):
     with pytest.raises(RuntimeError, match="перевірку стану|робочому стані"):
         mod.apply(root, runner=runner)
 
-    # Configuration restored back to the previous ("text") role.
-    assert "NODE_ROLE=gpu" not in (root / ".env").read_text(encoding="utf-8")
+    # Configuration restored back to the previous Text module.
+    assert "NODE_CAPABILITIES=image_generation" not in (root / ".env").read_text(encoding="utf-8")
     restored = json.loads((root / "config/deployment-plan.json").read_text(encoding="utf-8"))
-    assert restored["role"] == "text"
+    assert restored["system_components"] == ["worker"]
+    assert restored["selected_modules"] == ["text"]
 
     up_commands = [c for c in recorded if c[0] == "docker" and c[1] == "compose" and "up" in c]
-    # Rollback re-started the previous set, including a service not in the new gpu role.
+    # Rollback re-started the previous set, including a service not in the new Image module.
     assert any("ollama" in c and "comfyui" not in c for c in up_commands)
-    # The service introduced only by the failed gpu apply (comfyui) was torn down.
+    # The service introduced only by the failed Image module apply (comfyui) was torn down.
     assert any("stop" in c and "comfyui" in c for c in recorded)
     assert any("rm" in c and "-f" in c and "comfyui" in c for c in recorded)
 
@@ -701,8 +675,7 @@ def test_apply_refreshes_inventory_after_rollback(tmp_path):
     """M6: after a rollback the inventory must describe the restored runtime."""
     root = fixture(tmp_path)
     mod = module()
-    roles = json.loads((root / "config/node_roles.json").read_text(encoding="utf-8"))
-    previous = mod.create_plan(roles, "text", "0.0.0.20")
+    previous = native_plan(root, "worker", ("text",))
     (root / "config/deployment-plan.json").write_text(json.dumps(previous), encoding="utf-8")
     restored_services = set(previous["services"])
 
@@ -735,7 +708,7 @@ def test_apply_rescues_legacy_roots_before_recreate(tmp_path, monkeypatch):
     monkeypatch.setenv("CHARACTERS_ROOT", str(characters))
     monkeypatch.setenv("BRANDS_ROOT", str(tmp_path / "persist" / "brands"))
     monkeypatch.setenv("WORKFLOWS_ROOT", str(tmp_path / "persist" / "workflows"))
-    selected = {"proxy", "core", "postgres", "ollama"}
+    selected = {"proxy", "core", "postgres", "ollama", "worker", "update-agent"}
     calls = []
 
     def runner(command, **kwargs):
@@ -771,7 +744,7 @@ def test_apply_aborts_before_recreate_when_rescue_fails(tmp_path, monkeypatch):
 
     root = fixture(tmp_path, "core")
     monkeypatch.setenv("CHARACTERS_ROOT", str(tmp_path / "persist" / "characters"))
-    selected = {"proxy", "core", "postgres", "ollama"}
+    selected = {"proxy", "core", "postgres", "ollama", "worker", "update-agent"}
     calls = []
 
     def runner(command, **kwargs):
@@ -849,7 +822,7 @@ def test_apply_migrates_rescued_roots_into_host_storage_without_env(tmp_path, mo
     for var in ("STORAGE_ROOT", "JOB_ROOT", "CHARACTERS_ROOT", "BRANDS_ROOT", "WORKFLOWS_ROOT"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("VERTEP_SHARE_ROOT", str(tmp_path / "share"))
-    selected = {"proxy", "core", "postgres", "ollama"}
+    selected = {"proxy", "core", "postgres", "ollama", "worker", "update-agent"}
 
     def runner(command, **kwargs):
         if command[:2] == ["docker", "compose"] and "ps" in command and "--all" in command:
@@ -880,15 +853,10 @@ def test_universal_worker_deploys_with_enrolled_identity(tmp_path):
     deployment = module()
     root = fixture(tmp_path)
     config = root / "config"
-    catalog = json.loads((config / "node_roles.json").read_text())
-    inventory = {"core": catalog["core"]["services"], "worker": ["worker", "update-agent"], "modules": {}}
-    (config / "deployment-services.json").write_text(json.dumps(inventory))
-    (config / "node-credentials.json").write_text(json.dumps({
-        "role": "worker", "worker_id": "node-01", "jwt": "test-token",
-    }))
+    inventory = json.loads((config / "deployment-services.json").read_text())
     request = config / "deployment-request.json"
     payload = json.loads(request.read_text())
-    plan = deployment.create_plan(catalog, "worker", payload["version"], inventory=inventory)
+    plan = native_plan(root, "worker", ())
     request.write_text(json.dumps({**deployment.deployment_request_fields(plan),
                                    "core_url": payload["core_url"], "ai_backend": "skip"}))
 
@@ -899,7 +867,6 @@ def test_universal_worker_deploys_with_enrolled_identity(tmp_path):
                 for service in inventory["worker"]))
         return SimpleNamespace(stdout="")
 
-    (config / "node_roles.json").rename(config / "legacy-catalog.json")
     deployment.apply(root, runner)
     env = (root / ".env").read_text()
     assert "NODE_ROLE=" not in env
@@ -914,16 +881,12 @@ def test_universal_worker_deploys_with_enrolled_identity(tmp_path):
 def test_modular_request_rejects_mixed_selection_and_preserves_applied_plan(tmp_path):
     root = fixture(tmp_path)
     config = root / "config"
-    catalog = json.loads((config / "node_roles.json").read_text())
-    inventory = {"core": catalog["core"]["services"], "worker": ["worker", "update-agent"],
-                 "modules": {"image": ["comfyui"]}}
-    (config / "deployment-services.json").write_text(json.dumps(inventory))
     deployment = module()
-    plan = deployment.create_plan(catalog, "core", "0.0.0.20", inventory=inventory)
+    plan = native_plan(root, "core", ())
     original_plan = json.dumps(plan)
     (config / "deployment-plan.json").write_text(original_plan)
     request_path = config / "deployment-request.json"
-    request_path.write_text(json.dumps({**deployment.deployment_request_fields(plan), "role": "gpu"}))
+    request_path.write_text(json.dumps({**deployment.deployment_request_fields(plan), "role": "worker"}))
     calls = []
 
     with pytest.raises(ValueError, match="системних компонентів"):
@@ -931,3 +894,12 @@ def test_modular_request_rejects_mixed_selection_and_preserves_applied_plan(tmp_
     assert calls == []
     assert (config / "deployment-plan.json").read_text() == original_plan
     assert json.loads((config / "deployment-status.json").read_text())["state"] == "FAILED"
+
+def test_schema_one_request_cannot_execute(tmp_path):
+    root = fixture(tmp_path)
+    (root / "config/deployment-request.json").write_text(json.dumps({"schema": 1, "role": "worker"}))
+    calls = []
+    with pytest.raises(ValueError, match="схема 2"):
+        module().apply(root, lambda *args, **kwargs: calls.append(args))
+    assert not calls
+    assert "REGISTRATION_TOKEN=sensitive" in (root / ".env").read_text()

@@ -492,8 +492,9 @@ class WorkerHeartbeat(BaseModel):
     cpu_cores: int = Field(default=0, ge=0)
     node_name: str
     runtime_instance_id: str | None = None
-    gpu_name: str = "demo"
-    gpu_count: int = 1
+    gpu_name: str = "unknown"
+    gpu_available: bool = False
+    gpu_count: int = 0
     vram_mb: int = 0
     cuda_version: str = "demo"
     driver_version: str | None = None
@@ -507,10 +508,9 @@ class WorkerHeartbeat(BaseModel):
     gpu_load: float | None = None
     free_vram_mb: int | None = None
     last_seen: str | None = None
-    supported_tasks: list[str] = Field(default_factory=lambda: ["image"])
+    supported_tasks: list[str] = Field(default_factory=list)
     supported_workflows: list[str] = Field(default_factory=lambda: ["*"])
-    role: str = "gpu"
-    capabilities: list[str] = Field(default_factory=lambda: ["image_generation"])
+    capabilities: list[str] = Field(default_factory=list)
     detected_capabilities: list[str] | None = None
     tested_capabilities: list[str] = Field(default_factory=list)
     version: str | None = None
@@ -547,9 +547,9 @@ class TaskClaim(BaseModel):
     gpu_name: str = "unknown"
     vram_mb: int = 0
     free_vram_mb: int | None = None
-    supported_tasks: list[str] = Field(default_factory=lambda: ["image"])
+    supported_tasks: list[str] = Field(default_factory=list)
     supported_workflows: list[str] = Field(default_factory=lambda: ["*"])
-    capabilities: list[str] = Field(default_factory=lambda: ["image_generation"])
+    capabilities: list[str] = Field(default_factory=list)
     voice_catalog: dict[str, Any] | None = None
     # Opt in per claim: legacy publishers do not correlate receipts or ledger
     # entries by the selected Brand channel ID.

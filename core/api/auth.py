@@ -192,7 +192,7 @@ class AdminAuthMiddleware(BaseHTTPMiddleware):
                 operation = "node_control"
             elif path.startswith("/api/settings"):
                 operation = "configuration"
-            elif path.startswith("/api/system/roles"):
+            elif path.startswith("/api/system/modules"):
                 operation = "configuration"
             elif path == "/api/system/update/drain":
                 operation = None  # called by the agent while the system is already in MAINTENANCE
@@ -308,7 +308,7 @@ class AdminAuthMiddleware(BaseHTTPMiddleware):
                      or (request.url.path == "/api/setup"
                          and not request.cookies.get("vertep_session")
                          and not request.headers.get("authorization")))):
-            # #553 A1: unauthenticated GET /api/setup returns minimal {configured, selected_role} only;
+            # #553 A1: unauthenticated GET /api/setup returns minimal {configured, setup_action} only;
             # authenticated requests fall through so admin receives full sanitized status.
             response = await call_next(request)
             return self._secure(response)
@@ -362,7 +362,7 @@ class AdminAuthMiddleware(BaseHTTPMiddleware):
             return Response("Insufficient role", 403)
         if request.method in {"PUT", "DELETE"} and request.url.path.startswith(("/api/characters", "/api/brands", "/api/workflows")) and role != "admin":
             return Response("Administrator role required", 403)
-        if request.method != "GET" and request.url.path.startswith(("/api/system/update", "/api/system/roles", "/api/system/recovery", "/api/system/restart", "/api/system/test", "/api/system/models")) and role != "admin":
+        if request.method != "GET" and request.url.path.startswith(("/api/system/update", "/api/system/modules", "/api/system/recovery", "/api/system/restart", "/api/system/test", "/api/system/models")) and role != "admin":
             return Response("Administrator role required", 403)
         if (request.url.path.startswith("/api/system/backups") and role != "admin"
                 and (request.method != "GET" or request.url.path.endswith("/download"))):

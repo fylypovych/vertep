@@ -5,7 +5,7 @@ const job = (id: string, status: string) => ({ job_id: id, topic: 'Topic', statu
   publication_results: {}, stages: { script: { status: 'COMPLETED' } }, approved: false, approval_status: 'pending', retries: 0, max_retries: 3, task_type: 'video', version: 1 });
 const statuses = ['NEW', 'SCRIPT_GENERATING', 'SCRIPT_PENDING_APPROVAL', 'STORYBOARD_PENDING_APPROVAL', 'ASSET_GENERATION', 'VIDEO_GENERATION', 'READY', 'PUBLISHED', 'FAILED', 'CANCELLED', 'PAUSED', 'WAITING_FOR_SYSTEM'];
 const jobs = statuses.map((status, index) => job(`j${index}`, status));
-const worker = (status: string, id: string) => ({ node_id: id, node_name: id, role: 'gpu', status, runtime_status: 'READY', capabilities: ['image_generation'], version: '1', last_seen: '2026-01-31T15:00:00Z', gpu_name: 'GPU', vram_mb: 8192, supported_tasks: [], supported_workflows: ['*'] });
+const worker = (status: string, id: string) => ({ node_id: id, node_name: id, is_core_local: false, status, runtime_status: 'READY', capabilities: ['image_generation'], version: '1', last_seen: '2026-01-31T15:00:00Z', gpu_name: 'GPU', vram_mb: 8192, supported_tasks: [], supported_workflows: ['*'] });
 const fixtures: Record<string, unknown> = {
   '/api/status': { system: { state: 'MAINTENANCE', reason: null }, version: '1', core: 'OK', postgres: 'OK', redis: 'OK', storage: 'OK', queue: { depth: 1, inflight: 1, dead_letter: 1 }, scheduler: { pending: 1 }, orchestration: { active_jobs: 1, active_scenes: 1 }, resources: { cpu: 1, ram: 1, disk: 1 }, providers: { llm: { backend: 'ollama', options: ['ollama', 'openai'], configured: true }, tts: { backend: 'none', options: ['none'], configured: false } }, update: {} },
   '/api/jobs': { items: jobs, total: jobs.length, page: 1, per_page: 50, pages: 1, has_more: false },

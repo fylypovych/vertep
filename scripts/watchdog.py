@@ -35,37 +35,37 @@ def compose_command(root: Path) -> list[str]:
     return compose
 
 
-def check_role() -> str:
-    root = Path(os.getenv("VERTEP_ROOT", Path(__file__).resolve().parent.parent))
+def _applied_plan(root: Path) -> dict:
     try:
         plan = json.loads((root / "config" / "deployment-plan.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        plan = {}
-    if isinstance(plan, dict) and plan.get("schema") == 2:
-        try:
-            sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-            from core.deployment_plan import plan_scope
-            return "core" if plan.get("setup_pending") else plan_scope(plan)[0] or "unknown"
-        except (ImportError, TypeError, ValueError):
-            return "unknown"
-    try:
-        return Path(os.getenv("NODE_ROLE_FILE", "/etc/vertep/node.conf")).read_text(encoding="utf-8").split("ROLE=", 1)[1].splitlines()[0].strip()
-    except (OSError, IndexError, ValueError):
-        return plan.get("role") or "unknown" if isinstance(plan, dict) else "unknown"
+        return {}
+    return plan if isinstance(plan, dict) and plan.get("schema") == 2 else {}
 
 
-def check_containers(role: str) -> dict:
+def check_node_kind() -> str:
     root = Path(os.getenv("VERTEP_ROOT", Path(__file__).resolve().parent.parent))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from core.deployment_plan import deployed_node_kind
+    return deployed_node_kind(root / "config", include_pending=True) or "unknown"
+
+
+def _services(root: Path, plan: dict) -> list[str]:
+    try:
+        lines = (root / ".env").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        lines = []
+    vendor = next((line[11:] for line in reversed(lines) if line.startswith("GPU_VENDOR=")),
+                  os.getenv("GPU_VENDOR", "none"))
+    return [service for service in plan.get("services", ())
+            if isinstance(service, str) and service != "migrate"
+            and not (service == "comfyui" and vendor == "none")]
+
+
+def check_containers(root: Path, required: list[str]) -> dict:
     compose = compose_command(root)
-    required = {"core": ["core", "postgres", "redis"],
-                "gpu": ["worker"],
-                "text": ["worker", "ollama"],
-                "voice": ["worker", "tts"],
-                "publisher": ["worker", "publisher-worker"],
-                "backup": ["worker", "backup-service"],
-                "monitoring": ["worker", "monitoring"]}.get(role, ["worker"])
     running = set(run([*compose, "ps", "--services", "--filter", "status=running"]).splitlines())
-    return {svc: (svc in running) for svc in required}
+    return {service: (service in running) for service in required}
 
 
 def check_gpu() -> dict:
@@ -122,48 +122,8 @@ def update_in_progress() -> bool:
     return status.get("state") in {"PENDING", "RUNNING"}
 
 
-def restart_containers(role: str) -> str:
-    root = Path(os.getenv("VERTEP_ROOT", Path(__file__).resolve().parent.parent))
-    compose = compose_command(root)
-    services = {"core": ["core", "postgres", "redis"],
-                "gpu": ["worker"],
-                "text": ["worker", "ollama"],
-                "voice": ["worker", "tts"],
-                "publisher": ["worker", "publisher-worker"],
-                "backup": ["worker", "backup-service"],
-                "monitoring": ["worker", "monitoring"]}.get(role, ["worker"])
-    output = run([*compose, "restart", *services], timeout=120)
-    return output
-
-
-def run_checks(role: str | None = None) -> dict:
-    role = role or os.getenv("NODE_ROLE", "core")
-    checks = {"role": role, "checked_at": datetime.now(timezone.utc).isoformat()}
-    checks["docker"] = check_docker()
-    if role == "core":
-        checks["postgres"] = check_postgres()
-        checks["redis"] = check_redis()
-        checks["core_api"] = (True, "local")
-        checks["ollama"] = check_ollama()
-        checks["monitoring"] = check_monitoring()
-    elif role == "gpu":
-        checks["gpu"] = check_gpu()
-        checks["cuda"] = check_cuda()
-        checks["comfyui"] = check_comfyui()
-    elif role == "text":
-        checks["ollama"] = check_ollama()
-    elif role == "voice":
-        checks["tts"] = check_tts()
-    elif role == "publisher":
-        checks["publisher"] = check_publisher()
-    elif role == "backup":
-        checks["backup"] = check_backup()
-    elif role == "monitoring":
-        checks["monitoring"] = check_monitoring()
-    core_url = os.getenv("CORE_ADDRESS", "")
-    if core_url:
-        checks["core_api"] = check_core_api(core_url)
-    return checks
+def restart_containers(root: Path, services: list[str]) -> str:
+    return run([*compose_command(root), "restart", *services], timeout=120)
 
 
 def health_status(checks: dict) -> str:
@@ -211,7 +171,8 @@ def report_to_core(checks: dict) -> str:
     if not core_url:
         return "skipped: no CORE_ADDRESS"
     url = core_url.rstrip("/") + "/api/watchdog/report"
-    payload = json.dumps({"role": checks.get("role"), "checks": {key: value for key, value in checks.items() if isinstance(value, tuple)},
+    payload = json.dumps({"system_components": checks.get("system_components", []),
+                          "checks": {key: value for key, value in checks.items() if isinstance(value, tuple)},
                           "restarted": checks.get("restarted", False), "timestamp": now()})
     try:
         import urllib.request
@@ -224,38 +185,41 @@ def report_to_core(checks: dict) -> str:
 
 
 def main() -> None:
-    role = check_role()
+    node_kind = check_node_kind()
     root = Path(os.getenv("VERTEP_ROOT", Path(__file__).resolve().parent.parent))
+    plan = _applied_plan(root)
+    required = _services(root, plan)
     core_url = (os.getenv("CORE_ADDRESS") or os.getenv("VERTEP_CORE_URL")
-                or (os.getenv("CORE_URL") if role == "worker" else None) or "http://localhost:8080")
-    checks = {"role": role, "checked_at": now()}
-    checks.update(check_containers(role))
-    if role == "gpu":
+                or (os.getenv("CORE_URL") if node_kind == "worker" else None) or "http://localhost:8080")
+    checks = {"system_components": plan.get("system_components", []),
+              "selected_modules": plan.get("selected_modules", []), "checked_at": now()}
+    checks.update(check_containers(root, required))
+    if "comfyui" in required:
         checks.update(check_gpu())
-    if role != "core":
+    if node_kind == "worker":
         checks.update(check_core_api(core_url))
     checks.update(check_update_agent())
     checks.update(check_agent_slot(root))
     # A failed update is reported, not healed: restarting cannot fix it and would undo a rollback.
     report_only = {"update_agent"}
-    if role == "worker":
+    if node_kind == "worker":
         # A network outage cannot be repaired by restarting a healthy Worker.
         report_only.add("core_api")
     failed = [name for name, ok in checks.items() if ok is False and name not in report_only]
     if update_in_progress():
         print(f"{now()} WATCHDOG: update in progress, no restart", file=sys.stderr)
         failed = []
-    if failed:
+    if failed and required:
         print(f"{now()} WATCHDOG: restarting {', '.join(failed)}", file=sys.stderr)
-        restart_output = restart_containers(role)
+        restart_output = restart_containers(root, required)
         checks["restart_output"] = restart_output
         print(f"{now()} WATCHDOG: restart result: {restart_output}", file=sys.stderr)
-    checks["restarted"] = bool(failed)
-    state = {"last_check": now(), "checks": checks, "restarted": bool(failed)}
+    checks["restarted"] = bool(failed and required)
+    state = {"last_check": now(), "checks": checks, "restarted": checks["restarted"]}
     state_path = root / "config" / "watchdog-state.json"
     state_path.parent.mkdir(parents=True, exist_ok=True)
     state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    if role != "core":
+    if node_kind == "worker":
         report_result = report_to_core(checks)
         print(f"{now()} WATCHDOG: {report_result}", file=sys.stderr)
 

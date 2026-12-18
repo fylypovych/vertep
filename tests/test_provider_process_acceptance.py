@@ -84,13 +84,12 @@ def config_contour(tmp_path, request, record_property):
     fresh = getattr(request, "param", None) == "fresh"
     if not fresh:
         (config / "installation.json").write_text('{"completed_at":"2026-01-01"}', encoding="utf-8")
-        from core.deployment_plan import create_plan, deployment_services, execution_profiles
+        from core.deployment_plan import create_modular_plan, deployment_services
         inventory = deployment_services(ROOT / "config/deployment-services.json")
-        roles = execution_profiles(inventory)
         # The node matrix enrolls remote roles with its own measured probes;
         # it does not run the provider-switch contour's local GPU/Voice services.
-        additional_roles = [] if getattr(request, "param", None) == "dependencies" else ["image", "audio"]
-        (config / "deployment-plan.json").write_text(json.dumps(create_plan(roles, "core", (ROOT / "VERSION").read_text().strip(), additional_roles)))
+        selected = [] if getattr(request, "param", None) == "dependencies" else ["image", "audio"]
+        (config / "deployment-plan.json").write_text(json.dumps(create_modular_plan(inventory, "core", (ROOT / "VERSION").read_text().strip(), selected)))
     (config / "users.json").write_text("{}", encoding="utf-8")
     core_url = f"http://127.0.0.1:{port()}"
     env = {**os.environ, "CONFIG_ROOT": str(config), "JOB_ROOT": str(tmp_path / "core-jobs"),
@@ -108,13 +107,13 @@ def config_contour(tmp_path, request, record_property):
     if fresh or getattr(request, "param", None) == "dependencies":
         env.update(request.getfixturevalue("node_dependencies")["env"])
     if fresh:
-        env.update({"NODE_ROLE": "unassigned", "SETUP_TOKEN_HASH": hashlib.sha256(b"setup-acceptance-code").hexdigest(),
+        env.update({"SETUP_TOKEN_HASH": hashlib.sha256(b"setup-acceptance-code").hexdigest(),
             "VERTEP_VERSION": (ROOT / "VERSION").read_text().strip()})
     env.pop("MONEY_PRINTER_TOKEN", None)
     env.pop("MONEY_PRINTER_URL", None)
     worker_env = {**env, "CONFIG_ROOT": str(worker / "config"), "JOB_ROOT": str(worker / "jobs"),
-        "CORE_URL": core_url, "PROBE_ROOT": str(worker), "MONEY_PRINTER_TOKEN": WORKER_SECRET,
-        "NODE_ROLE": "gpu", "NODE_CAPABILITIES": "speech_synthesis,video_generation"}
+        "CORE_URL": core_url, "PROBE_ROOT": str(worker), "NODE_CONFIG_PATH": str(worker / "node-credentials.json"), "MONEY_PRINTER_TOKEN": WORKER_SECRET,
+        "NODE_CAPABILITIES": "speech_synthesis,video_generation"}
     worker_env.pop("PIPER_URL", None)
     processes, logs = {}, []
     api = httpx.Client(base_url=core_url, auth=("admin", PASSWORD), timeout=30)
@@ -159,6 +158,21 @@ def config_contour(tmp_path, request, record_property):
         return json.loads(result.read_text(encoding="utf-8"))
     try:
         start("core")
+        if not fresh:
+            from core.node_registry import create_node_csr
+            token = api.post("/api/nodes/registration-tokens", json={}).json()["token"]
+            enrolled = httpx.post(core_url + "/api/nodes/register", timeout=30, json={
+                "registration_token": token, "node_id": "config-executor", "enrollment_id": "config-executor-enrollment",
+                "csr": create_node_csr("config-executor", tmp_path / "pki"), "capabilities": [], "version": "test",
+                "hardware": {"gpu_available": False, "vram_mb": 0, "cpu_cores": 4, "ram_mb": 8192}})
+            assert enrolled.status_code == 200, enrolled.text
+            granted = api.put("/api/nodes/config-executor/capabilities",
+                              json={"allowed_capabilities": ["speech_synthesis", "video_generation"]})
+            assert granted.status_code == 200, granted.text
+            from core.deployment_plan import create_modular_plan, deployment_services
+            (worker / "deployment-plan.json").write_text(json.dumps(create_modular_plan(
+                deployment_services(ROOT / "config/deployment-services.json"), "worker",
+                (ROOT / "VERSION").read_text().strip(), ["audio", "image"])), encoding="utf-8")
         if not fresh and getattr(request, "param", None) != "no-worker":
             start("worker")
             wait(lambda: api.get("/api/settings/providers").json().get("worker_acks", {}).get("config-executor", {}).get("VERTEP_VIDEO_ENGINE") == "native")

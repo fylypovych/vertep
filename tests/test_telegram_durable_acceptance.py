@@ -631,15 +631,14 @@ class TestRestartAcceptance:
     def _restart_node(self, acceptance) -> None:
         path = acceptance.jobs_root / ".workers.json"
         workers = acceptance.workers()
-        workers[RESTART_NODE] = {
+        from tests.media_harness import ready_worker
+        workers[RESTART_NODE] = ready_worker("image", **{
             "node_name": RESTART_NODE,
-            "role": "worker",
             "status": "READY",
             "supported_tasks": ["image"],
             "supported_workflows": ["*"],
             "capabilities": ["image_generation"],
             "tested_capabilities": [],
-            "self_test": {},
             "cancel_fence_ack": {},
             "model_catalog": {},
             "provider_config": {},
@@ -647,20 +646,25 @@ class TestRestartAcceptance:
             "current_task": None,
             "runtime_instance_id": "instance-before-restart",
             "last_seen": "2026-01-01T00:00:00+00:00",
-        }
+        })
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(workers, ensure_ascii=False), encoding="utf-8")
 
     def _heartbeat(self, acceptance, instance_id: str) -> httpx.Response:
+        from core.protocol.task import PROTOCOL_VERSION
+        from core.version import WORKER_API
+        from tests.media_harness import worker_probe
         return acceptance.post("/api/workers/heartbeat", {
             "node_name": RESTART_NODE,
             "status": "READY",
-            "role": "worker",
+            "worker_api": WORKER_API,
+            "protocol_version": PROTOCOL_VERSION,
             "supported_tasks": ["image"],
             "supported_workflows": ["*"],
             "capabilities": ["image_generation"],
+            "detected_capabilities": ["image_generation"],
             "tested_capabilities": [],
-            "self_test": {},
+            "self_test": worker_probe({"image"}),
             "cancel_fence_ack": {},
             "model_catalog": {},
             "provider_config": {},

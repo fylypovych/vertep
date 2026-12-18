@@ -9,7 +9,7 @@ from core.dispatcher import Dispatcher, TaskRequest
 from core.workflow.dsl import validate_workflow, parse_workflow
 from core.workflow.engine import WorkflowEngine
 from core.workflow.state import WorkflowState
-from worker.protocol.transport import RoleWorkerTransport
+from worker.protocol.transport import WorkerTransport
 
 
 def drive(engine, job, terminal="COMPLETED"):
@@ -29,8 +29,8 @@ def execution(tmp_path):
     transports = []
 
     def register(name, execute):
-        transport = RoleWorkerTransport("text", execute=execute)
-        dispatcher.register_node(name, {"text"}, {"vram_mb": 0}, "text")
+        transport = WorkerTransport(execute=execute)
+        dispatcher.register_node(name, {"text_generation"}, {"vram_mb": 0})
         dispatcher.register_transport(name, transport)
         transports.append(transport)
         return transport
@@ -45,7 +45,7 @@ def test_parallel_dependency_outputs_persist(execution):
     engine, register = execution
     barrier = Barrier(2)
 
-    def execute(role, task):
+    def execute(task):
         if task.get("root"):
             barrier.wait(timeout=3)
             return task["root"]
@@ -69,7 +69,7 @@ def test_retry_requires_actual_success(execution):
     engine, register = execution
     calls = []
 
-    def execute(role, task):
+    def execute(task):
         calls.append(task["task_id"])
         if len(calls) == 1:
             raise ValueError("temporary failure")
@@ -89,7 +89,7 @@ def test_pause_approval_and_cancel_fence(execution):
     release = Event()
     started = Event()
 
-    def execute(role, task):
+    def execute(task):
         started.set()
         assert release.wait(3)
         return "output"
@@ -126,7 +126,7 @@ def test_pause_approval_and_cancel_fence(execution):
 def test_timeout_does_not_release_running_worker(execution):
     engine, register = execution
     release = Event()
-    transport = register("a", lambda role, task: release.wait(3))
+    transport = register("a", lambda task: release.wait(3))
     job = engine.create_job({"name": "timeout", "tasks": [{"id": "a", "type": "text", "timeout_minutes": .0001}]})
     engine.start_job(job)
     try:
@@ -153,7 +153,7 @@ def test_dsl_forward_refs_cycles_and_safe_yaml():
 
 def test_duplicate_owner_and_stale_lease():
     dispatcher = Dispatcher()
-    dispatcher.register_node("a", {"text"}, {}, "text")
+    dispatcher.register_node("a", {"text_generation"}, {})
     request = TaskRequest("task", "text")
     first = dispatcher.assign_task(request)
     assert first.accepted
@@ -168,7 +168,7 @@ def test_duplicate_owner_and_stale_lease():
 
 def test_revision_invalidates_approval_and_descendants(execution):
     engine, register = execution
-    register("a", lambda role, task: task.get("text", "derived"))
+    register("a", lambda task: task.get("text", "derived"))
     job = engine.create_job({"name": "revision", "tasks": [
         {"id": "a", "type": "text", "input": {"text": "first"}, "approval_required": True},
         {"id": "b", "type": "text", "dependencies": ["a"]},
@@ -199,8 +199,8 @@ def test_worker_loss_falls_back_and_rejects_old_result(execution):
     from datetime import datetime, timezone, timedelta
     engine, register = execution
     release = Event()
-    register("lost", lambda role, task: release.wait(3))
-    register("fallback", lambda role, task: "fallback-output")
+    register("lost", lambda task: release.wait(3))
+    register("fallback", lambda task: "fallback-output")
     job = engine.create_job({"name": "loss", "tasks": [{"id": "a", "type": "text", "retry": {"max_attempts": 2}}]})
     engine.start_job(job)
     engine.dispatcher._node_registry["lost"]["last_heartbeat"] = datetime.now(timezone.utc) - timedelta(seconds=46)
@@ -217,7 +217,7 @@ def test_worker_loss_falls_back_and_rejects_old_result(execution):
 
 def test_conditional_skip_unblocks_join(execution):
     engine, register = execution
-    register("a", lambda role, task: "selected")
+    register("a", lambda task: "selected")
     job = engine.create_job({"name": "conditional", "tasks": [
         {"id": "a", "type": "text", "when": {"param": "extended", "equals": True}, "approval_required": True},
         {"id": "b", "type": "text", "dependencies": ["a"]},
@@ -229,7 +229,7 @@ def test_conditional_skip_unblocks_join(execution):
 def test_interrupted_running_attempt_cannot_resume_without_reconciliation(execution):
     engine, register = execution
     release = Event()
-    register("a", lambda role, task: release.wait(3))
+    register("a", lambda task: release.wait(3))
     job = engine.create_job({"name": "interrupted", "tasks": [{"id": "a", "type": "text"}]})
     engine.start_job(job)
     try:

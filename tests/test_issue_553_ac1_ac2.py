@@ -108,7 +108,7 @@ def test_tts_backend_none_fails_voice_readiness_and_strips_tested_capability(tmp
     from fastapi.testclient import TestClient
     from core.app import app
     from core.state import store
-    from worker.service import role_self_test
+    from worker.service import worker_self_test
 
     monkeypatch.setenv("TTS_PROVIDER", "none")
     monkeypatch.setenv("NODE_API_TOKEN", "test-worker-token-553")
@@ -118,33 +118,24 @@ def test_tts_backend_none_fails_voice_readiness_and_strips_tested_capability(tmp
     ok, detail = health_checks.check_tts("http://tts:8090/health")
     assert ok is False and "none" in detail
 
-    self_test = role_self_test("voice", {})
-    assert self_test["status"] == "FAILED" and "disabled" in self_test["error"]
-
-    core_test = role_self_test("core", {})
-    assert "voice_disabled" not in core_test.get("evidence", {})  # no additional_roles=voice here
-
     import json
 
     monkeypatch.setenv("NODE_CONFIG_PATH", str(tmp_path / "node-credentials.json"))
     (tmp_path / "deployment-plan.json").write_text(json.dumps({
         "schema": 2, "system_components": ["core", "worker"], "selected_modules": ["audio"],
     }), encoding="utf-8")
-    core_voice_test = role_self_test("core", {})
-    assert core_voice_test["status"] == "PASSED"
-    assert "voice_disabled" in core_voice_test["evidence"]
+    receipt = worker_self_test({})
+    # A disabled backend skips only the Audio module; the Worker itself stays ready.
+    assert receipt["status"] == "PASSED"
+    assert receipt["module_results"]["audio"] == {"status": "SKIPPED", "reason": "tts_disabled"}
 
+    from core.version import WORKER_API
     payload = {
         "node_name": "voice-node-553",
-        "role": "core",
+        "worker_api": WORKER_API,
         "status": "READY",
         "capabilities": ["speech_synthesis", "text_generation"],
-        "self_test": {
-            "status": "PASSED",
-            "role": "core",
-            "checked_at": datetime.now(timezone.utc).isoformat(),
-            "evidence": {"voice_disabled": "TTS_PROVIDER=none"},
-        },
+        "self_test": receipt,
         "executor_config": {"TTS_PROVIDER": "none"},
     }
     resp = TestClient(app).post(

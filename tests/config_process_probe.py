@@ -9,8 +9,9 @@ from pathlib import Path
 import httpx
 
 from worker import service
-from worker.role_executor import execute_role_task
+from tests.media_harness import execute_fixture_task
 from core.engine_config import engine_config_revision
+from core.version import WORKER_API
 from adapters.providers import providers
 
 
@@ -22,8 +23,9 @@ def main():
         while True:
             try:
                 control = client.post("/api/workers/heartbeat", json={
-                    "node_name": "config-executor", "role": "core", "status": "FREE",
+                    "node_name": "config-executor", "worker_api": WORKER_API, "status": "FREE",
                     "runtime_instance_id": instance, "capabilities": ["speech_synthesis", "video_generation"],
+                    "detected_capabilities": ["speech_synthesis", "video_generation"],
                     "provider_config": service.executor_provider_config(),
                     "provider_config_revision": service._PROVIDER_CONFIG_REVISION,
                     "provider_engine_revision": service.executor_engine_revision(),
@@ -40,7 +42,7 @@ def main():
                     done.add(command["id"])
                     try:
                         if command["type"] == "voice":
-                            artifacts = execute_role_task("voice", command["task"])
+                            artifacts = execute_fixture_task("audio", command["task"])
                             result = {"contract": artifacts[0]["contract"]}
                         else:
                             from core.engine_config import verify_engine_snapshot

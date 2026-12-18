@@ -7,7 +7,6 @@ import shutil
 import struct
 from pathlib import Path
 
-from .deployment_plan import plan_scope
 from .first_run import _read
 
 CHUNK_BYTES = 8 * 1024 * 1024
@@ -21,11 +20,8 @@ def checkpoint_dir() -> Path | None:
     """The shared ComfyUI checkpoints folder (/vertep_share/models/comfyui/checkpoints)."""
     root = os.getenv("VERTEP_COMFYUI_CHECKPOINT_ROOT")
     plan = _read("deployment-plan.json")
-    if plan.get("schema") == 2:
-        enabled = "core" in plan.get("system_components", []) and "image" in plan.get("selected_modules", [])
-    else:
-        role, modules = plan_scope(plan)
-        enabled = role == "core" and "gpu" in modules
+    enabled = (plan.get("schema") == 2 and "core" in plan.get("system_components", [])
+               and "image" in plan.get("selected_modules", []))
     if not root or not enabled:
         return None
     directory = Path(root)

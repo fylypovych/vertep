@@ -1,9 +1,10 @@
 {
-  "worker_role_core": "Основний вузол",
-  "worker_role_gpu": "GPU‑вузол",
-  "worker_role_text": "Текстовий вузол",
-  "worker_role_voice": "Голосовий вузол",
-  "worker_role_publisher": "Вузол публікації",
-  "worker_role_backup": "Вузол резервного копіювання",
-  "worker_role_monitoring": "Вузол моніторингу"
+  "node_placement_core": "Основний вузол",
+  "node_placement_worker": "Універсальний вузол",
+  "module_image": "Зображення та відео",
+  "module_text": "Текст і сценарії",
+  "module_audio": "Голос",
+  "module_publisher": "Публікація",
+  "module_backup": "Резервні копії",
+  "module_monitoring": "Моніторинг"
 }

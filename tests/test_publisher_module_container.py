@@ -102,7 +102,7 @@ def test_the_manifest_is_a_signed_package_ready_application_module():
     assert manifest.container["port"] == 8080
     # Until stage 3 the bundled role manifest stays the one the Worker and CORE use.
     bundled = yaml.safe_load((ROOT / "modules" / "publisher" / "manifest.yaml").read_text(encoding="utf-8"))
-    assert bundled.get("role") == "publisher" and "kind" not in bundled
+    assert "role" not in bundled and "kind" not in bundled
 
 
 def _docker():

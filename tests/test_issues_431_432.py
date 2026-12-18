@@ -8,12 +8,15 @@ import pytest
 from core import turns
 from core.api import tasks
 from core.models import TaskClaim, TaskResult
+from core.version import WORKER_API
 
 NOW = datetime(2026, 11, 6, tzinfo=timezone.utc).timestamp()
 
 
 def _worker(**fields):
-    return {"role": "gpu", "capabilities": ["image_generation"], "vram_mb": 8192, "status": "READY",
+    checked_at = datetime.fromtimestamp(NOW, timezone.utc).isoformat()
+    return {"worker_api": WORKER_API, "allowed_capabilities": ["image_generation"],
+            "self_test": {"status": "PASSED", "checked_at": checked_at, "module_results": {"image": {"status": "PASSED"}}}, "capabilities": ["image_generation"], "vram_mb": 8192, "status": "READY",
             "last_seen": datetime.fromtimestamp(NOW, timezone.utc).isoformat(), **fields}
 
 

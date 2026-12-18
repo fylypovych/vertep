@@ -22,7 +22,7 @@ def enrolled(monkeypatch, tmp_path):
     monkeypatch.setenv("CONFIG_ROOT", str(config))
     monkeypatch.setenv("NODE_MTLS_REQUIRED", "false")
     monkeypatch.setenv("NODE_TOKEN_TTL_SECONDS", "2")
-    token = create_registration_token("text", 900)["token"]
+    token = create_registration_token(900)["token"]
     credentials = enroll_node(token, "cpu-node", ["text_generation"], {}, "0.0.4.42",
                               create_node_csr("cpu-node", tmp_path / "pki"))
     path = tmp_path / "node-credentials.json"

@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from adapters.comfyui_runtime import pinned_document
 from core.release_contract import sign_release_contract
+from core.version import CORE_API, WORKER_API
 
 
 def _load_script(name: str):
@@ -121,7 +122,7 @@ def build(root: Path, output: Path, version: str, sequence: int,
             json.dumps(manifests, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     # The immutable ComfyUI component pins travel with the bundle: the host has
     # no source checkout, so the deployment needs them to write the expected
-    # runtime inventory the GPU node verifies itself against (Issue #120/#178.1).
+    # runtime inventory the GPU-capable Worker verifies itself against (Issue #120/#178.1).
     (output / "config/comfyui-runtime-pins.json").write_text(
         json.dumps(pinned_document(
             (root / "docker/comfyui-nvidia/Dockerfile").read_text(encoding="utf-8")),
@@ -137,9 +138,9 @@ def build(root: Path, output: Path, version: str, sequence: int,
     (output / "sbom.cdx.json").write_text(
         json.dumps(sbom, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     contract = build_contract(
-        output, version, sequence, "stable", None,
+        output, version, sequence, "stable",
         output / "images.json", "sbom.cdx.json", datetime.now(timezone.utc), manifest_validity_days(),
-        {"core_api": 1, "worker_api": 1, **database_compatibility(root / "db")},
+        {"core_api": CORE_API, "worker_api": WORKER_API, **database_compatibility(root / "db")},
         source_commit_sha,
         deployment=json.loads((output / "config/deployment-services.json").read_text(encoding="utf-8")),
     )

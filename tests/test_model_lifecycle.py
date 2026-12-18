@@ -50,14 +50,10 @@ def _worker_token(monkeypatch):
 
 
 def _heartbeat(node_name, **overrides):
-    payload = {"node_name": node_name, "role": "text", "vram_mb": 0,
-               "capabilities": ["text_generation"], "supported_tasks": ["text"]}
+    from tests.media_harness import heartbeat
+    payload = {"vram_mb": 0, "capabilities": ["text_generation"], "supported_tasks": ["text"]}
     payload.update(overrides)
-    response = client.post("/api/workers/heartbeat", json=payload,
-                           headers={"x-vertep-node-name": node_name,
-                                    "x-vertep-token": _WORKER_TOKEN})
-    assert response.status_code == 200, response.text
-    return response.json()
+    return heartbeat(client, node_name, **payload).json()
 
 
 def _progress(node_name, operation_id, status="RUNNING", progress=0,
@@ -159,7 +155,7 @@ def test_pull_unknown_node_returns_404():
 
 
 def test_pull_non_text_node_returns_409():
-    _heartbeat("gpu-node", role="gpu", capabilities=["image_generation"],
+    _heartbeat("gpu-node", capabilities=["image_generation"],
                supported_tasks=["image"])
     response = client.post("/api/system/models/pull",
                            json={"name": "gpu-model", "node": "gpu-node"})

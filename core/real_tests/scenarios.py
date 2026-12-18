@@ -46,8 +46,8 @@ CheckFn = Callable[[], tuple[bool, str]]
 def _check_node_connectivity() -> tuple[bool, str]:
     nodes = registered_nodes()
     if not nodes:
-        role = os.getenv("NODE_ROLE", "core")
-        if role == "core":
+        from ..health_checks import effective_health_component
+        if effective_health_component() == "core":
             return True, "no remote nodes expected on core-only"
         return False, "no registered nodes"
     revoked = [n["node_id"] for n in nodes if (n.get("status") or "") == "REVOKED"]
@@ -66,13 +66,13 @@ def _check_worker_enrollment() -> tuple[bool, str]:
     nodes = registered_nodes()
     online = [n for n in nodes if n.get("runtime_status") in {"ONLINE", "READY", "FREE", "BUSY"}]
     if not nodes:
-        return True, "no remote nodes required on this role"
+        return True, "no remote nodes required for this installation"
     return len(online) > 0, f"{len(online)}/{len(nodes)} nodes online"
 
 
 def _check_health_core() -> tuple[bool, str]:
     from ..health_checks import health_status, run_checks
-    checks = run_checks(role=os.getenv("NODE_ROLE", "core"))
+    checks = run_checks()
     status = health_status(checks)
     return status == "HEALTHY", status
 
@@ -124,7 +124,7 @@ NOT_APPLICABLE = "not_applicable:"
 
 
 def _gpu_stand() -> bool:
-    """The stand has a GPU or runs the GPU role / ComfyUI runtime (else GPU checks do not apply)."""
+    """The stand has a GPU or runs the image module / ComfyUI runtime (else GPU checks do not apply)."""
     import json
     from ..first_run import config_root, runtime_hardware
     if str((runtime_hardware().get("gpu") or {}).get("vendor", "none")).lower() not in {"", "none"}:
@@ -133,25 +133,21 @@ def _gpu_stand() -> bool:
         plan = json.loads((config_root() / "deployment-plan.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
-    if plan.get("schema") == 2:
-        return "image" in plan.get("selected_modules", [])
-    from ..deployment_plan import plan_scope
-    role, extras = plan_scope(plan)
-    return (role == "gpu" or "gpu" in extras
-            or "comfyui" in (plan.get("engine_runtimes") or []))
+    return plan.get("schema") == 2 and ("image" in (plan.get("selected_modules") or [])
+                                       or "comfyui" in (plan.get("engine_runtimes") or []))
 
 
 def _check_comfyui_probe() -> tuple[bool | None, str]:
     """Real HTTP probe for ComfyUI availability."""
     if not _gpu_stand():
-        return None, NOT_APPLICABLE + " на стенді немає GPU і не розгорнуто роль GPU"
+        return None, NOT_APPLICABLE + " на стенді немає GPU і не розгорнуто модуль зображень"
     return check_comfyui()
 
 
 def _check_gpu_probe() -> tuple[bool | None, str]:
     """Real GPU detection probe."""
     if not _gpu_stand():
-        return None, NOT_APPLICABLE + " на стенді немає GPU і не розгорнуто роль GPU"
+        return None, NOT_APPLICABLE + " на стенді немає GPU і не розгорнуто модуль зображень"
     return check_gpu()
 
 

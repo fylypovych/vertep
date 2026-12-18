@@ -14,30 +14,29 @@ from fastapi.testclient import TestClient
 
 from core import engine_config
 from core.api import settings, system
-from core.deployment_plan import create_plan
-from core.node_registry import node_roles
+from core.deployment_plan import create_modular_plan, deployment_services, deployment_request_fields
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_engine_runtime_brings_the_worker_that_executes_its_assembly():
-    plan = create_plan(node_roles(), "core", "0.0.4.0", ["voice"], ["moneyprinter"])
+    plan = create_modular_plan(deployment_services(), "core", "0.0.4.0", ["audio"], ["moneyprinter"])
     assert plan["engine_runtimes"] == ["moneyprinter"]
     assert {"moneyprinter", "worker"} <= set(plan["services"])
     # An external engine is never executed in CORE (Issue #122 P5): a Worker assembles.
     assert "video_assembly" in plan["capabilities"]
-    assert create_plan(node_roles(), "core", "0.0.4.0", ["voice"])["sha256"] != plan["sha256"]
+    assert create_modular_plan(deployment_services(), "core", "0.0.4.0", ["audio"])["sha256"] != plan["sha256"]
     with pytest.raises(ValueError):
-        create_plan(node_roles(), "core", "0.0.4.0", [], ["shortgpt"])
+        create_modular_plan(deployment_services(), "core", "0.0.4.0", [], ["shortgpt"])
     with pytest.raises(ValueError):
-        create_plan(node_roles(), "gpu", "0.0.4.0", [], ["moneyprinter"])
+        create_modular_plan(deployment_services(), "worker", "0.0.4.0", [], ["moneyprinter"])
 
 
 @pytest.fixture
 def api(tmp_path, monkeypatch):
     monkeypatch.setenv("CONFIG_ROOT", str(tmp_path))
     monkeypatch.setattr(system, "update_status", lambda: {})
-    (tmp_path / "installation.json").write_text(json.dumps({"completed_at": "now", "node_role": "core",
+    (tmp_path / "installation.json").write_text(json.dumps({"completed_at": "now", "system_components": ["core", "worker"],
                                                              "ai_backend": {"type": "skip"}}))
     monkeypatch.setattr("platform.machine", lambda: "x86_64")
     app = FastAPI()
@@ -49,14 +48,14 @@ def api(tmp_path, monkeypatch):
 
 
 def _save_plan(root, extras, runtimes=None):
-    plan = create_plan(node_roles(), "core", system.application_version(), extras, runtimes)
+    plan = create_modular_plan(deployment_services(), "core", system.application_version(), extras, runtimes)
     (root / "deployment-plan.json").write_text(json.dumps(plan))
     return plan
 
 
 def test_local_switch_first_deploys_the_runtime_through_the_executor(api):
     client, root = api
-    _save_plan(root, ["voice"])
+    _save_plan(root, ["audio"])
     response = client.post("/api/settings/providers/video_engine", json={"backend": "money-printer", "runtime": "local"})
     assert response.status_code == 202 and response.json()["state"] == "RUNTIME_DEPLOYING"
     request = json.loads((root / "deployment-request.json").read_text())
@@ -100,7 +99,7 @@ def test_local_runtime_refused_where_its_image_does_not_exist(api, monkeypatch):
 def test_role_change_keeps_the_engine_runtime(api):
     client, root = api
     _save_plan(root, [], ["moneyprinter"])
-    assert client.post("/api/system/roles", json={"roles": ["text"]}).json()["state"] == "QUEUED"
+    assert client.post("/api/system/modules", json={"selected_modules": ["text"]}).json()["state"] == "QUEUED"
     request = json.loads((root / "deployment-request.json").read_text())
     assert request["engine_runtimes"] == ["moneyprinter"] and request["selected_modules"] == ["text"]
 
@@ -113,12 +112,12 @@ def test_executor_gives_the_local_worker_the_assembly_of_the_runtime(tmp_path, m
     monkeypatch.delenv("UPDATE_DATABASE_URL", raising=False)
     config = tmp_path / "config"
     config.mkdir()
-    catalog = node_roles()
-    plan = create_plan(catalog, "core", "0.0.4.0", [], ["moneyprinter"])
+    catalog = deployment_services()
+    plan = create_modular_plan(catalog, "core", "0.0.4.0", [], ["moneyprinter"])
     (tmp_path / ".env").write_text("VERTEP_VERSION=0.0.4.0\n")
-    (config / "node_roles.json").write_text(json.dumps(catalog))
+    (config / "deployment-services.json").write_text(json.dumps(catalog))
     (config / "deployment-request.json").write_text(json.dumps({
-        "role": "core", "version": "0.0.4.0", "additional_roles": [], "engine_runtimes": ["moneyprinter"],
+        **deployment_request_fields(plan), "engine_runtimes": ["moneyprinter"],
         "plan_sha256": plan["sha256"], "request_id": "op", "ai_backend": "skip"}))
     monkeypatch.setattr(module, "ensure_persistent_user_data_legacy_migration", lambda: None)
     monkeypatch.setattr(module, "migrate_staged_legacy_roots", lambda path: None)
@@ -149,14 +148,16 @@ def test_core_worker_self_test_proves_the_local_runtime(monkeypatch):
     asked = []
     monkeypatch.setattr(service.httpx, "get", lambda url, timeout: asked.append(url) or SimpleNamespace(
         status_code=200, content=b'{"status":"ready"}', raise_for_status=lambda: None))
-    result = service.role_self_test("core", {})
+    plan = {"schema": 2, "system_components": ["core", "worker"], "selected_modules": [],
+            "engine_runtimes": ["moneyprinter"]}
+    result = service.worker_self_test({}, plan=plan)
     assert result["status"] == "PASSED" and asked == ["http://moneyprinter:8098/health"]
-    assert result["evidence"]["moneyprinter"]["http_status"] == 200
+    assert result["module_results"]["moneyprinter"]["evidence"]["http_status"] == 200
 
     def down(url, timeout):
         raise service.httpx.ConnectError("refused")
     monkeypatch.setattr(service.httpx, "get", down)
-    assert service.role_self_test("core", {})["status"] == "FAILED"
+    assert service.worker_self_test({}, plan=plan)["module_results"]["moneyprinter"]["status"] == "FAILED"
 
 
 def test_native_ffmpeg_readiness_is_worker_local_not_core_local(monkeypatch):

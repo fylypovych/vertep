@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from tests.acceptance_provenance import acceptance_provenance
+from tests.media_harness import execute_fixture_task, heartbeat, node_worker_headers
 from tests.test_gpu_http_pipeline import (comfyui, _core_client, _video_job,
     _video_runtime, _post_result, MP4_DECODEABLE)
 from tests.test_gpu_runtime_inventory_delivery import _load_script, DOCKERFILE, REPO, _models_root
@@ -66,8 +67,9 @@ def test_built_inventory_delivery_readiness_dispatch_and_media_trace(
         built_gpu_image, comfyui, tmp_path, monkeypatch):
     from adapters.comfyui import ComfyUIAdapter
     from adapters.comfyui_runtime import pinned_document
-    from worker.service import role_self_test
-    from worker.role_executor import execute_role_task
+    from core.deployment_plan import create_modular_plan, deployment_services
+    from core.version import application_version
+    from worker.service import worker_self_test
     from core.telegram.handlers import store
 
     config = tmp_path / "config"
@@ -96,53 +98,55 @@ def test_built_inventory_delivery_readiness_dispatch_and_media_trace(
     monkeypatch.setenv("NODE_API_TOKEN", "worker-token")
     client = _core_client()
     node = "built-inventory-gpu"
-    headers = {"x-vertep-token": "worker-token"}
+    plan = create_modular_plan(deployment_services(), "worker", application_version(), ["image"])
 
     def readiness():
-        return role_self_test("gpu", {"gpu_available": True}, ComfyUIAdapter())
-    def heartbeat(result):
-        response = client.post("/api/workers/heartbeat", headers=headers, json={
-            "node_name": node, "role": "gpu", "status": "FREE", "vram_mb": 32768,
-            "capabilities": ["video_generation", "image_generation"], "supported_tasks": ["video", "image"],
-            "self_test": result})
-        assert response.status_code == 200, response.text
+        receipt = worker_self_test({"gpu_available": True}, ComfyUIAdapter(), plan=plan)
+        assert receipt["status"] == "PASSED", receipt
+        return receipt
+
+    def report(result):
+        heartbeat(client, node, vram_mb=32768, capabilities=["video_generation", "image_generation"],
+                  self_test=result)
+
     def claim():
-        response = client.post("/api/tasks/claim", headers=headers,
+        response = client.post("/api/tasks/claim", headers=node_worker_headers(node),
                                json={"node_name": node, "vram_mb": 32768})
         assert response.status_code == 200, response.text
         return response.json().get("task")
+
     positive = readiness()
-    assert positive["status"] == "PASSED", positive
-    heartbeat(positive)
+    assert positive["module_results"]["image"]["status"] == "PASSED", positive
+    report(positive)
     job = _video_job(monkeypatch)
     cases = {}
     original = expected.read_text(encoding="utf-8")
     monkeypatch.setenv("COMFYUI_RUNTIME_INVENTORY", str(config / "missing.json"))
     cases["missing"] = readiness()
-    heartbeat(cases["missing"])
-    assert cases["missing"]["status"] == "FAILED" and claim() is None
+    report(cases["missing"])
+    assert cases["missing"]["module_results"]["image"]["status"] == "FAILED" and claim() is None
     monkeypatch.setenv("COMFYUI_RUNTIME_INVENTORY", str(expected))
     drift = json.loads(original)
     drift["components"]["comfyui"]["commit"] = "0" * 40
     expected.write_text(json.dumps(drift), encoding="utf-8")
     cases["drift"] = readiness()
-    heartbeat(cases["drift"])
-    assert cases["drift"]["status"] == "FAILED" and claim() is None
+    report(cases["drift"])
+    assert cases["drift"]["module_results"]["image"]["status"] == "FAILED" and claim() is None
     expected.write_text(original, encoding="utf-8")
     workflow = workflows / "image" / "demo.json"
     original_workflow = workflow.read_bytes()
     workflow.write_bytes(original_workflow + b"\n ")
     cases["checksum"] = readiness()
-    heartbeat(cases["checksum"])
-    assert cases["checksum"]["status"] == "FAILED" and claim() is None
+    report(cases["checksum"])
+    assert cases["checksum"]["module_results"]["image"]["status"] == "FAILED" and claim() is None
     workflow.write_bytes(original_workflow)
     recovered = readiness()
-    assert recovered["status"] == "PASSED", recovered
-    heartbeat(recovered)
+    assert recovered["module_results"]["image"]["status"] == "PASSED", recovered
+    report(recovered)
     task = claim()
     assert task and task["job_id"] == job.job_id
     _video_runtime(comfyui)
-    artifacts = execute_role_task("gpu", task)
+    artifacts = execute_fixture_task("image", task)
     response = _post_result(client, job, task, node_name=node, artifacts=artifacts)
     assert response.status_code == 200, response.text
     saved = store.root / job.job_id / "video" / "scene-001.mp4"

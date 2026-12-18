@@ -1,9 +1,4 @@
-"""Text Node role launcher — паралельне співіснення з Text Module.
-
-Делегує виконання на Text Module коли увімкнено feature flag
-``VERTEP_TEXT_MODULE_ENABLED``, інакше — на оригінальний executor з
-``worker.role_executor``.  Старий робочий шлях зберігається для rollback.
-"""
+"""Text module launcher for the Worker execution boundary."""
 
 from __future__ import annotations
 
@@ -23,15 +18,15 @@ def _module_enabled() -> bool:
 def _get_module() -> TextModule:
     global _text_module
     if _text_module is None:
-        _text_module = TextModule(executor=lambda task: _original_execute("text", task, _migration=True))
+        _text_module = TextModule(executor=lambda task: _original_execute(task, _migration=True))
     return _text_module
 
 
 def execute(task: dict[str, Any]) -> list[dict[str, Any]]:
-    """Виконати завдання ролі text через модуль або оригінальний executor."""
+    """Виконати завдання модуля text через модуль або оригінальний executor."""
     if _module_enabled():
         return _get_module().execute(task)
-    return _original_execute("text", task)
+    return _original_execute(task)
 
 
 def cancel(task_id: str) -> bool:
@@ -42,14 +37,14 @@ def cancel(task_id: str) -> bool:
 
 
 def health_check() -> dict[str, Any]:
-    """Стан ролі text (module або оригінальний шлях)."""
+    """Стан модуля text (module або оригінальний шлях)."""
     if _module_enabled():
         return _get_module().health_check()
-    return {"role": "text", "status": "READY", "path": "original_executor"}
+    return {"module_id": "text", "status": "READY", "path": "original_executor"}
 
 
 def resource_query() -> dict[str, Any]:
-    """Потреби ресурсів ролі text."""
+    """Потреби ресурсів модуля text."""
     if _module_enabled():
         return _get_module().resource_query()
-    return {"role": "text", "min_vram_mb": 0, "gpu_required": False}
+    return {"module_id": "text", "min_vram_mb": 0, "gpu_required": False}

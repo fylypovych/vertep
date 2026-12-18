@@ -25,6 +25,9 @@ from fastapi.testclient import TestClient
 
 from adapters.providers import provider_matrix
 from core.app import app
+from core.deployment_plan import create_modular_plan, deployment_services
+from core.version import WORKER_API, application_version
+from tests.media_harness import worker_probe
 from core.provider_switch import (
     ProviderSwitchError,
     apply_provider_overrides,
@@ -37,9 +40,24 @@ from core.provider_switch import (
 client = TestClient(app)
 
 
+def _install_worker_plan(root: Path, module: str) -> str:
+    root.mkdir(exist_ok=True, parents=True)
+    plan = create_modular_plan(deployment_services(), "worker", application_version(), [module])
+    (root / "deployment-plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    (root / "synced-node-config.json").write_text(json.dumps({
+        "allowed_capabilities": plan["capabilities"],
+    }), encoding="utf-8")
+    return str(root / "node-credentials.json")
+
+
 @pytest.fixture
 def isolated_config(monkeypatch, tmp_path):
     """Point the override store at a temp dir and pin the initial backends."""
+    monkeypatch.setattr("core.node_registry._node_record", lambda name: {
+        "node_id": name,
+        "capabilities": (["speech_synthesis"] if name.startswith("voice") else
+                         ["video_assembly", "video_generation"]),
+    })
     config = tmp_path / "cfg"
     config.mkdir(parents=True, exist_ok=True)
     # Keep the First-Run guard open: the endpoints under test are admin API.
@@ -191,7 +209,8 @@ def test_provider_executor_config_carries_only_allowlisted_non_secrets(isolated_
 def test_heartbeat_delivers_provider_config_to_the_worker(isolated_config, monkeypatch):
     switch_provider("tts", "mock", actor="tester")
     monkeypatch.setenv("NODE_API_TOKEN", "worker-token")
-    response = client.post("/api/workers/heartbeat", json={"node_name": "voice-01"},
+    response = client.post("/api/workers/heartbeat", json={"node_name": "voice-01", "worker_api": WORKER_API,
+                                 "self_test": worker_probe()},
                            headers={"X-Vertep-Token": "worker-token"})
     assert response.status_code == 200
     assert response.json()["provider_config"] == {"TTS_PROVIDER": "mock"}
@@ -388,7 +407,9 @@ def test_switch_reaches_the_executor_and_drives_preview_and_restart(isolated_con
 
         monkeypatch.setenv("NODE_API_TOKEN", "worker-token")
         heartbeat = client.post("/api/workers/heartbeat", json={
-            "node_name": "voice-01", "vram_mb": 0, "role": "voice", "supported_tasks": ["voice"],
+            "node_name": "voice-01", "vram_mb": 0, "worker_api": WORKER_API,
+            "supported_tasks": ["voice"], "self_test": worker_probe({"audio"}),
+            "detected_capabilities": ["speech_synthesis"],
             "capabilities": ["speech_synthesis"], "voice_catalog": {"voices": ["uk"]}},
             headers={"X-Vertep-Token": "worker-token"}).json()
         assert heartbeat["provider_config"]["TTS_PROVIDER"] == "mock"
@@ -402,7 +423,7 @@ def test_switch_reaches_the_executor_and_drives_preview_and_restart(isolated_con
         # Preview now proves the effective configuration end-to-end through the
         # real Worker executor path: CORE dispatches, the Worker claims and runs
         # role_executor → loopback runtime (Issue i.0.0.4.70).
-        monkeypatch.setenv("NODE_ROLE", "voice")
+        monkeypatch.setenv("NODE_CONFIG_PATH", _install_worker_plan(Path(isolated_config) / "audio", "audio"))
         stop = threading.Event()
 
         def _voice_worker():
@@ -691,9 +712,10 @@ def test_the_applied_choice_is_reproduced_after_a_restart_of_the_core(isolated_c
 #: stock heartbeat channel and must make the real executor observe it.
 _WORKER_APPLY_EXECUTOR = r"""
 import json, os
-os.environ["NODE_CAPABILITIES"] = "speech_synthesis,video_generation"
 from pathlib import Path
 from worker import service as worker_service
+from core.version import WORKER_API
+from tests.media_harness import worker_probe
 from adapters.providers import providers as registry
 
 # Fetch configuration from the CORE heartbeat endpoint (no prebuilt JSON file)
@@ -701,9 +723,12 @@ import httpx
 core = os.environ["CORE_URL"]
 token = os.environ["NODE_TOKEN"]
 node = os.environ.get("WORKER_NODE", "voice-01")
-role = "voice" if node.startswith("voice") else "gpu"
+module = "audio" if node.startswith("voice") else "image"
+capabilities = ["speech_synthesis"] if module == "audio" else ["video_generation", "video_assembly"]
+heartbeat = {"node_name": node, "worker_api": WORKER_API, "capabilities": capabilities,
+             "detected_capabilities": capabilities, "self_test": worker_probe({module})}
 try:
-    r = httpx.post(f"{core}/api/workers/heartbeat", json={"node_name": node, "role": role, "capabilities": ["speech_synthesis", "video_generation"]},
+    r = httpx.post(f"{core}/api/workers/heartbeat", json=heartbeat,
                    headers={"X-Vertep-Token": token}, timeout=10)
     r.raise_for_status()
     control = r.json()
@@ -721,7 +746,7 @@ report_config.update(applied)
 # Mirror the real Worker loop (worker/service.py): after applying the delivered
 # config it reports the effective executor config back on the next heartbeat.
 ack = httpx.post(f"{core}/api/workers/heartbeat",
-                 json={"node_name": node, "role": role, "provider_config": report_config, "capabilities": ["speech_synthesis", "video_generation"],
+                 json={**heartbeat, "provider_config": report_config, "self_test": worker_probe({module}),
                        "provider_config_revision": worker_service._PROVIDER_CONFIG_REVISION,
                        "provider_engine_revision": worker_service.executor_engine_revision(),
                        "provider_activation_error": worker_service._PROVIDER_ACTIVATION_ERROR},
@@ -758,6 +783,8 @@ def _run_worker_apply(core_url: str, node_name: str, run_dir: Path,
     env["NODE_TOKEN"] = os.getenv("NODE_API_TOKEN", "")
     env["WORKER_NODE"] = node_name
     env["REPORT_PATH"] = str(report_path)
+    env["NODE_CONFIG_PATH"] = _install_worker_plan(
+        run_dir / "config", "audio" if node_name.startswith("voice") else "image")
     for key in ("VERTEP_VIDEO_ENGINE", "MONEY_PRINTER_URL", *drop_env):
         env.pop(key, None)
     subprocess.run([sys.executable, "-c", _WORKER_APPLY_EXECUTOR],
@@ -853,7 +880,8 @@ def test_preview_refuses_a_worker_that_never_confirmed_the_switch(isolated_confi
     switch_provider("tts", "mock", actor="tester")
     # A voice Worker has reported back, but still names the previous backend.
     store.workers["voice-01"] = {
-        "node_name": "voice-01", "role": "voice",
+        "node_name": "voice-01", "capabilities": ["speech_synthesis"],
+        "worker_api": WORKER_API, "self_test": worker_probe({"audio"}),
         "provider_config": {"TTS_PROVIDER": "none"},
     }
     try:
@@ -951,11 +979,12 @@ def _tts_runtime_on_loopback():
 #: provider in the process that actually executes tasks.
 _WORKER_EXECUTE_TASK = r"""
 import json, os
-os.environ["NODE_CAPABILITIES"] = "speech_synthesis,video_generation"
 from pathlib import Path
 import httpx
 from worker import service as worker_service
 from worker.role_executor import execute_role_task
+from core.version import WORKER_API
+from tests.media_harness import worker_probe
 
 core = os.environ["CORE_URL"]
 token = os.environ["NODE_TOKEN"]
@@ -963,15 +992,18 @@ node = os.environ.get("WORKER_NODE", "voice-01")
 report_path = os.environ["REPORT_PATH"]
 report = {}
 try:
-    control = httpx.post(f"{core}/api/workers/heartbeat", json={"node_name": node},
+    heartbeat = {"node_name": node, "worker_api": WORKER_API,
+                 "capabilities": ["speech_synthesis"], "detected_capabilities": ["speech_synthesis"],
+                 "self_test": worker_probe({"audio"})}
+    control = httpx.post(f"{core}/api/workers/heartbeat", json=heartbeat,
                          headers={"X-Vertep-Token": token}, timeout=10)
     control.raise_for_status()
     applied = worker_service.apply_provider_config(control.json().get("provider_config") or {}, control.json().get("provider_config_revision", ""))
     observed = worker_service.executor_provider_config()
     task = json.loads(os.environ["TASK_PAYLOAD"])
-    artifacts = execute_role_task("voice", task)
+    artifacts = execute_role_task(task)
     ack = httpx.post(f"{core}/api/workers/heartbeat",
-                     json={"node_name": node, "role": "voice", "provider_config": observed, "capabilities": ["speech_synthesis", "video_generation"],
+                     json={**heartbeat, "provider_config": observed, "self_test": worker_probe({"audio"}),
                            "provider_config_revision": worker_service._PROVIDER_CONFIG_REVISION,
                            "provider_engine_revision": worker_service.executor_engine_revision(),
                            "provider_activation_error": worker_service._PROVIDER_ACTIVATION_ERROR},
@@ -1006,6 +1038,8 @@ def _run_worker_task(core_url: str, node_name: str, run_dir: Path, task: dict) -
     env["NODE_TOKEN"] = os.getenv("NODE_API_TOKEN", "")
     env["WORKER_NODE"] = node_name
     env["REPORT_PATH"] = str(report_path)
+    env["NODE_CONFIG_PATH"] = _install_worker_plan(
+        run_dir / "config", "audio" if node_name.startswith("voice") else "image")
     env["TASK_PAYLOAD"] = json.dumps(task, ensure_ascii=False)
     # The Worker starts without a provider selection of its own: everything it
     # uses has to arrive from CORE through the heartbeat channel.

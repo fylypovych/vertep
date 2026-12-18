@@ -1,12 +1,11 @@
-"""In-process worker transport using the same role entry point as Worker service."""
+"""In-process worker transport using the same task entry point as Worker service."""
 
 from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
 
 
-class RoleWorkerTransport:
-    def __init__(self, role: str, execute=None):
-        self.role = role
+class WorkerTransport:
+    def __init__(self, execute=None):
         if execute is None:
             from worker.role_executor import execute_role_task
             execute = execute_role_task
@@ -27,7 +26,7 @@ class RoleWorkerTransport:
             self._lease_id = lease["lease_id"]
             payload = dict(request.payload)
             payload.update(task_id=request.task_id, lease_id=lease["lease_id"])
-            self._active = self._pool.submit(self.execute, self.role, payload)
+            self._active = self._pool.submit(self.execute, payload)
             return self._active
 
     def cancel(self, lease):

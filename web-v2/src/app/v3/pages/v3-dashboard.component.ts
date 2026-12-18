@@ -8,7 +8,7 @@ import { SystemApiService } from '../../core/api/system.api';
 import { WorkersApiService } from '../../core/api/workers.api';
 import { JobsApiService } from '../../core/api/jobs.api';
 import { Job, Worker } from '../../core/models';
-import { computeJobStatistics, percentLabel, roleLabel, workerStatusLabel } from '../../core/presentation';
+import { computeJobStatistics, percentLabel, nodePlacementLabel, workerStatusLabel } from '../../core/presentation';
 import { LoadingStateComponent } from '../../shared/loading-state.component';
 import { ErrorStateComponent } from '../../shared/error-state.component';
 import { KpiStatCardComponent } from '../ui/kpi-stat-card.component';
@@ -288,14 +288,14 @@ export class V3DashboardComponent implements OnInit {
     this.workers().map(w => {
       const online = ['READY', 'ONLINE', 'FREE'].includes(w.status);
       const load = percentLabel(w.gpu_load ?? w.cpu_load);
-      const subtitleParts = [roleLabel(w.role), load ? load : null, w.temperature ? `${w.temperature}°C` : null].filter(Boolean);
+      const subtitleParts = [nodePlacementLabel(w.is_core_local), load ? load : null, w.temperature ? `${w.temperature}°C` : null].filter(Boolean);
       return {
         id: w.node_id || w.node_name,
         name: w.node_name,
         subtitle: subtitleParts.join(' · '),
         statusLabel: workerStatusLabel(w.status),
         statusTone: online ? 'ok' : 'muted',
-        badge: w.gpu_name ? 'GPU' : w.role,
+        badge: w.gpu_name ? 'GPU' : (w.is_core_local ? 'CORE' : 'Worker'),
         route: ['/v3/workers', w.node_id || w.node_name],
         actionLabel: 'Відкрити',
       };

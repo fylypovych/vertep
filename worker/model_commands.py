@@ -11,7 +11,7 @@ from pathlib import Path
 
 import httpx
 
-from worker.node_role import configured_role, node_capabilities
+from worker.node_role import node_capabilities
 
 
 _MODEL_CATALOG_CACHE: dict = {"value": {}, "loaded": False, "checked_at": 0.0}
@@ -26,7 +26,7 @@ def text_model_catalog() -> dict:
     Only text-capable nodes expose a catalog; the refresh interval keeps the
     heartbeat cheap while still letting CORE observe placement changes.
     """
-    if configured_role() != "text" and "text_generation" not in node_capabilities():
+    if "text_generation" not in node_capabilities():
         return {}
     interval = float(os.getenv("MODEL_CATALOG_INTERVAL_SECONDS", "30"))
     now = time.monotonic()

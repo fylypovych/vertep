@@ -457,7 +457,7 @@ def _runtime_inventory() -> dict:
             "update_channel": os.getenv("UPDATE_CHANNEL", "stable")}
 
 
-from .deployment_plan import create_plan, deployed_node_kind, deployment_request_fields, deployment_services
+from .deployment_plan import create_modular_plan, deployed_node_kind, deployment_request_fields, deployment_services
 
 
 def public_installation() -> dict:
@@ -465,7 +465,14 @@ def public_installation() -> dict:
     raw = installation()
     if not isinstance(raw, dict) or not raw:
         return {}
-    clean = dict(raw)
+    clean = {key: value for key, value in raw.items() if key != "node_role"}
+    plan = _read("deployment-plan.json")
+    if plan.get("schema") == 2 and not plan.get("setup_pending"):
+        clean["system_components"] = plan.get("system_components") or []
+        clean["selected_modules"] = plan.get("selected_modules") or []
+    runtime = clean.get("runtime")
+    if isinstance(runtime, dict):
+        clean["runtime"] = {key: value for key, value in runtime.items() if key != "role"}
     admin = clean.pop("administrator", None)
     if isinstance(admin, dict):
         clean["administrator"] = {key: admin[key] for key in ("username", "role") if key in admin}
@@ -475,17 +482,14 @@ def public_installation() -> dict:
 def setup_status(*, authenticated_admin: bool = True) -> dict:
     ensure_secret_store()
     configured = is_configured()
-    kind = deployed_node_kind(config_root())
-    selected = kind
+    selection = _read("setup-selection.json") if not configured else {}
+    kind = deployed_node_kind(config_root()) or selection.get("node_kind")
+    action = {"core": "install_core", "worker": "join_worker"}.get(kind)
     if configured and not authenticated_admin:
-        return {
-            "configured": True,
-            "selected_role": selected if selected not in {None, "unassigned"} else None,
-        }
+        return {"configured": True, "setup_action": action}
     return {"configured": configured, "installation": public_installation() if configured else None,
             "hardware": runtime_hardware(),
-            "backends": ["ollama", "openai", "external", "skip"],
-            "selected_role": selected if selected not in {None, "unassigned"} else None}
+            "backends": ["ollama", "openai", "external", "skip"], "setup_action": action}
 
 
 def validate_setup_identity(name: str, username: str, password: str, confirmation: str,
@@ -512,7 +516,7 @@ def validate_setup_identity(name: str, username: str, password: str, confirmatio
 
 
 def complete_setup(name: str, username: str, password: str, confirmation: str,
-                   backend: str, backend_url: str | None = None, node_role: str = "core",
+                   backend: str, backend_url: str | None = None, node_kind: str = "core",
                    core_url: str | None = None, node_credentials: dict | None = None,
                    web_domain: str | None = None, backend_model: str | None = None) -> dict:
     if is_configured():
@@ -520,24 +524,22 @@ def complete_setup(name: str, username: str, password: str, confirmation: str,
     domain_value = validate_setup_identity(name, username, password, confirmation, web_domain)
     if backend not in {"ollama", "openai", "external", "skip"}:
         raise ValueError("Unsupported AI backend")
-    from .node_registry import node_roles
-    roles = node_roles()
-    if node_role not in roles and not (node_role == "worker" and deployment_services() is not None):
-        raise ValueError("Unsupported node role")
-    selected_role = deployed_node_kind(config_root())
-    if selected_role not in {None, "unassigned", node_role}:
-        raise ValueError(f"Bootstrap deployment plan is locked to role {selected_role}")
-    if node_role != "core" and (not core_url or not node_credentials):
+    inventory = deployment_services()
+    if inventory is None or node_kind not in {"core", "worker"}:
+        raise ValueError("Unsupported system component or missing deployment inventory")
+    active_kind = deployed_node_kind(config_root())
+    if active_kind not in {None, node_kind}:
+        raise ValueError(f"Bootstrap deployment plan is locked to system component {active_kind}")
+    if node_kind != "core" and (not core_url or not node_credentials):
         raise ValueError("A non-Core node must be registered with Core")
     secrets_store = ensure_secret_store()
     from .version import application_version
     version = os.getenv("VERTEP_VERSION") or application_version()
-    from .health_checks import health_selection
-    selected_roles, _ = health_selection(node_role, backend)
-    additional_roles = sorted(selected_roles - {node_role})
-    if node_role == "core" and backend == "ollama" and not backend_url:
-        additional_roles.append("text")
     selection = _read("setup-selection.json")
+    selected_modules = (set(selection.get("selected_modules") or []) & inventory["modules"].keys()
+                        if selection.get("node_kind") == node_kind == "core" else set())
+    if node_kind == "core" and backend == "ollama" and not backend_url:
+        selected_modules.add("text")
     permissions = selection.get("module_permissions") or {}
     signed_packages = {}
     if "character_engine" in permissions:
@@ -545,7 +547,7 @@ def complete_setup(name: str, username: str, password: str, confirmation: str,
 
         offers = selection.get("signed_package_sha256")
         offer = first_run_character_engine_offer() if (
-            node_role == "core" and selection.get("role") == "core" and backend != "skip"
+            node_kind == "core" and selection.get("node_kind") == "core" and backend != "skip"
             and set(CHARACTER_DEPENDENCIES) <= permissions.keys()
             and isinstance(offers, dict)
         ) else None
@@ -553,21 +555,22 @@ def complete_setup(name: str, username: str, password: str, confirmation: str,
                 or set(permissions["character_engine"]) != set(offer["manifest"].get("permissions", []))):
             raise ValueError("Confirm the signed Character Engine package, Text with a configured backend, Characters and their permissions again")
         signed_packages["character_engine"] = offer["package_sha256"]
-    plan = create_plan(roles, node_role, version, additional_roles, inventory=deployment_services())
-    if node_role != "worker":
+    plan = create_modular_plan(inventory, node_kind, version, list(selected_modules))
+    if node_kind != "worker":
         _write("deployment-plan.json", plan)
     deployment_request_id = secrets.token_hex(16)
     value = {"installation_id": secrets.token_hex(16), "installation_name": name.strip(),
              "version": version, "created_at": datetime.now(timezone.utc).isoformat(),
              "completed_at": datetime.now(timezone.utc).isoformat(), "hardware": runtime_hardware(),
-             "node_role": node_role, "modules": plan["modules"],
+             "system_components": plan["system_components"], "selected_modules": plan["selected_modules"],
+             "modules": plan["modules"],
              "runtime": _runtime_inventory(),
-             "core_url": core_url if node_role != "core" else None,
+             "core_url": core_url if node_kind != "core" else None,
              "web_domain": web_domain.strip() if web_domain else None,
              "worker_count": int(os.getenv("BOOTSTRAP_WORKER_COUNT", "0")),
              "ai_backend": {"type": backend, "url": backend_url, "model": backend_model},
              "administrator": {"username": username, "password_hash": password_hash(password), "role": "admin"}}
-    if node_role == "core" and selection.get("role") == "core" and permissions:
+    if node_kind == "core" and selection.get("node_kind") == "core" and permissions:
         value["initial_modules"] = {"deployment_request_id": deployment_request_id, "permissions": permissions}
         if signed_packages:
             value["initial_modules"]["signed_package_sha256"] = signed_packages
@@ -592,7 +595,7 @@ def complete_setup(name: str, username: str, password: str, confirmation: str,
                                         "request_id": deployment_request_id,
                                         "ai_backend": backend,
                                         "backend_url": backend_url,
-                                        "core_url": core_url if node_role != "core" else None,
+                                        "core_url": core_url if node_kind != "core" else None,
                                         "ollama_model": backend_model or os.getenv("OLLAMA_MODEL", "llama3.2"),
                                         "requested_at": datetime.now(timezone.utc).isoformat()})
     manifest = {key: item for key, item in value.items() if key != "administrator"} | {

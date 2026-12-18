@@ -24,7 +24,6 @@ class TaskRequest:
 
     task_id: str
     job_id: str
-    role: str  # "gpu"|"text"|"voice"|"publisher"|"core"
     task_type: str  # "image_generation"|"video_generation"|"text_generation"|"voice_synthesis"|"publishing"|"video_assembly"
     definition: dict  # Task-specific parameters (prompt, character_config, etc.)
     capabilities_required: Set[str] = field(default_factory=set)

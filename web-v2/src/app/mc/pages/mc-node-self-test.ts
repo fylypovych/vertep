@@ -30,6 +30,8 @@ function outcome(data: Record<string, unknown>): Result {
 function reason(data: Record<string, unknown>): string | undefined {
   const code = data['reason'] ?? data['not_ready'];
   const error = data['error'];
+  if (code === 'gpu_unavailable') return 'GPU недоступний у середовищі виконання.';
+  if (code === 'tts_disabled') return 'Сервіс озвучення вимкнено';
   if (code === 'image_model_missing') return 'Модель зображень не налаштована';
   if (typeof error !== 'string' || !error.trim()) return undefined;
   if (error === 'NVIDIA GPU/driver is unavailable') return 'GPU або драйвер NVIDIA недоступний';
@@ -44,59 +46,26 @@ export function presentNodeSelfTest(raw: unknown, pending: boolean) {
   if (!data && !pending) return null;
   const checks: Check[] = [];
   if (data) {
-    const evidence = record(data['evidence']);
-    for (const [key, name] of [
-      ['gpu', 'Графічний модуль'],
-      ['moneyprinter', 'MoneyPrinter'],
-      ['backup', 'Резервне сховище'],
-    ] as const) {
-      const probe = record(evidence?.[key]);
-      if (!probe) continue;
-      const status = probe['http_status'];
-      const explicit = probe['status'] ?? probe['passed'] ?? probe['ok'];
-      const outputVerified = (key === 'gpu' && probe['kind'] === 'image' &&
-        typeof probe['bytes'] === 'number' && probe['bytes'] >= 16) ||
-        (key === 'backup' && probe['operation'] === 'write-fsync-read');
-      const own = explicit !== undefined ? result(explicit) : typeof status === 'number'
-        ? status >= 200 && status < 300 ? 'ok' : status >= 400 && status < 600 ? 'fail' : 'unknown'
-        : outputVerified ? 'ok' : 'unknown';
-      checks.push({ name, label: labels[own], reason: reason(probe) });
-    }
-    const role = data['role'];
-    const bytes = evidence?.['bytes'];
-    const http = evidence?.['http_status'];
-    const operation = evidence?.['operation'];
-    const hash = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/i.test(value);
-    // Standalone roles report successful probes directly in evidence, not nested by role.
-    if (outcome(data) === 'ok' && evidence) {
-      if (role === 'gpu' && evidence['kind'] === 'image' && typeof bytes === 'number' && bytes >= 16) {
-        checks.push({ name: 'Графічний модуль', label: labels.ok });
-      } else if (role === 'text' && hash(evidence['text_sha256'])) {
-        checks.push({ name: 'Генерація тексту', label: labels.ok });
-      } else if (role === 'voice' && typeof bytes === 'number' && bytes > 0) {
-        checks.push({ name: 'Озвучення', label: labels.ok });
-      } else if (role === 'monitoring' && typeof http === 'number' && http >= 200 && http < 300) {
-        checks.push({ name: 'Моніторинг', label: labels.ok });
-      } else if (role === 'backup' && operation === 'write-fsync-read') {
-        checks.push({ name: 'Резервне сховище', label: labels.ok });
-      }
-    }
-    if (typeof evidence?.['voice_disabled'] === 'string') {
-      checks.push({ name: 'Озвучення', label: labels.skip, reason: 'Сервіс озвучення вимкнено' });
+    const reports = record(data['module_results']);
+    const modules: Record<string, string> = {
+      text: 'Генерація тексту', image: 'Графічний модуль', audio: 'Озвучення',
+      publisher: 'Публікація', monitoring: 'Моніторинг', backup: 'Резервне сховище', moneyprinter: 'MoneyPrinter',
+    };
+    for (const [moduleId, rawReport] of Object.entries(reports ?? {})) {
+      if (!/^[a-z][a-z0-9_-]{0,62}$/.test(moduleId)) continue;
+      const report = record(rawReport);
+      if (report) checks.push({ name: Object.hasOwn(modules, moduleId) ? modules[moduleId] : moduleId, label: labels[outcome(report)], reason: reason(report) });
     }
   }
   const time = data?.['checked_at'];
   const checkedAt = typeof time === 'string' && Number.isFinite(Date.parse(time)) ? new Date(time).toISOString() : null;
   const status = pending ? 'pending' : data ? outcome(data) : 'unknown';
-  const role = data?.['role'];
   const duration = data?.['duration_ms'];
-  const knownRoles = ['core', 'worker', 'gpu', 'text', 'voice', 'publisher', 'monitoring', 'backup'];
   return {
     label: labels[status],
     checkedAt,
     technical: {
       status,
-      ...(typeof role === 'string' && knownRoles.includes(role) ? { role } : {}),
       ...(checkedAt ? { checked_at: checkedAt } : {}),
       ...(typeof duration === 'number' && Number.isFinite(duration) && duration >= 0 ? { duration_ms: duration } : {}),
     },

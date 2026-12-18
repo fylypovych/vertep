@@ -63,7 +63,7 @@ async function setupApiMocks(page: any, opts: MockOptions = {}) {
     { user: 'mod1', role: 'moderator', brands: ['vertep'], display_name: 'Олена Модератор', email: 'olena@vertep.local', editable: true },
   ];
   const workers = opts.workers ?? [
-    { node_id: 'gpu-1', node_name: 'gpu-node-01', role: 'gpu', status: 'READY', capabilities: ['image', 'video'], gpu_name: 'RTX 4090', gpu_load: 42, temperature: 61 },
+    { node_id: 'gpu-1', node_name: 'gpu-node-01', is_core_local: false, status: 'READY', capabilities: ['image', 'video'], gpu_name: 'RTX 4090', gpu_load: 42, temperature: 61 },
   ];
   const jobs = opts.jobs ?? [
     { job_id: 'job-001', topic: 'Історія Карпат', status: 'IN_PROGRESS', character_id: 'narrator-1', priority: 5, created_at: '2026-11-26T09:00:00Z' },
@@ -377,25 +377,25 @@ test('#554: миттєве оновлення меню при зміні мод�
   let catalogModules: any[] = [
     {
       module_id: 'brands', label: 'Бренди', version: '0.0.4.17', kind: 'application', bundled: true, state: 'ACTIVE',
-      runtime_role: null, requires_gpu: false, target: 'any', scaling: 'single_owner', resources: {},
+      runtime_module: null, requires_gpu: false, target: 'any', scaling: 'single_owner', resources: {},
       dependencies: [], permissions: [], approved_permissions: [], placement: ['core'],
       nodes: [{ node_id: 'core', compatible_reasons: [], runtime_missing: false, instance: { state: 'READY', reasons: [], version: '0.0.4.17' } }],
     },
     {
       module_id: 'monitoring', label: 'Моніторинг', version: '0.0.4.17', kind: 'application', bundled: true, state: 'INACTIVE',
-      runtime_role: null, requires_gpu: false, target: 'any', scaling: 'single_owner', resources: {},
+      runtime_module: null, requires_gpu: false, target: 'any', scaling: 'single_owner', resources: {},
       dependencies: [], permissions: [], approved_permissions: [], placement: ['core'],
       nodes: [{ node_id: 'core', compatible_reasons: [], runtime_missing: false, instance: { state: 'INSTALLED', reasons: [], version: '0.0.4.17' } }],
     },
     {
       module_id: 'storyboard', label: 'Сторіборд', version: '0.0.4.19', kind: 'application', bundled: true, state: 'INACTIVE',
-      runtime_role: null, requires_gpu: false, target: 'any', scaling: 'single_owner', resources: {},
+      runtime_module: null, requires_gpu: false, target: 'any', scaling: 'single_owner', resources: {},
       dependencies: [], permissions: [], approved_permissions: [], placement: ['core'],
       nodes: [{ node_id: 'core', compatible_reasons: [], runtime_missing: false, instance: { state: 'INSTALLED', reasons: [], version: '0.0.4.19' } }],
     },
     {
       module_id: 'backup', label: 'Резервні копії', version: '0.0.3.91', kind: 'role', bundled: true, state: 'ACTIVE',
-      runtime_role: 'backup', requires_gpu: false, target: 'any', scaling: 'single_owner', resources: {},
+      runtime_module: 'backup', requires_gpu: false, target: 'any', scaling: 'single_owner', resources: {},
       dependencies: [], permissions: [], approved_permissions: [], placement: ['core'],
       nodes: [{ node_id: 'core', compatible_reasons: [], runtime_missing: false, instance: { state: 'READY', reasons: [], version: '0.0.3.91' } }],
     },
@@ -432,7 +432,7 @@ test('#554: миттєве оновлення меню при зміні мод�
   await page.route('**/api/modules/ui/storyboard/index.html', (route: any) =>
     route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><html><body>Storyboard UI</body></html>' }));
   await page.route('**/api/nodes/module-catalog', (route: any) => route.fulfill({
-    json: { modules: catalogModules, nodes: [{ node_id: 'core', role: 'core', environment: 'docker', isolation: 'container' }] },
+    json: { modules: catalogModules, nodes: [{ node_id: 'core', is_core_local: true, environment: 'docker', isolation: 'container' }] },
   }));
   await page.route('**/api/nodes/module-registry/lifecycle/**', (route: any) => {
     const action = route.request().url().split('/').pop();

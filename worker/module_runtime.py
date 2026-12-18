@@ -67,14 +67,14 @@ def merge_application_inventory(local: list[dict], applications: list[dict]) -> 
 
 def execute_module(name, task):
     from worker.migration import ROUTES, enabled, execute, inventory as builtin_inventory
-    for role, (module_name, _, _) in ROUTES.items():
-        if module_name == name and (enabled(name) or task.get("module_routed") is True):
-            manifest = next(item for item in builtin_inventory() if item["name"] == name)
+    if name in ROUTES and (enabled(name) or task.get("module_routed") is True):
+        manifest = next((item for item in builtin_inventory() if item["name"] == name), None)
+        if manifest is not None:
             if task.get("module_version") and task["module_version"] != manifest["version"]:
                 raise ValueError("Bundled module version mismatch")
             from worker.role_executor import execute_role_task
             payload = {key: value for key, value in task.items() if key != "module_name"}
-            return execute(role, payload, execute_role_task)
+            return execute(name, payload, execute_role_task)
     manager = packages()
     if manager is None:
         raise RuntimeError("Module storage is not configured")

@@ -27,6 +27,8 @@ from core.module.first_run import provision_initial_modules
 from core.module.lifecycle import bundled_manifest
 from core.state import store
 from core.workflow.runtime import module_runtime
+from core.version import WORKER_API
+from tests.media_harness import worker_probe
 from tests.module_postgres import module_postgres  # noqa: F401
 from tests.test_media_browser_e2e import _free_port, _wait_until, _web_dist, expect, sync_playwright
 
@@ -127,7 +129,7 @@ def wizard_core(monkeypatch, tmp_path, module_postgres):
 
 def _open_finish_step(page, url, chosen):
     page.goto(f"{url}/setup?token={SETUP_TOKEN}")
-    page.locator("#nodeRole").select_option("core")
+    page.locator("#setupAction").select_option("install_core")
     for module, grants in PERMISSIONS.items():
         checkbox = page.locator(f"#setup-module-{module}")
         expect(checkbox).to_be_checked()
@@ -229,8 +231,9 @@ def test_wizard_persists_selection_and_reconciles_modules(wizard_core, monkeypat
                     monkeypatch.setattr(lifecycle, "self_test", lambda manifest:
                                         manifest.module_id != "storyboard" and original_self_test(manifest))
 
-                nodes.append({"node_id": NODE, "role": "core"})
-                beat = {"node_name": NODE, "node_id": NODE, "status": "READY", "role": "core"}
+                nodes.append({"node_id": NODE})
+                beat = {"node_name": NODE, "node_id": NODE, "status": "READY", "worker_api": WORKER_API,
+                        "self_test": worker_probe()}
                 heartbeats.append(beat)
                 # Enrollment alone is not enough; the actual Worker readiness check needs freshness.
                 assert not health_checks.check_local_worker()[0]

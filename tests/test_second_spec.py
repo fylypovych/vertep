@@ -101,14 +101,14 @@ def test_first_run_creates_registration_token_before_committing_setup(monkeypatc
         base_url = "https://vertep.example/"
 
         async def json(self):
-            return {"node_role": "core", "installation_name": "Production", "username": "admin",
+            return {"setup_action": "install_core", "installation_name": "Production", "username": "admin",
                     "password": "a-secure-password", "password_confirmation": "a-secure-password",
                     "ai_backend": "skip"}
 
     async def validate(*_args):
         events.append("validate")
 
-    def create_token(*_args):
+    def create_token(**_kwargs):
         events.append("token")
         return {"token": "one-time"}
 

@@ -447,7 +447,7 @@ class TestInFlightBoundaries:
 
         # the previous holder's late result is fenced: no storyboard, no version
         board = _storyboard_artifact(job_id)
-        late = fleet.post("/api/tasks/result", json={
+        late = harness._worker_post(fleet, "/api/tasks/result", json={
             "job_id": job_id, "task_id": first["task_id"], "node_name": harness.TEXT_NODE,
             "success": True, "artifacts": [board]})
         assert late.status_code == 409, late.text
@@ -460,7 +460,7 @@ class TestInFlightBoundaries:
         from worker import role_executor
 
         second_node = f"{harness.TEXT_NODE}-b"
-        harness.heartbeat(fleet, second_node, role="text", vram_mb=0,
+        harness.heartbeat(fleet, second_node, vram_mb=0,
                           supported_tasks=["text"], capabilities=["text_generation"])
         task = harness.claim_task(fleet, job_id, second_node, task="storyboard")
         assert task["task_id"] == replacement
@@ -469,8 +469,8 @@ class TestInFlightBoundaries:
             role_executor.httpx, "post",
             lambda *a, **kw: harness.StubHTTPResponse(
                 {"response": json.dumps(payload, ensure_ascii=False)}))
-        [artifact] = role_executor.execute_role_task("text", task)
-        assert fleet.post("/api/tasks/result", json={
+        [artifact] = harness.execute_fixture_task("text", task)
+        assert harness._worker_post(fleet, "/api/tasks/result", json={
             "job_id": job_id, "task_id": task["task_id"], "node_name": second_node,
             "success": True, "artifacts": [artifact]}).status_code == 200
 

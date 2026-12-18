@@ -132,9 +132,9 @@ def test_worker_rollback_does_not_depend_on_core_health(monkeypatch, tmp_path):
     def core_json(path):
         raise OSError("CORE is down")
 
-    (tmp_path / ".env").write_text("ROLE=worker\n", encoding="utf-8")
-    monkeypatch.delenv("ROLE", raising=False)
-    monkeypatch.delenv("NODE_ROLE", raising=False)
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "deployment-plan.json").write_text(
+        '{"schema": 2, "system_components": ["worker"]}', encoding="utf-8")
     monkeypatch.setenv("VERTEP_ROOT", str(tmp_path))
     monkeypatch.setattr(agent, "core_json", core_json)
     agent.verify_restored_release()

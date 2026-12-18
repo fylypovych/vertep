@@ -16,24 +16,14 @@ from core.release_contract import validate_release_contract
 from core.deployment_plan import deployment_services, execution_profiles
 
 
-FORBIDDEN_BY_ROLE = {
+FORBIDDEN_BY_MODULE = {
     "core": {"worker", "comfyui", "tts", "publisher-worker", "grafana"},
-    "gpu": {"core", "migrate", "postgres", "redis", "ollama", "tts"},
+    "image": {"core", "migrate", "postgres", "redis", "ollama", "tts"},
     "text": {"core", "migrate", "postgres", "redis", "comfyui", "tts"},
-    "voice": {"core", "migrate", "postgres", "redis", "comfyui", "ollama"},
+    "audio": {"core", "migrate", "postgres", "redis", "comfyui", "ollama"},
     "publisher": {"core", "migrate", "postgres", "redis", "comfyui", "ollama", "tts"},
     "backup": {"core", "migrate", "postgres", "redis", "comfyui", "ollama", "tts"},
     "monitoring": {"core", "migrate", "postgres", "redis", "comfyui", "ollama", "tts"},
-}
-
-FORBIDDEN_BY_MODULE = {
-    "core": FORBIDDEN_BY_ROLE["core"],
-    "image": FORBIDDEN_BY_ROLE["gpu"],
-    "text": FORBIDDEN_BY_ROLE["text"],
-    "audio": FORBIDDEN_BY_ROLE["voice"],
-    "publisher": FORBIDDEN_BY_ROLE["publisher"],
-    "backup": FORBIDDEN_BY_ROLE["backup"],
-    "monitoring": FORBIDDEN_BY_ROLE["monitoring"],
 }
 
 REQUIRED_IMAGES = {
@@ -52,9 +42,9 @@ REQUIRED_PLATFORMS = {"linux/amd64", "linux/arm64"}
 ARM64_EXEMPT_SERVICES = {"comfyui", "comfyui-amd", "moneyprinter", "lora-trainer", "musetalk"}
 
 # Issue #122 P2: the isolated MoneyPrinterTurbo runtime must never become part of
-# a Native install. A role that pulls it in would make the appliance depend on an
+# a Native install. A component that pulls it in would make the appliance depend on an
 # optional external engine, so the dependency is rejected explicitly.
-FORBIDDEN_IN_ANY_ROLE = {"moneyprinter"}
+FORBIDDEN_IN_ANY_MODULE = {"moneyprinter"}
 
 EXPECTED_CHANNEL = "stable"
 
@@ -62,7 +52,7 @@ CONTRACT_CHECKS = (
     "manifest_contract_structure",
     "contract_in_validity_window",
     "artifact_digests_recomputed",
-    "role_catalog_bound",
+    "deployment_inventory_bound",
     "sbom_bound",
     "manifest_signature_verified",
 )
@@ -84,8 +74,8 @@ def _classify_contract_failure(error: Exception) -> str:
         return "contract_in_validity_window"
     if "digest mismatch" in text or "wrong size" in text:
         return "artifact_digests_recomputed"
-    if "Role catalog" in text or "role inventory" in text or "role profile" in text:
-        return "role_catalog_bound"
+    if "deployment inventory" in text.lower() or "Execution definitions" in text:
+        return "deployment_inventory_bound"
     if "SBOM" in text:
         return "sbom_bound"
     if "signature verification failed" in text:
@@ -139,7 +129,7 @@ def _record_contract_checks(record, contract: dict, artifact_root: Path,
             record(name, False, f"blocked: {error}")
         return
     record("artifact_digests_recomputed", True)
-    record("role_catalog_bound", True)
+    record("deployment_inventory_bound", True)
     record("sbom_bound", True)
     try:
         validate_release_contract(contract, artifact_root=artifact_root,
@@ -331,7 +321,7 @@ def qualify(root: Path, run_compose: bool = False, artifact_root: Path | None = 
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         record("deployment_inventory", False, str(error))
         modern_profiles = None
-    inventory_file = "config/deployment-services.json" if modern_profiles is not None else "config/node_roles.json"
+    inventory_file = "config/deployment-services.json"
     required = ["bootstrap.sh", "deploy/docker-compose.yml", "deploy/docker-compose.amd.yml",
                 "deploy/docker-compose.nvidia.yml", inventory_file,
                 "config/schemas/release-contract.schema.json", "scripts/runtime-contract.py",
@@ -358,23 +348,23 @@ def qualify(root: Path, run_compose: bool = False, artifact_root: Path | None = 
     missing = [name for name in required if not (root / name).is_file()]
     record("required_release_files", not missing, ", ".join(missing))
     try:
-        roles = modern_profiles or json.loads((root / "config/node_roles.json").read_text(encoding="utf-8"))
-        forbidden_map = FORBIDDEN_BY_MODULE if modern_profiles is not None else FORBIDDEN_BY_ROLE
-        for role, forbidden in forbidden_map.items():
-            services = set(roles[role]["services"])
+        if modern_profiles is None:
+            raise ValueError("native execution inventory required")
+        for component, forbidden in FORBIDDEN_BY_MODULE.items():
+            services = set(modern_profiles[component]["services"])
             unexpected = sorted(services & forbidden)
-            record(f"role_isolation:{role}", not unexpected, ", ".join(unexpected))
+            record(f"component_isolation:{component}", not unexpected, ", ".join(unexpected))
         optional_leaks = sorted({
-            f"{role}:{service}"
-            for role, definition in roles.items()
+            f"{component}:{service}"
+            for component, definition in modern_profiles.items()
             if isinstance(definition, dict) and isinstance(definition.get("services"), list)
             for service in definition["services"]
-            if service in FORBIDDEN_IN_ANY_ROLE
+            if service in FORBIDDEN_IN_ANY_MODULE
         })
-        record("optional_engine_stays_out_of_roles", not optional_leaks,
+        record("optional_engine_stays_out_of_modules", not optional_leaks,
                ", ".join(optional_leaks))
     except (OSError, ValueError, KeyError, TypeError) as error:
-        record("role_catalog", False, str(error))
+        record("deployment_inventory", False, str(error))
     try:
         compose = (root / "deploy/docker-compose.yml").read_text(encoding="utf-8")
     except OSError as error:
@@ -390,10 +380,10 @@ def qualify(root: Path, run_compose: bool = False, artifact_root: Path | None = 
     try:
         bootstrap = (root / "bootstrap.sh").read_text(encoding="utf-8")
     except OSError as error:
-        record("signed_role_catalog_binding", False, str(error))
+        record("signed_deployment_inventory_binding", False, str(error))
         bootstrap = ""
-    record("signed_role_catalog_binding",
-           ".roles.catalog_sha256" in bootstrap and ".roles.profiles[$role].services" in bootstrap)
+    record("signed_deployment_inventory_binding",
+           ".deployment == $inventory[0]" in bootstrap and "signed execution definitions" in bootstrap)
     image_variables = {"VERTEP_PROXY_IMAGE", "VERTEP_WEB_UI_IMAGE", "VERTEP_CORE_IMAGE", "VERTEP_WORKER_IMAGE",
                        "VERTEP_COMFYUI_IMAGE", "VERTEP_TTS_IMAGE", "VERTEP_PUBLISHER_WORKER_IMAGE",
                        "VERTEP_BACKUP_SERVICE_IMAGE", "VERTEP_POSTGRES_IMAGE", "VERTEP_REDIS_IMAGE",
@@ -450,26 +440,14 @@ def qualify(root: Path, run_compose: bool = False, artifact_root: Path | None = 
                                  "config", "--quiet"], capture_output=True, text=True, check=False)
         record("docker_compose_config", result.returncode == 0, result.stderr[-1000:])
 
-    # Cross-artifact/version/SHA/SBOM consistency checks
-    if modern_profiles is None:
-        try:
-            roles = json.loads((root / "config/node_roles.json").read_text(encoding="utf-8"))
-            record("role_catalog_version", "version" in roles, "role catalog missing version field")
-            record("role_catalog_sha256", "catalog_sha256" in roles, "role catalog missing catalog_sha256 field")
-        except (OSError, ValueError, KeyError) as error:
-            record("role_catalog_version", False, str(error))
-            record("role_catalog_sha256", False, str(error))
-
     # Arm64 ComfyUI qualification gate
     arm64_comfyui_issue = False
     arm64_comfyui_detail = ""
     try:
-        roles = modern_profiles or json.loads((root / "config/node_roles.json").read_text(encoding="utf-8"))
-        image_key = "image" if modern_profiles is not None else "gpu"
-        if (image_key in roles and "comfyui" in roles[image_key].get("services", [])
+        if ("comfyui" in (modern_profiles or {}).get("image", {}).get("services", [])
                 and "comfyui" not in ARM64_EXEMPT_SERVICES):
             arm64_comfyui_issue = True
-            arm64_comfyui_detail = "comfyui service present on gpu role but arm64 support not verified"
+            arm64_comfyui_detail = "ComfyUI service present in image module but arm64 support not verified"
     except (OSError, ValueError, KeyError) as error:
         arm64_comfyui_detail = str(error)
     record("arm64_comfyui_qualification_gate", not arm64_comfyui_issue, arm64_comfyui_detail)
@@ -515,7 +493,7 @@ def qualify(root: Path, run_compose: bool = False, artifact_root: Path | None = 
             record("manifest_has_version", "version" in contract, "manifest missing version")
             record("manifest_has_release_sequence", "release_sequence" in contract, "manifest missing release_sequence")
             record("manifest_has_compatibility", "compatibility" in contract, "manifest missing compatibility")
-            record("manifest_has_deployment_inventory", "roles" in contract or
+            record("manifest_has_deployment_inventory", "roles" not in contract and
                    isinstance(contract.get("deployment"), dict) and "execution" in contract["deployment"],
                    "manifest missing deployment inventory")
             record("manifest_has_sbom", "sbom" in contract, "manifest missing sbom")

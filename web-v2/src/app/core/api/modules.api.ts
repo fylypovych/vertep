@@ -55,7 +55,7 @@ export interface CatalogNodeEntry {
 }
 
 export interface CatalogModule {
-  module_id: string; label: string; version: string; kind: string; bundled: boolean; state: string; runtime_role: string | null;
+  module_id: string; label: string; version: string; kind: string; bundled: boolean; state: string; runtime_module: string | null;
   requires_gpu: boolean; target: string; scaling: string; resources: Record<string, number>;
   dependencies: unknown[]; permissions: string[]; approved_permissions: string[]; placement: string[];
   nodes: CatalogNodeEntry[];
@@ -64,7 +64,7 @@ export interface CatalogModule {
   initial_setup?: { state: 'pending' | 'installing' | 'installed' | 'waiting' | 'complete' | 'skipped' | 'failed'; error?: string };
 }
 
-export interface CatalogNode { node_id: string; role?: string; gpu_available?: boolean; vram_mb?: number; environment: string; isolation: string; }
+export interface CatalogNode { node_id: string; is_core_local?: boolean; gpu_available?: boolean; vram_mb?: number; environment: string; isolation: string; }
 
 /** Administrator module management (#496): one choice — module and node. */
 @Injectable({ providedIn: 'root' })
@@ -85,15 +85,15 @@ export class ModuleManagementApiService {
       .pipe(catchError(this.base.handleError));
 }
 
-export interface CoreRuntimeState { active_roles: string[]; queued: boolean; requested_roles: string[] | null;
+export interface CoreRuntimeState { active_modules: string[]; queued: boolean; requested_modules: string[] | null;
   deployment: { state?: string | null; phase?: string | null; error?: string | null; stalled?: boolean; message?: string | null } | null; }
 
-/** Runtime of the central machine, prepared from the module choice (legacy role executor underneath). */
+/** Runtime of the central machine, prepared from the module choice (system executor underneath). */
 @Injectable({ providedIn: 'root' })
 export class CoreRuntimeApiService {
   constructor(private http: HttpClient, private base: BaseApiService) {}
   state = (): Observable<CoreRuntimeState> =>
-    this.http.get<CoreRuntimeState>(`${this.base.url}/system/roles`, { headers: this.base.headers() }).pipe(catchError(this.base.handleError));
-  prepare = (roles: string[]): Observable<unknown> =>
-    this.http.post(`${this.base.url}/system/roles`, { roles }, { headers: this.base.headers() }).pipe(catchError(this.base.handleError));
+    this.http.get<CoreRuntimeState>(`${this.base.url}/system/modules`, { headers: this.base.headers() }).pipe(catchError(this.base.handleError));
+  prepare = (selected_modules: string[]): Observable<unknown> =>
+    this.http.post(`${this.base.url}/system/modules`, { selected_modules }, { headers: this.base.headers() }).pipe(catchError(this.base.handleError));
 }

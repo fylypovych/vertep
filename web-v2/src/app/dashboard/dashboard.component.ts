@@ -8,7 +8,7 @@ import { SystemApiService } from '../core/api/system.api';
 import { WorkersApiService } from '../core/api/workers.api';
 import { JobsApiService } from '../core/api/jobs.api';
 import { Worker, Job } from '../core/models';
-import { roleLabel, computeJobStatistics } from '../core/presentation';
+import { nodePlacementLabel, computeJobStatistics } from '../core/presentation';
 
 const ONLINE = ['READY', 'ONLINE', 'FREE'];
 import { LoadingStateComponent } from '../shared/loading-state.component';
@@ -101,7 +101,7 @@ function usedOfCores(used?: number, total?: number): string | null {
               </div>
               @if (architectureItems.length > 0) {
                 <div class="ml-4 space-y-1 border-l-2 border-slate-200 pl-4">
-                  @for (item of architectureItems; track item.role) {
+                  @for (item of architectureItems; track item.placement) {
                     <div class="flex items-center text-sm">
                       <span class="w-2 h-2 rounded-full bg-emerald-400 mr-2"></span>
                       <span class="text-slate-700">{{ (item.label) | t }}</span>
@@ -195,7 +195,7 @@ export class DashboardComponent implements OnInit {
   systemState = 'NORMAL';
   systemReason = 'Штатний режим';
   coreModules: string[] = [];
-  architectureItems: { role: string; label: string; count: number; capabilities: string[] }[] = [];
+  architectureItems: { placement: string; label: string; count: number; capabilities: string[] }[] = [];
   statusCounts: Record<string, number | null> = { inProgress: null, queued: null, completed: null, failed: null, paused: null, cancelled: null, waiting: null };
   resources: { label: string; value: number | null; color: string; detail: string | null }[] = [];
   resourcesAvailable = false;
@@ -257,15 +257,16 @@ export class DashboardComponent implements OnInit {
         this.onlineWorkers = workers.filter(w => ['READY', 'ONLINE', 'FREE'].includes(w.status)).length;
         const groups: Record<string, { count: number; capabilities: Set<string> }> = {};
         workers.filter(w => ['READY', 'ONLINE', 'FREE'].includes(w.status)).forEach(w => {
-          if (!groups[w.role]) {
-            groups[w.role] = { count: 0, capabilities: new Set() };
+          const placement = w.is_core_local === true ? 'core' : 'worker';
+          if (!groups[placement]) {
+            groups[placement] = { count: 0, capabilities: new Set() };
           }
-          groups[w.role].count++;
-          (w.capabilities || []).forEach(c => groups[w.role].capabilities.add(c));
+          groups[placement].count++;
+          (w.capabilities || []).forEach(c => groups[placement].capabilities.add(c));
         });
-        this.architectureItems = Object.entries(groups).map(([role, data]) => ({
-          role,
-          label: roleLabel(role),
+        this.architectureItems = Object.entries(groups).map(([placement, data]) => ({
+          placement,
+          label: nodePlacementLabel(placement === 'core'),
           count: data.count,
           capabilities: Array.from(data.capabilities),
         }));
@@ -328,7 +329,6 @@ export class DashboardComponent implements OnInit {
     return [...this.resources, { label: 'GPU', value, color: 'bg-violet-500', detail }];
   }
 
-  roleLabel(role: string): string { return roleLabel(role); }
   private i18n = inject(I18nService);
   metric(value: number | null): string { return value == null ? 'Немає даних' : value.toLocaleString(this.i18n.locale); }
 }

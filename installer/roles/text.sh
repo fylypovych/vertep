@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Text Processing Worker role hook: configure text processing directories.
+# Text Processing module hook: configure text processing directories.
 set -euo pipefail
 ROOT=$1
-ROLE=$2
-if [[ "$ROLE" != "text" ]]; then
+MODULE=$2
+if [[ "$MODULE" != "text" ]]; then
   exit 0
 fi
 echo "Configuring Text Processing Worker..."

@@ -241,13 +241,54 @@ def _update_panel(contour):
     assert get(contour, "/api/session").status_code == 401
 
 
+def _enroll_text_worker(direct, node_name):
+    """Enroll a Worker through the CORE process API: token, CSR, CORE grant, module receipt."""
+    from datetime import datetime, timezone
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from core.protocol.task import PROTOCOL_VERSION
+    from core.version import WORKER_API, application_version
+
+    token = direct.post("/api/nodes/registration-tokens", json={}).json()["token"]
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    csr = (x509.CertificateSigningRequestBuilder()
+           .subject_name(x509.Name([x509.NameAttribute(x509.oid.NameOID.COMMON_NAME, node_name)]))
+           .sign(key, hashes.SHA256()).public_bytes(serialization.Encoding.PEM).decode())
+    enrolled = direct.post("/api/nodes/register", json={
+        "registration_token": token, "node_id": node_name, "version": application_version(), "csr": csr,
+        "capabilities": [], "hardware": {"cpu_cores": 4, "ram_mb": 8192}})
+    assert enrolled.status_code == 200, enrolled.text
+    headers = {"x-vertep-token": enrolled.json()["jwt"]}
+    granted = direct.put(f"/api/nodes/{node_name}/capabilities", json={"allowed_capabilities": ["text_generation"]})
+    assert granted.status_code == 200, granted.text
+    receipt = {"status": "PASSED", "checked_at": datetime.now(timezone.utc).isoformat(),
+               "evidence": {"runtime": "worker"}, "module_results": {"text": {"status": "PASSED"}}}
+    beat = direct.post("/api/workers/heartbeat", headers=headers, json={
+        "node_name": node_name, "vram_mb": 0, "worker_api": WORKER_API, "protocol_version": PROTOCOL_VERSION,
+        "version": application_version(), "detected_capabilities": ["text_generation"],
+        "capabilities": ["text_generation"], "supported_tasks": ["text"], "self_test": receipt})
+    assert beat.status_code == 200, beat.text
+    return headers
+
+
+def _claim_script(direct, headers, job_id, node_name="ui-text"):
+    for _ in range(40):
+        task = direct.post("/api/tasks/claim", json={"node_name": node_name, "vram_mb": 0},
+                           headers=headers).json().get("task")
+        if task:
+            assert task["job_id"] == job_id and task["task"] == "script", task
+            return task
+        time.sleep(0.5)
+    raise AssertionError("the script task was never offered to the Worker")
+
+
 def test_rolling_the_panel_back_keeps_the_session_core_work_and_reports_the_old_build(contour):
     """AC3/AC5/AC7: the newer panel (left by the update test) is rolled back to the
     previous image while a real CORE session stays signed in; a Worker lease taken on
     a real CORE task before the rollback completes after it; CORE is not restarted;
     the old build identity, image digest and fresh shell are served."""
     from tests.test_media_browser_e2e import sync_playwright, expect
-    from tests import media_harness as harness
     names, images, direct = contour["names"], contour["images"], contour["direct"]
     if get(contour, "/ui-version.json").json()["version"] != "1.0.1-test":
         _update_panel(contour)  # testmon may run this before the update test
@@ -256,9 +297,8 @@ def test_rolling_the_panel_back_keeps_the_session_core_work_and_reports_the_old_
     created = direct.post("/api/jobs", json={"topic": "Rollback while working", "character_id": "uichar"})
     assert created.status_code == 200, created.text
     job_id = created.json()["job_id"]
-    direct.post("/api/workers/heartbeat", json={"node_name": "ui-text", "role": "text", "vram_mb": 0,
-                                                "capabilities": ["text_generation"], "supported_tasks": ["text"]})
-    task = harness.claim_task(direct, job_id, "ui-text", task="script")  # background work in flight
+    worker = _enroll_text_worker(direct, "ui-text")  # real enrollment against the CORE process
+    task = _claim_script(direct, worker, job_id)  # background work in flight
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
         context = browser.new_context(ignore_https_errors=True)
@@ -287,7 +327,7 @@ def test_rolling_the_panel_back_keeps_the_session_core_work_and_reports_the_old_
                         "data_base64": base64.b64encode(json.dumps(board).encode()).decode()}
             result = direct.post("/api/tasks/result", json={"job_id": job_id, "task_id": task["task_id"],
                                                             "node_name": "ui-text", "success": True,
-                                                            "artifacts": [artifact]})
+                                                            "artifacts": [artifact]}, headers=worker)
             assert result.status_code == 200, result.text
             for _ in range(60):
                 job = page.request.get(contour["base"] + f"/api/jobs/{job_id}").json()

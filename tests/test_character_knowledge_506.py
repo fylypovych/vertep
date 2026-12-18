@@ -60,7 +60,7 @@ from tests.module_postgres import module_postgres  # noqa: F401
 from tests.test_characters_module import api, complete_profile  # noqa: F401
 from worker import knowledge_extractor
 from worker.knowledge_extractor import extract_document
-from worker.role_executor import execute_role_task
+from tests.media_harness import execute_fixture_task, ready_worker
 
 
 def _module_connection(dsn: str, credentials: dict):
@@ -326,12 +326,12 @@ def test_k1_source_registration_isolation_quarantine_and_backup_restore(knowledg
 
 
 def test_k2_worker_extraction_formats_sanitization_injection_and_ukrainian_ocr(monkeypatch):
-    # 1. Text/Markdown via execute_role_task("text", {"task": "knowledge_extract", ...})
+    # 1. Text/Markdown via execute_fixture_task("text", {"task": "knowledge_extract", ...})
     raw_md = (
         "# Запис 1\nДід Самогонщик тримав мідний куб у старій клуні.\u200b\u202e\n\f"
         "Сторінка 2: Взимку дід розповідав байки про чумацький шлях."
     )
-    artifacts = execute_role_task("text", {
+    artifacts = execute_fixture_task("text", {
         "task": "knowledge_extract",
         "source_id": "src-md-1",
         "source_type": "markdown",
@@ -768,7 +768,7 @@ def test_voice_dispatch_pins_context_and_blocks_retry_after_revocation(
         )
 
     monkeypatch.setattr(role_executor, "migration_post", synthesize)
-    [artifact] = execute_role_task("voice", task)
+    [artifact] = execute_fixture_task("audio", task)
     assert artifact["contract"]["mime_type"] == "audio/wav"
     task_queue.ack(task["task_id"])
 
@@ -791,7 +791,9 @@ def test_voice_dispatch_pins_context_and_blocks_retry_after_revocation(
     monkeypatch.setattr(tasks, "dispatch_allowed", lambda: True)
     monkeypatch.setattr(tasks, "hold_gpu_for_laboratory", lambda worker: False)
     monkeypatch.setattr("core.shared_content.publication_allowed", lambda *_: (True, ""))
-    monkeypatch.setitem(store.workers, "publisher-node", {"node_name": "publisher-node"})
+    monkeypatch.setitem(store.workers, "publisher-node", ready_worker(
+        "publisher", node_name="publisher-node", status="READY", capabilities=["publishing"],
+        supported_tasks=["publish"]))
     pending = task_queue.enqueue({"job_id": job.job_id, "task": "publish", "channel": "youtube"})
     job.publish_task_ids = {pending["task_id"]: "youtube"}
     store.update(job, JobStatus.PUBLISHING, "PUBLICATION QUEUED")
@@ -978,7 +980,7 @@ def test_did_samohonshchyk_e2e_provenance_clarifications_and_fail_closed(knowled
         },
     )
     assert st_s == 201, src
-    worker_out = execute_role_task("text", {
+    worker_out = execute_fixture_task("text", {
         "task": "knowledge_extract",
         "source_id": src["source_id"],
         "source_type": "text",

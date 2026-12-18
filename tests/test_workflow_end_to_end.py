@@ -39,7 +39,7 @@ class Engine:
 
 @pytest.fixture
 def worker_env(monkeypatch, tmp_path):
-    for name, value in {"DEMO_MODE": "true", "NODE_ROLE": "core", "PUBLISHER_MOCK": "true",
+    for name, value in {"DEMO_MODE": "true", "PUBLISHER_MOCK": "true",
                         "JOB_ROOT": str(tmp_path / "jobs")}.items():
         monkeypatch.setenv(name, value)
     from core.deployment_plan import create_modular_plan, deployment_services
@@ -65,7 +65,7 @@ def _run(tmp_path, params):
         task.pop("retry", None)  # a failure must surface now, not after the production backoff
     dispatcher = Dispatcher()
     transport = PollingWorkerTransport()
-    dispatcher.register_node("all", {task["type"] for task in definition["tasks"]}, {"vram_mb": 48000}, "all")
+    dispatcher.register_node("all", {task["type"] for task in definition["tasks"]}, {"vram_mb": 48000})
     dispatcher.register_transport("all", transport)
     engine = WorkflowEngine(WorkflowState(state_root=tmp_path / "state"), dispatcher)
     job = engine.create_job(definition, params)

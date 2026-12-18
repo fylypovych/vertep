@@ -748,7 +748,7 @@ class TestRestartWorkerFlow:
         patch_telegram(monkeypatch, 'TelegramAdapter', lambda: adapter)
         patch_telegram(monkeypatch, 'is_admin_chat', lambda chat_id: True)
         patch_telegram(monkeypatch, 'is_operation_in_progress', lambda t: None)
-        patch_telegram(monkeypatch, '_sync_internal_api', lambda *a, **kw: [{'node_id': 'gpu-01', 'role': 'gpu'}])
+        patch_telegram(monkeypatch, '_sync_internal_api', lambda *a, **kw: [{'node_id': 'gpu-01', 'active_modules': ['image']}])
         cb = {'id': 'cb-rw', 'data': 'sys_restart_worker', 'message': {'chat': {'id': '42'}}}
         _owner_core_telegram_handlers._handle_telegram_callback(cb)
         assert adapter.send_message.called
@@ -824,7 +824,7 @@ class TestTestNodeFlow:
         patch_telegram(monkeypatch, 'TelegramAdapter', lambda: adapter)
         patch_telegram(monkeypatch, 'is_admin_chat', lambda chat_id: True)
         patch_telegram(monkeypatch, 'is_operation_in_progress', lambda t: None)
-        patch_telegram(monkeypatch, '_sync_internal_api', lambda *a, **kw: [{'node_id': 'gpu-01', 'role': 'gpu'}])
+        patch_telegram(monkeypatch, '_sync_internal_api', lambda *a, **kw: [{'node_id': 'gpu-01', 'active_modules': ['image']}])
         cb = {'id': 'cb-tn', 'data': 'sys_test_node', 'message': {'chat': {'id': '42'}}}
         _owner_core_telegram_handlers._handle_telegram_callback(cb)
         assert adapter.send_message.called

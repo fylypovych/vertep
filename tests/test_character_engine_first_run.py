@@ -70,7 +70,8 @@ def test_reconcile_requires_opt_in_and_ready_dependencies_then_worker(signed_pac
     engine = "character_engine"
     record, calls, ready = {}, [], set()
     db = {
-        "installation.json": {"completed_at": "now", "installation_id": "first", "node_role": "core"},
+        "installation.json": {"completed_at": "now", "installation_id": "first"},
+        "deployment-plan.json": {"schema": 2, "system_components": ["core", "worker"]},
         "deployment-status.json": {"state": "SUCCEEDED", "runtime_set_verified": True, "request_id": "request"},
     }
     registry = SimpleNamespace(placement=SimpleNamespace(placement={}, approvals={}))
@@ -89,7 +90,8 @@ def test_reconcile_requires_opt_in_and_ready_dependencies_then_worker(signed_pac
     monkeypatch.setattr(first_run, "_read", lambda name: db.get(name, {}))
     monkeypatch.setattr(first_run, "_write", lambda name, value: db.update({name: value}))
     monkeypatch.setattr(local_node, "local_node_id", lambda: "local")
-    monkeypatch.setattr(node_registry, "registered_nodes", lambda: [{"node_id": "local", "role": "core"}])
+    monkeypatch.setattr(local_node, "is_core_local_node", lambda ident: ident == "local")
+    monkeypatch.setattr(node_registry, "registered_nodes", lambda: [{"node_id": "local"}])
     monkeypatch.setattr(health_checks, "check_local_worker", lambda: (True, None))
     monkeypatch.setattr(system_state, "dispatch_allowed", lambda: True)
     monkeypatch.setattr(runtime, "module_runtime", lambda: SimpleNamespace(lifecycle=lifecycle, modules=registry))
@@ -123,7 +125,6 @@ def test_wizard_exposes_only_verified_signed_engine_without_selecting_it(signed_
     lifecycle, write_package, path = signed_package
     monkeypatch.setattr(runtime, "module_runtime", lambda: SimpleNamespace(lifecycle=lifecycle))
     monkeypatch.setattr(setup, "is_configured", lambda: False)
-    monkeypatch.setattr(setup, "node_roles", lambda: {"core": {}})
     monkeypatch.setattr(setup, "setup_status", lambda **kw: {"configured": False})
     monkeypatch.setattr(deployment_plan, "deployment_services", lambda: {"modules": {"text": []}, "worker": []})
     package = write_package()
@@ -151,8 +152,8 @@ def test_wizard_finish_rechecks_engine_selection_before_calling_provider(monkeyp
     monkeypatch.setattr(setup, "_character_engine_offer", lambda: {"package_sha256": valid})
     monkeypatch.setattr(setup, "_validate_ai_backend", lambda *a: pytest.fail("must stop before calling provider"))
     with pytest.raises(HTTPException) as stale:
-        asyncio.run(setup._complete_setup_request({"ai_backend": "ollama", "signed_package_sha256": {key: "b" * 64}}, None))
+        asyncio.run(setup._complete_setup_request({"setup_action": "install_core", "ai_backend": "ollama", "signed_package_sha256": {key: "b" * 64}}, None))
     assert stale.value.status_code == 409
     with pytest.raises(HTTPException) as skipped:
-        asyncio.run(setup._complete_setup_request({"ai_backend": "skip", "signed_package_sha256": {key: valid}}, None))
+        asyncio.run(setup._complete_setup_request({"setup_action": "install_core", "ai_backend": "skip", "signed_package_sha256": {key: valid}}, None))
     assert skipped.value.status_code == 422

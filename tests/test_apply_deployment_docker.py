@@ -169,14 +169,16 @@ def test_standard_apply_rescues_before_actual_recreate_and_consumer_reads_back(c
                  "printf '%s' 'approved legacy bytes' > /app/characters/approved.bin"]).returncode == 0
     config = tmp_path / "config"
     config.mkdir()
-    roles = {"text": {"services": ["worker"], "modules": ["worker"], "capabilities": ["text_generation"]}}
-    (config / "node_roles.json").write_text(json.dumps(roles), encoding="utf-8")
+    inventory = {"core": ["proxy"], "worker": ["worker"], "modules": {"text": []},
+                 "execution": {"core": {"capabilities": ["scheduling"], "modules": ["core"]},
+                               "text": {"capabilities": ["text_generation"], "modules": ["worker"]}}}
+    (config / "deployment-services.json").write_text(json.dumps(inventory), encoding="utf-8")
+    (config / "node-credentials.json").write_text(json.dumps({"worker_id": "node-01", "jwt": "t"}), encoding="utf-8")
     project = compose_project[compose_project.index("-p") + 1]
     (tmp_path / ".env").write_text(f"VERTEP_VERSION=0.0.0.1\nCOMPOSE_PROJECT_NAME={project}\n", encoding="utf-8")
-    plan = deployment.create_plan(roles, "text", "0.0.0.1", [])
+    plan = deployment.create_modular_plan(inventory, "worker", "0.0.0.1", [])
     (config / "deployment-plan.json").write_text(json.dumps(plan), encoding="utf-8")
-    request = {"role": "text", "version": "0.0.0.1", "core_url": "https://core.invalid",
-               "additional_roles": [], "plan_sha256": plan["sha256"]}
+    request = {**deployment.deployment_request_fields(plan), "core_url": "https://core.invalid"}
     roots = {}
     for label, environment in (("characters", "CHARACTERS_ROOT"), ("brands", "BRANDS_ROOT"),
                                 ("workflows", "WORKFLOWS_ROOT")):

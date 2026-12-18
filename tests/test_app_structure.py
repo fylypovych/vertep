@@ -157,9 +157,13 @@ def test_all_method_path_contracts_match_the_before_extraction_snapshot():
         ["POST", "/api/characters/{character_id}/knowledge"],
         ["GET", "/api/characters/{character_id}/knowledge/sources"],
         ["POST", "/api/characters/{character_id}/knowledge/upload"],  # #506 K2 file upload + Worker extraction.
+        ["GET", "/api/system/modules"],
+        ["POST", "/api/system/modules"],
     ]
     # #561: CORE no longer reports to GitHub; the LAB writes the real-test reports.
-    removed = [["POST", "/api/real-tests/runs/{test_run_id}/retry-report"]]
+    removed = [["POST", "/api/real-tests/runs/{test_run_id}/retry-report"],
+               # Deployment roles retired: the same admin surface now selects modules.
+               ["GET", "/api/system/roles"], ["POST", "/api/system/roles"]]
     assert all(route in before for route in removed)
     assert after == sorted([route for route in before if route not in removed] + execution + character_operations)
 

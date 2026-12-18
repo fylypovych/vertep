@@ -16,15 +16,11 @@ from core.telegram.handlers import store
 from core.models import JobStatus, StoryboardScene, StoryboardVersion
 from core.script_agent import ScriptAgent
 from core.storyboard import StoryboardService as _StoryboardServiceOrig
-from worker import role_executor
 
 
 def _complete_script_task(client, job_id, node_name="text-worker"):
     """Simulate a Text Worker claiming, executing, and submitting a script task."""
-    client.post("/api/workers/heartbeat", json={"node_name": node_name, "vram_mb": 0,
-                 "role": "text",
-                 "capabilities": ["text_generation"], "supported_tasks": ["text"]},
-                headers={"X-Vertep-Token": "worker-token"})
+    _heartbeat_text_worker(client, node_name)
     task = None
     for _ in range(100):
         resp = client.post("/api/tasks/claim", json={"node_name": node_name, "vram_mb": 0},
@@ -34,7 +30,7 @@ def _complete_script_task(client, job_id, node_name="text-worker"):
             break
         time.sleep(0.01)
     assert task and task.get("task") == "script"
-    [artifact] = role_executor.execute_role_task("text", task)
+    [artifact] = media_harness.execute_fixture_task("text", task)
     response = client.post("/api/tasks/result", json={
         "job_id": job_id, "task_id": task["task_id"], "node_name": node_name,
         "success": True, "artifacts": [artifact]}, headers={"X-Vertep-Token": "worker-token"})
@@ -172,11 +168,7 @@ def approve_script(client, job_id):
 
 
 def heartbeat(client, node_name, **overrides):
-    payload = {"node_name": node_name, "vram_mb": 4096}
-    payload.update(overrides)
-    response = client.post("/api/workers/heartbeat", json=payload,
-                           headers={"X-Vertep-Token": "worker-token"})
-    assert response.status_code == 200
+    return media_harness.heartbeat(client, node_name, **overrides)
 
 
 def test_multiscene_ffmpeg(tmp_path):
@@ -232,10 +224,8 @@ def test_publisher_never_fakes_success(monkeypatch):
 
 
 def _heartbeat_publisher(client, node_name="pub-worker"):
-    client.post("/api/workers/heartbeat", json={
-        "node_name": node_name, "vram_mb": 0, "role": "publisher",
-        "capabilities": ["publishing"], "supported_tasks": ["publish"]},
-        headers={"X-Vertep-Token": "worker-token"})
+    return heartbeat(client, node_name, vram_mb=0, capabilities=["publishing"],
+                     supported_tasks=["publish"])
 
 
 def _claim_publish_task(client, job_id, node_name="pub-worker"):
@@ -262,7 +252,7 @@ def test_publish_via_publisher_worker_returns_receipt(monkeypatch):
     assert published["status"] == "PUBLISHING"
     task = _claim_publish_task(client, job_id)
     assert task is not None
-    [artifact] = role_executor.execute_role_task("publisher", task)
+    [artifact] = media_harness.execute_fixture_task("publisher", task)
     response = client.post("/api/tasks/result", json={
         "job_id": job_id, "task_id": task["task_id"], "node_name": "pub-worker",
         "success": True, "artifacts": [artifact]}, headers={"X-Vertep-Token": "worker-token"})
@@ -301,7 +291,7 @@ def test_publish_partial_failure_mixed_channels(monkeypatch):
                 "job_id": job_id, "task_id": task["task_id"], "node_name": "pub-worker",
                 "success": False, "artifacts": [], "error": "TikTok API error"}, headers=headers)
         else:
-            [artifact] = role_executor.execute_role_task("publisher", task)
+            [artifact] = media_harness.execute_fixture_task("publisher", task)
             client.post("/api/tasks/result", json={
                 "job_id": job_id, "task_id": task["task_id"], "node_name": "pub-worker",
                 "success": True, "artifacts": [artifact]}, headers=headers)
@@ -363,7 +353,7 @@ def test_publish_retry_on_worker_failure(monkeypatch):
                 "job_id": job_id, "task_id": task["task_id"], "node_name": "pub-worker",
                 "success": False, "artifacts": [], "error": "transient network error"}, headers=headers)
         else:
-            [artifact] = role_executor.execute_role_task("publisher", task)
+            [artifact] = media_harness.execute_fixture_task("publisher", task)
             client.post("/api/tasks/result", json={
                 "job_id": job_id, "task_id": task["task_id"], "node_name": "pub-worker",
                 "success": True, "artifacts": [artifact]}, headers=headers)
@@ -393,10 +383,8 @@ def test_publish_cancels_pending_tasks_on_job_cancel(monkeypatch):
 
 
 def _heartbeat_text_worker(client, node_name="text-worker"):
-    client.post("/api/workers/heartbeat", json={
-        "node_name": node_name, "vram_mb": 0, "role": "text",
-        "capabilities": ["text_generation"], "supported_tasks": ["text"]},
-        headers={"X-Vertep-Token": "worker-token"})
+    return heartbeat(client, node_name, vram_mb=0, capabilities=["text_generation"],
+                     supported_tasks=["script", "storyboard"])
 
 
 def test_script_generation_via_text_worker(monkeypatch):
@@ -528,7 +516,7 @@ def test_duplicate_worker_result_is_idempotent(monkeypatch):
     monkeypatch.setenv("NODE_API_TOKEN", "worker-token")
     client = TestClient(app)
     headers = {"X-Vertep-Token": "worker-token"}
-    heartbeat(client, "idem-worker")
+    heartbeat(client, "idem-worker", capabilities=["image_generation"], supported_tasks=["image"])
     job_id = client.post("/api/jobs", json={"topic": "Idempotency", "min_vram_mb": 1}).json()["job_id"]
     approve_script(client, job_id)
     task = None
@@ -569,7 +557,7 @@ def test_worker_cannot_submit_another_workers_task(monkeypatch):
     monkeypatch.setenv("NODE_API_TOKEN", "worker-token")
     client = TestClient(app)
     headers = {"X-Vertep-Token": "worker-token"}
-    heartbeat(client, "owner")
+    heartbeat(client, "owner", capabilities=["image_generation"], supported_tasks=["image"])
     job_id = client.post("/api/jobs", json={"topic": "Lease owner"}).json()["job_id"]
     approve_script(client, job_id)
     task = None
@@ -591,7 +579,7 @@ def test_invalid_artifact_batch_is_not_partially_written(monkeypatch):
     monkeypatch.setenv("NODE_API_TOKEN", "worker-token")
     client = TestClient(app)
     headers = {"X-Vertep-Token": "worker-token"}
-    heartbeat(client, "atomic-worker")
+    heartbeat(client, "atomic-worker", capabilities=["image_generation"], supported_tasks=["image"])
     job_id = client.post("/api/jobs", json={"topic": "Atomic artifacts"}).json()["job_id"]
     approve_script(client, job_id)
     task = None
@@ -619,8 +607,8 @@ def test_exhausted_scene_cancels_parallel_sibling(monkeypatch):
                                      {"prompt": "second", "duration": 1}]})
     client = TestClient(app)
     headers = {"X-Vertep-Token": "worker-token"}
-    heartbeat(client, "fatal-worker")
-    heartbeat(client, "sibling-worker")
+    heartbeat(client, "fatal-worker", capabilities=["image_generation"], supported_tasks=["image"])
+    heartbeat(client, "sibling-worker", capabilities=["image_generation"], supported_tasks=["image"])
     job_id = client.post("/api/jobs", json={"topic": "Sibling cancellation"}).json()["job_id"]
     approve_script(client, job_id)
     claimed = []
@@ -649,8 +637,8 @@ def test_parallel_results_trigger_single_assembly(monkeypatch):
                                      {"prompt": "second", "duration": .2}]})
     client = TestClient(app)
     headers = {"X-Vertep-Token": "worker-token"}
-    heartbeat(client, "parallel-a")
-    heartbeat(client, "parallel-b")
+    heartbeat(client, "parallel-a", capabilities=["image_generation"], supported_tasks=["image"])
+    heartbeat(client, "parallel-b", capabilities=["image_generation"], supported_tasks=["image"])
     job_id = client.post("/api/jobs", json={"topic": "Parallel fan-in"}).json()["job_id"]
     approve_script(client, job_id)
     claimed = []
@@ -682,7 +670,7 @@ def test_pause_requests_worker_cancellation(monkeypatch):
     monkeypatch.setenv("NODE_API_TOKEN", "worker-token")
     client = TestClient(app)
     headers = {"X-Vertep-Token": "worker-token"}
-    heartbeat(client, "cancel-worker")
+    heartbeat(client, "cancel-worker", capabilities=["image_generation"], supported_tasks=["image"])
     job_id = client.post("/api/jobs", json={"topic": "Cancel active", "min_vram_mb": 1}).json()["job_id"]
     approve_script(client, job_id)
     task = None
@@ -720,9 +708,9 @@ def test_distributed_video_artifact_reaches_final_assembly(monkeypatch, tmp_path
     clip = FFmpegAdapter().assemble(tmp_path / "worker-clip.mp4", images=[image], durations=[0.25])
     client = TestClient(app)
     headers = {"X-Vertep-Token": "worker-token"}
-    heartbeat(client, "text-worker", capabilities=[], supported_tasks=["script", "storyboard"],
+    heartbeat(client, "text-worker", capabilities=["text_generation"], supported_tasks=["script", "storyboard"],
               supported_workflows=["*"])
-    heartbeat(client, "video-worker", capabilities=[], supported_tasks=["video"],
+    heartbeat(client, "video-worker", capabilities=["video_generation"], supported_tasks=["video"],
               supported_workflows=["*"])
     response = client.post("/api/jobs", json={"topic": "Video worker contract", "task_type": "video",
                                                 "workflow": "workflows/video/demo.json"})
@@ -760,7 +748,7 @@ def test_tts_pipeline_routes_to_voice_worker_and_produces_audio(monkeypatch, tmp
     headers = {"X-Vertep-Token": "worker-token"}
     client = TestClient(app, headers=headers)
     heartbeat(client, "image-worker", supported_tasks=["image"], capabilities=["image_generation"])
-    heartbeat(client, "voice-worker", supported_tasks=["voice"], capabilities=["speech_synthesis"], voice_catalog={"voices": ["*"]}, role="voice")
+    heartbeat(client, "voice-worker", supported_tasks=["voice"], capabilities=["speech_synthesis"], voice_catalog={"voices": ["*"]})
     job_id = client.post("/api/jobs", json={"topic": "TTS pipeline test",
                                             "character_id": "voice-fixture"}).json()["job_id"]
     approve_script(client, job_id)
@@ -853,10 +841,8 @@ def test_claim_task_skips_busy_or_draining_text_worker(monkeypatch):
     client = TestClient(app)
 
     def text_worker(name, **extra):
-        response = client.post("/api/workers/heartbeat", headers=headers, json={
-            "node_name": name, "vram_mb": 0, "role": "text", "capabilities": ["text_generation"],
-            "supported_tasks": ["text"], **extra})
-        assert response.status_code == 200, response.text
+        heartbeat(client, name, vram_mb=0, capabilities=["text_generation"],
+                  supported_tasks=["script"], **extra)
 
     def claim(name):
         return client.post("/api/tasks/claim", json={"node_name": name, "vram_mb": 0}, headers=headers).json()
@@ -870,7 +856,7 @@ def test_claim_task_skips_busy_or_draining_text_worker(monkeypatch):
     # Case 2: draining worker (set through the node action, as the administrator does) -> no task
     assert claim("text-draining").get("task") is None
     # Control: an idle Text Worker does get the same script task, so the refusals above
-    # come from the busy/draining state and not from a mismatch of role or task type.
+    # come from the busy/draining state and not from an unsupported task type.
     text_worker("text-idle")
     task = claim("text-idle")["task"]
     assert task["task"] == "script" and task["job_id"] == job_id
@@ -925,7 +911,7 @@ def test_recover_stale_script_worker_charges_attempt_budget(monkeypatch, tmp_pat
     store.jobs[job.job_id] = job
     worker = {"node_name": "text-stale", "status": "BUSY", "current_job": job.job_id,
               "current_task": task_id, "last_seen": "2000-01-01T00:00:00+00:00",
-              "capabilities": ["text_generation"], "role": "text"}
+              "capabilities": ["text_generation"]}
     store.save_worker(worker)
 
     _recover_stale_workers()
@@ -969,7 +955,7 @@ def test_recover_stale_storyboard_worker_enforces_budget_on_heartbeat_loss(
         "node_name": "storyboard-stale", "status": "BUSY",
         "current_job": job.job_id, "current_task": task_id,
         "last_seen": "2000-01-01T00:00:00+00:00",
-        "capabilities": ["storyboard_generation"], "role": "storyboard",
+        "capabilities": ["storyboard_generation"],
     }
     store.save_worker(worker)
 

@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from tests.test_workflow_http_process import staged_requests, workflow_contour
+from tests.test_workflow_http_process import staged_requests, worker_environment, workflow_contour
 from tests.test_text_redis_process import ROOT, TOKEN, heartbeat
 
 
@@ -28,7 +28,7 @@ def test_backup_cli_process_resume_preserves_approval_artifacts_and_module_state
     job = created.json()["job_id"]
     def worker():
         result = subprocess.run([sys.executable, "tests/workflow_worker_process.py", str(api.base_url).rstrip("/")], cwd=ROOT,
-            env={**os.environ, "NODE_API_TOKEN": TOKEN, "NODE_ROLE": "text"}, capture_output=True, text=True, timeout=35)
+            env=worker_environment(root), capture_output=True, text=True, timeout=35)
         assert result.returncode == 0, result.stderr
     worker()
     scrape = api.get("/metrics")

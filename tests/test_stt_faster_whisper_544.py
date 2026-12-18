@@ -15,7 +15,9 @@ from fastapi.testclient import TestClient
 from adapters.providers import FasterWhisperProvider, STTProvider, get_providers, provider_matrix
 from core.outbound_only import inbound_port_violations
 from services import stt_service
-from worker.role_executor import execute_role_task
+from core.protocol.task import PROTOCOL_VERSION
+from core.version import WORKER_API, application_version
+from tests.media_harness import enroll_fixture_node, execute_fixture_task, heartbeat, node_worker_headers, worker_probe
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -148,7 +150,7 @@ def test_faster_whisper_provider_and_registry(monkeypatch, tmp_path):
     assert result["audio_sha256"] == expected_sha
 
 
-def test_worker_executes_stt_through_execute_role_task_and_enforces_role_auth(monkeypatch):
+def test_worker_executes_stt_through_execute_role_task_and_enforces_module_auth(monkeypatch):
     stt_service._model_cache.clear()
     monkeypatch.setattr(stt_service, "_whisper_model_class", lambda: _FakeWhisperModel)
     client = TestClient(stt_service.app)
@@ -169,7 +171,7 @@ def test_worker_executes_stt_through_execute_role_task_and_enforces_role_auth(mo
         "audio_base64": base64.b64encode(sample_wav).decode("ascii"),
     }
 
-    artifacts = execute_role_task("voice", task, _migration=True)
+    artifacts = execute_fixture_task("audio", task)
     assert len(artifacts) == 1
     art = artifacts[0]
     assert art["kind"] == "transcript"
@@ -180,9 +182,9 @@ def test_worker_executes_stt_through_execute_role_task_and_enforces_role_auth(mo
     parsed = json.loads(base64.b64decode(art["data_base64"]).decode("utf-8"))
     assert parsed["text"] == "Привіт, Україно! Тест розпізнавання."
 
-    # Unauthorized role cannot execute stt
+    # Worker without audio cannot execute stt
     with pytest.raises(PermissionError):
-        execute_role_task("backup", task, _migration=True)
+        execute_fixture_task("backup", task)
 
 
 def test_stt_dockerfile_and_compose_profile_preserve_outbound_only():
@@ -224,24 +226,26 @@ def test_dispatcher_routes_stt_tasks_only_to_speech_recognition_workers():
         created_at=now,
     )
     voice_only = {
+        "worker_api": WORKER_API, "protocol_version": PROTOCOL_VERSION, "version": application_version(),
         "node_name": "voice-only",
-        "role": "voice",
         "status": "READY",
         "capabilities": ["speech_synthesis"],
+        "allowed_capabilities": ["speech_synthesis"],
+        "self_test": {**worker_probe({'audio'}), "evidence": {"media_capabilities": []}},
         "tested_capabilities": ["speech_synthesis"],
         "supported_tasks": ["voice"],
         "last_seen": now,
-        "self_test": {"status": "PASSED", "tested_at": now, "capabilities": ["speech_synthesis"]},
     }
     voice_with_stt = {
+        "worker_api": WORKER_API, "protocol_version": PROTOCOL_VERSION, "version": application_version(),
         "node_name": "voice-stt",
-        "role": "voice",
         "status": "READY",
         "capabilities": ["speech_synthesis", "speech_recognition"],
+        "allowed_capabilities": ["speech_synthesis", "speech_recognition"],
+        "self_test": {**worker_probe({'audio'}), "evidence": {"media_capabilities": ['speech_recognition']}},
         "tested_capabilities": ["speech_synthesis", "speech_recognition"],
         "supported_tasks": ["voice", "stt"],
         "last_seen": now,
-        "self_test": {"status": "PASSED", "tested_at": now, "capabilities": ["speech_synthesis", "speech_recognition"]},
     }
     assert available_worker([voice_only], job, task_type="stt") is None
     assert available_worker([voice_only, voice_with_stt], job, task_type="stt")["node_name"] == "voice-stt"
@@ -264,27 +268,30 @@ def test_core_dispatches_and_persists_transcription(monkeypatch):
                            json={"artifact_id": audio.artifact_id, "language": "uk"})
     assert response.status_code == 202, response.text
     task_id = response.json()["task_id"]
-    worker = {"node_name": "test-stt", "role": "voice", "vram_mb": 0,
+    worker = {"node_name": "test-stt", "vram_mb": 0,
               "capabilities": ["speech_recognition"], "supported_tasks": ["stt"]}
-    assert client.post("/api/workers/heartbeat", json=worker).status_code == 200
-    response = client.post("/api/tasks/claim", json=worker)
+    heartbeat(client, **worker)
+    worker_client = TestClient(app, headers=node_worker_headers(worker["node_name"]))
+    response = worker_client.post("/api/tasks/claim", json=worker)
     assert response.status_code == 200, response.text
     task = response.json()["task"]
     assert task["task_id"] == task_id
     assert base64.b64decode(task["audio_base64"]) == audio_path.read_bytes()
 
-    assert client.post("/api/tasks/renew", json={
+    assert worker_client.post("/api/tasks/renew", json={
         "node_name": "test-stt", "task_id": task_id,
     }).json() == {"renewed": True}
     stt_service._model_cache.clear()
     monkeypatch.setattr(stt_service, "_whisper_model_class", lambda: _FakeWhisperModel)
     runtime = TestClient(stt_service.app)
     monkeypatch.setattr(httpx, "post", lambda url, json, timeout: runtime.post("/transcribe", json=json))
-    artifacts = execute_role_task("voice", task, _migration=True)
+    artifacts = execute_fixture_task("audio", task)
     body = {"job_id": job.job_id, "task_id": task_id, "success": True, "artifacts": artifacts}
-    rejected = client.post("/api/tasks/result", json={**body, "node_name": "other-node"})
+    enroll_fixture_node("other-node")
+    rejected = client.post("/api/tasks/result", json={**body, "node_name": "other-node"},
+                           headers=node_worker_headers("other-node"))
     assert rejected.status_code == 409
-    response = client.post("/api/tasks/result", json={**body, "node_name": "test-stt"})
+    response = worker_client.post("/api/tasks/result", json={**body, "node_name": "test-stt"})
     assert response.status_code == 200, response.text
     assert response.json()["status"] == "COMPLETED"
     artifact_id = response.json()["artifact_id"]

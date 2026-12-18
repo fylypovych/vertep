@@ -9,9 +9,11 @@ import os
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx
+from core.version import WORKER_API
 import pytest
 
 from tests.test_media_browser_e2e import _free_port, _wait_until, _web_dist, sync_playwright, expect
@@ -109,12 +111,16 @@ def test_probe_failure_ack_recovery_survives_process_restart(monitoring_core, mo
     # removes them, so the unchanged production stale-worker probe detects it.
     code = """
 import httpx, sys, time
+from core.version import WORKER_API
+from datetime import datetime, timezone
 while True:
     try:
         r = httpx.post(sys.argv[1] + '/api/workers/heartbeat',
             headers={'x-vertep-token': sys.argv[2]},
-            json={'node_name': sys.argv[3], 'role': 'text', 'status': 'FREE',
-                  'capabilities': ['llm']}, timeout=5)
+            json={'node_name': sys.argv[3], 'worker_api': WORKER_API, 'status': 'FREE',
+                  'capabilities': ['llm'],
+                  'self_test': {'status': 'PASSED', 'checked_at': datetime.now(timezone.utc).isoformat(),
+                                'module_results': {'text': {'status': 'PASSED'}}}}, timeout=5)
         r.raise_for_status()
     except httpx.TransportError:
         pass  # CORE itself is restarted by this scenario.
@@ -127,7 +133,7 @@ while True:
     try:
         _wait_until(lambda: any(w["node_name"] == NODE for w in api.get("/api/workers").json()),
                     message="service heartbeat")
-        assert not [a for a in api.get("/api/alerts").json() if a.get("node_name") == NODE]
+        assert not [a for a in api.get("/api/alerts").json() if a.get("node_name") == NODE], json.dumps(api.get("/api/alerts").json())
         worker.terminate()
         worker.wait(timeout=10)
         def node_alerts():
@@ -171,7 +177,9 @@ def test_actual_logs_cursor_entity_and_empty(monitoring_core, monitoring_page):
     # Logging ingestion, pagination and entity hrefs remain real HTTP paths.
     api = core["api"]
     response = api.post("/api/workers/heartbeat", json={"node_name": NODE,
-                        "role": "text", "status": "FREE", "capabilities": ["llm"]})
+                        "worker_api": WORKER_API, "status": "FREE", "capabilities": ["llm"],
+                        "self_test": {"status": "PASSED", "checked_at": datetime.now(timezone.utc).isoformat(),
+                                      "module_results": {"text": {"status": "PASSED"}}}})
     assert response.status_code == 200, response.text
     response = api.post("/api/logs/ingest", json={"node_name": NODE, "entries": [
         {"level": "INFO", "message": f"cursor-proof-{i:03d}"} for i in range(205)]})

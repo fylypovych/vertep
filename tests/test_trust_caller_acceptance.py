@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from core.app import app
 from core.node_registry import create_node_csr
+from core.version import WORKER_API
 from tests.acceptance_provenance import acceptance_provenance
 
 
@@ -34,7 +35,7 @@ def test_pki_enrollment_renew_expiry_revoke_at_worker_consumer(monkeypatch, tmp_
     security_before = api.get("/api/security/check")
     assert security_before.status_code == 200
     assert security_before.json()["checks"]["certificates"]["node_ca"]["status"] == "missing"
-    token = api.post("/api/nodes/registration-tokens", json={"role": "gpu"}).json()["token"]
+    token = api.post("/api/nodes/registration-tokens", json={}).json()["token"]
     csr = create_node_csr("trust-caller", tmp_path / "client")
     response = api.post("/api/nodes/register", json={"registration_token": token,
         "node_id": "trust-caller", "capabilities": ["image_generation"], "hardware": {},
@@ -50,7 +51,7 @@ def test_pki_enrollment_renew_expiry_revoke_at_worker_consumer(monkeypatch, tmp_
                 "x-vertep-client-serial": credentials["certificate_serial"]}
     def heartbeat(credentials, dn="CN=trust-caller"):
         return api.post("/api/workers/heartbeat", headers=headers(credentials, dn),
-                        json={"node_name": "trust-caller", "role": "gpu", "status": "FREE"})
+                        json={"node_name": "trust-caller", "worker_api": WORKER_API, "status": "FREE"})
     assert heartbeat(issued).status_code == 200
     assert heartbeat(issued, "CN=another-node").status_code == 401
     registry = tmp_path / "node-registry.json"

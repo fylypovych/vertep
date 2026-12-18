@@ -1,9 +1,4 @@
-"""Voice Node role launcher — паралельне співіснення з Audio Module.
-
-Делегує виконання на Audio Module коли увімкнено feature flag
-``VERTEP_AUDIO_MODULE_ENABLED``, інакше — на оригінальний executor з
-``worker.role_executor``.  Старий робочий шлях зберігається для rollback.
-"""
+"""Audio module launcher for the Worker execution boundary."""
 
 from __future__ import annotations
 
@@ -23,15 +18,15 @@ def _module_enabled() -> bool:
 def _get_module() -> AudioModule:
     global _audio_module
     if _audio_module is None:
-        _audio_module = AudioModule(executor=lambda task: _original_execute("voice", task, _migration=True))
+        _audio_module = AudioModule(executor=lambda task: _original_execute(task, _migration=True))
     return _audio_module
 
 
 def execute(task: dict[str, Any]) -> list[dict[str, Any]]:
-    """Виконати завдання ролі voice через модуль або оригінальний executor."""
+    """Виконати завдання модуля audio через модуль або оригінальний executor."""
     if _module_enabled():
         return _get_module().execute(task)
-    return _original_execute("voice", task)
+    return _original_execute(task)
 
 
 def cancel(task_id: str) -> bool:
@@ -42,14 +37,14 @@ def cancel(task_id: str) -> bool:
 
 
 def health_check() -> dict[str, Any]:
-    """Стан ролі voice (module або оригінальний шлях)."""
+    """Стан модуля audio (module або оригінальний шлях)."""
     if _module_enabled():
         return _get_module().health_check()
-    return {"role": "voice", "status": "READY", "path": "original_executor"}
+    return {"module_id": "audio", "status": "READY", "path": "original_executor"}
 
 
 def resource_query() -> dict[str, Any]:
-    """Потреби ресурсів ролі voice."""
+    """Потреби ресурсів модуля audio."""
     if _module_enabled():
         return _get_module().resource_query()
-    return {"role": "voice", "min_vram_mb": 0, "gpu_required": False}
+    return {"module_id": "audio", "min_vram_mb": 0, "gpu_required": False}

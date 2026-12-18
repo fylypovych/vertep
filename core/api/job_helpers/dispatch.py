@@ -169,8 +169,8 @@ def _fail_character_voice(store, job, error: CharacterVoiceUnavailable) -> None:
 
 
 def _has_voice_worker(store: JobStore) -> bool:
-    return any("speech_synthesis" in (worker.get("capabilities") or []) or worker.get(
-        "role") == "voice" for worker in store.workers.values())
+    return any("speech_synthesis" in (worker.get("capabilities") or [])
+               for worker in store.workers.values())
 
 
 def _dispatch_tts(store, job, *, character=None) -> None:

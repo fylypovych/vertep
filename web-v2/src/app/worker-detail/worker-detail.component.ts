@@ -9,7 +9,7 @@ import { WorkersApiService } from '../core/api/workers.api';
 import { ToastService } from '../core/services/toast.service';
 import { PolicyService } from '../core/services/policy.service';
 import { NodeDetail, NodeActionPayload } from '../core/models';
-import { percentLabel, roleLabel, workerStatusLabel } from '../core/presentation';
+import { percentLabel, workerStatusLabel } from '../core/presentation';
 import { VertepDatePipe } from '../shared/vertep-date.pipe';
 
 import { WorkerDetailController } from './worker-detail.controller';
@@ -68,7 +68,7 @@ import { WorkerDetailController } from './worker-detail.controller';
               <h3 class="text-sm font-medium text-slate-500 mb-3">{{ 'Інформація про вузол' | t }}</h3>
               <dl class="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
                 <div><dt class="text-slate-500">ID</dt><dd class="font-mono text-xs">{{ node()!.node_id }}</dd></div>
-                <div><dt class="text-slate-500">{{ 'Тип вузла' | t }}</dt><dd>{{ (nodeTypeLabel(node()!.role)) | t }}</dd></div>
+                <div><dt class="text-slate-500">{{ 'Тип вузла' | t }}</dt><dd>{{ (nodeTypeLabel(node()!.is_core_local)) | t }}</dd></div>
                 <div><dt class="text-slate-500">{{ 'Статус' | t }}</dt><dd>{{ (nodeStatus(node()!.status)) | t }}</dd></div>
                 <div><dt class="text-slate-500">{{ 'Runtime статус' | t }}</dt><dd>{{ (node()!.runtime_status || '—') | t }}</dd></div>
                 <div><dt class="text-slate-500">{{ 'Runtime версія' | t }}</dt><dd>{{ node()!.runtime_version || node()!.version || '—' }}</dd></div>
@@ -109,8 +109,19 @@ import { WorkerDetailController } from './worker-detail.controller';
 
             <div class="bg-white rounded-xl border border-slate-200 p-5">
               <h3 class="text-sm font-medium text-slate-500 mb-3">{{ 'Самодіагностика (self-test)' | t }}</h3>
-              @if (selfTestStatus()) {
-                <pre class="text-xs text-slate-700 bg-slate-50 p-3 rounded overflow-x-auto">{{ (selfTestStatus()) | t }}</pre>
+              @if (selfTestReport(); as report) {
+                <div class="space-y-2 text-sm" data-testid="node-self-test-report">
+                  <p class="font-semibold">Worker: {{ report.label | t }}</p>
+                  @if (report.checkedAt) { <p>{{ 'Остання перевірка' | t }}: {{ report.checkedAt | vertepDate }}</p> }
+                  @if (report.reason) { <p>{{ report.reason | t }}</p> }
+                  <ul>
+                    @for (check of report.checks; track check.name) {
+                      <li><span>{{ check.name | t }}</span> · <strong>{{ check.label | t }}</strong>
+                        @if (check.reason) { <span> · {{ check.reason | t }}</span> }
+                      </li>
+                    } @empty { <li>{{ 'Окремі результати перевірок не надійшли' | t }}</li> }
+                  </ul>
+                </div>
               } @else {
                 <p class="text-sm text-slate-500">{{ 'Немає даних про самодіагностику' | t }}</p>
               }

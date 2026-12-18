@@ -18,8 +18,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import httpx
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from tests.test_media_browser_e2e import WORKER_TOKEN, browser, core, expect  # noqa: F401  (fixtures)
+from tests.test_media_browser_e2e import browser, core, expect  # noqa: F401  (fixtures)
 from tests.test_module_trust_isolation import CONTAINER, pem, sign
+from tests.media_harness import enroll_fixture_node, node_worker_headers, worker_probe
+from core.protocol.task import PROTOCOL_VERSION
+from core.version import WORKER_API, application_version
 
 REGISTRY = "https://registry.example/vertep/index.json"
 
@@ -78,26 +81,33 @@ def test_recommend_approve_run_progress_journal_and_rollback_in_the_panel(core, 
     endpoint = f"http://127.0.0.1:{health.server_address[1]}"
     api, url = core["api"], core["url"]
     stop = threading.Event()
+    node_name = "notes-worker"
+    enroll_fixture_node(node_name)
     broken = set()  # versions the node reports as not ready (a restored version failing its check)
 
     def node():
         """The node, like the Worker supervisor: heartbeat, assignments from CORE, report."""
         from core.module.gateway import _modules_or_none
-        worker = httpx.Client(base_url=url, headers={"x-vertep-token": WORKER_TOKEN}, timeout=10)
-        while not stop.is_set():
-            try:
-                worker.post("/api/workers/heartbeat", json={"node_name": "n1", "role": "text", "status": "FREE",
-                                                            "vram_mb": 0, "cpu_cores": 4, "ram_mb": 8192,
-                                                            "capabilities": ["text_generation"]})
-                assigned = worker.post("/api/modules/node-assignments", json={"node_name": "n1"}).json()
-                registry = _modules_or_none()
-                if registry is not None:
-                    registry.report_node("n1", [{**item["package"]["manifest"], "endpoint": endpoint,
-                                                 "ready": item["package"]["manifest"]["version"] not in broken}
-                                                for item in assigned.get("modules", [])])
-            except (httpx.HTTPError, ValueError):
-                pass
-            stop.wait(0.3)
+        with httpx.Client(base_url=url, headers=node_worker_headers(node_name), timeout=10) as worker:
+            while not stop.is_set():
+                try:
+                    response = worker.post("/api/workers/heartbeat", json={
+                        "node_name": node_name, "status": "READY", "worker_api": WORKER_API,
+                        "protocol_version": PROTOCOL_VERSION, "version": application_version(),
+                        "vram_mb": 0, "cpu_cores": 4, "ram_mb": 8192, "capabilities": [],
+                        "detected_capabilities": [], "self_test": worker_probe(),
+                    })
+                    response.raise_for_status()
+                    assignment = worker.post("/api/modules/node-assignments", json={"node_name": node_name})
+                    assignment.raise_for_status()
+                    registry = _modules_or_none()
+                    if registry is not None:
+                        registry.report_node(node_name, [{**item["package"]["manifest"], "endpoint": endpoint,
+                                                          "ready": item["package"]["manifest"]["version"] not in broken}
+                                                         for item in assignment.json().get("modules", [])])
+                except (httpx.HTTPError, ValueError):
+                    pass
+                stop.wait(0.3)
     thread = threading.Thread(target=node, daemon=True)
     thread.start()
     try:
@@ -107,7 +117,7 @@ def test_recommend_approve_run_progress_journal_and_rollback_in_the_panel(core, 
         assert installed.status_code == 200, installed.text
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
-            placed = api.put("/api/nodes/module-registry/placement/notes", json={"node_ids": ["n1"]})
+            placed = api.put("/api/nodes/module-registry/placement/notes", json={"node_ids": [node_name]})
             if placed.status_code == 200:
                 break
             time.sleep(0.3)
@@ -134,7 +144,7 @@ def test_recommend_approve_run_progress_journal_and_rollback_in_the_panel(core, 
         expect(page.get_by_test_id("update-plan-status").first).to_have_text("APPROVED")
         page.get_by_test_id("update-execute").click()
         expect(page.get_by_test_id("update-plan-status").first).to_have_text("DONE", timeout=60_000)
-        expect(page.get_by_test_id("update-node-notes-n1")).to_contain_text("DONE")
+        expect(page.get_by_test_id(f"update-node-notes-{node_name}")).to_contain_text("DONE")
         # No reload: observe the installed version and disappearance of the offer.
         expect(row.locator("td").nth(1)).to_have_text("0.0.0.2")
         expect(row.locator("td").nth(2)).to_have_text("—")

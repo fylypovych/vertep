@@ -120,10 +120,16 @@ def _core_payload(base: Path, version: str, images: dict, extra_sql: dict | None
     (payload / "config").mkdir()
     for name in CONSUMER_SCRIPTS:
         shutil.copyfile(ROOT / "scripts" / name, payload / "scripts" / name)
-    from core.deployment_plan import deployment_services, execution_profiles
+    from core.deployment_plan import create_modular_plan, deployment_services
+    inventory = deployment_services(ROOT / "config" / "deployment-services.json")
     shutil.copyfile(ROOT / "config" / "deployment-services.json", payload / "config" / "deployment-services.json")
-    (payload / "config" / "node_roles.json").write_text(
-        json.dumps(execution_profiles(deployment_services(ROOT / "config" / "deployment-services.json"))), encoding="utf-8")
+    shutil.copyfile(ROOT / "core" / "deployment_plan.py", payload / "core" / "deployment_plan.py")
+    from core.deployment_plan import _plan_digest
+    plan = create_modular_plan(inventory, "core", version, [])
+    # The consumer fixture runs only the services of CORE_COMPOSE; sign the plan for exactly those.
+    plan["services"] = ["core", "postgres", "redis", "migrate"]
+    plan["sha256"] = _plan_digest({key: value for key, value in plan.items() if key != "sha256"})
+    (payload / "config" / "deployment-plan.json").write_text(json.dumps(plan), encoding="utf-8")
     shutil.copytree(ROOT / "db", payload / "db", ignore=shutil.ignore_patterns("*.md", "__pycache__"))
     for name, sql in (extra_sql or {}).items():
         (payload / "db" / name).write_text(sql, encoding="utf-8")

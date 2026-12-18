@@ -13,40 +13,47 @@ from pathlib import Path
 import pytest
 
 
-def test_all_roles_have_valid_plans():
-    from core.deployment_plan import deployment_services, execution_profiles
+def test_all_modules_have_valid_plans():
+    from core import deployment_plan as core_plan
+    from core.deployment_plan import deployment_services
     planner = importlib.util.spec_from_file_location(
         "deployment_plan", Path("scripts/deployment-plan.py"))
     module = importlib.util.module_from_spec(planner)
     planner.loader.exec_module(module)
     inventory = deployment_services(Path("config/deployment-services.json"))
-    roles = execution_profiles(inventory)
-    expected_roles = {"core", "image", "text", "audio", "publisher", "backup", "monitoring"}
-    assert expected_roles.issubset(set(roles.keys()))
-    for role in expected_roles:
-        plan = module.create_plan(roles, role, "0.0.0.5", inventory=inventory)
-        assert module.verify_plan(plan)
-        assert plan["version"] == "0.0.0.5"
+    modules = {"text", "image", "audio", "publisher", "backup", "monitoring"}
+    assert modules.issubset(set(inventory["modules"]))
+    for kind in ("core", "worker"):
+        for name in sorted(modules):
+            plan = module.create_modular_plan(inventory, kind, "0.0.0.5", [name])
+            assert core_plan.verify_plan(plan)
+            assert plan["version"] == "0.0.0.5" and plan["selected_modules"] == [name]
+            assert "role" not in plan
 
 
-def test_installer_supports_all_roles():
-    """Every role of the installer manifest resolves to exactly its declared services."""
+def test_installer_supports_all_components_and_modules():
+    """Every system component and module of the installer manifest resolves to its declared services."""
     manifest = json.loads(Path("installer/manifest.json").read_text(encoding="utf-8"))
-    assert set(manifest["roles"]) == {"core", "gpu", "text", "voice", "publisher", "backup", "monitoring"}
-    for role, spec in manifest["roles"].items():
-        result = subprocess.run(
-            [sys.executable, "installer/role-plan.py", "installer/manifest.json", role, "services"],
-            capture_output=True, text=True, check=True)
-        assert result.stdout.split() == spec["services"], role
+    assert set(manifest["system_components"]) == {"core", "worker"}
+    assert set(manifest["modules"]) == {"text", "image", "audio", "publisher", "backup", "monitoring"}
+    base = [sys.executable, "installer/role-plan.py", "installer/manifest.json"]
+    for component in ("core", "worker"):
+        out = subprocess.run(base + [component, "services"], capture_output=True, text=True, check=True)
+        assert set(manifest["system_components"][component]["services"]) <= set(out.stdout.split()), component
+    for name, spec in manifest["modules"].items():
+        out = subprocess.run(base + ["worker", "services", "--modules", name],
+                             capture_output=True, text=True, check=True)
+        assert set(spec["services"]) <= set(out.stdout.split()), name
 
 
-def test_health_checks_for_all_roles():
+def test_health_checks_for_all_components():
     import sys
     sys.path.insert(0, str(Path(".").resolve()))
     from core.health_checks import run_checks
-    for role in ("core", "gpu", "text", "voice", "publisher", "backup", "monitoring"):
-        checks = run_checks(role)
-        assert checks["role"] == role
+    for component in ("core", "worker"):
+        checks = run_checks(component)
+        assert checks["component"] == component
+        assert "role" not in checks
         assert "checked_at" in checks
 
 

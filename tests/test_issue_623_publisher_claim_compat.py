@@ -14,7 +14,9 @@ def test_publish_channel_claim_negotiates_contract_without_rerouting(monkeypatch
     host = Mock()
     host.lock = RLock()
     host.root = Path(tmp_path)
-    host.workers = {"old": {"node_name": "old"}, "new": {"node_name": "new"}}
+    from tests.media_harness import ready_worker
+    host.workers = {name: ready_worker("publisher", node_name=name, capabilities=["publishing"],
+                                       supported_tasks=["publish"]) for name in ("old", "new")}
     job = SimpleNamespace(job_id="job", brand_id="brand", status=JobStatus.PUBLISHING,
                           publish_task_ids={}, publish_intent={})
     host.jobs = {job.job_id: job}

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Publisher Worker role hook: configure publisher directories.
+# Publisher module hook: configure publisher directories.
 set -euo pipefail
 ROOT=$1
-ROLE=$2
-if [[ "$ROLE" != "publisher" ]]; then
+MODULE=$2
+if [[ "$MODULE" != "publisher" ]]; then
   exit 0
 fi
 echo "Configuring Publisher Worker..."

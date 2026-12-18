@@ -67,14 +67,28 @@ if 'compose' in args and 'ps' in args:
         maker = ScriptMaker(None, str(tools))
         maker._write_script({"docker"}, ("#!" + sys.executable + "\n").encode(), external.read_bytes(), [], "py")
     env = {"PATH": str(tools) + os.pathsep + os.environ["PATH"], "DATABASE_URL": dsn,
-        "REDIS_URL": redis_url, "OLLAMA_URL": "http://127.0.0.1:1", "NODE_ROLE": "core"}
+        "REDIS_URL": redis_url, "OLLAMA_URL": "http://127.0.0.1:1", }
     yield {"env": env, "fault": fault, "tools": tools}
+
+
+def _local_beat(c):
+    """The CORE host Worker must be alive for CORE itself to be READY."""
+    from core.version import WORKER_API
+    response = httpx.post(c["url"] + "/api/workers/heartbeat", headers={"X-Vertep-Token": "config-node-token"}, json={
+        "node_name": "local-worker", "worker_api": WORKER_API, "status": "FREE",
+        "self_test": {"status": "PASSED", "checked_at": datetime.now(timezone.utc).isoformat(), "module_results": {}}})
+    assert response.status_code == 200, response.text
+
+
+def _other_nodes(api):
+    """Nodes besides the contour's own config-executor Worker."""
+    return [node for node in api.get("/api/nodes").json() if node["node_id"] != "config-executor"]
 
 
 @requires_openssl
 def test_stock_enrollment_lost_response_after_commit_renew_revoke(config_contour, tmp_path, monkeypatch):
     c = config_contour; api = c["api"]
-    token = api.post("/api/nodes/registration-tokens", json={"role": "audio"}).json()["token"]
+    token = api.post("/api/nodes/registration-tokens", json={}).json()["token"]
     committed = []
     class Proxy(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -85,7 +99,7 @@ def test_stock_enrollment_lost_response_after_commit_renew_revoke(config_contour
             assert response.status_code == 200, response.text
             committed.append(response.json())
             if len(committed) == 1:
-                assert len(api.get("/api/nodes").json()) == 1
+                assert len(_other_nodes(api)) == 1
                 self.close_connection = True
                 self.connection.shutdown(socket.SHUT_RDWR)
                 return
@@ -104,11 +118,11 @@ def test_stock_enrollment_lost_response_after_commit_renew_revoke(config_contour
             proxy.shutdown(); thread.join(timeout=5)
     stored = json.loads(credentials.read_text())
     assert len(committed) == 2
-    nodes = api.get("/api/nodes").json()
+    nodes = _other_nodes(api)
     assert len(nodes) == 1 and nodes[0]["node_id"] == "retry-voice"
     assert stored["jwt"] == committed[1]["jwt"] != committed[0]["jwt"]
     assert nodes[0]["credential_generation"] == 2
-    assert nodes[0]["capabilities"] == ["speech_synthesis"]
+    assert nodes[0]["capabilities"] == []  # a Worker never grants itself capabilities
     csr = (credentials.parent / "pki/node.csr").read_text()
     old = {"X-Vertep-Token": committed[0]["jwt"]}
     current = {"X-Vertep-Token": stored["jwt"]}
@@ -131,8 +145,8 @@ def test_setup_browser_deployment_manifest_enrollment_and_reload(config_contour,
         page.on("pageerror", lambda error: errors.append(str(error)))
         try:
             page.goto(c["url"] + "/setup?token=setup-acceptance-code")
-            expect(page.locator("#nodeRole")).to_be_visible()
-            page.locator("#nodeRole").select_option("core")
+            expect(page.locator("#setupAction")).to_be_visible()
+            page.locator("#setupAction").select_option("install_core")
             # Monitoring is on by default and also deploys host metric services; this scenario checks the base CORE.
             page.locator("#setup-module-monitoring").uncheck()
             page.locator("#next").click()
@@ -147,13 +161,13 @@ def test_setup_browser_deployment_manifest_enrollment_and_reload(config_contour,
             expect(page.locator("#telegramAdmins")).to_be_visible()
             page.locator("#next").click()
             expect(page.locator("#health")).to_contain_text("Docker daemon недоступний.", timeout=15000)
-            blocked = api.get("/api/setup/health?role=core", headers={"X-Vertep-Setup-Token": "setup-acceptance-code"}).json()
+            blocked = api.get("/api/setup/health?setup_action=install_core", headers={"X-Vertep-Setup-Token": "setup-acceptance-code"}).json()
             assert blocked["ready"] is False and blocked["checks"]["docker"].startswith("OFFLINE"), blocked
             expect(page.locator("#next")).to_be_disabled()
             root = c["root"]
             shutil.copyfile(ROOT / "config" / "deployment-services.json", root / "config" / "deployment-services.json")
             shutil.copyfile(ROOT / "docker-compose.yml", root / "docker-compose.yml")
-            (root / ".env").write_text("VERTEP_VERSION=" + (ROOT / "VERSION").read_text().strip() + "\nNODE_ROLE=unassigned\n")
+            (root / ".env").write_text("VERTEP_VERSION=" + (ROOT / "VERSION").read_text().strip() + "\n")
             spec = importlib.util.spec_from_file_location("actual_deployment_acceptance", ROOT / "scripts/apply-deployment.py")
             module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
             environment = {**os.environ, **node_dependencies["env"]}
@@ -178,7 +192,7 @@ def test_setup_browser_deployment_manifest_enrollment_and_reload(config_contour,
             result = module.apply(root, runner=runner)
             assert result["state"] == "SUCCEEDED" and result["runtime_set_verified"] is True
             public = json.loads((root / "config/installation-manifest.json").read_text())
-            assert public["node_role"] == "core" and public["ai_backend"]["type"] == "skip"
+            assert public["system_components"] == ["core", "worker"] and public["ai_backend"]["type"] == "skip"
             c["restart"]("core")
             readiness = api.get("/api/health/ready")
             assert readiness.status_code == 503
@@ -186,10 +200,9 @@ def test_setup_browser_deployment_manifest_enrollment_and_reload(config_contour,
             from core.node_registry import create_node_csr
             csr = create_node_csr("setup-worker", c["worker"] / "pki")
             registered = api.post("/api/nodes/register", json={"registration_token": manifest["registration_token"]["token"],
-                "node_id": "setup-worker", "csr": csr, "capabilities": [], "hardware": {}, "version": "test", "unassigned_only": True,
+                "node_id": "setup-worker", "csr": csr, "capabilities": [], "hardware": {}, "version": "test",
                 "enrollment_id": "setup-enrollment-proof"})
             assert registered.status_code == 200, registered.text
-            assert registered.json()["role"] == "worker"
             assert registered.json()["configuration"]["capabilities"] == []
             page.goto(c["url"] + "/login")
             # Use the canonical session; the tested setup mutation above remains UI-driven.
@@ -221,7 +234,7 @@ def test_measured_seven_role_runtime_api_fleet_and_dispatch(config_contour, node
     configured = type(telegram).targets_readiness
     monkeypatch.setattr(telegram, "targets_readiness",
                         lambda chat_ids: configured(telegram, list(chat_ids) or ["@measured_channel"]))
-    from worker.service import role_self_test
+    from worker.service import worker_self_test
     from core.dispatcher import available_worker
     from core.models import Job, JobStatus
     from tests.test_mpt_media_matrix import _png
@@ -269,33 +282,45 @@ def test_measured_seven_role_runtime_api_fleet_and_dispatch(config_contour, node
                 response.raise_for_status()
                 return response.content, ".png", "image"
         try:
-            from core.deployment_plan import deployment_services, execution_profiles
-            roles = execution_profiles(deployment_services(ROOT / "config/deployment-services.json"))
+            from core.deployment_plan import create_modular_plan, deployment_services, execution_profiles
+            from core.version import WORKER_API
+            inventory = deployment_services(ROOT / "config/deployment-services.json")
+            roles = execution_profiles(inventory)
             outputs = {}
-            measured = api.get("/api/system/roles").json()
-            assert measured["role_runtime_status"]["core"] == "READY", measured
-            outputs["core"] = measured["role_runtime_status"]["core"]
+            local_beat = lambda: _local_beat(c)
+            local_beat()
+            measured = api.get("/api/system/modules").json()
+            assert measured["module_status"]["core"] == "READY", json.dumps([m["runtime_evidence"] for m in measured["available_modules"] if m["id"] == "core"])
+            outputs["core"] = measured["module_status"]["core"]
+            def beat(role, self_test, headers, tasks=()):
+                caps = roles[role]["capabilities"]
+                return api.post("/api/workers/heartbeat", json={
+                    "node_name": "measured-" + role, "worker_api": WORKER_API, "status": "FREE",
+                    "capabilities": caps, "detected_capabilities": caps, "self_test": self_test,
+                    "supported_tasks": list(tasks)}, headers=headers)
             task_types = {"image": "image", "text": "text", "audio": "voice", "publisher": "publish", "backup": "backup", "monitoring": "metrics"}
             credentials = {}
             for role, task_type in task_types.items():
-                result = role_self_test(role, {"gpu_available": True}, Compute())
-                assert result["status"] == "PASSED" and result["evidence"], (role, result)
+                plan = create_modular_plan(inventory, "worker", (ROOT / "VERSION").read_text().strip(), [role])
+                result = worker_self_test({"gpu_available": True}, Compute(), plan=plan)
+                assert result["status"] == "PASSED" and result["module_results"][role]["status"] == "PASSED", (role, result)
                 outputs[role] = result
                 node = "measured-" + role
-                token = api.post("/api/nodes/registration-tokens", json={"role": role}).json()["token"]
+                token = api.post("/api/nodes/registration-tokens", json={}).json()["token"]
                 from core.node_registry import create_node_csr
                 csr = create_node_csr(node, c["root"] / (node + "-pki"))
                 caps = roles[role]["capabilities"]
                 registered = api.post("/api/nodes/register", json={"registration_token": token,
-                    "node_id": node, "csr": csr, "capabilities": caps, "hardware": {}, "version": "test"})
+                    "node_id": node, "csr": csr, "capabilities": [], "hardware": {}, "version": "test"})
                 assert registered.status_code == 200, registered.text
+                granted = api.put(f"/api/nodes/{node}/capabilities", json={"allowed_capabilities": caps})
+                assert granted.status_code == 200, granted.text
                 headers = {"X-Vertep-Token": registered.json()["jwt"]}
                 credentials[role] = headers
-                heartbeat = api.post("/api/workers/heartbeat", json={"node_name": node, "role": role,
-                    "status": "FREE", "capabilities": caps, "self_test": result, "supported_tasks": [task_type]}, headers=headers)
+                heartbeat = beat(role, result, headers, [task_type])
                 assert heartbeat.status_code == 200, heartbeat.text
-                state = api.get("/api/system/roles").json()
-                assert state["role_runtime_status"][role] == "READY", (role, state)
+                state = api.get("/api/system/modules").json()
+                assert state["module_status"][role] == "READY", (role, state)
                 worker = next(w for w in api.get("/api/workers").json() if w["node_name"] == node)
                 job = Job(job_id="dispatch-" + role, topic="Measured", character_id="measured", task_type=task_type,
                     priority=5, status=JobStatus.NEW, created_at=datetime.now(timezone.utc).isoformat())
@@ -318,17 +343,17 @@ def test_measured_seven_role_runtime_api_fleet_and_dispatch(config_contour, node
             task = claimed.json()["task"]
             assert task and task["job_id"] == job_id, claimed.text
             assert next(w for w in api.get("/api/workers").json() if w["node_name"] == "measured-text")["status"] == "BUSY"
-            from worker.role_executor import execute_role_task
+            from tests.media_harness import execute_fixture_task
             monkeypatch.setenv("DEMO_MODE", "false")
-            artifacts = execute_role_task("text", task)
+            artifacts = execute_fixture_task("text", task)
             assert json.loads(base64.b64decode(artifacts[0]["data_base64"]))["title"] == "Measured runtime"
             submitted = api.post("/api/tasks/result", json={"node_name": "measured-text", "task_id": task["task_id"],
                 "job_id": job_id, "success": True, "artifacts": artifacts}, headers=credentials["text"])
             assert submitted.status_code == 200, submitted.text
             wait(lambda: api.get(f"/api/jobs/{job_id}").json()["status"] == "SCRIPT_PENDING_APPROVAL")
+            local_beat()
             for role in task_types:
-                assert api.post("/api/workers/heartbeat", json={"node_name": "measured-" + role, "role": role,
-                    "status": "FREE", "capabilities": roles[role]["capabilities"], "self_test": outputs[role]}, headers=credentials[role]).status_code == 200
+                assert beat(role, outputs[role], credentials[role]).status_code == 200
             full = api.post("/api/system/test", json={"scope": "full"}).json()
             (c["root"] / "full-self-test-evidence.json").write_text(json.dumps(full), encoding="utf-8")
             assert full["result"] == "HEALTHY", full
@@ -357,11 +382,10 @@ def test_measured_seven_role_runtime_api_fleet_and_dispatch(config_contour, node
             assert audit[-1]["operation_type"] == "test" and audit[-1]["result"]["result"] == "HEALTHY"
             # A fresh heartbeat cannot resurrect stale or revoked attestation.
             stale = dict(outputs["text"], checked_at="2000-01-01T00:00:00+00:00")
-            assert api.post("/api/workers/heartbeat", json={"node_name": "measured-text", "role": "text",
-                "status": "FREE", "capabilities": roles["text"]["capabilities"], "self_test": stale}, headers=credentials["text"]).status_code == 200
-            assert api.get("/api/system/roles").json()["role_runtime_status"]["text"] != "READY"
+            assert beat("text", stale, credentials["text"]).status_code == 200
+            assert api.get("/api/system/modules").json()["module_status"]["text"] != "READY"
             assert api.post("/api/nodes/measured-audio/revoke").status_code == 200
-            assert api.get("/api/system/roles").json()["role_runtime_status"]["audio"] != "READY"
+            assert api.get("/api/system/modules").json()["module_status"]["audio"] != "READY"
             assert next(w for w in api.get("/api/workers").json() if w["node_name"] == "measured-audio")["status"] == "REVOKED"
             with sync_playwright() as playwright:
                 browser = playwright.chromium.launch(); context = browser.new_context(base_url=c["url"])
@@ -380,16 +404,17 @@ def test_measured_seven_role_runtime_api_fleet_and_dispatch(config_contour, node
 @pytest.mark.parametrize("config_contour", ["dependencies"], indirect=True)
 def test_required_services_and_optional_backend_use_actual_probes(config_contour, node_dependencies):
     c = config_contour; api = c["api"]
-    core = api.get("/api/setup/health?role=core").json()
+    _local_beat(c)
+    core = api.get("/api/setup/health?setup_action=install_core").json()
     assert core["ready"] is True, core
     assert core["checks"]["postgres"] == "OK" and core["checks"]["redis"] == "OK"
     assert core["checks"]["ollama"] == "OPTIONAL"  # CORE/skip does not select Ollama.
-    for role, check in [("text", "ollama"), ("gpu", "comfyui"), ("monitoring", "monitoring")]:
-        state = api.get("/api/setup/health", params={"role": role}).json()
+    for module, check in [("text", "ollama"), ("image", "comfyui"), ("monitoring", "monitoring")]:
+        state = api.get("/api/setup/health", params={"setup_action": "install_core", "selected_modules": module}).json()
         assert state["ready"] is False and state["checks"][check] != "OK", state
-    assert api.get("/api/setup/health?role=unassigned").status_code == 422
+    assert api.get("/api/setup/health?setup_action=unassigned").status_code == 422
     node_dependencies["fault"].write_text("unavailable")
-    blocked = api.get("/api/setup/health?role=core").json()
+    blocked = api.get("/api/setup/health?setup_action=install_core").json()
     assert blocked["ready"] is False and blocked["checks"]["docker"].startswith("OFFLINE"), blocked
     node_dependencies["fault"].unlink()
     # Open TCP without a database protocol cannot satisfy the SQL check.
@@ -401,7 +426,7 @@ def test_required_services_and_optional_backend_use_actual_probes(config_contour
         try:
             (c["root"] / ".env").write_text("DATABASE_URL=postgresql://vertep@127.0.0.1:" + str(wrong_service.server_port) + "/postgres?connect_timeout=1\n")
             c["restart"]("core")
-            invalid = api.get("/api/setup/health?role=core").json()
+            invalid = api.get("/api/setup/health?setup_action=install_core").json()
             assert invalid["ready"] is False and invalid["checks"]["postgres"].startswith("OFFLINE"), invalid
         finally:
             wrong_service.shutdown(); thread.join(timeout=5)
@@ -423,7 +448,7 @@ def test_fleet_browser_token_enrollment_retry_and_forbidden_mutations(config_con
             page.goto(c["url"] + "/workers")
             expect(page.locator("app-header")).to_contain_text("Нормальний", timeout=15000)
             page.get_by_test_id("create-worker-button").click()
-            expect(page.get_by_test_id("worker-role-select")).to_have_value("worker")
+            expect(page.get_by_test_id("worker-enrollment-type")).to_have_text("Універсальний вузол")
             # The server becomes READ_ONLY after the form was opened: exercise
             # an actual refusal, then retry the same UI mutation after recovery.
             state_file.write_text('{"state":"READ_ONLY"}', encoding="utf-8")
@@ -438,19 +463,22 @@ def test_fleet_browser_token_enrollment_retry_and_forbidden_mutations(config_con
             from core.node_registry import create_node_csr
             csr = create_node_csr("fleet-backup", c["root"] / "fleet-client-pki")
             registered = api.post("/api/nodes/register", json={"registration_token": token, "node_id": "fleet-backup",
-                "csr": csr, "capabilities": ["backup"], "hardware": {}, "version": "test"})
+                "csr": csr, "capabilities": [], "hardware": {}, "version": "test"})
             assert registered.status_code == 200, registered.text
             headers = {"X-Vertep-Token": registered.json()["jwt"]}
-            from worker.service import role_self_test
+            from core.deployment_plan import create_modular_plan, deployment_services
+            from core.version import WORKER_API
+            from worker.service import worker_self_test
             monkeypatch.setenv("BACKUP_ROOT", str(c["root"] / "fleet-backup-store"))
-            measured = role_self_test("backup", {})
-            assert measured["status"] == "PASSED" and measured["evidence"]["sha256"]
-            assert api.post("/api/workers/heartbeat", json={"node_name": "fleet-backup", "role": "worker", "status": "FREE",
-                "capabilities": ["backup"], "self_test": {"status": "PASSED", "role": "worker",
-                "checked_at": measured["checked_at"], "evidence": measured["evidence"]}}, headers=headers).status_code == 200
-            page.get_by_role("button", name="Перевірити статус", exact=True).click()
-            expect(page.get_by_role("heading", name="Вузол зареєстровано", exact=True)).to_be_visible(timeout=15000)
-            page.get_by_role("button", name="Закрити", exact=True).click()
+            plan = create_modular_plan(deployment_services(ROOT / "config/deployment-services.json"), "worker",
+                                       (ROOT / "VERSION").read_text().strip(), ["backup"])
+            measured = worker_self_test({}, plan=plan)
+            assert measured["status"] == "PASSED" and measured["module_results"]["backup"]["evidence"]["sha256"]
+            assert api.put("/api/nodes/fleet-backup/capabilities", json={"allowed_capabilities": ["backup"]}).status_code == 200
+            assert api.post("/api/workers/heartbeat", json={"node_name": "fleet-backup", "worker_api": WORKER_API, "status": "FREE",
+                "capabilities": ["backup"], "detected_capabilities": ["backup"], "self_test": measured}, headers=headers).status_code == 200
+            page.get_by_test_id("refresh-workers-after-enrollment").click()
+            expect(page.get_by_test_id("worker-wizard-modal")).to_have_count(0)
             page.reload()
             expect(page.get_by_test_id("workers-page")).to_contain_text("fleet-backup")
             assert next(node for node in api.get("/api/nodes").json() if node["node_id"] == "fleet-backup")["runtime_status"] == "ONLINE"
@@ -468,10 +496,10 @@ def test_fleet_browser_token_enrollment_retry_and_forbidden_mutations(config_con
                 assert limited.request.post("/api/session", headers={"Authorization": "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()}).status == 200
                 denied_page = limited.new_page(); denied_page.goto(c["url"] + "/workers")
                 expect(denied_page.get_by_test_id("create-worker-button")).to_be_disabled()
-                before = api.get("/api/nodes").json()
-                assert browser_request(denied_page, "POST", "/api/nodes/registration-tokens", {"role": "audio"})["status"] == status
+                before = _other_nodes(api)
+                assert browser_request(denied_page, "POST", "/api/nodes/registration-tokens", {})["status"] == status
                 assert browser_request(denied_page, "POST", "/api/nodes/fleet-backup/actions", {"action": "disable"})["status"] == status
-                assert api.get("/api/nodes").json() == before
+                assert _other_nodes(api) == before
                 limited.close()
             assert errors == []
             assert not any("ReferenceError" in item or "TypeError" in item or "500" in item for item in console), console

@@ -1,7 +1,8 @@
+schema_version: "2.0"
 name: text
-version: "0.0.2.91"
+version: "0.0.2.92"
+min_core_version: "0.0.6.8"
 label: Text Module
-role: text
 capabilities:
   - text_generation
   - script_generation
@@ -16,9 +17,7 @@ resources:
   cpu_cores: 1
   ram_mb: 512
   gpu_required: false
-coexists_with:
-  - text_node
 feature_flag: VERTEP_TEXT_MODULE_ENABLED
 description: >
-  Текстовий модуль (Text Module) як паралельна альтернатива Text Node.
+  Текстовий модуль (Text Module).
   Чиста бізнес-логіка у text_logic.py, виклики LLM — через провайдерів.

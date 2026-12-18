@@ -91,7 +91,7 @@ def selected_services(root: Path) -> list[str]:
         plan = json.loads(plan_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         plan = {}
-    if isinstance(plan, dict) and isinstance(plan.get("services"), list):
+    if isinstance(plan, dict) and plan.get("schema") == 2 and isinstance(plan.get("services"), list):
         try:
             environment = (root / ".env").read_text(encoding="utf-8").splitlines()
         except OSError:
@@ -107,18 +107,6 @@ def selected_services(root: Path) -> list[str]:
         })
         if services:
             return services
-    role = (os.getenv("ROLE") or os.getenv("NODE_ROLE") or "").strip().lower()
-    if not role:
-        try:
-            for line in (root / ".env").read_text(encoding="utf-8").splitlines():
-                if line.startswith(("ROLE=", "NODE_ROLE=")):
-                    role = line.split("=", 1)[1].strip().strip('"').strip("'").lower()
-                    if role:
-                        break
-        except OSError:
-            pass
-    if role == "worker":
-        return ["worker"]
     return []
 
 
@@ -263,13 +251,7 @@ def restart_containers(root: Path, runner=subprocess.run,
 
     required = selected_services(root)
     if not required:
-        non_migrate = [row for row in rows
-                       if isinstance(row.get("Service"), str) and row.get("Service") not in {"", "migrate"}]
-        if non_migrate:
-            required = sorted({row["Service"] for row in non_migrate})
-        else:
-            err = _run_compose_up(compose, None, runner, effective_up_timeout)
-            return err if err else "containers started"
+        return "ERROR: valid native deployment plan is required"
 
     ready, starting, needs_start = _classify_services(required, rows)
     if not needs_start:
@@ -370,8 +352,7 @@ def main(argv: list[str] | None = None) -> int:
     recovery_failed = output.startswith("ERROR")
     from core.deployment_plan import deployed_node_kind
 
-    role = deployed_node_kind(root / "config") or os.getenv("ROLE") or os.getenv("NODE_ROLE") or ""
-    on_core = not role or role == "unknown" or role.startswith("core")
+    on_core = deployed_node_kind(root / "config", include_pending=True) == "core"
     if rolled_back and on_core and (recovery_failed or not core_is_healthy()):
         mark_emergency(state_dir, "Rolled back release did not become healthy")
         reconcile_database_state(state_dir, attempts=5 if recovery_failed else 60)

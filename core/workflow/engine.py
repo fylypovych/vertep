@@ -288,6 +288,13 @@ class WorkflowEngine:
                         task["error"] = "Required module is not discovered"
                         continue
                     payload["module_name"] = definition["module"]
+                    if not capabilities:
+                        from core.dispatcher import TASK_REQUIRED_CAPABILITY
+                        named = TASK_REQUIRED_CAPABILITY.get(definition.get("type"))
+                        if named and named in manifest.capabilities:
+                            capabilities.add(named)
+                        else:
+                            capabilities.update(manifest.capabilities)
                     targets = self.module_registry.dispatch_targets(definition["module"]) if hasattr(self.module_registry, "dispatch_targets") else None
                     if targets is not None:
                         # node_id -> version/requirements of READY placed instances;

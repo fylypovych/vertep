@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from core.app import app
+from core.version import WORKER_API
 from tests.character_files import complete_character
 
 
@@ -70,7 +71,7 @@ def test_job_list_returns_array():
 def test_worker_heartbeat_returns_ok():
     client = _client()
     resp = client.post("/api/workers/heartbeat", json={
-        "node_name": "contract-worker", "vram_mb": 8192},
+        "node_name": "contract-worker", "worker_api": WORKER_API, "vram_mb": 8192},
         headers=_worker_headers("contract-worker"))
     assert resp.status_code == 200
 
@@ -78,7 +79,7 @@ def test_worker_heartbeat_returns_ok():
 def test_worker_list_shape():
     client = _client()
     client.post("/api/workers/heartbeat", json={
-        "node_name": "wl-worker", "vram_mb": 4096},
+        "node_name": "wl-worker", "worker_api": WORKER_API, "vram_mb": 4096},
         headers=_worker_headers("wl-worker"))
     resp = client.get("/api/workers")
     assert resp.status_code == 200
@@ -86,7 +87,7 @@ def test_worker_list_shape():
     assert isinstance(workers, list)
     if workers:
         w = workers[0]
-        for key in ("node_name", "status", "role", "capabilities"):
+        for key in ("node_name", "status", "is_core_local", "capabilities"):
             assert key in w, f"Missing worker key: {key}"
 
 
@@ -304,17 +305,17 @@ def test_publishing_settings_never_store_platform_credentials():
     assert marker not in client.get("/api/settings/publishing", auth=_auth()).text
 
 
-# ── System Roles ──────────────────────────────────────────────────
+# ── System Modules ──────────────────────────────────────────────────
 
-def test_system_roles_shape():
+def test_system_modules_shape():
     client = _client()
-    resp = client.get("/api/system/roles", auth=_auth())
+    resp = client.get("/api/system/modules", auth=_auth())
     assert resp.status_code == 200
     data = resp.json()
-    for key in ("node_role", "active_roles", "available_roles"):
-        assert key in data, f"Missing roles key: {key}"
-    assert isinstance(data["active_roles"], list)
-    assert isinstance(data["available_roles"], list)
+    for key in ("system_components", "active_modules", "available_modules", "module_status"):
+        assert key in data, f"Missing modules key: {key}"
+    assert isinstance(data["active_modules"], list)
+    assert isinstance(data["available_modules"], list)
 
 
 # ── Node Registration Token ───────────────────────────────────────
@@ -617,15 +618,15 @@ def test_maintenance_cleanup_dry_run():
 
 def test_registration_token_returns_ttl():
     client = _client()
-    resp = client.post("/api/nodes/registration-tokens", json={"role": "gpu"}, auth=_auth())
+    resp = client.post("/api/nodes/registration-tokens", json={}, auth=_auth())
     assert resp.status_code == 200
     token = resp.json()
     assert "token" in token
     assert "expires_at" in token
-    assert token["role"] == "gpu"
+    assert "role" not in token
 
 
-def test_registration_token_rejects_invalid_role():
+def test_registration_token_rejects_legacy_role_field():
     client = _client()
     resp = client.post("/api/nodes/registration-tokens", json={"role": "nonexistent"}, auth=_auth())
     assert resp.status_code == 422
@@ -636,10 +637,11 @@ def test_registration_token_rejects_invalid_role():
 def test_node_detail_has_typed_fields():
     client = _client()
     node_name = "detail-worker"
-    client.post("/api/workers/heartbeat", json={
-        "node_name": node_name, "vram_mb": 4096,
-        "gpu_name": "RTX 4090", "role": "gpu",
+    heartbeat = client.post("/api/workers/heartbeat", json={
+        "node_name": node_name, "worker_api": WORKER_API, "vram_mb": 4096,
+        "gpu_name": "RTX 4090",
     }, headers=_worker_headers(node_name))
+    assert heartbeat.status_code == 200, heartbeat.text
     resp = client.get(f"/api/nodes/{node_name}", auth=_auth())
     assert resp.status_code == 200
     detail = resp.json()
@@ -655,9 +657,10 @@ def test_node_detail_has_typed_fields():
 def test_worker_action_drain_accepted():
     client = _client()
     node_name = "action-worker"
-    client.post("/api/workers/heartbeat", json={
-        "node_name": node_name, "vram_mb": 2048, "role": "gpu",
+    heartbeat = client.post("/api/workers/heartbeat", json={
+        "node_name": node_name, "worker_api": WORKER_API, "vram_mb": 2048,
     }, headers=_worker_headers(node_name))
+    assert heartbeat.status_code == 200, heartbeat.text
     resp = client.post(f"/api/nodes/{node_name}/actions", json={"action": "drain"}, auth=_auth())
     assert resp.status_code == 200
     data = resp.json()
@@ -667,9 +670,10 @@ def test_worker_action_drain_accepted():
 def test_worker_action_logs_accepted():
     client = _client()
     node_name = "logs-worker"
-    client.post("/api/workers/heartbeat", json={
-        "node_name": node_name, "vram_mb": 1024, "role": "text",
+    heartbeat = client.post("/api/workers/heartbeat", json={
+        "node_name": node_name, "worker_api": WORKER_API, "vram_mb": 1024,
     }, headers=_worker_headers(node_name))
+    assert heartbeat.status_code == 200, heartbeat.text
     resp = client.post(f"/api/nodes/{node_name}/actions", json={"action": "logs"}, auth=_auth())
     assert resp.status_code == 200
 
@@ -680,27 +684,27 @@ def test_worker_action_unsupported_rejected():
     assert resp.status_code == 422
 
 
-# ── V2C-404: Roles deployment contract ───────────────────────────
+# ── V2C-404: Modules deployment contract ───────────────────────────
 
-def test_roles_get_returns_deployment_and_queued():
+def test_modules_get_returns_deployment_and_queued():
     client = _client()
-    resp = client.get("/api/system/roles", auth=_auth())
+    resp = client.get("/api/system/modules", auth=_auth())
     assert resp.status_code == 200
     data = resp.json()
-    assert "active_roles" in data
-    assert "available_roles" in data
+    assert "active_modules" in data
+    assert "available_modules" in data
     assert "deployment" in data
     assert "queued" in data
-    assert isinstance(data["available_roles"], list)
-    if data["available_roles"]:
-        role = data["available_roles"][0]
-        assert "id" in role
-        assert "label" in role
+    assert isinstance(data["available_modules"], list)
+    if data["available_modules"]:
+        module = data["available_modules"][0]
+        assert "id" in module
+        assert "label" in module
 
 
-def test_roles_post_returns_state_and_message():
+def test_modules_post_returns_state_and_message():
     client = _client()
-    resp = client.post("/api/system/roles", json={"roles": []}, auth=_auth())
+    resp = client.post("/api/system/modules", json={"selected_modules": []}, auth=_auth())
     assert resp.status_code == 200
     data = resp.json()
     assert "state" in data

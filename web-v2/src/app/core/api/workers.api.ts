@@ -3,7 +3,7 @@ import { HttpClient } from '@angular/common/http';
 import { Observable } from 'rxjs';
 import { catchError } from 'rxjs/operators';
 import { BaseApiService } from './base-api.service';
-import { Worker, NodeDetail, RegistrationTokenResponse, NodeActionPayload, NodeRegisterResponse, NodeActionResponse, NodeRevokeResponse, WorkersHealthResponse, NodeSystemStatusResponse, SystemRolesResponse, RolesUpdateResponse } from '../models';
+import { Worker, NodeDetail, RegistrationTokenResponse, NodeActionPayload, NodeRegisterResponse, NodeActionResponse, NodeRevokeResponse, WorkersHealthResponse, NodeSystemStatusResponse, SystemModulesResponse, ModulesUpdateResponse } from '../models';
 
 @Injectable({ providedIn: 'root' })
 export class WorkersApiService {
@@ -25,8 +25,8 @@ export class WorkersApiService {
   nodeStatus(nodeName: string): Observable<NodeSystemStatusResponse> {
     return this.http.get<NodeSystemStatusResponse>(`${this.base.url}/node/status/${this.base.enc(nodeName)}`, { headers: this.h() }).pipe(catchError(this.base.handleError));
   }
-  generateToken(role: string): Observable<RegistrationTokenResponse> {
-    return this.http.post<RegistrationTokenResponse>(`${this.base.url}/nodes/registration-tokens`, { role }, { headers: this.h() }).pipe(catchError(this.base.handleError));
+  generateToken(): Observable<RegistrationTokenResponse> {
+    return this.http.post<RegistrationTokenResponse>(`${this.base.url}/nodes/registration-tokens`, {}, { headers: this.h() }).pipe(catchError(this.base.handleError));
   }
   action(nodeId: string, payload: NodeActionPayload): Observable<NodeActionResponse> {
     return this.http.post<NodeActionResponse>(`${this.base.url}/nodes/${this.base.enc(nodeId)}/actions`, payload, { headers: this.h() }).pipe(catchError(this.base.handleError));
@@ -40,11 +40,11 @@ export class WorkersApiService {
   nodes(): Observable<Worker[]> {
     return this.http.get<Worker[]>(`${this.base.url}/nodes`, { headers: this.h() }).pipe(catchError(this.base.handleError));
   }
-  systemRoles(): Observable<SystemRolesResponse> {
-    return this.http.get<SystemRolesResponse>(`${this.base.url}/system/roles`, { headers: this.h() }).pipe(catchError(this.base.handleError));
+  systemModules(): Observable<SystemModulesResponse> {
+    return this.http.get<SystemModulesResponse>(`${this.base.url}/system/modules`, { headers: this.h() }).pipe(catchError(this.base.handleError));
   }
-  updateSystemRoles(roles: string[]): Observable<RolesUpdateResponse> {
-    return this.http.post<RolesUpdateResponse>(`${this.base.url}/system/roles`, { roles }, { headers: this.h() }).pipe(catchError(this.base.handleError));
+  updateSystemModules(selected_modules: string[]): Observable<ModulesUpdateResponse> {
+    return this.http.post<ModulesUpdateResponse>(`${this.base.url}/system/modules`, { selected_modules }, { headers: this.h() }).pipe(catchError(this.base.handleError));
   }
   updateCapabilities(nodeId: string, allowedCapabilities: string[]): Observable<NodeDetail> {
     return this.http.put<NodeDetail>(`${this.base.url}/nodes/${this.base.enc(nodeId)}/capabilities`, { allowed_capabilities: allowedCapabilities }, { headers: this.h() }).pipe(catchError(this.base.handleError));

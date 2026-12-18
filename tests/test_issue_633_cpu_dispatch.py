@@ -113,12 +113,32 @@ def test_module_only_character_script_routes_to_a_cpu_worker(
     sources = _json(client.get(path + "/knowledge/sources", params=query))
     assert [(entry["source_id"], entry["sha256"]) for entry in sources] == [(source["source_id"], source["sha256"])]
 
+    from core.node_registry import create_node_csr
+    from core.version import WORKER_API
+
     node = "cpu-633"
-    headers = {"X-Vertep-Token": key}
+    config = tmp_path / "cpu-worker-config"
+    config.mkdir()
+    monkeypatch.setenv("NODE_CONFIG_PATH", str(config / "node-credentials.json"))
+    (config / "deployment-plan.json").write_text(json.dumps({
+        "schema": 2, "system_components": ["worker"], "selected_modules": ["text"],
+        "capabilities": ["text_generation"],
+    }))
+    invitation = _json(client.post("/api/nodes/registration-tokens", json={}))
+    enrollment = _json(client.post("/api/nodes/register", json={
+        "node_id": node, "registration_token": invitation["token"],
+        "version": "0.0.6.7", "csr": create_node_csr(node, config),
+        "capabilities": ["text_generation"], "hardware": {},
+    }))
+    assert enrollment["configuration"]["capabilities"] == []
+    headers = {"X-Vertep-Token": enrollment["jwt"]}
+    _json(client.put(f"/api/nodes/{node}/capabilities", json={"allowed_capabilities": ["text_generation"]}))
     _json(client.post("/api/workers/heartbeat", headers=headers, json={
-        "node_name": node, "role": "text", "vram_mb": 0, "capabilities": ["text_generation"],
-        "supported_tasks": ["text", "script"], "tested_capabilities": ["text_generation"],
-        "self_test": {"status": "PASSED", "role": "text", "checked_at": datetime.now(timezone.utc).isoformat()},
+        "node_name": node, "worker_api": WORKER_API, "vram_mb": 0,
+        "capabilities": ["text_generation"], "detected_capabilities": ["text_generation"],
+        "supported_tasks": ["text", "script"],
+        "self_test": {"status": "PASSED", "checked_at": datetime.now(timezone.utc).isoformat(),
+                      "module_results": {"text": {"status": "PASSED"}}},
     }))
     result = _json(client.post("/api/jobs", json={"topic": "CPU-only verification", "brand_id": "brand-b",
                                                  "character_id": character, "max_retries": 1}))
@@ -166,7 +186,7 @@ def test_module_only_character_script_routes_to_a_cpu_worker(
         if succeeds:
             # No external model is involved. CORE and Gateway are never in demo mode.
             monkeypatch.setenv("DEMO_MODE", "true")
-            artifacts = execute_role_task("text", retry)
+            artifacts = execute_role_task(retry)
             monkeypatch.delenv("DEMO_MODE")
             complete(retry, artifacts)
             break

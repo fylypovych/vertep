@@ -16,13 +16,14 @@ import wave
 
 import httpx
 import pytest
+
+from tests import media_harness
 from fastapi.testclient import TestClient
 
 from core.app import app
 from core.state import store, task_queue
 from tests.acceptance_provenance import acceptance_provenance
 from tests import test_voice_acceptance as setup
-from worker.role_executor import execute_role_task
 
 
 @pytest.fixture
@@ -110,7 +111,7 @@ def test_issued_voice_result_before_mutation(runtime, monkeypatch, tmp_path, fau
     job_id = setup._new_voice_job(client, monkeypatch, tmp_path / "characters")
     voice_path = tmp_path / "characters" / store.jobs[job_id].character_id / "voice.json"
     voice_path.write_text(json.dumps({"provider": "espeak-ng", "model": "espeak-ng", "voice": "uk", "language": "uk", "speed": 160}))
-    setup._heartbeat(client, "voice-worker", role="voice", vram_mb=0, supported_tasks=["voice"],
+    setup._heartbeat(client, "voice-worker", vram_mb=0, supported_tasks=["voice"],
                      capabilities=["speech_synthesis"], voice_catalog={"voices": ["uk"], "models": ["espeak-ng"]})
     setup._approve_script(client, job_id)
     setup._submit_image(client, job_id)
@@ -124,7 +125,7 @@ def test_issued_voice_result_before_mutation(runtime, monkeypatch, tmp_path, fau
             break
         time.sleep(.05)
     assert task
-    [artifact] = execute_role_task("voice", task)
+    [artifact] = media_harness.execute_fixture_task("audio", task)
     contract = artifact["contract"]
     job = store.jobs[job_id]
     (tmp_path / "characters" / job.character_id / "voice.json").write_text(json.dumps({"provider": "none", "voice": "en", "speed": 300}))

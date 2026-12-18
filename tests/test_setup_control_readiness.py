@@ -73,14 +73,14 @@ def test_operator_can_remove_gpu_before_completing_setup(setup_client, monkeypat
     monkeypatch.setenv('VERTEP_VERSION', '0.0.3.60')
     headers = {'X-Vertep-Setup-Token': 'setup-control-test'}
     response = api.post('/api/setup/selection', headers=headers,
-                        json={'node_role': 'core', 'ai_backend': 'skip', 'selected_modules': []})
+                        json={'setup_action': 'install_core', 'ai_backend': 'skip', 'selected_modules': []})
     assert response.status_code == 200
     request = json.loads((root / 'deployment-request.json').read_text())
     assert request['selected_modules'] == []
-    assert api.get('/api/setup', headers=headers).json()['selected_additional_roles'] == []
+    assert api.get('/api/setup', headers=headers).json()['selected_modules'] == []
     pending = api.get('/api/setup/health', headers=headers).json()
     assert pending['deployment']['state'] == 'PENDING' and not pending['ready']
-    assert 'gpu' not in pending['required']
+    assert 'image' not in pending['required']
     # Host deployment executor consumes the request and reports SUCCEEDED before setup completion.
     (root / 'deployment-request.json').unlink()
     (root / 'deployment-status.json').write_text(
@@ -88,16 +88,16 @@ def test_operator_can_remove_gpu_before_completing_setup(setup_client, monkeypat
         encoding='utf-8',
     )
     report = api.get('/api/setup/health', headers=headers).json()
-    assert report['ready'] and 'gpu' not in report['required']
+    assert report['ready'] and 'image' not in report['required']
     assert api.get('/api/health/ready').status_code == 200
     assert not (root / 'installation.json').exists()
 
 
-@pytest.mark.parametrize('roles', [None, 'gpu', ['core'], ['unknown'], [1]])
-def test_invalid_manual_roles_do_not_replace_selection(setup_client, roles):
+@pytest.mark.parametrize('roles', [None, 'image', ['core'], ['unknown'], [1]])
+def test_invalid_manual_modules_do_not_replace_selection(setup_client, roles):
     api, root = setup_client
     response = api.post('/api/setup/selection', headers={'X-Vertep-Setup-Token': 'setup-control-test'},
-                        json={'node_role': 'core', 'ai_backend': 'skip', 'additional_roles': roles})
+                        json={'setup_action': 'install_core', 'ai_backend': 'skip', 'selected_modules': roles})
     assert response.status_code == 422
     assert not (root / 'setup-selection.json').exists()
     assert not (root / 'deployment-request.json').exists()

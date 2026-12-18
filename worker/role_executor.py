@@ -10,7 +10,7 @@ import time as _time
 import uuid
 from pathlib import Path
 import httpx
-from worker.node_role import execution_scope
+from worker.node_role import MODULE_TASKS, effective_modules, supported_tasks
 from worker.migration_trace import post as migration_post, stream as migration_stream, external as migration_external
 from adapters import media_integrity
 from adapters.providers import providers
@@ -1069,42 +1069,33 @@ EXECUTORS = {"text": execute_text, "script": execute_script, "voice": execute_vo
              "assembly": execute_assembly,
              "storyboard": execute_storyboard,
              "knowledge_extract": execute_knowledge_extract}
-ROLE_TASKS = {"text": {"text", "script", "storyboard", "assembly", "knowledge_extract"},
-              "voice": {"voice", "stt"}, "publisher": {"publish"},
-              "backup": {"backup"}, "gpu": {"image", "video", "assembly", "lora_train", "lipsync"},
-              }
+# Retain the documented executor symbol; keys are signed module IDs, not node roles.
+ROLE_TASKS = MODULE_TASKS
 
 
-def execute_role_task(role: str, task: dict, *, _routing: bool = False, _migration: bool = False) -> list[dict]:
+def execute_role_task(task: dict, *, _routing: bool = False, _migration: bool = False) -> list[dict]:
     if task.get("module_name"):
         from worker.module_runtime import execute_module
         return execute_module(task["module_name"], task)
-    task_type = task.get("task", role)
-    allowed = set(ROLE_TASKS.get(role, set()))
-    from worker.node_role import modular_plan, supported_tasks
-    if modular_plan() is not None:
-        allowed = set(supported_tasks())
-    elif role == "core":
-        local_roles = execution_scope()[1]
-        allowed = {task for local_role in local_roles for task in ROLE_TASKS.get(local_role, set())}
-        runtimes = {item.strip().lower() for item in os.getenv("NODE_ENGINE_RUNTIMES", "").split(",") if item.strip()}
-        if "moneyprinter" in runtimes:
-            allowed.add("assembly")
-    if task_type not in allowed:
-        raise PermissionError(f"Role {role} is not authorized to execute {task_type}")
-    if not _migration and not _routing and role in {"text", "gpu", "voice", "publisher", "backup"}:
-        from worker.migration import execute
-        return execute(role, task, execute_role_task)
-    if not _routing and task.get("task") in {"script", "text", "image", "video"}:
+    task_type = task.get("task")
+    if task_type not in supported_tasks():
+        raise PermissionError(f"No applied Worker module supports task {task_type}")
+    if not _migration and not _routing:
+        from worker.migration import ROUTES, execute
+        for module, (_, kinds) in ROUTES.items():
+            if module in effective_modules() and task_type in kinds:
+                return execute(module, task, execute_role_task)
+    if not _routing and task_type in {"script", "text", "image", "video"}:
         from worker.gpu_routing import router_for
-        router = router_for(role, execute_role_task)
+        router = router_for(execute_role_task)
         if router is not None:
-            capability = {"script": "text_generation", "text": "text_generation", "image": "image_generation", "video": "video_generation"}[task["task"]]
+            capability = {"script": "text_generation", "text": "text_generation",
+                          "image": "image_generation", "video": "video_generation"}[task_type]
             result = migration_external(("gpu_router", capability, task), lambda: router.execute(capability, task))
             if result.get("status") not in {"complete", "completed"}:
                 raise RuntimeError("Provider has not completed inference")
             return result["artifacts"]
     executor = EXECUTORS.get(task_type)
     if not executor:
-        raise ValueError(f"No role executor for task type {task_type}")
+        raise ValueError(f"No executor for task type {task_type}")
     return executor(task)

@@ -63,7 +63,12 @@ class Transport:
 
 
 @pytest.fixture
-def clock(monkeypatch):
+def clock(monkeypatch, tmp_path):
+    from core.deployment_plan import create_modular_plan, deployment_services
+    from core.version import application_version
+    plan = create_modular_plan(deployment_services(), "worker", application_version(), ["text"])
+    (tmp_path / "deployment-plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    monkeypatch.setenv("NODE_CONFIG_PATH", str(tmp_path / "node-credentials.json"))
     value = Clock()
     monkeypatch.setattr(script_agent.time, "monotonic", value)
     monkeypatch.setenv("VERTEP_LLM_PROVIDER", "ollama")
@@ -107,7 +112,6 @@ class TestBudget:
         assert budget.bound(120) == 50
 
     def test_budget_failure_is_a_regular_failure_result(self, clock, monkeypatch):
-        monkeypatch.setenv("NODE_ROLE", "text")
         monkeypatch.setattr(role_executor, "migration_post", Transport(clock, seconds=60))
         result = worker_service.execute_task(None, _task(), "text-1")
         assert result["success"] is False and not result.get("cancelled")
@@ -144,7 +148,6 @@ class TestOwnership:
         assert len(transport.requests) == 6  # structure + scene1×3 + scene2 + scene3
 
     def test_cancelled_task_returns_a_terminal_cancelled_result(self, clock, monkeypatch):
-        monkeypatch.setenv("NODE_ROLE", "text")
         task = _task()
         monkeypatch.setattr(role_executor, "migration_post",
                             Transport(clock, on_request=lambda n: task.update(cancelled=True)))

@@ -58,7 +58,10 @@ def monitoring(api, tmp_path, monkeypatch, module_postgres):
     server = ThreadingHTTPServer(("127.0.0.1", 0), monitoring_module.MonitoringHandler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     # A small node that cannot run the module and the "text" node that can.
-    monkeypatch.setitem(store.workers, "tiny-node", {"node_name": "tiny-node", "status": "READY", "role": "text",
+    from tests.media_harness import enroll_fixture_node
+    enroll_fixture_node("tiny-node")
+    enroll_fixture_node("text-node")
+    monkeypatch.setitem(store.workers, "tiny-node", {"node_name": "tiny-node", "status": "READY",
                                                      "cpu_cores": 1, "ram_mb": 64})
     manifest = ModuleManifest.from_dict(bundled_manifest("monitoring"))
     core = api.runtime.modules

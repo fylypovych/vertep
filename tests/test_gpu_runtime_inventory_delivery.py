@@ -195,7 +195,7 @@ def test_the_deployment_without_bundle_pins_leaves_the_node_without_an_inventory
 
 def test_the_generated_inventory_makes_the_gpu_node_ready(monkeypatch, tmp_path):
     """The positive standard path: a delivered inventory proves the runtime."""
-    from worker.service import role_self_test
+    from worker.service import worker_self_test
 
     pins = _dockerfile_pins()
     components = {
@@ -211,13 +211,14 @@ def test_the_generated_inventory_makes_the_gpu_node_ready(monkeypatch, tmp_path)
     _observed_report(tmp_path, components)
     _gpu_environment(monkeypatch, tmp_path, expected)
 
-    result = role_self_test("gpu", {"gpu_available": True}, _Adapter())
+    result = worker_self_test({"gpu_available": True}, _Adapter(), plan={"schema": 2, "system_components": ["worker"],
+                                      "selected_modules": ["image"]})["module_results"]["image"]
     assert result["status"] == "PASSED", result
 
 
 def test_a_drifted_observed_report_keeps_the_gpu_node_out_of_dispatch(monkeypatch, tmp_path):
     """The node must refuse a runtime that was built from another commit."""
-    from worker.service import role_self_test
+    from worker.service import worker_self_test
 
     pins = _dockerfile_pins()
     components = {
@@ -235,14 +236,15 @@ def test_a_drifted_observed_report_keeps_the_gpu_node_out_of_dispatch(monkeypatc
     _observed_report(tmp_path, drifted)
     _gpu_environment(monkeypatch, tmp_path, expected)
 
-    result = role_self_test("gpu", {"gpu_available": True}, _Adapter())
+    result = worker_self_test({"gpu_available": True}, _Adapter(), plan={"schema": 2, "system_components": ["worker"],
+                                      "selected_modules": ["image"]})["module_results"]["image"]
     assert result["status"] == "FAILED"
     assert "ComfyUI-VideoHelperSuite" in result["error"]
 
 
 def test_a_tampered_workflow_keeps_the_gpu_node_out_of_dispatch(monkeypatch, tmp_path):
     """A workflow that changed after the inventory was generated is a drift."""
-    from worker.service import role_self_test
+    from worker.service import worker_self_test
 
     pins = _dockerfile_pins()
     components = {
@@ -262,6 +264,7 @@ def test_a_tampered_workflow_keeps_the_gpu_node_out_of_dispatch(monkeypatch, tmp
     (workflows / "image" / "demo.json").write_text(json.dumps({"1": {"class_type": "Other"}}),
                                                    encoding="utf-8")
 
-    result = role_self_test("gpu", {"gpu_available": True}, _Adapter())
+    result = worker_self_test({"gpu_available": True}, _Adapter(), plan={"schema": 2, "system_components": ["worker"],
+                                      "selected_modules": ["image"]})["module_results"]["image"]
     assert result["status"] == "FAILED"
     assert "checksum mismatch" in result["error"]

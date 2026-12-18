@@ -1,4 +1,5 @@
 import base64, time
+from tests.media_harness import execute_fixture_task
 import pytest
 from fastapi.testclient import TestClient
 from tests import media_harness
@@ -38,8 +39,8 @@ def test_image_storyboard_e2e(monkeypatch):
     from core.storyboard import StoryboardService as Svc
     monkeypatch.setattr(Svc, "queue", _mock_queue)
     client=TestClient(app, headers={"x-vertep-token": _WORKER_TOKEN})
-    client.post("/api/workers/heartbeat", json={"node_name":"gpu-worker","vram_mb":8192,"capabilities":["image_generation"],"supported_tasks":["image"]})
-    client.post("/api/workers/heartbeat", json={"node_name":"text-worker","vram_mb":0,"role":"text","capabilities":["text_generation"],"supported_tasks":["text"]})
+    media_harness.heartbeat(client, "gpu-worker", vram_mb=8192, capabilities=["image_generation"], supported_tasks=["image"])
+    media_harness.heartbeat(client, "text-worker", vram_mb=0, capabilities=["text_generation"], supported_tasks=["text"])
     monkeypatch.setattr(ScriptAgent, "generate_script", lambda self, topic, system_prompt="", character=None: {
         "title": topic, "scenes": [{"prompt": topic, "voiceover": "", "duration": 1}]})
     job_id=client.post("/api/jobs", json={"topic":"E2E storyboard","character_id":"did_samogon"}).json()["job_id"]
@@ -49,7 +50,7 @@ def test_image_storyboard_e2e(monkeypatch):
             resp=client.post("/api/tasks/claim", json={"node_name":"text-worker","vram_mb":0})
             task=resp.json().get("task")
             if task and task.get("task")=="script":
-                [artifact]=role_executor.execute_role_task("text", task)
+                [artifact]=execute_fixture_task("text", task)
                 client.post("/api/tasks/result", json={"job_id":job_id,"task_id":task["task_id"],"node_name":"text-worker","success":True,"artifacts":[artifact]})
         if j["status"]=="SCRIPT_PENDING_APPROVAL": break
         time.sleep(0.02)

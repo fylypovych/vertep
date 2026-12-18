@@ -14,7 +14,7 @@ import { ErrorStateComponent } from '../shared/error-state.component';
 import { EmptyStateComponent } from '../shared/empty-state.component';
 
 export const ALERT_TYPE_LABELS: Record<string, string> = {
-  ROLE_DEPLOYMENT_FAILED: 'Не вдалося розгорнути роль', UPDATE_FAILED: 'Оновлення не вдалося',
+  MODULE_DEPLOYMENT_FAILED: 'Не вдалося розгорнути модуль', UPDATE_FAILED: 'Оновлення не вдалося',
   JOB_FAILED: 'Job завершився помилкою', WORKER_OFFLINE: 'Вузол недоступний',
   DEAD_LETTER_TASK: 'Задача в черзі невдалих', SYSTEM_STATE: 'Стан системи',
 };

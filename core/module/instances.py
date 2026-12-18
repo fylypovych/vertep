@@ -121,7 +121,7 @@ class ModuleInstance:
     reported_ready: bool
     origin: str = "package"
     endpoint: str | None = None
-    unflagged: bool = False  # release-bundled role module without its node env flag
+    unflagged: bool = False  # release-bundled module not active in the deployment
     health_error: str | None = None
     state: str = NOT_READY
     reasons: list[str] = field(default_factory=list)
@@ -307,7 +307,7 @@ class ModuleInstanceRegistry:
                 reasons.append("self_test_not_passed")
             if instance.unflagged and manifest.module_id not in self._lifecycle:
                 # Neither flagged on the node nor managed by the module lifecycle:
-                # the legacy role path only, no module capability.
+                # do not offer it as a managed module.
                 reasons.append("bundled_not_managed")
             lifecycle = self._lifecycle.get(manifest.module_id)
             if lifecycle is not None and lifecycle != "ACTIVE":
@@ -322,19 +322,7 @@ class ModuleInstanceRegistry:
                 reasons.append("endpoint_missing")
             placed = placement.get(manifest.module_id)
             if placed is None:
-                is_universal = False
-                try:
-                    from core.node_registry import UNASSIGNED_NODE_ROLE, _node_record
-                    is_universal = _node_record(instance.node_id).get("role") == UNASSIGNED_NODE_ROLE
-                except Exception:
-                    is_universal = False
-                # Legacy compatibility: replicated execution modules reported by a
-                # Worker remain usable until the administrator sets placement.
-                # Application, LAB, and universal worker nodes always need explicit placement.
-                if (manifest.kind == "application"
-                        or manifest.placement["target"] == "isolated_lab"
-                        or is_universal):
-                    reasons.append("placement_required")
+                reasons.append("placement_required")
             elif instance.node_id not in placed:
                 reasons.append("not_placed_on_node")
             else:
@@ -472,6 +460,21 @@ class ModuleInstanceRegistry:
     def node_capabilities(self, node_id: str) -> set[str]:
         return {cap for i in self.instances() if i.node_id == node_id and i.state == READY
                 for cap in i.manifest.capabilities}
+
+    def attested_execution_capabilities(self, node_id: str, module_results: dict) -> set[str]:
+        """Only READY instances matching a trusted installed execution definition are evidence."""
+        with self._lock:
+            capabilities: set[str] = set()
+            for instance in self._instances.values():
+                if instance.node_id != node_id or instance.state != READY:
+                    continue
+                manifest = self._installed.get(instance.module_id)
+                result = module_results.get(instance.module_id)
+                if (manifest is not None and manifest.kind == "execution"
+                        and manifest.version == instance.manifest.version
+                        and isinstance(result, dict) and result.get("status") == "PASSED"):
+                    capabilities.update(set(manifest.capabilities) & set(instance.manifest.capabilities))
+            return capabilities
 
     def snapshot(self) -> dict:
         with self._lock:

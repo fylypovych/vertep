@@ -12,6 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from core.release_contract import sign_release_contract, validate_release_contract
+from core.version import CORE_API, WORKER_API
 
 
 def _metadata(path: Path) -> dict:
@@ -59,7 +60,7 @@ def database_compatibility(db_dir: Path) -> dict:
 
 
 def build_contract(artifact_root: Path, version: str, sequence: int, channel: str,
-                   role_catalog: str | None, image_lock: Path, sbom: str,
+                   image_lock: Path, sbom: str,
                    issued_at: datetime, validity_days: int,
                    compatibility: dict, source_commit_sha: str, *,
                    deployment: dict | None = None) -> dict:
@@ -67,17 +68,6 @@ def build_contract(artifact_root: Path, version: str, sequence: int, channel: st
     images = json.loads(image_lock.read_text(encoding="utf-8"))
     if not isinstance(images, dict):
         raise ValueError("Image lock must be a JSON object")
-    roles = None
-    if role_catalog is not None:
-        roles = json.loads((artifact_root / role_catalog).read_text(encoding="utf-8"))
-        if not isinstance(roles, dict):
-            raise ValueError("Role catalog must be a JSON object")
-        roles = {name: value for name, value in roles.items()
-                 if name not in {"version", "catalog_sha256"}}
-        missing_images = sorted({service for role in roles.values() for service in role.get("services", [])} - images.keys())
-        if missing_images:
-            raise ValueError("Image lock is missing role services: " + ", ".join(missing_images))
-
     files = {}
     for path in sorted(artifact_root.rglob("*")):
         if path.is_file():
@@ -98,18 +88,9 @@ def build_contract(artifact_root: Path, version: str, sequence: int, channel: st
         "sbom": {"format": "CycloneDX-JSON", "file": sbom,
                  "sha256": files[sbom]["sha256"]},
     }
-    if roles is not None:
-        contract["roles"] = {
-            "catalog_file": role_catalog,
-            "catalog_sha256": files[role_catalog]["sha256"],
-            "profiles": {name: {
-                "services": value.get("services", []),
-                "capabilities": value.get("capabilities", []),
-                "modules": value.get("modules", []),
-            } for name, value in roles.items()},
-        }
-    if deployment is not None:
-        contract["deployment"] = deployment
+    if deployment is None:
+        deployment = json.loads((artifact_root / "config/deployment-services.json").read_text(encoding="utf-8"))
+    contract["deployment"] = deployment
     validate_release_contract(contract, artifact_root=artifact_root,
                               now=issued_at + timedelta(seconds=1))
     return contract
@@ -123,7 +104,6 @@ def main() -> None:
     build.add_argument("--version", required=True)
     build.add_argument("--sequence", type=int, required=True)
     build.add_argument("--channel", default="stable")
-    build.add_argument("--roles", help="Каталог ролей для історичного формату")
     build.add_argument("--image-lock", type=Path, required=True)
     build.add_argument("--sbom", default="sbom.cdx.json")
     build.add_argument("--private-key", type=Path, required=True)
@@ -131,8 +111,8 @@ def main() -> None:
     build.add_argument("--validity-days", type=int, default=30)
     build.add_argument("--source-commit-sha", required=True,
                        help="Full 40-char source commit SHA this release was built from")
-    build.add_argument("--core-api", type=int, default=1)
-    build.add_argument("--worker-api", type=int, default=1)
+    build.add_argument("--core-api", type=int, default=CORE_API)
+    build.add_argument("--worker-api", type=int, default=WORKER_API)
     build.add_argument("--database-schema", type=int, default=1)
     build.add_argument("--database-strategy", choices=("none", "expand", "contract"), default="none")
     build.add_argument("--rollback-safe", action="store_true")
@@ -154,15 +134,9 @@ def main() -> None:
             "rollback_safe": args.rollback_safe,
             "minimum_version": args.minimum_version,
         }
-        deployment_path = root / "config/deployment-services.json"
-        deployment = json.loads(deployment_path.read_text(encoding="utf-8")) if deployment_path.is_file() else None
-        role_catalog = args.roles
-        if role_catalog is None and not (deployment and "execution" in deployment):
-            role_catalog = "node_roles.json"
         contract = build_contract(root, args.version, args.sequence, args.channel,
-                                  role_catalog, args.image_lock, args.sbom,
-                                  datetime.now(timezone.utc), args.validity_days,
-                                  compatibility, args.source_commit_sha, deployment=deployment)
+                                  args.image_lock, args.sbom, datetime.now(timezone.utc),
+                                  args.validity_days, compatibility, args.source_commit_sha)
         signed = sign_release_contract(contract, args.private_key)
         args.output.write_text(json.dumps(signed, ensure_ascii=False, indent=2) + "\n",
                                encoding="utf-8")

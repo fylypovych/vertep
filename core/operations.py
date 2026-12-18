@@ -427,7 +427,7 @@ def sync_lifecycle_operations(state_dir: Path | None = None,
                         "result": {
                             "version": version,
                             "installation_id": install_id,
-                            "node_role": install_data.get("node_role") or "core",
+                            "system_components": install_data.get("system_components") or [],
                             "installation_name": install_data.get("installation_name"),
                         },
                         "error": None,

@@ -1,4 +1,4 @@
-"""Universal health checks for all Vertep node roles."""
+"""Health checks for Vertep system components and deployed modules."""
 
 import json
 import os
@@ -10,19 +10,10 @@ from pathlib import Path
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
-REQUIRED_HEALTH_CHECKS = {
+COMPONENT_HEALTH_CHECKS = {
     "core": frozenset({"docker", "postgres", "redis", "core_api"}),
     "worker": frozenset({"docker"}),
-    "gpu": frozenset({"docker", "gpu", "cuda", "comfyui"}),
-    "image": frozenset({"docker", "gpu", "cuda", "comfyui"}),
-    "text": frozenset({"docker", "ollama"}),
-    "voice": frozenset({"docker", "tts"}),
-    "audio": frozenset({"docker", "tts"}),
-    "publisher": frozenset({"docker", "publisher"}),
-    "backup": frozenset({"docker", "backup"}),
-    "monitoring": frozenset({"docker", "monitoring"}),
 }
-
 
 MODULE_HEALTH_CHECKS = {
     "image": {"gpu", "cuda", "comfyui"}, "text": {"ollama"}, "audio": {"tts"},
@@ -30,57 +21,35 @@ MODULE_HEALTH_CHECKS = {
 }
 
 
-def health_selection(role: str, backend: str | None = None,
-                     additional_roles: list[str] | None = None, *,
+def health_selection(component: str, backend: str | None = None, *,
                      selected_modules: list[str] | None = None) -> tuple[set[str], set[str]]:
-    """Use the same applied plan and installation backend as deployment.
+    """Select required checks using the native deployment plan or staged Wizard choice."""
+    from .first_run import _read
 
-    An explicit wizard backend replaces the saved backend. Explicit additional
-    roles replace the saved extras, rather than accumulating stale choices.
-    """
-    from .deployment_plan import plan_scope
-    from .first_run import config_root
-    def document(name):
-        try:
-            value = json.loads((config_root() / name).read_text(encoding="utf-8"))
-            return value if isinstance(value, dict) else {}
-        except (OSError, ValueError):
-            return {}
-    plan = document("deployment-plan.json")
-    installation = document("installation.json")
-    selection = {} if installation.get("completed_at") else document("setup-selection.json")
-    # On a fresh host the Wizard can stage a modular selection before the
-    # first deployment plan exists. An explicit empty selection also counts.
-    staged_modules = selection.get("role") == role and "selected_modules" in selection
-    if selected_modules is not None or (
-        (plan.get("schema") == 2 or staged_modules)
-        and role in {"core", "worker"} and additional_roles is None
-    ):
-        modules = set(selected_modules if selected_modules is not None else selection.get("selected_modules", plan.get("selected_modules") or []))
-        if selected_modules is None and (document("hardware.json").get("gpu") or {}).get("vendor") == "none":
-            modules.discard("image")
-        if not modules <= MODULE_HEALTH_CHECKS.keys():
-            raise ValueError("Unsupported health module")
-        roles = {role, *modules}
-        required = set(REQUIRED_HEALTH_CHECKS[role]).union(*(MODULE_HEALTH_CHECKS[item] for item in modules))
-    else:
-        applied_role, applied_extras = plan_scope(plan)
-        extras = set(additional_roles if additional_roles is not None else (
-            selection.get("additional_roles", applied_extras) if applied_role == role or selection.get("role") == role else []))
-        roles = {role, *(extras if role == "core" else set())}
-        if not roles <= REQUIRED_HEALTH_CHECKS.keys():
-            raise ValueError("Unsupported health role")
-        required = set().union(*(REQUIRED_HEALTH_CHECKS[item] for item in roles))
+    if component not in COMPONENT_HEALTH_CHECKS:
+        raise ValueError("Unsupported health component")
+    plan = _read("deployment-plan.json")
+    installation = _read("installation.json")
+    selection = {} if installation.get("completed_at") else _read("setup-selection.json")
+    staged = selection.get("setup_action") == ("install_core" if component == "core" else "join_worker")
+    current = plan.get("selected_modules") or [] if plan.get("schema") == 2 else []
+    modules = set(selected_modules if selected_modules is not None
+                  else selection.get("selected_modules", current) if staged else current)
+    if selected_modules is None and (_read("hardware.json").get("gpu") or {}).get("vendor") == "none":
+        modules.discard("image")
+    if not modules <= MODULE_HEALTH_CHECKS.keys():
+        raise ValueError("Unsupported health module")
+    required = set(COMPONENT_HEALTH_CHECKS[component]).union(*(MODULE_HEALTH_CHECKS[item] for item in modules))
     saved = installation.get("ai_backend") or {}
     explicit_backend = backend is not None
     backend = backend if explicit_backend else saved.get("type", selection.get("ai_backend", "skip"))
     if backend not in {"skip", "ollama", "external", "openai"}:
         raise ValueError("Unsupported AI backend")
-    if role == "core" and backend == "ollama":
+    if component == "core" and backend == "ollama":
         # A completed installation with local managed Ollama (no external URL)
         # only runs the Ollama container when the applied deployment plan
         # actually includes the ollama service (for example, not after a
-        # deployment rollback or after disabling the local Text role).
+        # deployment rollback or after disabling the local Text module).
         plan_services = plan.get("services") if isinstance(plan.get("services"), list) else None
         local_managed_absent = (
             not explicit_backend
@@ -91,7 +60,7 @@ def health_selection(role: str, backend: str | None = None,
         )
         if not local_managed_absent:
             required.add("ollama")
-    return roles, required
+    return modules, required
 
 
 def _http_get(url: str, timeout: int = 5) -> tuple[bool, str]:
@@ -208,33 +177,35 @@ def check_comfyui(url: str | None = None) -> tuple[bool, str]:
 
 
 def check_gpu_worker() -> tuple[bool, str]:
-    # Registration, heartbeat, revocation and measured self-test remain distinct
-    # from the device/runtime observation and the ComfyUI HTTP probe.
+    # The hardware/runtime and a current Worker module probe are separate checks.
     try:
         from .state import store
-        from .dispatcher import current_tested_capabilities
+        from .dispatcher import worker_self_test_fresh
         from .node_registry import registered_nodes
         from .role_runtime import _heartbeat_fresh
-        name = os.getenv("NODE_NAME", "local-worker")
+        from .local_node import local_node_id
+
+        name = local_node_id()
         worker = next((item for item in store.load_workers() if item.get("node_name") == name), None)
-        if not worker or worker.get("role") not in {"gpu", "core"}:
+        if not worker:
             return False, "health_worker_not_ready"
         record = next((item for item in registered_nodes() if item.get("node_id") == name), None)
-        if (record and (record.get("revoked_at") or record.get("status") == "REVOKED")) or (os.getenv("NODE_MTLS_REQUIRED", "false").lower() == "true" and not record):
+        if (record and (record.get("revoked_at") or record.get("status") == "REVOKED")) or (
+                os.getenv("NODE_MTLS_REQUIRED", "false").lower() == "true" and not record):
             return False, "health_worker_not_ready"
         now = datetime.now(timezone.utc)
-        evidence = (worker.get("self_test") or {}).get("evidence") or {}
-        gpu_evidence = evidence.get("gpu") if worker.get("role") == "core" else evidence
+        test = worker.get("self_test") or {}
+        result = (test.get("module_results") or {}).get("image") or {}
+        evidence = result.get("evidence") or {}
         active = (worker.get("status") in {"READY", "ONLINE", "FREE", "BUSY"}
                   and worker.get("desired_state") in {None, ""}
-                  and _heartbeat_fresh(worker, now, int(os.getenv("HEARTBEAT_TIMEOUT", "45"))))
-        if active and isinstance(gpu_evidence, dict) and gpu_evidence.get("reason") == "image_model_missing":
-            return False, "health_gpu_model_missing"  # the GPU waits for a model; other roles work
-        ready = (active
-                 and "image_generation" in current_tested_capabilities(worker, now)
-                 and isinstance(gpu_evidence, dict) and gpu_evidence.get("kind") == "image"
-                 and isinstance(gpu_evidence.get("bytes"), int) and gpu_evidence["bytes"] >= 16
-                 and isinstance(gpu_evidence.get("sha256"), str) and len(gpu_evidence["sha256"]) == 64)
+                  and _heartbeat_fresh(worker, now, int(os.getenv("HEARTBEAT_TIMEOUT", "45")))
+                  and worker_self_test_fresh(worker, now))
+        if active and result.get("reason") == "image_model_missing":
+            return False, "health_gpu_model_missing"
+        ready = (active and result.get("status") == "PASSED" and evidence.get("kind") == "image"
+                 and isinstance(evidence.get("bytes"), int) and evidence["bytes"] >= 16
+                 and isinstance(evidence.get("sha256"), str) and len(evidence["sha256"]) == 64)
         return bool(ready), "health_worker_ready" if ready else "health_worker_not_ready"
     except Exception:
         return False, "health_worker_not_ready"
@@ -285,40 +256,41 @@ def check_monitoring(prometheus_url: str | None = None) -> tuple[bool | None, st
 
 
 def check_local_worker() -> tuple[bool, str]:
-    """#442 D13: the Worker on the CORE host runs the selected roles; without its heartbeat no
-    task of those roles runs, so health is not HEALTHY (the stand reported it for 9 h)."""
+    """#442 D13: the Worker on the CORE host runs the selected modules; without its heartbeat no
+    task assigned to it runs, so health is not HEALTHY (the stand reported it for 9 h)."""
     try:
+        from .dispatcher import worker_self_test_fresh
+        from .local_node import local_node_id
         from .state import store
         from .role_runtime import _heartbeat_fresh
-        name = os.getenv("NODE_NAME", "local-worker")
+        name = local_node_id() or "local-worker"
         worker = next((item for item in store.load_workers() if item.get("node_name") == name), None)
-        ready = bool(worker and worker.get("status") in {"READY", "ONLINE", "FREE", "BUSY"}
-                     and _heartbeat_fresh(worker, datetime.now(timezone.utc), int(os.getenv("HEARTBEAT_TIMEOUT", "45"))))
+        now = datetime.now(timezone.utc)
+        ready = bool(worker and _heartbeat_fresh(worker, now, int(os.getenv("HEARTBEAT_TIMEOUT", "45")))
+                     and worker_self_test_fresh(worker, now))
         return ready, "health_worker_ready" if ready else "health_worker_not_ready"
     except Exception:
         return False, "health_worker_not_ready"
 
 
-def effective_health_role() -> str:
-    from .deployment_plan import deployed_node_kind
-    from .first_run import _read, config_root
-    installation = _read("installation.json")
-    role = (installation.get("node_role") if installation.get("completed_at") else
-            _read("setup-selection.json").get("role")) or deployed_node_kind(config_root()) or os.getenv("NODE_ROLE", "core")
-    return "core" if role == "unassigned" else role
+def effective_health_component() -> str:
+    from .first_run import _read
+
+    plan = _read("deployment-plan.json")
+    components = plan.get("system_components") or [] if plan.get("schema") == 2 else []
+    return "worker" if "core" not in components and (
+        "worker" in components or _read("setup-selection.json").get("setup_action") == "join_worker"
+    ) else "core"
 
 
-def run_checks(role: str | None = None, *, backend: str | None = None,
-               additional_roles: list[str] | None = None, backend_url: str | None = None,
-               selected_modules: list[str] | None = None) -> dict:
-    role = role or effective_health_role()
-    if role == "unassigned":
-        role = "core"
-    roles, required = health_selection(role, backend, additional_roles, selected_modules=selected_modules)
-    checks = {"role": role, "selected_roles": sorted(roles), "checked_at": datetime.now(timezone.utc).isoformat(),
-              "required": sorted(required)}
+def run_checks(component: str | None = None, *, backend: str | None = None,
+               backend_url: str | None = None, selected_modules: list[str] | None = None) -> dict:
+    component = component or effective_health_component()
+    modules, required = health_selection(component, backend, selected_modules=selected_modules)
+    checks = {"component": component, "selected_modules": sorted(modules),
+              "checked_at": datetime.now(timezone.utc).isoformat(), "required": sorted(required)}
     checks["docker"] = check_docker()
-    if role == "core":
+    if component == "core":
         checks["postgres"] = check_postgres()
         checks["redis"] = check_redis()
         checks["core_api"] = (True, "local")
@@ -329,7 +301,7 @@ def run_checks(role: str | None = None, *, backend: str | None = None,
         checks["cuda"] = check_cuda()
         checks["comfyui"] = check_comfyui()
         from .first_run import is_configured
-        if role == "core" and is_configured():
+        if component == "core" and is_configured():
             required.add("gpu_worker")
             checks["required"] = sorted(required)
             checks["gpu_worker"] = check_gpu_worker()
@@ -345,23 +317,21 @@ def run_checks(role: str | None = None, *, backend: str | None = None,
             if provider == "ollama":
                 backend_url = selected_backend.get("url") or pending.get("backend_url")
         checks["ollama"] = check_ollama(backend_url)
-    if role == "core" and "gpu_worker" not in checks:
-        from .deployment_plan import is_core_system_worker
+    if component == "core" and "gpu_worker" not in checks:
         from .first_run import _read, is_configured
         plan = _read("deployment-plan.json")
-        runs_worker = ("worker" in plan.get("system_components", []) if plan.get("schema") == 2
-                       else is_core_system_worker(plan))
-        if is_configured() and (roles - {"core", "gpu"} or runs_worker):
+        runs_worker = plan.get("schema") == 2 and "worker" in plan.get("system_components", [])
+        if is_configured() and (modules or runs_worker):
             required.add("local_worker")
             checks["required"] = sorted(required)
             checks["local_worker"] = check_local_worker()
     if "tts" in required:
         checks["tts"] = check_tts()
-    if "publisher" in roles:
+    if "publisher" in modules:
         checks["publisher"] = check_publisher()
-    if "backup" in roles:
+    if "backup" in modules:
         checks["backup"] = check_backup()
-    if "monitoring" in roles:
+    if "monitoring" in modules:
         checks["monitoring"] = check_monitoring()
     core_url = os.getenv("CORE_ADDRESS", "")
     if core_url:
@@ -370,7 +340,7 @@ def run_checks(role: str | None = None, *, backend: str | None = None,
     from .health_history import record as record_history
     try:
         # Only unhealthy events are kept; the call also performs the daily rotation.
-        record_history(default_update_state_dir(), {"timestamp": checks["checked_at"], "role": role,
+        record_history(default_update_state_dir(), {"timestamp": checks["checked_at"], "component": component,
                                                     "status": health_status(checks), "checks": checks})
     except (OSError, ValueError):
         pass
@@ -378,10 +348,10 @@ def run_checks(role: str | None = None, *, backend: str | None = None,
 
 
 def run_control_checks() -> dict:
-    """CORE management must remain reachable to repair unavailable role services."""
-    return {"role": "core", "scope": "control",
+    """CORE management must remain reachable to repair unavailable module services."""
+    return {"component": "core", "scope": "control",
             "checked_at": datetime.now(timezone.utc).isoformat(),
-            "required": sorted(REQUIRED_HEALTH_CHECKS["core"]),
+            "required": sorted(COMPONENT_HEALTH_CHECKS["core"]),
             "docker": check_docker(), "postgres": check_postgres(),
             "redis": check_redis(), "core_api": (True, "local")}
 
@@ -394,7 +364,7 @@ def _check_passes(value) -> bool:
 
 
 def health_status(checks: dict) -> str:
-    required = checks.get("required", REQUIRED_HEALTH_CHECKS.get(checks.get("role")))
+    required = checks.get("required", COMPONENT_HEALTH_CHECKS.get(checks.get("component")))
     if required is not None:
         return "HEALTHY" if all(_check_passes(checks.get(name)) for name in required) else "UNHEALTHY"
     failures = [name for name, value in checks.items() if isinstance(value, (tuple, list)) and len(value) == 2 and value[0] is False]

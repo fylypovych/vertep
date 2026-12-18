@@ -107,7 +107,7 @@ def _claim_task(payload: TaskClaim):
     if hold_gpu_for_laboratory(registered_worker):
         return {"task": None, "worker_state": "WAITING_FOR_LAB_RELEASE"}
     worker_data = dict(registered_worker)
-    claim_metrics = payload.model_dump(exclude={"node_name", "capabilities", "publish_channel_id_contract"})
+    claim_metrics = payload.model_dump(exclude={"node_name", "capabilities", "publish_channel_id_contract"}, exclude_unset=True)
     worker_data.update(claim_metrics)
     # A claim that does not restate the voice catalog must not erase the one
     # the heartbeat declared: ``None`` means "not stated by this claim".

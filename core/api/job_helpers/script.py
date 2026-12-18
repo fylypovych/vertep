@@ -34,7 +34,8 @@ def _enqueue_script_task(
         revision: str | None = None) -> dict | None:
     workers = list(job_store.workers.values())
     has_text_worker = any(
-        "text" in (worker.get("supported_tasks") or []) or worker.get("role") == "text"
+        "text" in (worker.get("supported_tasks") or [])
+        or bool({"text_generation", "script_generation"} & set(worker.get("capabilities") or []))
         for worker in workers
     )
     from ...local_fallback import local_fallback_allowed

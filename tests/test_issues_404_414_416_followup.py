@@ -52,6 +52,9 @@ class FakeCore:
             return _answer(url, self.renew_status)
         if path == "/api/tasks/result":
             return _answer(url, self.result_status)
+        if path == "/api/workers/heartbeat":
+            # CORE grants the image capability; the Worker claims only after this confirmation.
+            return _answer(url, payload={"configuration": {"allowed_capabilities": ["image_generation"]}})
         return _answer(url, payload={})
 
     def get(self, url, **_):
@@ -113,7 +116,7 @@ def test_worker_loop_survives_a_disowned_task(monkeypatch, tmp_path, renew_statu
         release.wait(10)
         return {"job_id": "j", "task_id": "t", "node_name": node, "success": True, "artifacts": []}
 
-    passed = {"status": "PASSED"}
+    passed = {"status": "PASSED", "module_results": {}}
     monkeypatch.setenv("CORE_ADDRESS", "http://core")
     monkeypatch.setenv("NODE_NAME", "n")
     monkeypatch.setenv("NODE_CONFIG_PATH", str(tmp_path / "node.json"))
@@ -122,7 +125,9 @@ def test_worker_loop_survives_a_disowned_task(monkeypatch, tmp_path, renew_statu
     _controlled_nvidia_smi(monkeypatch, tmp_path, nvidia_smi)
     monkeypatch.setattr(service, "time", _LoopTime(sleep))
     monkeypatch.setattr(service, "execute_task", execute)
-    monkeypatch.setattr(service, "role_self_test", lambda *a: dict(passed))
+    monkeypatch.setattr(service, "worker_self_test", lambda *a, **k: dict(passed))
+    monkeypatch.setattr(service, "detect_hardware_capabilities", lambda *a: ["image_generation"])
+    monkeypatch.setattr(service, "supported_tasks", lambda: ["image"])
     monkeypatch.setattr(service, "enroll", lambda *a: "token")
     monkeypatch.setattr(service, "renew_if_needed", lambda *a: "token")
     monkeypatch.setattr(service, "text_model_catalog", lambda: [])
@@ -188,11 +193,21 @@ def test_panel_is_told_why_a_worker_gets_no_tasks():
     from core.api.nodes import _node_context
     assert "контракт" in _node_context({"runtime": {"worker_api": WORKER_API + 1}})["compatibility_issue"]
     assert _node_context({"runtime": {"worker_api": WORKER_API}})["compatibility_issue"] is None
-    assert _node_context({})["compatibility_issue"] is None
+    # Worker API 2 (role retirement): a node that never stated its contract speaks version 1.
+    assert "контракт" in _node_context({})["compatibility_issue"]
 
 
-@pytest.mark.parametrize("record", [{}, {"worker_api": None}, {"worker_api": WORKER_API}])
-def test_older_or_current_worker_is_not_refused(monkeypatch, record):
+@pytest.mark.parametrize("record", [{}, {"worker_api": None}])
+def test_worker_without_current_contract_is_refused(monkeypatch, record):
+    from core.models import TaskClaim
+    monkeypatch.setattr(tasks.store, "workers", {"n": record})
+    monkeypatch.setattr(tasks, "_valid_worker_request", lambda node, req: True)
+    answer = tasks.claim_task(TaskClaim(node_name="n", vram_mb=0), SimpleNamespace(headers={}))
+    assert answer["task"] is None and "контракт" in answer["reason"]
+
+
+@pytest.mark.parametrize("record", [{"worker_api": WORKER_API}])
+def test_current_worker_is_not_refused(monkeypatch, record):
     from core.models import TaskClaim
     from core.state import task_queue
     monkeypatch.setattr(tasks.store, "workers", {"n": record})
@@ -247,7 +262,7 @@ def test_update_succeeds_only_with_core_postgres_and_redis(postgres, redis, core
     bash = _bash()
     script = Path("scripts/vertep").read_text(encoding="utf-8")
     ready = script[script.index("data_services_ready(){"):script.index("build_runtime_compose(){")]
-    start = script.index('    for attempt in {1..120}; do\n      if [[ "$role" != "core" && "$role" != "core-worker" ]]')
+    start = script.index('    for attempt in {1..120}; do\n      if [[ "$node_kind" != "core" ]]')
     stage = script[start:script.index("    ;;", start)].replace("{1..120}", "{1..2}")
     harness = f"""
 fake(){{ case "$*" in
@@ -255,7 +270,7 @@ fake(){{ case "$*" in
   *pg_isready*) return {postgres};;
   *redis-cli*) echo {redis};;
 esac; }}
-compose=(fake); curl(){{ return {core}; }}; core_update_ready(){{ return {core}; }}; sleep(){{ :; }}; role=core; core_url=x; core_tls=()
+compose=(fake); curl(){{ return {core}; }}; core_update_ready(){{ return {core}; }}; sleep(){{ :; }}; node_kind=core; core_url=x; core_tls=()
 {ready}
 {stage}
 """

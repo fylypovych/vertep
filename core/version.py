@@ -30,8 +30,9 @@ def application_version() -> str:
     return "0.0.0.0"
 
 
-# Contract between CORE and Worker; raise it only for an incompatible change.
-WORKER_API = 1
+# This cutover removes deployment roles from the public and Worker contracts.
+CORE_API = 2
+WORKER_API = 2
 
 
 def worker_incompatibility(worker: dict | None) -> str | None:

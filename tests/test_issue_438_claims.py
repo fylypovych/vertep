@@ -7,13 +7,17 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from core.version import WORKER_API
+
 from core import turns
 from core.api import tasks
 from core.pipeline import JobStore
 
 
 def _worker(name):
-    return {"node_name": name, "role": "gpu", "capabilities": ["image_generation"], "vram_mb": 8192,
+    checked_at = datetime.now(timezone.utc).isoformat()
+    return {"worker_api": WORKER_API, "allowed_capabilities": ["image_generation"],
+            "self_test": {"status": "PASSED", "checked_at": checked_at, "module_results": {"image": {"status": "PASSED"}}}, "node_name": name, "capabilities": ["image_generation"], "vram_mb": 8192,
             "status": "READY", "last_seen": datetime.now(timezone.utc).isoformat()}
 
 

@@ -9,7 +9,7 @@ umask 077
 
 DOWNLOAD_ORIGIN=${VERTEP_DOWNLOAD_ORIGIN:-https://api.github.com/repos/fylypovych/vertep/releases/latest}
 INSTALL_ROOT=${VERTEP_INSTALL_ROOT:-/opt/vertep}
-NODE_ROLE=unassigned
+NODE_KIND=setup_pending
 CORE_URL=${VERTEP_CORE_URL:-}
 REGISTRATION_TOKEN=${VERTEP_NODE_TOKEN:-}
 BOOTSTRAP_SERVICES=(proxy web-ui core license-manager dispatcher scheduler certificate-manager migrate postgres redis update-agent)
@@ -426,6 +426,27 @@ if [[ $gpu_vendor == nvidia && -c /dev/dxg ]] &&
   nvidia_device_id=nvidia.com/gpu=all
 fi
 
+# Refuse an unsupported applied plan before activating or copying a release.
+# Never infer system identity or module selection from old deployment fields.
+applied_plan="$INSTALL_ROOT/config/deployment-plan.json"
+if [[ -f $applied_plan ]]; then
+  python3 - "$applied_plan" <<'PYTHON' || fail "cannot read a valid native deployment plan"
+import hashlib, json, sys
+
+with open(sys.argv[1], encoding="utf-8") as source:
+    plan = json.load(source)
+if not isinstance(plan, dict) or plan.get("schema") != 2 or {"role", "additional_roles"} & plan.keys():
+    raise SystemExit("unsupported deployment plan")
+components = plan.get("system_components")
+allowed = (["core"],) if plan.get("setup_pending") is True else (["core", "worker"], ["worker"])
+if components not in allowed or not isinstance(plan.get("selected_modules"), list):
+    raise SystemExit("invalid deployment selection")
+checksum = plan.pop("sha256", None)
+if checksum != hashlib.sha256(json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()).hexdigest():
+    raise SystemExit("deployment plan checksum mismatch")
+PYTHON
+fi
+
 progress "Preparing immutable Vertep runtime"
 install -d -m 0750 "$INSTALL_ROOT"/{data,config,logs,backups,storage,models,runtime,tls}
 # #573: shared Vertep tree on the system disk (owner 04.12.2026); never holds secrets.
@@ -567,6 +588,8 @@ PY
     || fail "runtime manifest signature verification failed"
   [[ $(jq -er '.version' "$manifest_tmp") == "$version" ]] \
     || fail "GitHub release tag and runtime manifest version differ"
+  jq -e '(.deployment.execution | type == "object") and (has("roles") | not)' "$manifest_tmp" >/dev/null \
+    || fail "runtime manifest does not contain a native deployment inventory"
   chmod -R u+rX,g+rX,o-rwx "$bundle_root"
   snapshot_installed_system "$version"
   cp -a "$bundle_root"/. "$INSTALL_ROOT/"
@@ -607,7 +630,7 @@ PY
     (.compatibility.core_api | type == "number" and . >= 1) and
     (.compatibility.worker_api | type == "number" and . >= 1) and
     (.compatibility.database_schema | type == "number" and . >= 1) and
-    ((.deployment.execution | type == "object") or (.roles.profiles | type == "object" and length > 0)) and
+    (.deployment.execution | type == "object") and (has("roles") | not) and
     (.sbom.format == "CycloneDX-JSON")
   ' "$manifest_tmp" >/dev/null || fail "runtime manifest contract is invalid"
   version=$(jq -er '.version' "$manifest_tmp")
@@ -668,12 +691,6 @@ PYTHON
     curl -fsS "$DOWNLOAD_ORIGIN/v1/runtime/$version/docker-compose.amd.yml" -o "$INSTALL_ROOT/docker-compose.amd.yml"
     curl -fsS "$DOWNLOAD_ORIGIN/v1/runtime/$version/docker-compose.nvidia.yml" -o "$INSTALL_ROOT/docker-compose.nvidia.yml"
     curl -fsS "$DOWNLOAD_ORIGIN/v1/runtime/$version/proxy.conf" -o "$INSTALL_ROOT/runtime/proxy.conf"
-    if jq -e 'has("roles")' "$manifest_tmp" >/dev/null; then
-      roles_file=$(jq -er '.roles.catalog_file | select(. == "node_roles.json" or . == "config/node_roles.json")' "$manifest_tmp")
-      roles_sha=$(jq -er --arg name "$roles_file" '.files[$name].sha256' "$manifest_tmp")
-      curl -fsS "$DOWNLOAD_ORIGIN/v1/runtime/$version/$roles_file" -o "$INSTALL_ROOT/config/node_roles.json"
-      printf '%s  %s\n' "$roles_sha" "$INSTALL_ROOT/config/node_roles.json" | sha256sum -c - >/dev/null
-    fi
     if jq -e '.files["config/deployment-services.json"]' "$manifest_tmp" >/dev/null; then
       deployment_sha=$(jq -er '.files["config/deployment-services.json"].sha256' "$manifest_tmp")
       curl -fsS "$DOWNLOAD_ORIGIN/v1/runtime/$version/config/deployment-services.json" -o "$INSTALL_ROOT/config/deployment-services.json"
@@ -841,22 +858,20 @@ env_value(){
     "$INSTALL_ROOT/.env"
 }
 applied_plan="$INSTALL_ROOT/config/deployment-plan.json"
-NODE_ROLE=unassigned
+NODE_KIND=setup_pending
 selected_modules=()
 if [[ -f $applied_plan ]]; then
-  NODE_ROLE=$(jq -er '
-    if .schema == 2 and .setup_pending then "unassigned"
-    elif .schema == 2 and (.system_components | index("core")) then "core"
-    elif .schema == 2 and (.system_components | index("worker")) then "worker"
-    elif .schema == 1 and (.role == "core" or .role == "worker" or .role == "unassigned") then .role
+  NODE_KIND=$(jq -er '
+    if .schema != 2 or has("role") or has("additional_roles") then error("native deployment plan required")
+    elif .setup_pending == true and .system_components == ["core"] then "setup_pending"
+    elif .system_components == ["core", "worker"] then "core"
+    elif .system_components == ["worker"] then "worker"
     else error("invalid applied deployment plan") end
   ' "$applied_plan") || fail "cannot read applied deployment plan"
   modules=$(jq -r 'if .schema == 2 and (.setup_pending | not) then .selected_modules[] else empty end' "$applied_plan") \
     || fail "cannot read applied module selection"
   if [[ -n $modules ]]; then mapfile -t selected_modules <<< "$modules"; fi
 fi
-signed_deployment=false
-if jq -e 'has("deployment")' "$manifest_tmp" >/dev/null; then
   jq -e '
     def services($images):
       type == "array" and length > 0 and
@@ -866,29 +881,23 @@ if jq -e 'has("deployment")' "$manifest_tmp" >/dev/null; then
     (.core | services($images)) and (.worker | services($images)) and
     (.modules | type == "object" and length > 0 and all(.[]; services($images)))
   ' "$manifest_tmp" >/dev/null || fail "signed deployment service inventory is invalid"
-  mapfile -t BOOTSTRAP_SERVICES < <(jq -r '.deployment.core[]' "$manifest_tmp")
-  signed_deployment=true
-fi
+mapfile -t BOOTSTRAP_SERVICES < <(jq -r '.deployment.core[]' "$manifest_tmp")
 
-signed_execution=false
-if jq -e '.deployment.execution | type == "object"' "$manifest_tmp" >/dev/null; then
   jq -e --slurpfile inventory "$INSTALL_ROOT/config/deployment-services.json" '
     .deployment == $inventory[0] and
     (.files["config/deployment-services.json"].sha256 | test("^[0-9a-f]{64}$")) and
     ((.deployment.execution | keys) == ([ "core", (.deployment.modules | keys[]) ] | sort))
   ' "$manifest_tmp" >/dev/null || fail "signed execution definitions are inconsistent"
-  signed_execution=true
-fi
 
-role_services=()
+selected_services=()
 node_capabilities=""
-if [[ $NODE_ROLE == unassigned ]]; then
-  role_services=("${BOOTSTRAP_SERVICES[@]}")
-elif $signed_deployment; then
-  if [[ $NODE_ROLE == core ]]; then
-    mapfile -t role_services < <(jq -r '.deployment.core[], .deployment.worker[]' "$manifest_tmp")
+if [[ $NODE_KIND == setup_pending ]]; then
+  selected_services=("${BOOTSTRAP_SERVICES[@]}")
+else
+  if [[ $NODE_KIND == core ]]; then
+    mapfile -t selected_services < <(jq -r '.deployment.core[], .deployment.worker[]' "$manifest_tmp")
   else
-    mapfile -t role_services < <(jq -r '.deployment.worker[]' "$manifest_tmp")
+    mapfile -t selected_services < <(jq -r '.deployment.worker[]' "$manifest_tmp")
   fi
   for module in "${selected_modules[@]}"; do
     module_services=$(jq -er --arg module "$module" '.deployment.modules[$module][]' "$manifest_tmp") \
@@ -898,52 +907,34 @@ elif $signed_deployment; then
       continue
     fi
     mapfile -t services <<< "$module_services"
-    role_services+=("${services[@]}")
-    if $signed_execution; then
-      caps=$(jq -er --arg module "$module" '.deployment.execution[$module].capabilities | join(",")' "$manifest_tmp") \
+    selected_services+=("${services[@]}")
+    caps=$(jq -er --arg module "$module" '.deployment.execution[$module].capabilities | join(",")' "$manifest_tmp") \
         || fail "missing signed capabilities for $module"
-      [[ -z $caps ]] || node_capabilities="${node_capabilities:+$node_capabilities,}$caps"
-    fi
+    [[ -z $caps ]] || node_capabilities="${node_capabilities:+$node_capabilities,}$caps"
   done
-  # The optional engine is part of the active deployment, not a module role.
+  # The optional engine is part of the active deployment.
   if jq -e '(.engine_runtimes // []) | index("moneyprinter") != null' "$applied_plan" >/dev/null; then
-    role_services+=(moneyprinter)
+    selected_services+=(moneyprinter)
     node_capabilities="${node_capabilities:+$node_capabilities,}video_assembly"
   fi
-else
-  [[ ${#selected_modules[@]} == 0 ]] || fail "the selected modules require a signed deployment inventory"
-  mapfile -t role_services < <(jq -r --arg kind "$NODE_ROLE" '.[$kind].services[]' "$INSTALL_ROOT/config/node_roles.json")
 fi
-mapfile -t role_services < <(printf '%s\n' "${role_services[@]}" | awk '!seen[$0]++')
+mapfile -t selected_services < <(printf '%s\n' "${selected_services[@]}" | awk '!seen[$0]++')
 node_capabilities=$(tr ',' '\n' <<< "$node_capabilities" | sort -u | paste -sd, -)
 platform="linux/$arch"
-if ! $signed_execution; then
-jq -e --slurpfile catalog "$INSTALL_ROOT/config/node_roles.json" '
-  . as $manifest |
-  $manifest.roles.catalog_sha256 == $manifest.files[$manifest.roles.catalog_file].sha256 and
-  ($manifest.roles.profiles | keys | sort) == ($catalog[0] | with_entries(select(.key != "version" and .key != "catalog_sha256")) | keys | sort) and
-  all($catalog[0] | with_entries(select(.key != "version" and .key != "catalog_sha256")) | keys[]; . as $role |
-    $manifest.roles.profiles[$role].services == $catalog[0][$role].services and
-    $manifest.roles.profiles[$role].capabilities == $catalog[0][$role].capabilities and
-    $manifest.roles.profiles[$role].modules == $catalog[0][$role].modules and
-    all($manifest.roles.profiles[$role].services[]; . as $service |
-        ($manifest.images[$service].digest | test("^sha256:[0-9a-f]{64}$"))))
-' "$manifest_tmp" >/dev/null || fail "role catalog is inconsistent with the signed runtime contract"
-fi
 # #504: the separate panel container exists from 0.0.4.11 on. A release without
 # a signed web-ui image still serves its panel from CORE, so the service is
 # simply not part of that installation (never a failure, never an unsigned image).
 if ! jq -e '.images["web-ui"].digest // empty' "$manifest_tmp" >/dev/null; then
-  mapfile -t role_services < <(printf '%s\n' "${role_services[@]}" | grep -vx web-ui || true)
+  mapfile -t selected_services < <(printf '%s\n' "${selected_services[@]}" | grep -vx web-ui || true)
 fi
-for service in "${role_services[@]}"; do
+for service in "${selected_services[@]}"; do
   jq -e --arg service "$service" --arg platform "$platform" \
     '.images[$service].platforms | index($platform) != null' "$manifest_tmp" >/dev/null \
     || fail "service $service has no signed image for $platform"
 done
 comfyui_image_service=comfyui
 [[ $gpu_vendor == amd ]] && comfyui_image_service=comfyui-amd
-if printf '%s\n' "${role_services[@]}" | grep -qx comfyui; then
+if printf '%s\n' "${selected_services[@]}" | grep -qx comfyui; then
   jq -e --arg service "$comfyui_image_service" --arg platform "$platform" \
     '.images[$service].platforms | index($platform) != null' "$manifest_tmp" >/dev/null \
     || fail "ComfyUI image $comfyui_image_service has no signed image for $platform"
@@ -1061,15 +1052,12 @@ SESSION_SECRET=$session_secret
 SECRET_STORE_PASSPHRASE_FILE=/run/secrets/secret_store_passphrase
 REQUIRE_SECRET_KEY_SEALING=true
 NODE_API_TOKEN=$node_api_token
-$(if [[ $signed_deployment == false ]]; then
-  printf 'NODE_ROLE=%s' "$NODE_ROLE"
-fi)
 NODE_CAPABILITIES=$node_capabilities
-NODE_NAME=$(if [[ $NODE_ROLE == worker ]]; then env_value NODE_NAME; else hostname -s | tr '[:upper:]_' '[:lower:]-'; fi)
-CORE_URL=${VERTEP_CORE_URL:-$(if [[ $NODE_ROLE == worker ]]; then env_value CORE_URL; fi)}
+NODE_NAME=$(if [[ $NODE_KIND == worker ]]; then env_value NODE_NAME; else hostname -s | tr '[:upper:]_' '[:lower:]-'; fi)
+CORE_URL=${VERTEP_CORE_URL:-$(if [[ $NODE_KIND == worker ]]; then env_value CORE_URL; fi)}
 LAB_PANEL_URL=${VERTEP_LAB_PANEL_URL:-$(env_value LAB_PANEL_URL)}
 REGISTRATION_TOKEN=${VERTEP_NODE_TOKEN:-}
-CORE_CA_PATH=$(if [[ $NODE_ROLE == worker ]]; then env_value CORE_CA_PATH; fi)
+CORE_CA_PATH=$(if [[ $NODE_KIND == worker ]]; then env_value CORE_CA_PATH; fi)
 DEMO_MODE=false
 SETUP_TOKEN_HASH=$setup_token_hash
 SETUP_TOKEN_EXPIRES_AT=$setup_token_expires_at
@@ -1094,16 +1082,14 @@ BACKUP_URL=http://backup-service:8092
 OLLAMA_URL=http://ollama:11434
 ${DEFAULT_CHARACTER:+DEFAULT_CHARACTER=$DEFAULT_CHARACTER}
 EOF
-python3 - "$existing_env_tmp" "$env_tmp" "$signed_deployment" <<'PY'
+python3 - "$existing_env_tmp" "$env_tmp" <<'PY'
 import sys
 from pathlib import Path
 
 existing_path, managed_path = map(Path, sys.argv[1:3])
 managed = managed_path.read_text(encoding="utf-8").splitlines()
 managed_keys = {line.split("=", 1)[0] for line in managed if "=" in line}
-managed_keys.add("NODE_ADDITIONAL_ROLES")
-if sys.argv[3] == "true":
-    managed_keys.add("NODE_ROLE")
+managed_keys.update({"NODE_ADDITIONAL_ROLES", "NODE_ROLE"})
 existing = existing_path.read_text(encoding="utf-8").splitlines() if existing_path.exists() else []
 preserved = [line for line in existing
              if not ("=" in line and line.split("=", 1)[0] in managed_keys)]
@@ -1129,14 +1115,12 @@ chmod 0600 "$INSTALL_ROOT/config/secret-store.passphrase" "$INSTALL_ROOT/config/
   || curl -fsS "$DOWNLOAD_ORIGIN/v1/runtime/$version/deployment-plan.py" -o "$INSTALL_ROOT/runtime/deployment-plan.py"
 printf '%s  %s\n' "$planner_sha" "$INSTALL_ROOT/runtime/deployment-plan.py" | sha256sum -c - >/dev/null
 if [[ ! -f "$INSTALL_ROOT/config/deployment-plan.json" ]]; then
-python3 - "$version" "$INSTALL_ROOT/config/deployment-plan.json" "$signed_deployment" "$NODE_ROLE" "${role_services[@]}" <<'PY'
+python3 - "$version" "$INSTALL_ROOT/config/deployment-plan.json" "${selected_services[@]}" <<'PY'
 import hashlib, json, sys
-version, output, signed, role, *services = sys.argv[1:]
-plan = {"schema": 1, "role": role, "version": version, "services": services,
+version, output, *services = sys.argv[1:]
+plan = {"schema": 2, "version": version, "services": services, "setup_pending": True,
+        "system_components": ["core"], "selected_modules": [],
         "modules": ["setup_runtime"], "capabilities": []}
-if signed == "true" and role == "unassigned":
-    del plan["role"]
-    plan.update(schema=2, setup_pending=True, system_components=["core"], selected_modules=[])
 plan["sha256"] = hashlib.sha256(json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 open(output, "w", encoding="utf-8").write(json.dumps(plan, ensure_ascii=False, indent=2) + "\n")
 PY
@@ -1250,13 +1234,13 @@ systemctl enable --no-reload vertep-update.path vertep-update.timer vertep-deplo
 systemctl enable --no-reload vertep-startup-recovery.service
 
 select_bootstrap_health_contract(){
-  health_services=("${role_services[@]}")
+  health_services=("${selected_services[@]}")
   bootstrap_health_path=$runtime_health_path
-  # An unfinished installation must expose the wizard even when optional roles
-  # cannot start. Keep the full gate for updates and legacy signed payloads.
+  # An unfinished installation must expose the wizard even when optional modules
+  # cannot start. Keep the full gate for updates.
   if [[ $installation_complete == false ]] && grep -q '/api/health/control' "$INSTALL_ROOT/docker-compose.yml"; then
     # Only the bootstrap services this release actually carries (web-ui is new in 0.0.4.11).
-    mapfile -t health_services < <(printf '%s\n' "${BOOTSTRAP_SERVICES[@]}" | grep -Fxf <(printf '%s\n' "${role_services[@]}"))
+    mapfile -t health_services < <(printf '%s\n' "${BOOTSTRAP_SERVICES[@]}" | grep -Fxf <(printf '%s\n' "${selected_services[@]}"))
     bootstrap_health_path=/api/health/control
   fi
 }
@@ -1278,10 +1262,10 @@ while read -r stale_id stale_name; do
   printf 'Removing stale Compose replacement container %s (%s)\n' "$stale_name" "$stale_id"
   docker rm -f "$stale_id" >/dev/null
 done < <(docker ps -a --format '{{.ID}} {{.Names}}')
-"${compose[@]}" up -d --remove-orphans "${role_services[@]}"
+"${compose[@]}" up -d --remove-orphans "${selected_services[@]}"
 # `up` starts selected services but does not stop existing unselected ones.
 # Preserve plan-owned engine runtimes while enforcing the current GPU prerequisite.
-mapfile -t kept_services < <({ printf '%s\n' "${role_services[@]}"
+mapfile -t kept_services < <({ printf '%s\n' "${selected_services[@]}"
   jq -r '.services[]?' "$applied_plan" 2>/dev/null || true; } | awk 'NF && !seen[$0]++')
 while read -r running_service; do
   [[ -z $running_service ]] && continue
@@ -1291,7 +1275,7 @@ while read -r running_service; do
   printf 'VERTEP: removing service %s; not selected by the deployment plan\n' "$running_service" >&2
   "${compose[@]}" rm -sf "$running_service" >/dev/null
 done < <("${compose[@]}" ps -a --services 2>/dev/null || true)
-if [[ $NODE_ROLE != worker ]]; then
+if [[ $NODE_KIND != worker ]]; then
   migrate_id=$("${compose[@]}" ps -aq migrate)
   [[ -n $migrate_id && $(docker inspect -f '{{.State.ExitCode}}' "$migrate_id") -eq 0 ]] \
     || fail "database migration did not complete successfully"
@@ -1322,7 +1306,7 @@ required_services_healthy(){
   done
 }
 until required_services_healthy \
-  && { [[ $NODE_ROLE == worker ]] || curl -kfsS "https://127.0.0.1:8443$bootstrap_health_path" >/dev/null; }; do
+  && { [[ $NODE_KIND == worker ]] || curl -kfsS "https://127.0.0.1:8443$bootstrap_health_path" >/dev/null; }; do
   (( SECONDS < deadline )) || { "${compose[@]}" ps; fail "runtime health check timed out"; }
   if (( SECONDS >= next_health_report )); then
     "${compose[@]}" ps
@@ -1331,15 +1315,15 @@ until required_services_healthy \
   sleep 5
 done
 inventory_rows=$(mktemp)
-for service in "${role_services[@]}"; do
+for service in "${selected_services[@]}"; do
   container_id=$("${compose[@]}" ps -q "$service")
   [[ -n $container_id ]] || continue
   docker inspect "$container_id" | jq --arg service "$service" '.[0] | {
     service:$service,image:.Config.Image,image_digest:.Image,
     state:.State.Status,health:(.State.Health.Status // "")}' >> "$inventory_rows"
 done
-jq -s --arg version "$version" --arg role "$NODE_ROLE" --argjson services "$(printf '%s\n' "${role_services[@]}" | jq -R . | jq -s .)" \
-  '{schema:1,version:$version,role:$role,generated_at:(now|todate),services:$services,containers:.}' \
+jq -s --arg version "$version" --slurpfile plan "$applied_plan" --argjson services "$(printf '%s\n' "${selected_services[@]}" | jq -R . | jq -s .)" \
+  '{schema:2,version:$version,system_components:$plan[0].system_components,selected_modules:$plan[0].selected_modules,generated_at:(now|todate),services:$services,containers:.}' \
   "$inventory_rows" > "$INSTALL_ROOT/config/runtime-inventory.json"
 rm -f "$inventory_rows"
 chmod 0600 "$INSTALL_ROOT/config/runtime-inventory.json"

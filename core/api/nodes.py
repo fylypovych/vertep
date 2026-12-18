@@ -5,8 +5,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Body, HTTPException, Request
 from ..models import NodeAction, utc_now
 from ..node_registry import (create_registration_token, enroll_node, registered_nodes,
-                             renew_node, record_self_test, revoke_node, verify_node_certificate, node_roles,
-                             rotate_node_credentials, UNASSIGNED_NODE_ROLE)
+                             renew_node, record_self_test, revoke_node)
 from ..security import _valid_worker_request
 from ..state import store
 from ..version import worker_incompatibility
@@ -33,18 +32,30 @@ CAPABILITY_BACKENDS = {
 
 
 def _node_context(node: dict) -> dict:
-    definition = node_roles().get(node.get("role", ""), {})
-    capabilities = (node.get("capabilities")
-                    if node.get("role") == UNASSIGNED_NODE_ROLE or node.get("capabilities")
-                    else definition.get("capabilities", []))
+    from ..local_node import is_core_local_node
+    from core.workflow.runtime import module_runtime
+
+    # Old on-disk worker snapshots may still contain this metadata. It grants nothing.
+    node = {key: value for key, value in node.items() if key != "role"}
+    node_id = node.get("node_id") or node.get("node_name")
     runtime = node.get("runtime") if isinstance(node.get("runtime"), dict) else {}
-    detected = runtime.get("detected_capabilities") or node.get("detected_capabilities") or capabilities
-    allowed = node.get("allowed_capabilities")
-    if allowed is None:
-        allowed = runtime.get("allowed_capabilities") if "allowed_capabilities" in runtime else (node.get("capabilities") or [])
+    runtime = {key: value for key, value in runtime.items() if key != "role"}
+    if isinstance(runtime.get("self_test"), dict):
+        runtime["self_test"] = {key: value for key, value in runtime["self_test"].items() if key != "role"}
+    if "runtime" in node:
+        node["runtime"] = runtime or None
+    if isinstance(node.get("self_test"), dict):
+        node["self_test"] = {key: value for key, value in node["self_test"].items() if key != "role"}
+    capabilities = list(node.get("capabilities") or [])
+    detected = runtime.get("detected_capabilities") or node.get("detected_capabilities") or []
+    allowed = node.get("allowed_capabilities", runtime.get("allowed_capabilities", capabilities))
+    platform = module_runtime()
+    modules = sorted({item.module_id for item in platform.modules.instances()
+                      if item.node_id == node_id}) if platform else []
     return {
         **node,
-        "node_name": node.get("node_name") or node.get("node_id"),
+        "node_name": node.get("node_name") or node_id,
+        "is_core_local": is_core_local_node(node_id),
         "capabilities": capabilities,
         "allowed_capabilities": list(allowed or []),
         "detected_capabilities": list(detected or []),
@@ -53,8 +64,7 @@ def _node_context(node: dict) -> dict:
         "self_test_capabilities": node.get("self_test_capabilities") or [],
         "last_self_test_at": node.get("last_self_test_at"),
         "compatibility_issue": worker_incompatibility(node.get("runtime")),
-        "modules": definition.get("modules", []),
-        "services": definition.get("services", []),
+        "modules": modules,
         "capability_backends": {
             item: CAPABILITY_BACKENDS.get(item, "Vertep runtime") for item in capabilities
         },
@@ -65,10 +75,9 @@ def _node_context(node: dict) -> dict:
 async def registration_token(request: Request):
     payload = await request.json()
     try:
-        if not isinstance(payload, dict):
+        if not isinstance(payload, dict) or set(payload) - {"ttl_seconds", "push_token"}:
             raise ValueError("Invalid registration token request")
-        return create_registration_token(str(payload.get("role", UNASSIGNED_NODE_ROLE)),
-                                         int(payload.get("ttl_seconds", 900)),
+        return create_registration_token(int(payload.get("ttl_seconds", 900)),
                                          push_token=bool(payload.get("push_token", False)))
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
@@ -79,7 +88,10 @@ async def registration_token(request: Request):
 async def register_node(request: Request):
     payload = await request.json()
     try:
-        if (not isinstance(payload, dict) or len(str(payload.get("registration_token", ""))) > 64
+        if (not isinstance(payload, dict)
+                or set(payload) - {"registration_token", "node_id", "version", "csr",
+                                   "enrollment_id", "capabilities", "hardware"}
+                or len(str(payload.get("registration_token", ""))) > 64
                 or len(str(payload.get("node_id", ""))) > 64 or len(str(payload.get("version", ""))) > 64
                 or len(str(payload.get("csr", ""))) > 16384
                 or len(str(payload.get("enrollment_id", "") or "")) > 128
@@ -91,7 +103,7 @@ async def register_node(request: Request):
         return enroll_node(str(payload.get("registration_token", "")), str(payload.get("node_id", "")),
                            payload.get("capabilities") or [], payload.get("hardware") or {},
                            str(payload.get("version", "unknown")), str(payload.get("csr", "")),
-                           payload.get("enrollment_id"), unassigned_only=payload.get("unassigned_only") is True)
+                           payload.get("enrollment_id"))
     except PermissionError as error:
         raise HTTPException(401, str(error)) from error
     except ValueError as error:
@@ -525,6 +537,8 @@ def node_detail(node_id: str):
     if not record and not live:
         raise HTTPException(404, "Node not found")
     merged = {**(record or {}), **(live or {})}
+    if record:
+        merged["allowed_capabilities"] = list(record.get("capabilities") or [])
     if live:
         merged["runtime"] = live
         merged["status"] = live.get("status", "OFFLINE")
@@ -579,18 +593,18 @@ async def update_node_capabilities(node_id: str, request: Request):
         None,
     )
     if worker is not None:
-        detected = set(worker.get("detected_capabilities") or worker.get("capabilities") or record["capabilities"])
-        effective = sorted(detected & set(record["capabilities"])) if detected else list(record["capabilities"])
-        worker["allowed_capabilities"] = list(record["capabilities"])
-        worker["capabilities"] = effective
-        if record.get("role") == UNASSIGNED_NODE_ROLE:
-            worker["system_only"] = not bool(record["capabilities"])
-            if worker["system_only"]:
-                worker["supported_tasks"] = []
-        if (worker.get("self_test") or {}).get("status") == "PASSED" and (
-            (worker.get("self_test") or {}).get("role") == worker.get("role")
-        ):
-            worker["tested_capabilities"] = list(effective)
+        detected = set(worker.get("detected_capabilities") or [])
+        approved = set(record["capabilities"])
+        effective = detected & approved
+        attested = set(worker.get("tested_capabilities") or [])
+        worker["allowed_capabilities"] = sorted(approved)
+        worker["capabilities"] = sorted(effective)
+        worker["tested_capabilities"] = sorted(effective & attested)
+        worker["system_only"] = not bool(approved)
+        if worker["system_only"]:
+            worker["supported_tasks"] = []
+        if effective - attested:
+            worker["self_test_requested_at"] = utc_now()
         store.save_worker(worker)
     audit("node.capabilities", "allowed", node=node_id, actor=actor, allowed_capabilities=record["capabilities"])
     return node_detail(node_id)
@@ -724,7 +738,7 @@ async def refresh_node_token(node_id: str, request: Request):
                  and not item.get("revoked_at") and item.get("status") != "REVOKED"), None)
     if node is None:
         raise HTTPException(404, "Node is missing or revoked")
-    return {"jwt": issue_node_token(node_id, node["role"], int(node.get("credential_generation") or 1))}
+    return {"jwt": issue_node_token(node_id, int(node.get("credential_generation") or 1))}
 
 
 @router.post("/api/nodes/{node_id}/self-test")
@@ -733,23 +747,36 @@ async def submit_node_self_test(node_id: str, request: Request):
     if not _valid_worker_request(node_id, request):
         raise HTTPException(401, "Node credentials are not valid")
     payload = await request.json()
+    if not isinstance(payload, dict) or set(payload) - {"status", "capabilities"}:
+        raise HTTPException(422, "Invalid self-test payload")
     status = str(payload.get("status", "")).lower()
     capabilities = payload.get("capabilities") or []
-    if not isinstance(capabilities, list) or len(capabilities) > 32:
-        raise HTTPException(422, "Invalid capabilities payload")
+    if (status not in {"passed", "failed"} or not isinstance(capabilities, list)
+            or len(capabilities) > 32 or any(not isinstance(item, str) for item in capabilities)):
+        raise HTTPException(422, "Invalid self-test payload")
+    from ..dispatcher import current_tested_capabilities, worker_self_test_fresh
+    from ..node_registry import _node_record
+
+    node = _node_record(node_id)
+    if not node or node.get("revoked_at") or node.get("status") == "REVOKED":
+        raise HTTPException(404, "Node is missing or revoked")
+    live = store.workers.get(node_id)
+    if live is None:
+        live = next((item for item in store.load_workers() if item.get("node_name") == node_id), None)
+    if status == "passed" and (not live or not worker_self_test_fresh(live)):
+        raise HTTPException(409, "A fresh module-aware Worker heartbeat is required")
+    attested = (set(capabilities) & set(node.get("capabilities") or []) & current_tested_capabilities(live)
+                if status == "passed" else set())
     try:
-        record = record_self_test(node_id, status, capabilities)
+        record = record_self_test(node_id, status, sorted(attested))
     except KeyError as error:
         raise HTTPException(404, "Node is missing or revoked") from error
-    except ValueError as error:
-        raise HTTPException(422, str(error)) from error
-    live = store.workers.get(node_id)
     if live:
         live["runtime_status"] = record["runtime_status"]
         live["self_test_capabilities"] = record["self_test_capabilities"]
-        live["self_test"] = {"status": status.upper(), "role": live.get("role"),
-            "checked_at": record["last_self_test_at"], "capabilities": record["self_test_capabilities"]}
-        live["tested_capabilities"] = record["self_test_capabilities"] if status == "passed" else []
-        live.setdefault("self_test_at", record["last_self_test_at"])
+        if status == "failed":
+            live["self_test"] = {"status": "FAILED", "checked_at": record["last_self_test_at"],
+                                 "module_results": {}}
+        live["tested_capabilities"] = sorted(attested)
         store.save_worker(live)
     return record

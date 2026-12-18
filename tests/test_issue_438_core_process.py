@@ -15,10 +15,10 @@ def _claim(api, node):
 
 
 def _finish(api, node, task):
-    from worker.role_executor import execute_role_task
+    from tests.media_harness import execute_fixture_task
     response = api.post("/api/tasks/result", json={
         "node_name": node, "task_id": task["task_id"], "job_id": task["job_id"], "success": True,
-        "artifacts": execute_role_task("text", task), "error": None})
+        "artifacts": execute_fixture_task("text", task), "error": None})
     assert response.status_code == 200, response.text
 
 

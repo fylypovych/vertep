@@ -24,7 +24,6 @@ import redis
 from tests.acceptance_provenance import acceptance_provenance
 from tests import media_harness as harness
 from tests.script_llm_stub import staged_response
-from worker.role_executor import execute_role_task
 
 ROOT = Path(__file__).resolve().parents[1]
 TOKEN = "text-process-worker-token"
@@ -170,14 +169,43 @@ def contour(tmp_path, monkeypatch, request):
             log.close()
 
 
-def heartbeat(api, *, passed=True, node=NODE):
-    body = {"node_name": node, "role": "text", "status": "FREE", "vram_mb": 0,
-            "capabilities": ["text_generation"], "supported_tasks": ["text"],
-            "voice_catalog": {"voices": ["uk"], "models": ["process-model"]}}
+def process_worker_headers(api, node):
+    return {"x-vertep-token": getattr(api, "_fixture_node_tokens", {})[node]}
+
+
+def process_worker_heartbeat(api, node, modules, capabilities, tasks, *, passed=True, vram_mb=0, **extra):
+    """Register against the running CORE, then issue explicit admin grants."""
+    from tempfile import TemporaryDirectory
+    from core.node_registry import create_node_csr
+    from core.protocol.task import PROTOCOL_VERSION
+    from core.version import WORKER_API, application_version
+
+    tokens = getattr(api, "_fixture_node_tokens", {})
+    if node not in tokens:
+        offer = api.post("/api/nodes/registration-tokens", json={})
+        assert offer.status_code == 200, offer.text
+        with TemporaryDirectory(prefix="process-fixture-pki-") as pki:
+            csr = create_node_csr(node, Path(pki))
+        enrolled = api.post("/api/nodes/register", json={"registration_token": offer.json()["token"],
+            "node_id": node, "hardware": {}, "version": application_version(), "csr": csr})
+        assert enrolled.status_code == 200, enrolled.text
+        assert enrolled.json()["configuration"]["capabilities"] == []
+        tokens[node] = enrolled.json()["jwt"]
+        api._fixture_node_tokens = tokens
+    granted = api.put(f"/api/nodes/{node}/capabilities", json={"allowed_capabilities": capabilities})
+    assert granted.status_code == 200, granted.text
+    body = {"node_name": node, "status": "FREE", "vram_mb": vram_mb, "worker_api": WORKER_API,
+            "protocol_version": PROTOCOL_VERSION, "capabilities": capabilities,
+            "detected_capabilities": capabilities, "supported_tasks": tasks, **extra}
     if passed:
-        body["self_test"] = {"status": "PASSED", "role": "text", "checked_at": datetime.now(timezone.utc).isoformat()}
-    response = api.post("/api/workers/heartbeat", json=body)
+        body["self_test"] = harness.worker_probe(set(modules))
+    response = api.post("/api/workers/heartbeat", json=body, headers=process_worker_headers(api, node))
     assert response.status_code == 200, response.text
+
+
+def heartbeat(api, *, passed=True, node=NODE):
+    process_worker_heartbeat(api, node, {"text"}, ["text_generation"], ["text"], passed=passed,
+                             voice_catalog={"voices": ["uk"], "models": ["process-model"]})
 
 
 def create(api):
@@ -208,7 +236,7 @@ def claim_wait(api):
 
 def result(api, task, *, success=True):
     assert task, "claim returned no task"
-    artifacts = execute_role_task("text", task) if success else []
+    artifacts = harness.execute_fixture_task("text", task) if success else []
     response = api.post("/api/tasks/result", json={"node_name": NODE, "task_id": task["task_id"],
         "job_id": task["job_id"], "success": success, "artifacts": artifacts,
         "error": None if success else "controlled Text failure"})

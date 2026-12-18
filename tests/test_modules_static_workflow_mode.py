@@ -6,8 +6,6 @@ standard installation (no WORKFLOW_DEFINITIONS_ROOT) answered the «Модулі
 the static mode and a Worker heartbeat with its module inventory.
 """
 
-from datetime import datetime, timezone
-
 import pytest
 from fastapi.testclient import TestClient
 
@@ -30,13 +28,13 @@ def static_core(tmp_path, monkeypatch):
 
 
 def test_the_module_catalog_registry_and_node_reports_work_without_dynamic_workflows(static_core, monkeypatch):
-    monkeypatch.setenv("NODE_ROLE", "text")
+    from tests import media_harness as media
+    from worker import node_role
+    monkeypatch.setattr(node_role, "modular_plan", lambda: {"schema": 2, "selected_modules": ["text"]})
     from worker.migration import inventory
-    beat = static_core.post("/api/workers/heartbeat", headers={"X-Vertep-Token": TOKEN}, json={
-        "node_name": "text-node", "role": "text", "status": "FREE", "runtime_instance_id": "text-node-1",
-        "capabilities": ["text_generation"], "gpu_available": False, "vram_mb": 0, "cpu_cores": 4,
-        "ram_mb": 8192, "module_inventory": inventory(),
-        "self_test": {"status": "PASSED", "role": "text", "checked_at": datetime.now(timezone.utc).isoformat()}})
+    beat = media.heartbeat(static_core, "text-node", capabilities=["text_generation"], vram_mb=0,
+                           cpu_cores=4, ram_mb=8192, status="FREE", runtime_instance_id="text-node-1",
+                           gpu_available=False, module_inventory=inventory())
     assert beat.status_code == 200, beat.text
     assert beat.json()["workflow_execution_enabled"] is False  # still the static pipeline
 

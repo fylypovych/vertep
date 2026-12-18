@@ -47,9 +47,9 @@ export function checkReason(detail: string): string {
 const INCIDENT_GAP_MS = 60_000;
 
 /** Fold repeated polling of one failure; separate incidents and the original events stay. */
-export function stateChanges<T extends { checks: Record<string, unknown>; status: string; role: string; timestamp?: string }>(history: T[]): T[] {
-  const signature = (item: T) => JSON.stringify([item.role, item.status,
-    item.checks['required'], item.checks['selected_roles'], serviceChecks(item.checks)]);
+export function stateChanges<T extends { checks: Record<string, unknown>; status: string; component: string; timestamp?: string }>(history: T[]): T[] {
+  const signature = (item: T) => JSON.stringify([item.component, item.status,
+    item.checks['required'], item.checks['selected_modules'], serviceChecks(item.checks)]);
   return history.filter((entry, index) => {
     if (!index) return true;
     const previous = history[index - 1];

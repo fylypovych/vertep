@@ -7,13 +7,14 @@ from unittest.mock import Mock
 import pytest
 
 from core.protocol.task import TaskClaim, TaskRequest, TaskComplete, TaskCancel
+from tests.media_harness import ready_worker
 from worker.protocol.handler import WorkerProtocolHandler
 
 
 def test_worker_version_ownership_and_core_only_renewal():
     worker = WorkerProtocolHandler("worker")
     worker.capabilities = {"text_generation"}
-    request = TaskRequest("task", "job", "text", "text_generation", {}, vram_mb=0, lease_id="current")
+    request = TaskRequest("task", "job", "text_generation", {}, vram_mb=0, lease_id="current")
     assert worker.handle_task_assignment(request).accepted
     initial = worker.current_task.lease_expires_at
     worker.handle_heartbeat({})
@@ -74,10 +75,7 @@ def test_telegram_revision_reexecutes_and_rejects_old_approval(tmp_path, monkeyp
     telegram.offer_workflows("chat", pending, "character")
     selected = telegram.select_workflow({}, "chat", "0", pending)
     runtime = workflow_runtime()
-    now = datetime.now(timezone.utc).isoformat()
-    worker = {"node_name": "worker", "role": "text", "status": "READY", "last_seen": now,
-              "capabilities": ["text_generation"], "tested_capabilities": ["text_generation"],
-              "self_test": {"status": "PASSED", "role": "text", "checked_at": now}}
+    worker = ready_worker("text", node_name="worker", status="READY", capabilities=["text_generation"])
     store.workers["worker"] = worker
     transport = runtime.register(worker)
     runtime.tick()

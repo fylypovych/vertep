@@ -10,11 +10,11 @@ import time
 
 import pytest
 
-from tests.test_text_redis_process import contour, heartbeat, create, claim, claim_wait, result, get_job, wait
+from tests.test_text_redis_process import (contour, heartbeat, create, claim, claim_wait, result, get_job, wait,
+                                           process_worker_heartbeat, process_worker_headers)
 from tests.test_voice_http_acceptance import runtime
 from tests import media_harness as harness
 from tests.acceptance_provenance import acceptance_provenance
-from worker.role_executor import execute_role_task
 from tests.test_publisher_durable_reconciliation import _PLATFORMS
 
 
@@ -38,22 +38,20 @@ def _allow_channels(api, job_id, secrets):
         assert allowed.status_code == 200, allowed.text
 
 
-def worker(api, node, role, capabilities, supported, *, vram_mb=4096, **fields):
-    from datetime import datetime, timezone
-    response = api.post("/api/workers/heartbeat", json={"node_name": node, "role": role,
-        "status": "FREE", "vram_mb": vram_mb, "capabilities": capabilities, "supported_tasks": supported,
-        "self_test": {"status": "PASSED", "role": role, "checked_at": datetime.now(timezone.utc).isoformat()}, **fields})
-    assert response.status_code == 200, response.text
+def worker(api, node, module_id, capabilities, supported, *, vram_mb=4096, **fields):
+    process_worker_heartbeat(api, node, {module_id}, capabilities, supported, vram_mb=vram_mb, **fields)
 
 
 def take(api, node, supported):
-    response = api.post("/api/tasks/claim", json={"node_name": node, "vram_mb": 4096, "supported_tasks": supported})
+    response = api.post("/api/tasks/claim", headers=process_worker_headers(api, node),
+                        json={"node_name": node, "vram_mb": 4096, "supported_tasks": supported})
     assert response.status_code == 200, response.text
     return response.json()["task"]
 
 
 def submit(api, task, node, artifacts):
-    return api.post("/api/tasks/result", json={"job_id": task["job_id"], "task_id": task["task_id"],
+    return api.post("/api/tasks/result", headers=process_worker_headers(api, node),
+                    json={"job_id": task["job_id"], "task_id": task["task_id"],
         "node_name": node, "success": True, "artifacts": artifacts})
 
 
@@ -64,14 +62,14 @@ def image(api, task):
     assert response.status_code == 200, response.text
 
 
-def assemble_media(contour, job_id, *, worker_role="gpu"):
+def assemble_media(contour, job_id, *, module_id="image"):
     from adapters.providers.video_engines import NativeVertepEngine
     from core.engine_config import engine_snapshot_fields
 
     api = contour["api"]
     node = "process-assembly"
-    vram_mb = 0 if worker_role == "text" else 4096
-    worker(api, node, worker_role, ["video_assembly"], ["assembly"], vram_mb=vram_mb)
+    vram_mb = 0 if module_id == "text" else 4096
+    worker(api, node, module_id, ["video_assembly"], ["assembly"], vram_mb=vram_mb)
     engine = {**engine_snapshot_fields(NativeVertepEngine()), "ready": True}
 
     def claim_assembly():
@@ -88,17 +86,15 @@ def assemble_media(contour, job_id, *, worker_role="gpu"):
     # A small render keeps concurrent test processes within the lease budget.
     render = (
         "import json, sys; from adapters.ffmpeg import FFmpegAdapter; "
-        "from worker.role_executor import execute_role_task; "
+        "from tests.media_harness import execute_fixture_task; "
         "task = json.load(sys.stdin); "
         "FFmpegAdapter.PRESETS[task.get('preset') or ''] = (320, 180, 25); "
-        f"print(json.dumps(execute_role_task({worker_role!r}, task)))"
+        f"print(json.dumps(execute_fixture_task({module_id!r}, task)))"
     )
     with subprocess.Popen(
         [sys.executable, "-c", render],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-        env={**os.environ, "JOB_ROOT": str(contour["root"] / "jobs"),
-             "NODE_ROLE": worker_role, "SUPPORTED_TASKS": "assembly",
-             "NODE_CAPABILITIES": "video_assembly", "WORKER_REQUIRE_GPU": "false"},
+        env={**os.environ, "JOB_ROOT": str(contour["root"] / "jobs")},
     ) as process:
         try:
             payload = json.dumps(task)
@@ -110,7 +106,7 @@ def assemble_media(contour, job_id, *, worker_role="gpu"):
                 except subprocess.TimeoutExpired:
                     assert time.monotonic() < deadline, "Assembly Worker timed out"
                     payload = None
-                    worker(api, node, "gpu", ["video_assembly"], ["assembly"],
+                    worker(api, node, "image", ["video_assembly"], ["assembly"],
                            current_job=job_id, current_task=task["task_id"])
                     renewed = api.post("/api/tasks/renew", json={
                         "node_name": node, "task_id": task["task_id"],
@@ -128,7 +124,7 @@ def assemble_media(contour, job_id, *, worker_role="gpu"):
 def prepare_media(contour):
     api = contour["api"]
     heartbeat(api)
-    worker(api, "process-gpu", "gpu", ["image_generation"], ["image"])
+    worker(api, "process-gpu", "image", ["image_generation"], ["image"])
     job_id = create(api)
     response, _ = result(api, claim(api))
     assert response.status_code == 200, response.text
@@ -159,7 +155,7 @@ def voiced(runtime, contour):
     voice = {"provider": "espeak-ng", "model": "espeak-ng", "voice": "uk", "language": "uk", "speed": 160}
     (contour["root"] / "characters" / "processchar" / "voice.json").write_text(json.dumps(voice))
     contour["script_response"]["scenes"][0]["voiceover"] = "Вітаю. Це справжнє озвучення для перевірки конвеєра."
-    worker(contour["api"], "process-voice", "voice", ["speech_synthesis"], ["voice"],
+    worker(contour["api"], "process-voice", "audio", ["speech_synthesis"], ["voice"],
            runtime_instance_id="voice-first",
            voice_catalog={"voices": ["uk"], "models": ["espeak-ng"], "providers": ["espeak-ng"], "languages": ["uk"]})
     return contour
@@ -173,7 +169,7 @@ def test_actual_voice_audio_assembly_recovery(voiced, case, record_property):
     wait(lambda: get_job(api, job_id)["status"] == "TTS_GENERATING")
     task = take(api, "process-voice", ["voice"])
     assert task and task["task"] == "voice"
-    [artifact] = execute_role_task("voice", task)
+    [artifact] = harness.execute_fixture_task("audio", task)
     if case == "cancel":
         assert api.post(f"/api/jobs/{job_id}/cancel").status_code == 200
         assert submit(api, task, "process-voice", [artifact]).status_code == 409
@@ -181,7 +177,7 @@ def test_actual_voice_audio_assembly_recovery(voiced, case, record_property):
         return
     if case == "restart":
         voiced["restart"]("core")
-        worker(api, "process-voice", "voice", ["speech_synthesis"], ["voice"],
+        worker(api, "process-voice", "audio", ["speech_synthesis"], ["voice"],
                runtime_instance_id="voice-second", voice_catalog={"voices": ["uk"], "models": ["espeak-ng"]})
         assert submit(api, task, "process-voice", [artifact]).status_code == 409
         wait(lambda: get_job(api, job_id)["status"] == "TTS_GENERATING")
@@ -197,15 +193,15 @@ def test_actual_voice_audio_assembly_recovery(voiced, case, record_property):
             return next((t for t in queue["ready"] if t["task"] == "voice" and t["task_id"] != task["task_id"]), None)
         wait(replacement_ready)
         assert submit(api, task, "process-voice", [artifact]).status_code == 409
-        worker(api, "process-voice", "voice", ["speech_synthesis"], ["voice"],
+        worker(api, "process-voice", "audio", ["speech_synthesis"], ["voice"],
                voice_catalog={"voices": ["uk"], "models": ["espeak-ng"]})
         recovered = wait(lambda: take(api, "process-voice", ["voice"]))
         task = recovered
-        [artifact] = execute_role_task("voice", task)
+        [artifact] = harness.execute_fixture_task("audio", task)
     response = submit(api, task, "process-voice", [artifact])
     assert response.status_code == 200, response.text
     assert submit(api, task, "process-voice", [artifact]).status_code == 409
-    assemble_media(voiced, job_id, worker_role="text")
+    assemble_media(voiced, job_id, module_id="text")
     job = get_job(api, job_id)
     root = voiced["root"] / "jobs" / job_id
     audio = [a for a in job["artifacts"] if a["kind"] == "audio"]

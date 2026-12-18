@@ -9,11 +9,11 @@ test('Health відокремлює metadata, optional і минулу GPU ві�
     if (path.endsWith('/health/history')) historyQueries.push(url.searchParams.get('changes') || '');
     if (path.endsWith('/health/history')) return route.fulfill({ json: { history: [
       // Two polls of one failure fold into one incident; the same failure an hour later is separate.
-      ...['10:00:00', '10:00:10', '11:00:00'].map(time => ({ timestamp: `2026-11-10T${time}Z`, role: 'core', status: 'UNHEALTHY',
-        checks: { role: 'core', checked_at: time, required: ['gpu'], gpu: [false, 'health_probe_failed'] } })),
+      ...['10:00:00', '10:00:10', '11:00:00'].map(time => ({ timestamp: `2026-11-10T${time}Z`, component: 'core', status: 'UNHEALTHY',
+        checks: { checked_at: time, required: ['gpu'], gpu: [false, 'health_probe_failed'] } })),
     ] } });
     if (path.endsWith('/health')) return route.fulfill({ json: { status: 'HEALTHY', service: 'core', jobs: 0, checks: {
-      role: 'core', checked_at: 'now', required: ['docker', 'core_api'], selected_roles: ['core'],
+      component: 'core', checked_at: 'now', required: ['docker', 'core_api'], selected_modules: [],
       docker: [true, 'health_probe_ok'], core_api: [true, 'local'], monitoring: [null, 'not-applicable'], backup: [true, 'writable: /app/backups'],
     } } });
     return route.fulfill({ json: {} });
@@ -41,11 +41,10 @@ test('Health відокремлює metadata, optional і минулу GPU ві�
   await expect(health).not.toContainText('Система справна');
 });
 
-for (const role of ['voice', 'publisher']) {
+for (const moduleId of ['audio', 'publisher']) {
   for (const terminal of ['SUCCEEDED', 'FAILED']) {
-    test.skip(`середовище ${role}: QUEUED → APPLYING → ${terminal}, reload`, async ({ page }) => {
+    test.skip(`середовище ${moduleId}: QUEUED → APPLYING → ${terminal}, reload`, async ({ page }) => {
       const active = ['text', 'backup', 'monitoring'];
-      const moduleId = role === 'voice' ? 'audio' : role;
       let state = '';
       const requests: string[][] = [];
       await page.route('**/api/**', async route => {
@@ -53,18 +52,18 @@ for (const role of ['voice', 'publisher']) {
         const path = new URL(request.url()).pathname;
         if (path.endsWith('/session')) return route.fulfill({ json: { authenticated: true, user: 'admin', username: 'admin', role: 'admin' } });
         if (path.endsWith('/nodes/module-catalog')) return route.fulfill({ json: {
-          nodes: [{ node_id: 'core', role: 'core' }],
-          modules: [{ module_id: moduleId, label: role, version: '1.0.0', state: 'INSTALLED',
-            runtime_role: role, placement: [], permissions: [],
+          nodes: [{ node_id: 'core', is_core_local: true }],
+          modules: [{ module_id: moduleId, label: moduleId, version: '1.0.0', state: 'INSTALLED',
+            runtime_module: moduleId, placement: [], permissions: [],
             nodes: [{ node_id: 'core', compatible_reasons: [], runtime_missing: state !== 'SUCCEEDED', instance: null }] }],
         } });
-        if (path.endsWith('/system/roles')) {
+        if (path.endsWith('/system/modules')) {
           if (request.method() === 'POST') {
-            requests.push(request.postDataJSON().roles);
+            requests.push(request.postDataJSON().selected_modules);
             state = 'QUEUED';
           }
           return route.fulfill({ json: {
-            active_roles: state === 'SUCCEEDED' ? [...active, role] : active,
+            active_modules: state === 'SUCCEEDED' ? [...active, moduleId] : active,
             queued: ['QUEUED', 'APPLYING'].includes(state),
             deployment: { state, phase: state === 'APPLYING' ? 'VERIFYING' : state,
               error: state === 'FAILED' ? 'Не вдалося запустити службу' : null },
@@ -77,7 +76,7 @@ for (const role of ['voice', 'publisher']) {
       const prepare = page.getByTestId(`prepare-core-${moduleId}`);
       const deployment = page.getByTestId('deployment-state');
       await prepare.click();
-      await expect.poll(() => requests).toEqual([[...active, role]]);
+      await expect.poll(() => requests).toEqual([[...active, moduleId]]);
       await page.reload();
       await expect(prepare).toBeDisabled({ timeout: 10000 });
       await expect(deployment).toHaveText('Очікує системного виконавця', { timeout: 10000 });
@@ -102,7 +101,7 @@ test('застарілий запит показує діагностику exec
     const path = new URL(route.request().url()).pathname;
     const json = path.endsWith('/session') ? { authenticated: true, user: 'admin', username: 'admin', role: 'admin' }
       : path.endsWith('/nodes/module-catalog') ? { modules: [], nodes: [] }
-      : path.endsWith('/system/roles') ? { active_roles: [], requested_roles: ['voice'], queued: true,
+      : path.endsWith('/system/modules') ? { active_modules: [], requested_modules: ['audio'], queued: true,
         deployment: { state: 'QUEUED', stalled: true, message: 'Системний виконавець не прийняв запит. Перевірте службу розгортання.' } } : {};
     return route.fulfill({ json });
   });

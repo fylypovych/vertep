@@ -3,7 +3,7 @@ import { HttpClient, HttpHeaders } from '@angular/common/http';
 import { Observable } from 'rxjs';
 import { catchError } from 'rxjs/operators';
 import { BaseApiService } from './base-api.service';
-import { SetupStatus, SetupHealth, SetupCompleteResult, SetupConfigResponse } from '../models';
+import { SetupAction, SetupStatus, SetupHealth, SetupCompleteResult, SetupConfigResponse } from '../models';
 
 /**
  * Setup domain client: first-run wizard state/health/completion.
@@ -22,8 +22,10 @@ export class SetupApiService {
     return this.http.get<SetupStatus>(`${this.base.url}/setup`, { headers: this.tokenHeaders(token) }).pipe(catchError(this.base.handleError));
   }
 
-  health(token: string): Observable<SetupHealth> {
-    return this.http.get<SetupHealth>(`${this.base.url}/setup/health`, { headers: this.tokenHeaders(token) }).pipe(catchError(this.base.handleError));
+  health(token: string, setupAction?: SetupAction, selectedModules: string[] = []): Observable<SetupHealth> {
+    return this.http.get<SetupHealth>(`${this.base.url}/setup/health`, { headers: this.tokenHeaders(token),
+      params: setupAction ? { setup_action: setupAction, selected_modules: selectedModules.join(',') } : {},
+    }).pipe(catchError(this.base.handleError));
   }
 
   complete(token: string, payload: SetupCompletePayload): Observable<SetupCompleteResult> {
@@ -37,7 +39,8 @@ export class SetupApiService {
 
 /** Typed payload accepted by POST /api/setup/complete. */
 export interface SetupCompletePayload {
-  role?: string;
+  setup_action: SetupAction;
+  selected_modules?: string[];
   installation_id?: string;
   config?: Record<string, unknown>;
 }

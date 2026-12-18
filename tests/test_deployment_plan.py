@@ -1,91 +1,89 @@
-import importlib.util
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
-
-def module():
-    spec = importlib.util.spec_from_file_location("deployment_plan", Path("scripts/deployment-plan.py"))
-    value = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(value)
-    return value
+from core.deployment_plan import verify_plan
 
 
-def test_each_role_has_an_isolated_valid_plan():
-    from core.deployment_plan import deployment_services, execution_profiles
-    planner = module()
-    roles = execution_profiles(deployment_services(Path("config/deployment-services.json")))
-    for role, definition in roles.items():
-        if not isinstance(definition, dict):
-            continue
-        plan = planner.create_plan(roles, role, "1.2.3")
-        assert planner.verify_plan(plan)
-        assert plan["services"] == definition["services"]
-    assert "postgres" not in planner.create_plan(roles, "image", "1.2.3")["services"]
-    assert "worker" not in planner.create_plan(roles, "core", "1.2.3")["services"]
-    assert {"ollama", "backup-service", "monitoring"}.isdisjoint(
-        planner.create_plan(roles, "core", "1.2.3")["services"])
+def test_native_plan_command_uses_module_ids(tmp_path):
+    output = tmp_path / "deployment-plan.json"
+    subprocess.run([sys.executable, "scripts/deployment-plan.py",
+                    "config/deployment-services.json", "--node-kind", "worker",
+                    "--version", "1.2.3", "--modules", "audio", "image",
+                    "--output", str(output)], check=True)
+    plan = json.loads(output.read_text(encoding="utf-8"))
+    assert plan["system_components"] == ["worker"]
+    assert plan["selected_modules"] == ["audio", "image"]
+    assert verify_plan(plan)
 
 
-def test_plan_tampering_and_unknown_roles_fail():
-    from core.deployment_plan import deployment_services, execution_profiles
-    planner = module()
-    roles = execution_profiles(deployment_services(Path("config/deployment-services.json")))
-    plan = planner.create_plan(roles, "core", "1.2.3")
+def test_each_module_has_a_valid_worker_plan():
+    from core.deployment_plan import create_modular_plan, deployment_services
+
+    inventory = deployment_services(Path("config/deployment-services.json"))
+    for module_id, services in inventory["modules"].items():
+        plan = create_modular_plan(inventory, "worker", "1.2.3", [module_id])
+        assert verify_plan(plan)
+        assert plan["system_components"] == ["worker"]
+        assert plan["selected_modules"] == [module_id]
+        assert set(plan["services"]) == set(inventory["worker"]) | set(services)
+        assert set(plan["capabilities"]) == set(inventory["execution"][module_id]["capabilities"])
+        assert "postgres" not in plan["services"]
+
+
+def test_plan_tampering_and_unknown_modules_fail():
+    from core.deployment_plan import create_modular_plan, deployment_services
+
+    inventory = deployment_services(Path("config/deployment-services.json"))
+    plan = create_modular_plan(inventory, "core", "1.2.3", [])
     plan["services"].append("worker")
-    assert not planner.verify_plan(plan)
+    assert not verify_plan(plan)
     with pytest.raises(ValueError):
-        planner.create_plan(roles, "unknown", "1.2.3")
+        create_modular_plan(inventory, "core", "1.2.3", ["unknown"])
+    with pytest.raises(ValueError):
+        create_modular_plan(inventory, "unknown", "1.2.3", [])
 
 
-def test_packaged_service_inventory_writes_plans_without_role_fields():
-    from core.deployment_plan import execution_profiles, plan_scope
-    planner = module()
-    inventory = json.loads(Path("config/deployment-services.json").read_text())
-    roles = execution_profiles(inventory)
-    selections = [(role, []) for role, definition in roles.items() if isinstance(definition, dict)]
-    selections.append(("core", ["image", "text", "audio", "backup", "monitoring", "publisher"]))
-    for role, extras in selections:
-        expected = planner.create_plan(roles, role, "1.2.3", extras)
-        actual = planner.create_plan(roles, role, "1.2.3", extras, inventory=inventory)
-        if role == "core" and not extras:
-            assert actual["services"] == list(dict.fromkeys(expected["services"] + inventory["worker"]))
-            assert actual["system_components"] == ["core", "worker"]
-        else:
-            assert actual["services"] == expected["services"]
-        assert actual["capabilities"] == expected["capabilities"]
-        assert actual["schema"] == 2 and planner.verify_plan(actual)
-        assert {"role", "additional_roles"}.isdisjoint(actual)
-        assert plan_scope(actual) == ("core" if role == "core" else "worker", actual["selected_modules"])
+def test_native_plan_schema_and_digest_do_not_change():
+    from core.deployment_plan import create_modular_plan, deployment_request_fields, deployment_services
+
+    inventory = deployment_services(Path("config/deployment-services.json"))
+    expected = {'core': '29142c732f03b71ffed871d05289343acea922805149885c0ceebcbbce21b27a', 'worker': '7c42f1f2846c9a59cd9da2db9071b48c27b4183d5a921b2dfeb114a2c12ba940'}
+    for component, previous_digest in expected.items():
+        plan = create_modular_plan(inventory, component, "1.2.3", [])
+        assert plan["schema"] == 2 and verify_plan(plan)
+        assert plan["sha256"] == previous_digest
+        assert {"role", "additional_roles"}.isdisjoint(plan)
+        assert deployment_request_fields(plan) == {
+            "schema": 2, "version": "1.2.3", "plan_sha256": previous_digest,
+            "system_components": plan["system_components"], "selected_modules": [],
+        }
 
 
 def test_unassigned_worker_plan_has_only_system_services():
-    from core.deployment_plan import plan_scope
+    from core.deployment_plan import create_modular_plan, deployment_services, plan_scope
 
-    planner = module()
-    inventory = json.loads(Path("config/deployment-services.json").read_text())
-    plan = planner.create_plan({}, "worker", "1.2.3", inventory=inventory)
+    inventory = deployment_services(Path("config/deployment-services.json"))
+    plan = create_modular_plan(inventory, "worker", "1.2.3", [])
     assert plan_scope(plan) == ("worker", [])
     assert plan["services"] == inventory["worker"]
     assert plan["selected_modules"] == plan["capabilities"] == []
-    assert planner.verify_plan(plan)
-    with pytest.raises(ValueError, match="unassigned node"):
-        planner.create_plan({}, "worker", "1.2.3", ["image"], inventory=inventory)
+    assert verify_plan(plan)
 
 
 def test_core_plan_can_combine_modules_deterministically():
-    from core.deployment_plan import deployment_services, execution_profiles
-    planner = module()
+    from core.deployment_plan import create_modular_plan, deployment_services
+
     inventory = deployment_services(Path("config/deployment-services.json"))
-    roles = execution_profiles(inventory)
-    plan = planner.create_plan(roles, "core", "1.2.3", ["text", "image", "text"], inventory=inventory)
+    plan = create_modular_plan(inventory, "core", "1.2.3", ["text", "image", "text"])
     assert plan["selected_modules"] == ["image", "text"]
     assert {"core", "worker", "comfyui", "ollama"} <= set(plan["services"])
     assert {"image_generation", "text_generation"} <= set(plan["capabilities"])
-    assert planner.verify_plan(plan)
-    with pytest.raises(ValueError, match="only be activated on Core"):
-        planner.create_plan(roles, "image", "1.2.3", ["text"])
+    assert verify_plan(plan)
+    assert plan == create_modular_plan(inventory, "core", "1.2.3", ["image", "text"])
 
 
 def test_update_agent_has_no_docker_socket():
@@ -127,7 +125,7 @@ def test_host_identity_comes_from_applied_system_components(tmp_path):
 
     path = tmp_path / "deployment-plan.json"
     assert deployed_node_kind(tmp_path) is None
-    path.write_text(json.dumps({"role": "gpu"}))
+    path.write_text(json.dumps({"schema": 1}))
     assert deployed_node_kind(tmp_path) is None
     path.write_text(json.dumps({"schema": 2, "system_components": ["worker"], "selected_modules": ["image"]}))
     assert deployed_node_kind(tmp_path) == "worker"
@@ -135,17 +133,15 @@ def test_host_identity_comes_from_applied_system_components(tmp_path):
     assert deployed_node_kind(tmp_path) == "core"
 
 
-def test_packaged_execution_profiles_operate_without_legacy_role_catalog(tmp_path, monkeypatch):
-    from core.deployment_plan import create_plan
-    from core.node_registry import node_roles
+def test_packaged_execution_profiles_use_exact_module_ids(tmp_path, monkeypatch):
+    from core.deployment_plan import create_modular_plan, deployment_services, execution_profiles
 
     location = tmp_path / "signed-deployment.json"
-    inventory = json.loads(Path("config/deployment-services.json").read_text())
-    location.write_text(json.dumps(inventory))
-    monkeypatch.setenv("NODE_ROLES_FILE", str(tmp_path / "missing-catalog.json"))
+    location.write_bytes(Path("config/deployment-services.json").read_bytes())
     monkeypatch.setenv("VERTEP_DEPLOYMENT_FILE", str(location))
-    assert node_roles()["image"]["capabilities"] == inventory["execution"]["image"]["capabilities"]
-    plan = create_plan({}, "core", "1.2.3", ["text", "voice"], inventory=inventory)
+    inventory = deployment_services()
+    assert execution_profiles(inventory)["image"]["capabilities"] == inventory["execution"]["image"]["capabilities"]
+    plan = create_modular_plan(inventory, "core", "1.2.3", ["text", "audio"])
     assert plan["selected_modules"] == ["audio", "text"]
     assert {"text_generation", "speech_synthesis"} <= set(plan["capabilities"])
     assert "worker" in plan["services"]

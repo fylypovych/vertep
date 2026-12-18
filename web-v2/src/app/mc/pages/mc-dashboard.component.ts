@@ -8,7 +8,7 @@ import { SystemApiService } from '../../core/api/system.api';
 import { WorkersApiService } from '../../core/api/workers.api';
 import { JobsApiService } from '../../core/api/jobs.api';
 import { Worker, Job } from '../../core/models';
-import { roleLabel, computeJobStatistics } from '../../core/presentation';
+import { nodePlacementLabel, computeJobStatistics } from '../../core/presentation';
 import { LoadingStateComponent } from '../../shared/loading-state.component';
 import { ErrorStateComponent } from '../../shared/error-state.component';
 import { RemoteState } from '../../core/state/remote-state';
@@ -38,7 +38,7 @@ interface ResourceRow {
 }
 
 interface ArchitectureItem {
-  role: string;
+  placement: string;
   label: string;
   count: number;
   capabilities: string[];
@@ -128,7 +128,7 @@ interface StatusCounts {
               </div>
               @if (architectureItems.length > 0) {
                 <div class="ml-4 space-y-1 border-l-2 border-border pl-4">
-                  @for (item of architectureItems; track item.role) {
+                  @for (item of architectureItems; track item.placement) {
                     <div class="flex items-center text-sm gap-2">
                       <span class="w-2 h-2 rounded-full bg-void-mint flex-shrink-0"></span>
                       <span class="text-foreground min-w-0 truncate">{{ (item.label) | t }}</span>
@@ -287,15 +287,16 @@ export class McDashboardComponent implements OnInit {
         this.onlineWorkers = workers.filter((w: any) => ONLINE.includes(w.status)).length;
         const groups: Record<string, { count: number; capabilities: Set<string> }> = {};
         workers.filter((w: any) => ONLINE.includes(w.status)).forEach((w: any) => {
-          if (!groups[w.role]) {
-            groups[w.role] = { count: 0, capabilities: new Set() };
+          const placement = w.is_core_local === true ? 'core' : 'worker';
+          if (!groups[placement]) {
+            groups[placement] = { count: 0, capabilities: new Set() };
           }
-          groups[w.role].count++;
-          (w.capabilities || []).forEach((c: any) => groups[w.role].capabilities.add(c));
+          groups[placement].count++;
+          (w.capabilities || []).forEach((c: any) => groups[placement].capabilities.add(c));
         });
-        this.architectureItems = Object.entries(groups).map(([role, data]) => ({
-          role,
-          label: roleLabel(role),
+        this.architectureItems = Object.entries(groups).map(([placement, data]) => ({
+          placement,
+          label: nodePlacementLabel(placement === 'core'),
           count: data.count,
           capabilities: Array.from(data.capabilities),
         }));
@@ -364,6 +365,5 @@ export class McDashboardComponent implements OnInit {
     return [...base, { label: 'GPU', value, colorClass: 'progress-void-violet', detail }];
   }
 
-  roleLabel(role: string): string { return roleLabel(role); }
   metric(value: number | null): string { return value == null ? 'Немає даних' : value.toLocaleString(this.i18n.locale); }
 }

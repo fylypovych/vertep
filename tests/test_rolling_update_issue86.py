@@ -8,6 +8,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from core.version import WORKER_API
+from datetime import datetime, timezone
+
 from core.rolling_update import (
     cancel_rollout,
     reconcile_rollout,
@@ -33,7 +36,7 @@ def _worker_headers(node_name: str) -> dict:
 
 def _bound_test(node_id, *, checked_at, status="PASSED"):
     request = _node_request(node_id)
-    test = {"status": status, "checked_at": checked_at}
+    test = {"status": status, "module_results": {}, "checked_at": checked_at}
     if request:
         test.update({"nonce": request.get("nonce"),
                      "operation_id": request.get("operation_id"),
@@ -41,9 +44,8 @@ def _bound_test(node_id, *, checked_at, status="PASSED"):
     return test
 
 
-def _inject_self_test(workers, node_id, *, checked_at, status="PASSED", role="gpu"):
+def _inject_self_test(workers, node_id, *, checked_at, status="PASSED"):
     test = _bound_test(node_id, checked_at=checked_at, status=status)
-    test.setdefault("role", role)
     workers[node_id]["self_test"] = test
     return test
 
@@ -373,7 +375,7 @@ def test_heartbeat_delivers_cancel_fence_and_worker_blocks_host_apply(monkeypatc
     cancel_rollout()
 
     response = TestClient(app).post(
-        "/api/workers/heartbeat", json={"node_name": "gpu-hb", "gpu_name": "stub"},
+        "/api/workers/heartbeat", json={"worker_api": WORKER_API, "node_name": "gpu-hb", "gpu_name": "stub"},
         headers=_worker_headers("gpu-hb"))
     assert response.status_code == 200
     control = response.json()
@@ -478,7 +480,7 @@ def test_forward_self_test_unbound_does_not_approve_node(monkeypatch, tmp_path):
     reconcile_rollout(workers)  # UPDATING -> SELF_TESTING (request issued)
 
     # Fresh PASSED result that lacks nonce/operation/target — blocked by binding only
-    workers["gpu-1"]["self_test"] = {"status": "PASSED", "role": "gpu",
+    workers["gpu-1"]["self_test"] = {"status": "PASSED", "module_results": {},
                                      "checked_at": "2099-12-31T23:59:59+00:00"}
     result = reconcile_rollout(workers)
     assert result["nodes"][0]["phase"] == "SELF_TESTING"
@@ -505,7 +507,7 @@ def test_rollback_unbound_self_test_does_not_complete(monkeypatch, tmp_path):
     rollback_ready_nodes(workers)
 
     workers["gpu-1"].update({"version": "1.0.0", "status": "READY"})
-    workers["gpu-1"]["self_test"] = {"status": "PASSED", "role": "gpu",
+    workers["gpu-1"]["self_test"] = {"status": "PASSED", "module_results": {},
                                      "checked_at": "2099-12-31T23:59:59+00:00"}
     result = reconcile_rollout(workers)
     assert result["state"] == "ROLLING_BACK"
@@ -652,7 +654,7 @@ def test_heartbeat_cancel_fence_ack_flow(monkeypatch, tmp_path):
     client = TestClient(app)
     start_rollout("2.0.0", ["gpu-fence"])
     response = client.post("/api/workers/heartbeat",
-                           json={"node_name": "gpu-fence", "gpu_name": "stub"},
+                           json={"worker_api": WORKER_API, "node_name": "gpu-fence", "gpu_name": "stub"},
                            headers=_worker_headers("gpu-fence"))
     assert response.status_code == 200, response.text
 
@@ -660,7 +662,7 @@ def test_heartbeat_cancel_fence_ack_flow(monkeypatch, tmp_path):
 
     # without the ack the worker is fenced out and the detail carries the token
     response = client.post("/api/workers/heartbeat",
-                           json={"node_name": "gpu-fence", "gpu_name": "stub"},
+                           json={"worker_api": WORKER_API, "node_name": "gpu-fence", "gpu_name": "stub"},
                            headers=_worker_headers("gpu-fence"))
     assert response.status_code == 409
     detail = response.json()["detail"]
@@ -670,7 +672,7 @@ def test_heartbeat_cancel_fence_ack_flow(monkeypatch, tmp_path):
     ack = {"operation_id": detail["rollout_operation_id"],
            "cancel_fence_token": token}
     response = client.post("/api/workers/heartbeat",
-                           json={"node_name": "gpu-fence", "gpu_name": "stub",
+                           json={"worker_api": WORKER_API, "node_name": "gpu-fence", "gpu_name": "stub",
                                  "cancel_fence_ack": ack},
                            headers=_worker_headers("gpu-fence"))
     assert response.status_code == 200, response.text
@@ -690,15 +692,17 @@ def test_heartbeat_delivers_bound_self_test_request(monkeypatch, tmp_path):
     client = TestClient(app)
     start_rollout("2.0.0", ["gpu-req"])
     response = client.post("/api/workers/heartbeat",
-                           json={"node_name": "gpu-req", "gpu_name": "stub",
-                                 "version": "1.0.0"},
+                           json={"worker_api": WORKER_API, "node_name": "gpu-req", "gpu_name": "stub",
+                                 "version": "1.0.0", "self_test": {"status": "PASSED",
+                                     "checked_at": datetime.now(timezone.utc).isoformat(), "module_results": {}}},
                            headers=_worker_headers("gpu-req"))
     assert response.status_code == 200, response.text
     assert response.json().get("self_test_request") is None
 
     response = client.post("/api/workers/heartbeat",
-                           json={"node_name": "gpu-req", "gpu_name": "stub",
-                                 "version": "2.0.0"},
+                           json={"worker_api": WORKER_API, "node_name": "gpu-req", "gpu_name": "stub",
+                                 "version": "2.0.0", "self_test": {"status": "PASSED",
+                                     "checked_at": datetime.now(timezone.utc).isoformat(), "module_results": {}}},
                            headers=_worker_headers("gpu-req"))
     assert response.status_code == 200, response.text
     control = response.json()
@@ -711,19 +715,21 @@ def test_heartbeat_delivers_bound_self_test_request(monkeypatch, tmp_path):
 
     # unbound PASSED — time guard passes, binding does not
     response = client.post("/api/workers/heartbeat", json={
+        "worker_api": WORKER_API,
         "node_name": "gpu-req", "gpu_name": "stub", "version": "2.0.0",
-        "self_test": {"status": "PASSED", "role": "gpu",
-                      "checked_at": "2099-12-31T23:59:59+00:00"}},
+        "self_test": {"status": "PASSED", "module_results": {},
+                      "checked_at": datetime.now(timezone.utc).isoformat()}},
         headers=_worker_headers("gpu-req"))
     assert response.status_code == 200, response.text
     assert rollout_status()["nodes"][0]["phase"] == "SELF_TESTING"
 
-    bound = {"status": "PASSED", "role": "gpu",
-             "checked_at": "2099-12-31T23:59:59+00:01",
+    bound = {"status": "PASSED", "module_results": {},
+             "checked_at": datetime.now(timezone.utc).isoformat(),
              "nonce": request["nonce"],
              "operation_id": request["operation_id"],
              "target_version": request["target_version"]}
     response = client.post("/api/workers/heartbeat", json={
+        "worker_api": WORKER_API,
         "node_name": "gpu-req", "gpu_name": "stub", "version": "2.0.0",
         "self_test": bound}, headers=_worker_headers("gpu-req"))
     assert response.status_code == 200, response.text

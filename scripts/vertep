@@ -23,12 +23,15 @@ import sys
 from pathlib import Path
 root = Path(sys.argv[1])
 sys.path.insert(0, str(root))
-from core.deployment_plan import deployed_node_kind
-print(deployed_node_kind(root / "config") or "")
+import json
+from core.deployment_plan import deployed_node_kind, verify_plan
+config = root / "config"
+plan = json.loads((config / "deployment-plan.json").read_text(encoding="utf-8"))
+print(deployed_node_kind(config, include_pending=True) if verify_plan(plan) else "")
 ' "$ROOT" 2>/dev/null) || plan_kind=
-role=${plan_kind:-${ROLE:-${NODE_ROLE:-unknown}}}
+node_kind=${plan_kind:-unknown}
 default_core_url=https://127.0.0.1:8443
-if [[ $role == worker && -n ${CORE_URL:-} ]]; then
+if [[ $node_kind == worker && -n ${CORE_URL:-} ]]; then
   default_core_url=$CORE_URL
 fi
 core_url=${VERTEP_CORE_URL:-${CORE_ADDRESS:-$default_core_url}}
@@ -77,10 +80,6 @@ sync_host_runtime(){
     install -m 0750 "$release_root/scripts/$executor" "$ROOT/scripts/$executor"
   done
   cp -a "$release_root/core"/. "$ROOT/core"/
-  if [[ -f "$release_root/config/node_roles.json" &&
-        ! "$release_root/config/node_roles.json" -ef "$ROOT/config/node_roles.json" ]]; then
-    install -m 0640 "$release_root/config/node_roles.json" "$ROOT/config/node_roles.json"
-  fi
   if [[ -f "$release_root/config/deployment-services.json" &&
         ! "$release_root/config/deployment-services.json" -ef "$ROOT/config/deployment-services.json" ]]; then
     install -m 0640 "$release_root/config/deployment-services.json" "$ROOT/config/deployment-services.json"
@@ -167,11 +166,13 @@ for line in sys.stdin:
 ' "$VERTEP_UPDATE_STATUS_FILE"
 }
 selected_runtime_services(){
-  python3 - "$ROOT/config/deployment-plan.json" "${GPU_VENDOR:-none}" <<'PY'
+  python3 - "${1:-$ROOT/config/deployment-plan.json}" "${GPU_VENDOR:-none}" <<'PY'
 import json, sys
 from pathlib import Path
 try:
     value = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+    if value.get("schema") != 2:
+        raise ValueError("native deployment plan required")
     for service in value.get("services", []):
         if service != "migrate" and not (service == "comfyui" and sys.argv[2] == "none"):
             print(service)
@@ -199,44 +200,6 @@ stage_update_payload(){
   fi
   [[ -f "$payload/VERSION" && "$(tr -d '[:space:]' < "$payload/VERSION")" == "$target_version" ]] \
     || { echo "Package VERSION does not match manifest" >&2; exit 1; }
-}
-rollback_runtime_services(){
-  python3 - "$ROOT/config/deployment-plan.json" "$ROOT/config/node_roles.json" "${1:-}" "${GPU_VENDOR:-none}" <<'PY'
-import json, sys
-from pathlib import Path
-
-plan_path, roles_path, role = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
-defaults = {
-    "worker": ["worker"],
-    "core": ["proxy", "web-ui", "core", "license-manager", "dispatcher", "scheduler", "certificate-manager", "postgres", "redis", "update-agent", "samba"],
-    "gpu": ["worker", "comfyui", "update-agent"],
-    "text": ["worker", "ollama", "update-agent"],
-    "voice": ["worker", "tts", "update-agent"],
-    "publisher": ["worker", "publisher-worker", "update-agent"],
-    "backup": ["worker", "backup-service", "update-agent"],
-    "monitoring": ["worker", "monitoring", "node-exporter", "log-store", "log-collector", "grafana", "update-agent"],
-    }
-services = []
-try:
-    plan = json.loads(plan_path.read_text(encoding="utf-8"))
-    if isinstance(plan, dict) and isinstance(plan.get("services"), list):
-        services = [s for s in plan["services"] if s != "migrate"]
-except (OSError, ValueError):
-    pass
-if not services and role:
-    try:
-        roles = json.loads(roles_path.read_text(encoding="utf-8"))
-        role_entry = roles.get(role) if isinstance(roles, dict) else None
-        if isinstance(role_entry, dict) and isinstance(role_entry.get("services"), list):
-            services = [s for s in role_entry["services"] if s != "migrate"]
-    except (OSError, ValueError):
-        pass
-if not services and role in defaults:
-    services = list(defaults[role])
-for service in services:
-    if not (service == "comfyui" and sys.argv[4] == "none"):
-        print(service)
-PY
 }
 # i.0.0.4.16: the pre-update copy holds .env, config and a database dump. openssl enc has
 # no authentication tag; SHA256SUMS sealed inside is checked again before any rollback.
@@ -298,7 +261,7 @@ case "${1:-status}" in
     exec python3 "$ROOT/scripts/vertep-cli.py" module "$@"
     ;;
   status)
-    if [[ "$role" == "worker" && -r "$ROOT/config/node-credentials.json" ]]; then
+    if [[ "$node_kind" == "worker" && -r "$ROOT/config/node-credentials.json" ]]; then
       payload=$(python3 - "$ROOT/config" "$core_url" <<'PYTHON'
 import json
 import ssl
@@ -327,7 +290,7 @@ except (OSError, ValueError, KeyError):
     print("{}")
 PYTHON
 )
-    elif [[ "$role" == "worker" ]]; then
+    elif [[ "$node_kind" == "worker" ]]; then
       payload=$(curl -fsS "${core_tls[@]}" --connect-timeout 3 -H "X-Vertep-Token: ${NODE_API_TOKEN:-}" "$core_url/api/node/status/${NODE_NAME:-unknown}" 2>/dev/null || printf '{}')
     elif [[ -n "${INTERNAL_API_KEY:-}" ]]; then
       payload=$(curl -fsS "${core_tls[@]}" --connect-timeout 3 -H "X-Vertep-Internal-Key: ${INTERNAL_API_KEY}" "$core_url/api/status" 2>/dev/null || printf '{}')
@@ -488,7 +451,7 @@ print("\x1f".join(str(s.get(k, "")) for k in ("request_id", "state", "progress",
     [[ -L "$ROOT/current" ]] && release_root="$ROOT/current"
     release_compose "$release_root" "$ROOT/.env"
     service=worker
-    if [[ "$role" == core* ]]; then service=core; fi
+    if [[ "$node_kind" == core ]]; then service=core; fi
     # The release the container was created for (.env at `up` time): a container left
     # running from the previous release keeps the old value. Older containers: image VERSION.
     "${compose[@]}" exec -T "$service" sh -c 'printenv VERTEP_VERSION || cat /app/VERSION'
@@ -508,7 +471,7 @@ print("\x1f".join(str(s.get(k, "")) for k in ("request_id", "state", "progress",
     set +a
     release_compose "$payload" "$env_file"
     mapfile -t services < <(selected_runtime_services)
-    if [[ "$role" == worker ]]; then
+    if [[ "$node_kind" == worker ]]; then
       services=(worker)
     else
       if [[ ${#services[@]} -eq 0 ]]; then
@@ -516,7 +479,7 @@ print("\x1f".join(str(s.get(k, "")) for k in ("request_id", "state", "progress",
         [[ -L "$ROOT/current" ]] && active_release="$ROOT/current"
         mapfile -t services < <(release_compose "$active_release" "$ROOT/.env"; "${compose[@]}" ps --status running --services)
       fi
-      if [[ "$role" == core* ]]; then services+=(migrate); fi
+      if [[ "$node_kind" == core ]]; then services+=(migrate); fi
     fi
     [[ ${#services[@]} -gt 0 ]] || { echo "No Vertep services selected for image prefetch" >&2; exit 1; }
     compose_with_progress pull --policy missing "${services[@]}"
@@ -544,6 +507,7 @@ print("\x1f".join(str(s.get(k, "")) for k in ("request_id", "state", "progress",
       || { echo "Update snapshot does not match the transaction and target" >&2; exit 1; }
     ;;
   apply-update)
+    [[ "$node_kind" == "core" || "$node_kind" == "worker" ]] || { echo "A valid native deployment plan is required to update" >&2; exit 1; }
     package=${2:-}
     target_version=${3:-}
     [[ -f "$package" && -n "$target_version" ]] || { echo "Signed update package and version are required" >&2; exit 2; }
@@ -590,7 +554,7 @@ print("\x1f".join(str(s.get(k, "")) for k in ("request_id", "state", "progress",
       [[ -e "$ROOT/$item" ]] && cp -a "$ROOT/$item" "$backup/" || true
       [[ "$item" == /* && -e "$item" ]] && cp -a "$item" "$backup/" || true
     done
-    if [[ "$role" == "core" || "$role" == "core-worker" ]]; then
+    if [[ "$node_kind" == "core" ]]; then
       backup_compose=(docker compose --env-file "$ROOT/.env" -f "$ROOT/docker-compose.yml")
       [[ "${GPU_VENDOR:-none}" == amd && -f "$ROOT/docker-compose.amd.yml" ]] \
         && backup_compose+=(-f "$ROOT/docker-compose.amd.yml")
@@ -605,8 +569,8 @@ print("\x1f".join(str(s.get(k, "")) for k in ("request_id", "state", "progress",
         -Atc 'SELECT version, applied_at FROM schema_migrations ORDER BY applied_at' > "$backup/migrations.log" 2>/dev/null || true
       "${backup_compose[@]}" exec -T -e "REDISCLI_AUTH=${REDIS_PASSWORD:-}" redis redis-cli SAVE >/dev/null
       "${backup_compose[@]}" cp redis:/data/dump.rdb "$backup/redis.rdb"
-      printf '{"role":"%s","created_at":"%s","target_version":"%s"}\n' \
-        "$role" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$target_version" > "$backup/inventory.json"
+      printf '{"node_kind":"%s","created_at":"%s","target_version":"%s"}\n' \
+        "$node_kind" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$target_version" > "$backup/inventory.json"
       # A rollback-safe release leaves the old code compatible with the data written
       # since this backup, so rollback must keep that data (i.0.0.4.9).
       [[ "${VERTEP_ROLLBACK_SAFE:-false}" == true ]] || touch "$backup/database-restore-required"
@@ -658,7 +622,7 @@ print("\x1f".join(str(s.get(k, "")) for k in ("request_id", "state", "progress",
     [[ "${GPU_VENDOR:-none}" == nvidia && -f "$release_root/docker-compose.nvidia.yml" ]] \
       && compose+=(-f "$release_root/docker-compose.nvidia.yml")
     cleanup_stale_compose_replacements
-    if [[ "$role" == "core" || "$role" == "core-worker" ]]; then
+    if [[ "$node_kind" == "core" ]]; then
       update_progress 70 UPDATING "Waiting for PostgreSQL and Redis"
       mapfile -t running_services < <("${compose[@]}" ps --status running --services)
       missing_infra=()
@@ -717,7 +681,7 @@ print("\x1f".join(str(s.get(k, "")) for k in ("request_id", "state", "progress",
       systemctl enable --no-reload --now vertep-host-health.timer
       systemctl start vertep-host-health.service
     fi
-    if [[ "$role" == "core" || "$role" == "core-worker" ]] && command -v systemctl >/dev/null 2>&1; then
+    if [[ "$node_kind" == "core" ]] && command -v systemctl >/dev/null 2>&1; then
       for unit in vertep-update.service vertep-update.path vertep-update-check.service \
                   vertep-deployment.service vertep-deployment.path \
                   vertep-watchdog.service vertep-startup-recovery.service; do
@@ -749,7 +713,7 @@ sys.exit(0 if core_ok and not non_gpu_failed else 1)
 ' <<< "$body"
     }
     for attempt in {1..120}; do
-      if [[ "$role" != "core" && "$role" != "core-worker" ]]; then
+      if [[ "$node_kind" != "core" ]]; then
         "${compose[@]}" ps --status running --services | grep -qx worker && { prune_old_images "$target_version"; exit 0; }
       elif core_update_ready \
           && data_services_ready; then
@@ -769,7 +733,7 @@ sys.exit(0 if core_ok and not non_gpu_failed else 1)
     [[ "${GPU_VENDOR:-none}" == nvidia && -f "$release_root/docker-compose.nvidia.yml" ]] && compose+=(-f "$release_root/docker-compose.nvidia.yml")
     mapfile -t selected_services < <(selected_runtime_services)
     [[ ${#selected_services[@]} -gt 0 ]] || mapfile -t selected_services < <("${compose[@]}" ps --services --filter status=running)
-    if [[ "$role" == worker ]]; then selected_services=(worker); fi
+    if [[ "$node_kind" == worker ]]; then selected_services=(worker); fi
     restart_services=()
     for service in "${selected_services[@]}"; do
       [[ "$service" == postgres || "$service" == redis || "$service" == migrate ]] || restart_services+=("$service")
@@ -779,7 +743,7 @@ sys.exit(0 if core_ok and not non_gpu_failed else 1)
     compose_with_progress up -d --force-recreate --no-deps --remove-orphans "${restart_services[@]}"
     update_progress 90 VERIFYING "Server restarted; waiting for health checks"
     for attempt in {1..120}; do
-      if [[ "$role" != "core" && "$role" != "core-worker" ]]; then
+      if [[ "$node_kind" != "core" ]]; then
         "${compose[@]}" ps --status running --services | grep -qx worker && exit 0
       elif curl -fsS "${core_tls[@]}" "$core_url/api/health/ready" >/dev/null; then
         exit 0
@@ -801,7 +765,25 @@ sys.exit(0 if core_ok and not non_gpu_failed else 1)
     [[ -f "$backup/application.tar.gz" ]] || { echo "Last-good application backup is missing" >&2; exit 1; }
     [[ -f "$backup/SHA256SUMS" ]] || { echo "Last-good backup has no checksum manifest" >&2; exit 1; }
     (cd "$backup" && sha256sum -c SHA256SUMS)
-    if [[ ( "$role" == "core" || "$role" == "core-worker" ) \
+    # Prefer the deployment recorded in the verified pre-update backup.
+    restore_plan="$ROOT/config/deployment-plan.json"
+    if [[ -f "$backup/config/deployment-plan.json" ]]; then
+      restore_plan="$backup/config/deployment-plan.json"
+      node_kind=$(python3 -I -c '
+import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from core.deployment_plan import verify_plan
+plan = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+if not verify_plan(plan):
+    raise SystemExit("Invalid deployment plan in the verified backup")
+print(plan["system_components"][0])
+' "$ROOT" "$restore_plan")
+    fi
+    [[ "$node_kind" == "core" || "$node_kind" == "worker" ]] \
+      || { echo "Cannot determine rollback scope from the verified deployment" >&2; exit 1; }
+
+    if [[ ( "$node_kind" == "core" ) \
           && -f "$backup/database-restore-required" && ! -s "$backup/postgres.sql" ]]; then
       echo "Snapshot requires database restore but has no PostgreSQL dump" >&2
       exit 1
@@ -820,7 +802,7 @@ sys.exit(0 if core_ok and not non_gpu_failed else 1)
     [[ "${GPU_VENDOR:-none}" == nvidia && -f "$release_root/docker-compose.nvidia.yml" ]] \
       && compose+=(-f "$release_root/docker-compose.nvidia.yml")
     cleanup_stale_compose_replacements
-    if [[ ( "$role" == "core" || "$role" == "core-worker" ) \
+    if [[ ( "$node_kind" == "core" ) \
           && -f "$backup/database-restore-required" && -s "$backup/postgres.sql" ]]; then
       "${compose[@]}" stop core || true
       "${compose[@]}" up -d postgres
@@ -860,20 +842,16 @@ sys.exit(0 if core_ok and not non_gpu_failed else 1)
       fi
     fi
     rollback_services=()
-    if [[ "$role" == "core-worker" ]]; then
-      "${compose[@]}" up -d
-    else
-      mapfile -t planned_services < <(rollback_runtime_services "$role")
-      mapfile -t defined_services < <("${compose[@]}" config --services)
-      # Only services the restored release defines: an older bundle may lack newer ones.
-      for service in "${planned_services[@]}"; do
-        printf '%s\n' "${defined_services[@]}" | grep -qx "$service" && rollback_services+=("$service")
-      done
-      [[ ${#rollback_services[@]} -gt 0 ]] || { echo "No runnable services found in the restored deployment plan" >&2; exit 1; }
-      "${compose[@]}" up -d "${rollback_services[@]}"
-    fi
+    mapfile -t planned_services < <(selected_runtime_services "$restore_plan")
+    mapfile -t defined_services < <("${compose[@]}" config --services)
+    # Only services the restored release defines: an older bundle may lack newer ones.
+    for service in "${planned_services[@]}"; do
+      printf '%s\n' "${defined_services[@]}" | grep -qx "$service" && rollback_services+=("$service")
+    done
+    [[ ${#rollback_services[@]} -gt 0 ]] || { echo "No runnable services found in the restored deployment plan" >&2; exit 1; }
+    "${compose[@]}" up -d "${rollback_services[@]}"
     check_core_ready=false
-    if [[ "$role" == "core" || "$role" == "core-worker" ]]; then
+    if [[ "$node_kind" == "core" ]]; then
       check_core_ready=true
     else
       for service in "${rollback_services[@]}"; do

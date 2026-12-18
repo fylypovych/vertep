@@ -44,7 +44,6 @@ export interface PublishRequest {
 }
 
 export interface WizardState {
-  role: string;
   core_url?: string;
   core_certificate?: string;
   registration_token?: string;

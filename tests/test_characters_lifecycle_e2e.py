@@ -188,10 +188,10 @@ def test_deactivation_spares_running_and_pending_material_and_archive_restores_e
     execute = role_executor.execute_role_task
     claimed = []
 
-    def observe(role, task, **options):
+    def observe(task, **options):
         if not options:
             claimed.append(task)
-        return execute(role, task, **options)
+        return execute(task, **options)
 
     monkeypatch.setattr(role_executor, "execute_role_task", observe)
     _complete_script_task(api, running_job.job_id)

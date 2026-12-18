@@ -272,16 +272,16 @@ def test_the_bundled_publisher_role_moves_into_its_container_of_the_same_version
                                     serialization.NoEncryption())
     trust = TrustStore({"vertep": Publisher("vertep", {"vertep-modules-1": pem(signing)},
                                             ["github.com/fylypovych/vertep"])})
-    registry = ModuleInstanceRegistry({"core_runtime": "0.0.4.30"}, PlacementStore(tmp_path / "placement.json"))
+    registry = ModuleInstanceRegistry({"core_runtime": "0.0.6.8"}, PlacementStore(tmp_path / "placement.json"))
     lifecycle = ModuleLifecycle(tmp_path / "lc", lambda p: verify_package(p, trust), drain_timeout=0.1,
-                                registry=registry, system_versions={"core_runtime": "0.0.4.30"})
+                                registry=registry, system_versions={"core_runtime": "0.0.6.8"})
     lifecycle.install_bundled("publisher")
     version = lifecycle.record("publisher")["version"]
     unsigned = c.build_package("publisher", image="ghcr.io/fylypovych/vertep-module-publisher@sha256:" + "d" * 64)
     assert unsigned["manifest"]["version"] == version  # the actual release: one version for both
     released = json.loads(json.dumps(c.sign_package(unsigned, private, "vertep-modules-1")))
     manager = UpdateManager(tmp_path / "lc", lifecycle, placement=lambda module_id: ["n1"],
-                            package_for=lambda m, v: released, core_version=lambda: "0.0.4.30",
+                            package_for=lambda m, v: released, core_version=lambda: "0.0.6.8",
                             request_core_update=lambda v: None, health=lambda m, n, v: OK,
                             node_online=lambda n: True, maintenance=lambda m, on: None,
                             wait_seconds=0.5, poll=0.01)

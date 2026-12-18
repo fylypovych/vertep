@@ -42,6 +42,11 @@ services:
     volumes:
       - ./:/release:ro
       - ./storage:/data/storage:ro
+  # The worker plan names update-agent as a system service; here it only has to exist.
+  update-agent:
+    image: ${VERTEP_WORKER_IMAGE}
+    command: ["python", "-c", "import time; time.sleep(10**9)"]
+    env_file: .env
 """
 
 
@@ -91,10 +96,12 @@ def _payload(base: Path, version: str, image: dict, compose: str = COMPOSE) -> P
     (payload / "config").mkdir()
     for name in CONSUMER_SCRIPTS:
         shutil.copyfile(ROOT / "scripts" / name, payload / "scripts" / name)
-    from core.deployment_plan import deployment_services, execution_profiles
+    from core.deployment_plan import create_modular_plan, deployment_services
+    inventory = deployment_services(ROOT / "config" / "deployment-services.json")
     shutil.copyfile(ROOT / "config" / "deployment-services.json", payload / "config" / "deployment-services.json")
-    (payload / "config" / "node_roles.json").write_text(
-        json.dumps(execution_profiles(deployment_services(ROOT / "config" / "deployment-services.json"))), encoding="utf-8")
+    shutil.copyfile(ROOT / "core" / "deployment_plan.py", payload / "core" / "deployment_plan.py")
+    (payload / "config" / "deployment-plan.json").write_text(
+        json.dumps(create_modular_plan(inventory, "worker", version, [])), encoding="utf-8")
     (payload / "VERSION").write_text(version + "\n", encoding="utf-8")
     (payload / "docker-compose.yml").write_text(compose, encoding="utf-8")
     # A signed release always pins the image of the selected GPU service as well;
@@ -565,9 +572,11 @@ def _fleet(tmp_path: Path, *, enrolled: bool) -> "Fleet":
     # The worker is the host under update; CORE stands in for a remote node.
     # Without an applied plan the legacy updater restarts every running service
     # in the project, replacing that CORE and losing its port and rollout state.
-    (root / "config" / "deployment-plan.json").write_text(
-        json.dumps({"schema": 1, "version": "0.0.0.1", "role": "worker",
-                    "services": ["worker"]}), encoding="utf-8")
+    from core.deployment_plan import _plan_digest, create_modular_plan, deployment_services
+    plan = create_modular_plan(deployment_services(ROOT / "config" / "deployment-services.json"), "worker", "0.0.0.1", [])
+    plan["services"] = ["worker"]
+    plan["sha256"] = _plan_digest({key: value for key, value in plan.items() if key != "sha256"})
+    (root / "config" / "deployment-plan.json").write_text(json.dumps(plan), encoding="utf-8")
     current = Fleet(root, project)
     if not enrolled:
         current.compose("up", "-d", "core", "worker")
@@ -584,7 +593,7 @@ def _fleet(tmp_path: Path, *, enrolled: bool) -> "Fleet":
          "-f", str(override), "up", "-d", "core")
     core_url = current.core_url()
     token = _wait_until(lambda: httpx.post(
-        f"{core_url}/api/nodes/registration-tokens", json={"role": "backup", "ttl_seconds": 900},
+        f"{core_url}/api/nodes/registration-tokens", json={"ttl_seconds": 900},
         auth=("admin", ADMIN_PASSWORD), timeout=10).json().get("token"), 120, "a registration token")
     with (root / ".env").open("a", encoding="utf-8") as env:
         env.write(f"VERTEP_FLEET_REGISTRATION_TOKEN={token}\n"

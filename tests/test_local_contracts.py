@@ -136,12 +136,15 @@ def test_worker_compose_is_standalone_and_role_plan_is_manifest_driven():
     assert "depends_on:" not in worker_compose
     assert "network_mode: host" in worker_compose
     assert "COMFYUI_URL: http://127.0.0.1:8188" in worker_compose
-    result = subprocess.run([sys.executable, "installer/role-plan.py", "installer/manifest.json",
-                             "core-worker", "services"], check=True, capture_output=True, text=True)
-    assert {"vertep-core", "vertep-worker", "vertep-comfyui"} <= set(result.stdout.splitlines())
+    def services(component, *modules):
+        args = ["--modules", *modules] if modules else []
+        out = subprocess.run([sys.executable, "installer/role-plan.py", "installer/manifest.json",
+                              component, "services", *args], check=True, capture_output=True, text=True)
+        return set(out.stdout.splitlines())
+    assert "vertep-core" in services("core")
+    assert {"vertep-worker", "vertep-comfyui"} <= services("worker", "image")
     manifest = json.load(open("installer/manifest.json", encoding="utf-8"))
-    assert manifest["profiles"]["core-worker"]["includes"] == ["core", "gpu"]
-    assert 'choices=["core", "worker", "core-worker"]' not in open("installer/role-plan.py", encoding="utf-8").read()
+    assert {"profiles", "roles"}.isdisjoint(manifest)
 
 
 def test_status_renderer_survives_offline_core():
@@ -163,7 +166,7 @@ def test_update_applies_migrations_before_core_rebuild():
     assert "systemctl enable --no-reload --now vertep-update.path" in script
     assert "restart-runtime)" in script
     assert "VERTEP_UPDATE_STATUS_FILE" in script
-    assert 'install -m 0640 "$release_root/config/node_roles.json"' in script
+    assert "node_roles.json" not in script
     assert all(f"  {command})" in script for command in ("start", "stop", "restart", "recover"))
     assert "Всі сервіси Vertep запущено і працюють." in script
     assert "Сервіси Vertep зупинено. Дані збережено." in script

@@ -10,12 +10,16 @@ from fastapi.testclient import TestClient
 from core.api import job_helpers
 from core.models import Job
 from services.dispatcher_service import app
+from tests.media_harness import ready_worker
+
+
+_MODULE = {"text_generation": "text", "video_assembly": "text", "image_generation": "image",
+           "speech_synthesis": "audio", "publishing": "publisher"}
 
 
 def _worker(name: str, capabilities: list[str], vram: int = 0) -> dict:
-    return {"node_name": name, "status": "READY", "capabilities": capabilities,
-            "vram_mb": vram, "free_vram_mb": vram,
-            "last_seen": datetime.now(timezone.utc).isoformat()}
+    return ready_worker(*{_MODULE[cap] for cap in capabilities}, node_name=name, status="READY",
+                        capabilities=capabilities, vram_mb=vram, free_vram_mb=vram)
 
 
 def _job() -> Job:

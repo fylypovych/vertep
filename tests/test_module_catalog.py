@@ -9,21 +9,36 @@ import pytest
 def api(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
     from core.app import app
+    from core.node_registry import create_node_csr, create_registration_token, enroll_node
     from core.state import store
     from core.workflow.runtime import WorkflowRuntime
     dag = tmp_path / "dag"
     dag.mkdir()
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / "installation.json").write_text(json.dumps({"completed_at": "2026-11-24T00:00:00Z"}))
+    monkeypatch.setenv("CONFIG_ROOT", str(config))
+    monkeypatch.setenv("VERTEP_WEB_UI_HEALTH_URL", "http://127.0.0.1:1/healthz")
+    for key in ("ALL_PROXY", "HTTP_PROXY", "HTTPS_PROXY", "all_proxy", "http_proxy", "https_proxy"):
+        monkeypatch.delenv(key, raising=False)
     (dag / "c.json").write_text(json.dumps({"name": "C", "version": "1.0.0", "tasks": [{"id": "a", "type": "text_generation"}]}))
     for name, value in {"VERTEP_MODULE_LIFECYCLE_ROOT": str(tmp_path / "lc"), "VERTEP_MODULE_PLACEMENT_FILE": str(tmp_path / "p.json"),
                         "WORKFLOW_STATE_ROOT": str(tmp_path / "s"), "VERTEP_MODULE_AUDIT_FILE": str(tmp_path / "a.jsonl")}.items():
         monkeypatch.setenv(name, value)
     runtime = WorkflowRuntime(dag)
     monkeypatch.setattr("core.workflow.runtime.workflow_runtime", lambda: runtime)
-    nodes = {"cpu-node": {"role": "gpu", "gpu_available": False, "vram_mb": 0, "cpu_cores": 4, "ram_mb": 8192},
-             "gpu-node": {"role": "gpu", "gpu_available": True, "vram_mb": 12288, "cpu_cores": 8, "ram_mb": 32768},
-             "text-node": {"role": "text", "gpu_available": False, "vram_mb": 0, "cpu_cores": 4, "ram_mb": 8192}}
-    for name, facts in nodes.items():
-        monkeypatch.setitem(store.workers, name, {"node_name": name, "status": "READY", **facts})
+    nodes = {
+        "cpu-node": ("image", {"gpu_available": False, "vram_mb": 0, "cpu_cores": 4, "ram_mb": 8192}),
+        "gpu-node": ("image", {"gpu_available": True, "vram_mb": 12288, "cpu_cores": 8, "ram_mb": 32768}),
+        "text-node": ("text", {"gpu_available": False, "vram_mb": 0, "cpu_cores": 4, "ram_mb": 8192}),
+    }
+    for name, (module_id, facts) in nodes.items():
+        enroll_node(create_registration_token()["token"], name, [], facts, "1.0.0",
+                    create_node_csr(name, tmp_path / "pki"))
+        monkeypatch.setitem(store.workers, name, {"node_name": name, "status": "READY", **facts,
+                           "self_test": {"module_results": {
+                               module_id: {"status": "NOT_READY" if name == "cpu-node" else "PASSED"},
+                           }}})
     client = TestClient(app)
     client.runtime = runtime
     return client
@@ -54,8 +69,9 @@ def test_catalog_lists_modules_nodes_and_reasons(api):
 
 
 def test_incompatible_placement_is_refused_with_the_reason_and_independent_modules_proceed(api):
-    assert api.post("/api/nodes/module-registry/lifecycle/install", json={"bundled": "image"}).status_code == 200
-    assert api.post("/api/nodes/module-registry/lifecycle/install", json={"bundled": "text"}).status_code == 200
+    for module_id in ("image", "text"):
+        response = api.post("/api/nodes/module-registry/lifecycle/install", json={"bundled": module_id})
+        assert response.status_code == 200, response.text
     refused = api.put("/api/nodes/module-registry/placement/image", json={"node_ids": ["cpu-node"]})
     assert refused.status_code == 422 and "GPU" in refused.json()["detail"]
     assert api.put("/api/nodes/module-registry/placement/image", json={"node_ids": ["ghost"]}).status_code == 422
@@ -71,7 +87,7 @@ def test_lab_needs_a_separate_nonproduction_vm_node(api):
     from core.module.manifest import ModuleManifest
     lab = ModuleManifest.from_dict({"schema_version": "2.0", "name": "lab", "version": "1.0.0", "capabilities": [],
                                     "placement": {"target": "isolated_lab"}})
-    node = {"node_id": "text-node", "role": "text"}
+    node = {"node_id": "text-node"}
     assert any("LAB" in r for r in compatibility(lab, node, {"environment": "production", "isolation": "host"}))
     assert compatibility(lab, node, {"environment": "nonproduction", "isolation": "vm"}) == []
 

@@ -32,11 +32,6 @@ const STATUS_LABELS: Record<string, string> = {
   pending: 'Очікує', generating: 'Генерується', ready: 'Готовий', approved: 'Затверджено', superseded: 'Застаріле',
 };
 
-const ROLE_LABELS: Record<string, string> = {
-  core: 'Основний вузол', worker: 'Універсальний вузол', gpu: 'GPU-вузол', text: 'Текстовий вузол', voice: 'Голосовий вузол',
-  publisher: 'Вузол публікації', backup: 'Вузол резервного копіювання', monitoring: 'Вузол моніторингу',
-};
-
 export function statusLabel(status?: string): string { return STATUS_LABELS[status || ''] || status || 'Невідомо'; }
 /** Load as a short percentage: at most one decimal (1.34765625 -> "1.3%"). */
 export function percentLabel(value?: number | null): string | null {
@@ -46,7 +41,9 @@ export function characterAvatarReference(references: readonly { filename: string
                                          selected?: string): string | undefined {
   return references?.find(ref => ref.filename === selected)?.filename ?? references?.[0]?.filename;
 }
-export function roleLabel(role?: string): string { return ROLE_LABELS[role || ''] || role || 'Не визначено'; }
+export function nodePlacementLabel(isCoreLocal?: boolean): string {
+  return isCoreLocal === true ? 'CORE' : 'Універсальний вузол';
+}
 export function inStatusGroup(status: string, group: keyof typeof JOB_STATUS_GROUPS): boolean {
   return (JOB_STATUS_GROUPS[group] as readonly string[]).includes(status);
 }
@@ -103,7 +100,7 @@ export const WORKER_STATUS_LABELS: Record<string, string> = {
 
 export function workerStatusLabel(status?: string): string { return WORKER_STATUS_LABELS[status || ''] || status || 'Невідомо'; }
 
-/** Runtime state of a node or a role (core/role_runtime.py, node runtime_status). */
+/** Runtime state of a Worker or module. */
 export const RUNTIME_STATUS_LABELS: Record<string, string> = {
   READY: 'Готовий', ONLINE: 'Готовий', DEGRADED: 'Працює з проблемами', OFFLINE: 'Недоступний',
   PENDING_SELF_TEST: 'Очікує self-test', UPDATING: 'Оновлюється', REVOKED: 'Відкликаний',
@@ -143,7 +140,7 @@ export const CHANNEL_LABELS: Record<string, string> = {
 
 export function channelLabel(value?: string): string { return CHANNEL_LABELS[value || ''] || value || '—'; }
 
-/** Why a role is not ready: failed checks, missing or stopped services, silent nodes (label is translated). */
+/** Why a module is not ready: failed checks, missing or stopped services, silent nodes (label is translated). */
 export function runtimeProblems(evidence?: {
   nodes?: { live?: boolean }[];
   local?: { failed_checks?: string[]; services_missing?: string[]; services_unhealthy?: string[] } | null;

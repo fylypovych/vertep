@@ -31,7 +31,7 @@ def test_host_watchdog_reads_status_without_core_package(tmp_path, override):
         assert result.returncode == 0, result.stderr
 
 
-def test_role_comes_from_the_deployment_plan_without_node_conf(tmp_path, monkeypatch):
+def test_system_component_comes_from_the_deployment_plan_without_node_conf(tmp_path, monkeypatch):
     """#442 D3: as "unknown" the CORE host polled localhost:8080 and restarted its Worker."""
     import importlib.util
     spec = importlib.util.spec_from_file_location("watchdog_442", Path(__file__).parents[1] / "scripts" / "watchdog.py")
@@ -39,13 +39,13 @@ def test_role_comes_from_the_deployment_plan_without_node_conf(tmp_path, monkeyp
     spec.loader.exec_module(watchdog)
     monkeypatch.setenv("NODE_ROLE_FILE", str(tmp_path / "missing-node.conf"))
     monkeypatch.setenv("VERTEP_ROOT", str(tmp_path))
-    assert watchdog.check_role() == "unknown"
+    assert watchdog.check_node_kind() == "unknown"
     (tmp_path / "config").mkdir()
-    (tmp_path / "config" / "deployment-plan.json").write_text(json.dumps({"role": "core", "services": ["core"]}))
-    assert watchdog.check_role() == "core"
+    (tmp_path / "config" / "deployment-plan.json").write_text(json.dumps({"schema": 2, "system_components": ["core", "worker"], "services": ["core"]}))
+    assert watchdog.check_node_kind() == "core"
     (tmp_path / "node.conf").write_text("ROLE=text\n")
     monkeypatch.setenv("NODE_ROLE_FILE", str(tmp_path / "node.conf"))
-    assert watchdog.check_role() == "text"  # an explicit node.conf still wins
+    assert watchdog.check_node_kind() == "core"  # node.conf cannot override the deployment
 
 
 def test_modular_plan_takes_precedence_over_a_legacy_watchdog_profile(tmp_path, monkeypatch):
@@ -59,7 +59,7 @@ def test_modular_plan_takes_precedence_over_a_legacy_watchdog_profile(tmp_path, 
         "schema": 2, "system_components": ["worker"], "services": ["worker"], "selected_modules": [],
     }))
     old_profile = tmp_path / "node.conf"
-    old_profile.write_text("ROLE=gpu\n")
+    old_profile.write_text("ROLE=stale-profile\n")
     monkeypatch.setenv("NODE_ROLE_FILE", str(old_profile))
     monkeypatch.setenv("VERTEP_ROOT", str(tmp_path))
-    assert watchdog.check_role() == "worker"
+    assert watchdog.check_node_kind() == "worker"

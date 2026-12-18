@@ -20,6 +20,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.media_harness import enroll_fixture_node, heartbeat, node_worker_headers
+from core.deployment_plan import create_modular_plan, deployment_services
+from core.version import application_version
 import worker.role_executor as role_executor
 from core import voice_dispatch
 from core.app import app
@@ -89,12 +92,15 @@ class _Runtime:
 
 
 @pytest.fixture
-def runtime(monkeypatch):
+def runtime(monkeypatch, tmp_path):
     server = _Runtime()
     monkeypatch.setenv("TTS_URL", server.url)
     monkeypatch.setenv("NODE_API_TOKEN", TOKEN)
     monkeypatch.setenv("TTS_PROVIDER", "mock")
-    monkeypatch.setenv("NODE_ROLE", "voice")
+    import json
+    plan = create_modular_plan(deployment_services(), "worker", application_version(), ["audio"])
+    (tmp_path / "deployment-plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    monkeypatch.setenv("NODE_CONFIG_PATH", str(tmp_path / "node-credentials.json"))
     monkeypatch.delenv("REQUIRE_WORKER_SELF_TEST", raising=False)
 
     def _forbidden(*_args, **_kwargs):
@@ -111,20 +117,18 @@ def _client() -> TestClient:
 
 
 def _heartbeat(client, node=NODE, **overrides):
-    payload = {"node_name": node, "vram_mb": 0, "role": "voice", "supported_tasks": ["voice"],
-               "capabilities": ["speech_synthesis"],
+    payload = {"vram_mb": 0, "capabilities": ["speech_synthesis"],
                "voice_catalog": {"voices": ["en-us", "uk"], "speed_range": {"min": 80, "max": 450}}}
     payload.update(overrides)
-    response = client.post("/api/workers/heartbeat", json=payload)
-    assert response.status_code == 200, response.text
-    return response
+    return heartbeat(client, node, **payload)
+
 
 
 class _Worker:
     """The Worker loop: claim over HTTP, execute like ``worker.service``, submit."""
 
     def __init__(self, client, node=NODE, *, execute=True):
-        self.client = client
+        self.client = TestClient(app, headers=node_worker_headers(node))
         self.node = node
         self.execute = execute
         self.claimed: list[dict] = []
@@ -221,7 +225,7 @@ class TestNoCoreFallback:
 
     def test_a_worker_without_speech_synthesis_is_not_ready(self, runtime):
         client = _client()
-        _heartbeat(client, role="text", supported_tasks=["text"], capabilities=["text_generation"])
+        _heartbeat(client, capabilities=["text_generation"])
         assert _preview(client, text="hi").status_code == 503
         assert runtime.synthesis == []
 
@@ -275,11 +279,12 @@ class TestWorkerErrors:
             {"task_id": item["task_id"]} for item in task_queue.pop_cancellations(NODE)]
         assert store.workers[NODE]["current_task"] is None
         assert _no_preview_tasks()
-        late = client.post("/api/tasks/result", json={
+        worker_client = TestClient(app, headers=node_worker_headers(NODE))
+        late = worker_client.post("/api/tasks/result", json={
             "job_id": task["job_id"], "task_id": task["task_id"], "node_name": NODE,
             "success": True, "artifacts": []})
         assert late.status_code == 409
-        renew = client.post("/api/tasks/renew", json={"node_name": NODE, "task_id": task["task_id"]})
+        renew = worker_client.post("/api/tasks/renew", json={"node_name": NODE, "task_id": task["task_id"]})
         assert renew.status_code == 409
 
     def test_foreign_node_result_is_refused(self, runtime):
@@ -289,7 +294,9 @@ class TestWorkerErrors:
         voice_dispatch._pending[task["task_id"]] = voice_dispatch._Pending(task)
         try:
             assert voice_dispatch.claimed(task["task_id"], NODE)
-            response = client.post("/api/tasks/result", json={
+            enroll_fixture_node("other-node")
+            foreign_client = TestClient(app, headers=node_worker_headers("other-node"))
+            response = foreign_client.post("/api/tasks/result", json={
                 "job_id": task["job_id"], "task_id": task["task_id"], "node_name": "other-node",
                 "success": True, "artifacts": []})
             assert response.status_code == 409
@@ -300,7 +307,7 @@ class TestWorkerErrors:
         client = _client()
         _heartbeat(client)
         task_queue.enqueue(voice_dispatch.build_task("hi", "uk", 150))
-        answer = client.post("/api/tasks/claim", json={
+        answer = TestClient(app, headers=node_worker_headers(NODE)).post("/api/tasks/claim", json={
             "node_name": NODE, "vram_mb": 0, "supported_tasks": ["voice"]}).json()
         assert answer["task"] is None
         assert _no_preview_tasks()

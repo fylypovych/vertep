@@ -9,8 +9,8 @@ import { WorkersApiService } from '../../core/api/workers.api';
 import { ToastService } from '../../core/services/toast.service';
 import { ConfirmService } from '../../core/services/confirm.service';
 import { PolicyService } from '../../core/services/policy.service';
-import { Worker, RegistrationTokenResponse, NodeActionPayload, WizardState } from '../../core/models';
-import { percentLabel, roleLabel, runtimeStatusLabel, workerStatusLabel } from '../../core/presentation';
+import { Worker, RegistrationTokenResponse, NodeActionPayload } from '../../core/models';
+import { percentLabel, nodePlacementLabel, runtimeStatusLabel, workerStatusLabel } from '../../core/presentation';
 import { VertepDatePipe } from '../../shared/vertep-date.pipe';
 import { LoadingStateComponent } from '../../shared/loading-state.component';
 import { ErrorStateComponent } from '../../shared/error-state.component';
@@ -59,7 +59,7 @@ import { RemoteState } from '../../core/state/remote-state';
                      <a [routerLink]="[routePrefix + '/workers', worker.node_id]" class="font-medium text-foreground hover:text-primary">{{ worker.node_name }}</a>
                      <div class="text-xs text-muted-foreground">{{ worker.node_id }}</div>
                    </td>
-                  <td role="cell" [attr.data-label]="'Тип вузла' | t" class="px-4 py-3">{{ (nodeRoleLabel(worker.role)) | t }}</td>
+                  <td role="cell" [attr.data-label]="'Тип вузла' | t" class="px-4 py-3">{{ (nodePlacementLabel(worker.is_core_local)) | t }}</td>
                   <td role="cell" [attr.data-label]="'Можливості' | t" class="px-4 py-3 text-xs text-muted-foreground">{{ worker.capabilities ? worker.capabilities.join(', ') : '-' }}</td>
                   <td role="cell" data-label="Runtime" class="px-4 py-3">
                     <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium"
@@ -96,7 +96,7 @@ import { RemoteState } from '../../core/state/remote-state';
                     <a [routerLink]="[routePrefix + '/workers', worker.node_id]"
                        class="text-primary hover:underline text-sm font-medium mr-2">{{ 'Налаштування' | t }}</a>
                     <button (click)="openActions(worker)" class="text-primary hover:underline text-sm font-medium mr-2">{{ 'Дії з вузлом' | t }}</button>
-                    @if (worker.role !== 'core') {
+                    @if (worker.is_core_local === false) {
                       <button (click)="deleteWorker(worker)" class="text-destructive hover:underline text-sm font-medium">{{ 'Видалити' | t }}</button>
                     }
                   </td>
@@ -130,11 +130,7 @@ import { RemoteState } from '../../core/state/remote-state';
           </div>
         } @else if (!tokenResult()) {
           <div class="space-y-4">
-            <div>
-              <select [(ngModel)]="wizard.role" data-testid="worker-role-select" class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary">
-                <option value="worker">{{ 'Універсальний вузол' | t }}</option>
-              </select>
-            </div>
+            <p class="text-sm" data-testid="worker-enrollment-type">{{ 'Універсальний вузол' | t }}</p>
             @if (policy.can('update_settings').allowed) {
               <button type="button" class="text-success" (click)="addingLab.set(true)" data-testid="add-installed-lab">
                 {{ 'Підключити встановлену LAB' | t }}
@@ -145,44 +141,19 @@ import { RemoteState } from '../../core/state/remote-state';
               <button (click)="generateToken()" [disabled]="creating" data-testid="generate-token-button" class="px-4 py-2 bg-primary text-primary-foreground rounded-lg hover:opacity-90 text-sm font-medium disabled:opacity-50">{{ (creating ? 'Генерація...' : 'Згенерувати токен') | t }}</button>
             </div>
           </div>
-        } @else if (pollingNode()) {
-          <div class="space-y-3">
-            <p class="text-sm text-foreground">{{ (onboardingStatus()) | t }}</p>
-            <div class="flex items-center gap-3">
-              <div class="w-5 h-5 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin"></div>
-              <span class="text-sm text-muted-foreground">{{ 'Перевірка /api/nodes' | t }}</span>
-            </div>
-            <div class="bg-secondary rounded-lg p-3 text-xs space-y-1" data-testid="token-display">
-              <p><span class="font-medium">{{ 'Токен:' | t }}</span> {{ tokenResult()!.token }}</p>
-              <p><span class="font-medium">{{ 'Діє до:' | t }}</span> {{ tokenResult()!.expires_at | vertepDate }}</p>
-              <p><span class="font-medium">{{ 'Тип вузла' | t }}</span> {{ nodeRoleLabel(tokenResult()!.role) | t }}</p>
-            </div>
-          </div>
-        } @else if (registeredNode()) {
-          <div class="space-y-3">
-            <h4 class="text-sm font-medium text-emerald-900">{{ 'Вузол зареєстровано' | t }}</h4>
-            <div class="bg-secondary rounded-lg p-3 text-xs space-y-1" data-testid="token-display">
-              <p><span class="font-medium">ID:</span> {{ registeredNode()!.node_id }}</p>
-              <p><span class="font-medium">{{ 'Назва:' | t }}</span> {{ registeredNode()!.node_name }}</p>
-              <p><span class="font-medium">{{ 'Тип вузла' | t }}</span> {{ nodeRoleLabel(registeredNode()!.role) | t }}</p>
-              <p><span class="font-medium">{{ 'Статус:' | t }}</span> {{ (registeredNode()!.status) | t }}</p>
-            </div>
-            <div class="flex justify-end gap-2 mt-6">
-              <button (click)="closeWizard()" class="px-4 py-2 text-muted-foreground hover:text-foreground text-sm font-medium">{{ 'Закрити' | t }}</button>
-            </div>
-          </div>
         } @else {
           <div class="space-y-3">
             <p class="text-sm text-foreground">{{ 'Використовуйте ці дані для реєстрації вузла:' | t }}</p>
+            <p class="text-sm">{{ 'Після приєднання знайдіть свій вузол за іменем або ID у списку вузлів.' | t }}</p>
             <div class="bg-secondary rounded-lg p-3 text-xs space-y-1" data-testid="token-display">
               <p><span class="font-medium">{{ 'Токен:' | t }}</span> {{ tokenResult()!.token }}</p>
               <p><span class="font-medium">{{ 'Діє до:' | t }}</span> {{ tokenResult()!.expires_at | vertepDate }}</p>
-              <p><span class="font-medium">{{ 'Тип вузла' | t }}</span> {{ nodeRoleLabel(tokenResult()!.role) | t }}</p>
+
               <p><span class="font-medium">Core URL:</span> {{ locationOrigin }}</p>
             </div>
             <div class="flex justify-end gap-2 mt-6">
               <button (click)="showWizard = false" class="px-4 py-2 text-muted-foreground hover:text-foreground text-sm font-medium">{{ 'Закрити' | t }}</button>
-              <button (click)="startPolling()" [disabled]="polling" class="px-4 py-2 bg-blue-600 text-primary-foreground rounded-lg hover:bg-blue-700 text-sm font-medium disabled:opacity-50">{{ (polling ? 'Очікування...' : 'Перевірити статус') | t }}</button>
+              <button (click)="closeWizard()" data-testid="refresh-workers-after-enrollment" class="px-4 py-2 bg-blue-600 text-primary-foreground rounded-lg text-sm">{{ 'Оновити список вузлів' | t }}</button>
             </div>
           </div>
         }
@@ -224,18 +195,12 @@ export class McWorkersComponent implements OnInit {
   selectedWorker: Worker | null = null;
   creating = false;
   actioning = false;
-  wizard: WizardState = { role: 'worker' };
   workerAction = '';
   search = '';
   page = 1;
   pageSize = 10;
   tokenResult = signal<RegistrationTokenResponse | null>(null);
-  pollingNode = signal(false);
-  registeredNode = signal<Worker | null>(null);
-  polling = false;
   locationOrigin = window.location.origin;
-  onboardingStatus = signal('Очікування реєстрації вузла...');
-  private knownNodeIds = new Set<string>();
   private pollTimer: Subscription | null = null;
   private pollingInterval = 5000;
 
@@ -298,7 +263,7 @@ export class McWorkersComponent implements OnInit {
     });
   }
 
-  nodeRoleLabel(role: string): string { return roleLabel(role); }
+  nodePlacementLabel = nodePlacementLabel;
   nodeStatusLabel(status: string): string { return workerStatusLabel(status); }
   runtimeStatusLabel(runtimeStatus: string | undefined): string { return runtimeStatusLabel(runtimeStatus); }
   nodeLoad(worker: Worker): string {
@@ -308,28 +273,20 @@ export class McWorkersComponent implements OnInit {
 
   openWizard(): void {
     this.addingLab.set(false);
-    this.wizard = { role: 'worker' };
     this.tokenResult.set(null);
-    this.pollingNode.set(false);
-    this.registeredNode.set(null);
-    this.knownNodeIds = new Set(this.workers().map(item => item.node_id));
-    this.onboardingStatus.set('Очікування реєстрації вузла...');
     this.showWizard = true;
   }
 
   closeWizard(): void {
     this.showWizard = false;
     this.tokenResult.set(null);
-    this.pollingNode.set(false);
-    this.registeredNode.set(null);
     this.loadWorkers();
   }
 
   generateToken(): void {
     if (!this.policy.can('update_worker').allowed) return;
-    if (!this.wizard.role) return;
     this.creating = true;
-    this.workersApi.generateToken(this.wizard.role).subscribe({
+    this.workersApi.generateToken().subscribe({
       next: (token) => {
         this.tokenResult.set(token);
         this.creating = false;
@@ -342,50 +299,6 @@ export class McWorkersComponent implements OnInit {
         this.changeDetector.markForCheck();
       },
     });
-  }
-
-  startPolling(): void {
-    this.polling = true;
-    this.pollingNode.set(true);
-    const token = this.tokenResult();
-    if (!token) return;
-
-    const maxAttempts = 12;
-    let attempts = 0;
-    const interval = setInterval(() => {
-      attempts++;
-        this.workersApi.nodes().subscribe({
-        next: (nodes) => {
-          const found = nodes.find(n => !this.knownNodeIds.has(n.node_id) && n.role === token.role);
-          if (found?.certificate_serial && found.status === 'SELF_TESTING') {
-            this.onboardingStatus.set('Сертифікат видано. Виконується self-test...');
-          } else if (found?.certificate_serial) {
-            this.onboardingStatus.set('Вузол зареєстровано, сертифікат видано. Очікування self-test...');
-          } else if (found) {
-            this.onboardingStatus.set('Вузол зареєстровано. Очікування сертифіката...');
-          }
-          if (found && (found.status === 'READY' || found.status === 'ONLINE')) {
-            clearInterval(interval);
-            this.registeredNode.set(found);
-            this.pollingNode.set(false);
-            this.polling = false;
-            this.toast.show('Вузол зареєстровано', 'success');
-          } else if (attempts >= maxAttempts) {
-            clearInterval(interval);
-            this.pollingNode.set(false);
-            this.polling = false;
-            this.toast.show('Таймаут очікування реєстрації', 'error');
-          }
-        },
-        error: () => {
-          if (attempts >= maxAttempts) {
-            clearInterval(interval);
-            this.pollingNode.set(false);
-            this.polling = false;
-          }
-        },
-      });
-    }, 5000);
   }
 
   openActions(worker: Worker): void {

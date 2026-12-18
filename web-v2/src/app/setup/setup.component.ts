@@ -4,14 +4,13 @@ import { TPipe } from '../core/i18n/t.pipe';
 import { Component, computed, inject, OnDestroy, OnInit, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { SetupCompleteResult, SetupOfficialModule, SetupStatus } from '../core/models';
+import { SetupAction, SetupCompleteResult, SetupOfficialModule, SetupStatus } from '../core/models';
 
 const HEALTH_STEP = 7;
 const MANIFEST_STEP = 8;
 const BACKUP_KEY_STEP = 9;
 const LAST_STEP = 10;
 
-type RoleEntry = { id: string; label: string; modules: string[]; capabilities: string[] };
 const HEALTH_NAMES: Record<string, string> = {
   docker: 'Docker', postgres: 'PostgreSQL', redis: 'Redis', core_api: 'API CORE',
   ollama: 'Ollama', monitoring: 'Моніторинг', gpu: 'Відеокарта', cuda: 'Обчислення GPU',
@@ -29,7 +28,7 @@ const HEALTH_MESSAGES: Record<string, string> = {
   health_redis_unavailable: 'Redis не відповідає на PING.',
   health_gpu_unavailable: 'GPU недоступний у середовищі виконання.',
   health_gpu_runtime_failed: 'Обчислення GPU завершилося помилкою.',
-  health_worker_not_ready: 'GPU Worker не має актуальної реєстрації та успішного self-test.',
+  health_worker_not_ready: 'Worker не має актуальної реєстрації та успішного self-test.',
   health_gpu_model_missing: 'Потрібна модель зображень для ComfyUI; поки її немає, не працюють лише зображення та відео.',
 };
 const PENDING_ENROLLMENT = 'Worker зареєструється в CORE автоматично після «Завершити налаштування»; тоді перевірка стане обов’язковою.';
@@ -69,11 +68,11 @@ export class SetupComponent implements OnInit, OnDestroy {
   step = signal(0);
   error = signal<string | null>(null);
   askCode = signal(false);
-  roleLocked = signal(false);
-  role = signal('core');
-  roles = signal<RoleEntry[]>([]);
+  setupActionLocked = signal(false);
+  setupAction = signal<SetupAction>('install_core');
+  readonly setupActions: SetupAction[] = ['install_core', 'join_worker'];
   selectedModules = signal<string[]>([]);
-  deploymentModules = signal<string[] | null>(null);
+  deploymentModules = signal<string[]>([]);
   deploymentModulePermissions = signal<Record<string, string[]>>({});
   deploymentSignedPackages = signal<Record<string, string>>({});
   otherOfficialModules = signal<SetupOfficialModule[]>([]);
@@ -82,8 +81,7 @@ export class SetupComponent implements OnInit, OnDestroy {
     system: 'Встановлюється разом із CORE',
     separate: 'Встановлюється окремо',
   };
-  moduleOptions = computed(() => this.deploymentModules() ??
-    this.roles().filter(entry => entry.id !== 'core').map(entry => entry.id));
+  moduleOptions = this.deploymentModules.asReadonly();
   hardware = signal<Record<string, unknown> | null>(null);
   /** No GPU detected: the GPU module cannot start, and its failed start rolls back the other services. */
   noGpu = computed(() => (this.hardware()?.['gpu'] as Record<string, unknown> | null)?.['vendor'] === 'none');
@@ -142,12 +140,11 @@ export class SetupComponent implements OnInit, OnDestroy {
   keySaved = signal(false);
 
   private get deploymentForm() {
-    return this.role() === 'worker'
+    return this.setupAction() === 'join_worker'
       ? { ...this.form, backend: 'skip', backend_url: '', backend_model: '', backend_api_key: '' }
       : this.form;
   }
 
-  selectedRole = computed(() => this.roles().find(entry => entry.id === this.role()));
   /** When "Інша модель…" is chosen, the custom-typed name is the effective model.
    *  A method, not computed(): `form` is a plain ngModel object, so computed() would cache the first model. */
   effectiveBackendModel(): string | null {
@@ -155,29 +152,25 @@ export class SetupComponent implements OnInit, OnDestroy {
       ? (this.backendModelCustom || '').trim() || null : this.form.backend_model || null;
   }
 
-  /** #496: the administrator chooses modules; the legacy role id stays the compatible deployment detail. */
-  moduleLabel(roleId: string): string {
-    if (roleId === 'image') roleId = 'gpu';
-    if (roleId === 'audio') roleId = 'voice';
-    return ({ gpu: 'Зображення та відео (потрібен GPU)', text: 'Текст і сценарії', voice: 'Голос',
+  /** Map signed module IDs to their display names. */
+  moduleLabel(moduleId: string): string {
+    return ({ image: 'Зображення та відео (потрібен GPU)', text: 'Текст і сценарії', audio: 'Голос',
               publisher: 'Публікація', backup: 'Резервні копії', monitoring: 'Моніторинг',
-              brands: 'Бренди', characters: 'Персонажі', character_engine: 'Рушій персонажа', storyboard: 'Сторіборд' } as Record<string, string>)[roleId] || roleId;
+              brands: 'Бренди', characters: 'Персонажі', character_engine: 'Рушій персонажа', storyboard: 'Сторіборд' } as Record<string, string>)[moduleId] || moduleId;
   }
-  installOption(roleId: string): string {
-    if (roleId === 'worker') return 'Приєднати вузол';
-    return roleId === 'core' ? 'Vertep із CORE (центральна машина)' : `Приєднати вузол: ${this.moduleLabel(roleId)}`;
+  installOption(action: SetupAction): string {
+    return action === 'join_worker' ? 'Приєднати вузол' : 'Vertep із CORE (центральна машина)';
   }
   manifestRows = computed(() => {
     const done = this.result();
     if (!done) return [];
     const value = (item: unknown) => typeof item === 'string' && item.trim() ? item : 'Не визначено';
     const backend = done['ai_backend'] as Record<string, unknown> | null;
-    const role = this.roles().find(entry => entry.id === done['node_role']);
     const created = typeof done['created_at'] === 'string' ? new Date(done['created_at']) : null;
     const rows = [
       { label: 'Назва системи', value: value(done['installation_name']) },
       { label: 'Версія', value: value(done['version']) },
-      { label: 'Встановлено', value: role ? this.installOption(role.id) : value(done['node_role']) },
+      { label: 'Встановлено', value: this.installOption(done.setup_action ?? this.setupAction()) },
       { label: 'Адреса CORE', value: value(done.core_url) },
       { label: 'Домен', value: typeof done['web_domain'] === 'string' && done['web_domain'].trim() ? done['web_domain'] : 'Не налаштовано' },
       { label: 'AI Backend', value: backend?.['type'] === 'skip' ? 'Пропустити' : value(backend?.['type']) },
@@ -200,9 +193,6 @@ export class SetupComponent implements OnInit, OnDestroy {
     } else if (token && typeof token === 'object') {
       const registration = token as Record<string, unknown>;
       if (typeof registration['token'] === 'string') rows.push({ label: 'Одноразовий токен підключення', value: registration['token'] });
-      if (typeof registration['role'] === 'string') {
-        rows.push({ label: 'Вузол для підключення', value: registration['role'] ? this.installOption(String(registration['role'])) : registration['role'] });
-      }
       if (typeof registration['expires_at'] === 'string') {
         const expires = new Date(registration['expires_at']);
         if (!Number.isNaN(expires.getTime())) rows.push({ label: 'Токен дійсний до', value: expires.toLocaleString('uk-UA') });
@@ -242,18 +232,14 @@ export class SetupComponent implements OnInit, OnDestroy {
       return response.json() as Promise<SetupStatus>;
     }).then(status => {
       if (status.configured) { window.location.href = '/'; return; }
-      const entries = Object.entries(status.roles).map(([id, role]) => ({ id, ...role }));
-      this.roles.set(entries);
-      this.deploymentModules.set(status.deployment_modules ?? null);
+      this.deploymentModules.set(status.deployment_modules ?? []);
       this.deploymentModulePermissions.set(status.deployment_module_permissions ?? {});
       this.otherOfficialModules.set(status.other_official_modules ?? []);
       this.deploymentSignedPackages.set(status.deployment_signed_package_sha256 ?? {});
-      this.selectedModules.set(status.selected_modules ?? status.selected_additional_roles ?? []);
-      if (status.selected_role && status.roles[status.selected_role]) {
-        this.role.set(status.selected_role);
-        this.roleLocked.set(true);
-      } else if (entries.length && !status.roles[this.role()]) {
-        this.role.set(entries[0].id);
+      this.selectedModules.set(status.selected_modules ?? []);
+      if (status.setup_action && this.setupActions.includes(status.setup_action)) {
+        this.setupAction.set(status.setup_action);
+        this.setupActionLocked.set(true);
       }
       this.hardware.set(status.hardware || {});
       fetch('/api/setup/models/catalog', { headers: this.headers() }).then(r => r.ok ? r.json() : []).then(c => this.ollamaCatalog.set(Array.isArray(c) ? c : (c?.models ?? []))).catch(() => {});
@@ -264,7 +250,7 @@ export class SetupComponent implements OnInit, OnDestroy {
           this.ollamaAvailable.set(result?.ollama_available === true);
         })
         .catch(() => {});
-      if (this.noGpu()) this.selectedModules.update(modules => modules.filter(id => id !== 'gpu' && id !== 'image'));
+      if (this.noGpu()) this.selectedModules.update(modules => modules.filter(id => id !== 'image'));
     }).catch(error => {
       if (this.token) this.error.set(`Не вдалося відкрити майстер: ${error.message}`);
       else this.askCode.set(true);
@@ -354,7 +340,7 @@ export class SetupComponent implements OnInit, OnDestroy {
 
   back(): void {
     this.error.set(null);
-    if (this.role() === 'worker' && this.step() === HEALTH_STEP) { this.go(4); return; }
+    if (this.setupAction() === 'join_worker' && this.step() === HEALTH_STEP) { this.go(4); return; }
     this.go(this.step() - 1);
   }
 
@@ -366,10 +352,10 @@ export class SetupComponent implements OnInit, OnDestroy {
     }
     if (this.step() === HEALTH_STEP && !this.result()) { void this.complete(); return; }
     if (this.step() === LAST_STEP) {
-      window.location.href = this.role() === 'worker' ? this.result()?.core_url || '/' : this.moduleSetupNeedsAttention() ? '/modules' : '/';
+      window.location.href = this.setupAction() === 'join_worker' ? this.result()?.core_url || '/' : this.moduleSetupNeedsAttention() ? '/modules' : '/';
       return;
     }
-    this.go(this.role() === 'worker' && this.step() === 4 ? HEALTH_STEP : this.step() + 1);
+    this.go(this.setupAction() === 'join_worker' && this.step() === 4 ? HEALTH_STEP : this.step() + 1);
   }
 
   downloadManifest(): void {
@@ -413,10 +399,10 @@ export class SetupComponent implements OnInit, OnDestroy {
       const response = await fetch('/api/setup/selection', {
         signal: AbortSignal.timeout(15000),
         method: 'POST', headers: { 'Content-Type': 'application/json', ...this.headers() },
-        body: JSON.stringify({ node_role: this.role(), ai_backend: form.backend,
-          [this.deploymentModules() ? 'selected_modules' : 'additional_roles']:
-            this.role() === 'core' ? this.selectedModules() : [],
-          ...(this.role() === 'core' && this.selectedModules().includes('character_engine')
+        body: JSON.stringify({ setup_action: this.setupAction(), ai_backend: form.backend,
+          selected_modules:
+            this.setupAction() === 'install_core' ? this.selectedModules() : [],
+          ...(this.setupAction() === 'install_core' && this.selectedModules().includes('character_engine')
             ? { signed_package_sha256: this.deploymentSignedPackages() } : {}),
           backend_url: form.backend_url || null, backend_model: this.effectiveBackendModel(),
           core_url: form.core_url || null }),
@@ -448,15 +434,15 @@ export class SetupComponent implements OnInit, OnDestroy {
     if (this.loadingHealth) return;
     this.loadingHealth = true;
     try {
-      const extras = this.role() === 'core' ? this.selectedModules().join(',') : '';
-      const selection = new URLSearchParams({ role: this.role(), backend: this.deploymentForm.backend,
-        [this.deploymentModules() ? 'selected_modules' : 'additional_roles']: extras });
+      const extras = this.setupAction() === 'install_core' ? this.selectedModules().join(',') : '';
+      const selection = new URLSearchParams({ setup_action: this.setupAction(), backend: this.deploymentForm.backend,
+        selected_modules: extras });
       const response = await fetch(`/api/setup/health?${selection}`, { headers: this.headers(), signal: AbortSignal.timeout(15000) });
       if ([502, 503, 504].includes(response.status)) return;  // CORE restarting: keep the last rows, the timer asks again
       if (!response.ok) throw new Error('Перевірка недоступна');
       const health = await response.json();
-      if (this.step() !== HEALTH_STEP || selection.get('role') !== this.role() || selection.get('backend') !== this.deploymentForm.backend
-        || extras !== (this.role() === 'core' ? this.selectedModules().join(',') : '')) return;
+      if (this.step() !== HEALTH_STEP || selection.get('setup_action') !== this.setupAction() || selection.get('backend') !== this.deploymentForm.backend
+        || extras !== (this.setupAction() === 'install_core' ? this.selectedModules().join(',') : '')) return;
       const deployment = health.deployment as { state?: string; phase?: string; error?: string } | null;
       // While the host still deploys the selected services, a service that is not up yet is
       // in progress, not failed: its card shows the deployment phase instead of an error.
@@ -466,7 +452,7 @@ export class SetupComponent implements OnInit, OnDestroy {
         const required = (health.required || []).includes(name);
         const code = HEALTH_MESSAGES[health.details?.[name]?.code] || 'Перевірка залежності завершилася помилкою.';
         if (status === 'OK') return { name: HEALTH_NAMES[name] || name, status: 'Готово', required, code, stage: 'Працює', percent: 100 };
-        // The GPU Worker enrolls with CORE only after the wizard completes; its check comes then.
+        // The Worker enrolls with CORE only after the wizard completes; its check comes then.
         if (status === 'OPTIONAL' && health.details?.[name]?.code === 'health_worker_pending_enrollment')
           return { name: HEALTH_NAMES[name] || name, status: 'Після завершення налаштування', required, code: PENDING_ENROLLMENT, stage: '', percent: null };
         if (status === 'OPTIONAL') return { name: HEALTH_NAMES[name] || name, status: 'Не застосовується', required, code, stage: '', percent: null };
@@ -498,12 +484,13 @@ export class SetupComponent implements OnInit, OnDestroy {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...this.headers() },
         body: JSON.stringify({
-          node_role: this.role(), installation_name: form.name, web_domain: form.domain || null,
+          setup_action: this.setupAction(), installation_name: form.name, web_domain: form.domain || null,
           core_url: form.core_url || null, core_certificate: form.core_certificate || null,
           registration_token: form.registration_token || null, username: form.username,
           password: form.password, password_confirmation: form.confirmation,
           ai_backend: form.backend,
-          ...(this.role() === 'core' && this.selectedModules().includes('character_engine')
+          selected_modules: this.setupAction() === 'install_core' ? this.selectedModules() : [],
+          ...(this.setupAction() === 'install_core' && this.selectedModules().includes('character_engine')
             ? { signed_package_sha256: this.deploymentSignedPackages() } : {}),
           backend_url: form.backend_url || null, backend_model: this.effectiveBackendModel() || null,
           backend_api_key: form.backend_api_key || null, telegram_bot_token: form.telegram_token || null,
@@ -516,7 +503,7 @@ export class SetupComponent implements OnInit, OnDestroy {
         return;
       }
       const result = await response.json() as SetupCompleteResult & Record<string, unknown>;
-      if (this.deploymentModules() && this.role() === 'core') {
+      if (this.setupAction() === 'install_core') {
         result.core_url = window.location.origin;
       }
       const initial = result['initial_modules'] as { permissions?: Record<string, string[]> } | undefined;

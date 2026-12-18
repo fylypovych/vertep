@@ -17,6 +17,7 @@ import httpx
 import pytest
 import uvicorn
 
+from tests.media_harness import heartbeat, node_worker_headers
 from core.models import Channel, JobStatus, VideoVersion
 
 WORKER = {"X-Vertep-Token": "worker-token"}
@@ -77,9 +78,8 @@ def test_owner_reviews_the_exact_version_and_publishes_its_own_copy_to_its_chann
         job.active_video_version = 1
         job.output_path = str(video)
         store.update(job, JobStatus.READY, "READY (material of brand A)")
-    httpx.post(url + "/api/workers/heartbeat", headers=WORKER, timeout=10, json={
-        "node_name": "pub-worker", "vram_mb": 0, "role": "publisher",
-        "capabilities": ["publishing"], "supported_tasks": ["publish"]})
+    with httpx.Client(base_url=url, timeout=10) as worker_client:
+        heartbeat(worker_client, "pub-worker", vram_mb=0, capabilities=["publishing"], supported_tasks=["publish"])
     try:
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch()

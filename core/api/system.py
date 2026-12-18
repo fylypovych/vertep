@@ -1,4 +1,4 @@
-"""Real System API routes: update, recovery, roles, models, certificates,
+"""Real System API routes: update, recovery, modules, models, certificates,
 operations and test (Issue #110 Phase C).
 
 Extracted verbatim from ``core/app.py``: the same paths, methods and response
@@ -23,12 +23,12 @@ from fastapi import APIRouter, HTTPException, Request
 
 from ..certificates import list_certificates
 from ._internal import _internal_api
-from ..deployment_plan import (ROLE_MODULES, create_modular_plan, create_plan, deployment_request_fields,
+from ..deployment_plan import (create_modular_plan, deployment_request_fields,
                                deployment_services, execution_profiles, plan_scope)
 from ..first_run import config_root, installation
 from ..models import (JobStatus, RollingUpdateRequest, CoordinatorUpdateRequest,
                       StageStatus, utc_now)
-from ..node_registry import node_roles, registered_nodes
+from ..node_registry import registered_nodes
 from ..operations import audit_entry, record_update_operation
 from ..pull_executor import PlacementError, cancel_pull, start_delete, start_pull
 from ..rolling_update import (cancel_rollout, is_core_node, promote_rollout,
@@ -101,93 +101,83 @@ def system_state(payload: dict, request: Request):
 
 @router.get("/api/system/installation-manifest")
 def installation_manifest():
-    """Public installation manifest, without the administrator block."""
+    """Public installation metadata; schema-2 plan is authoritative."""
     manifest_path = config_root() / "installation-manifest.json"
-    if manifest_path.is_file():
-        try:
-            data = json.loads(manifest_path.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                return {key: item for key, item in data.items() if key != "administrator"}
-            return data
-        except (OSError, ValueError) as error:
-            raise HTTPException(503, "Installation manifest is unreadable") from error
-    return {key: item for key, item in installation().items() if key != "administrator"}
+    try:
+        data = (json.loads(manifest_path.read_text(encoding="utf-8"))
+                if manifest_path.is_file() else installation())
+        plan = _read_optional_json(config_root() / "deployment-plan.json")
+        if not isinstance(data, dict):
+            raise ValueError("Invalid installation manifest")
+    except (OSError, ValueError) as error:
+        raise HTTPException(503, "Installation manifest is unreadable") from error
+    hidden = {"administrator", "node_role", "role", "additional_roles", "active_roles"}
+    public = {key: item for key, item in data.items() if key not in hidden}
+    if plan.get("schema") == 2:
+        public.update(system_components=plan["system_components"], selected_modules=plan["selected_modules"])
+    return public
 
 
-@router.get("/api/system/roles")
-def local_roles_status():
+@router.get("/api/system/modules")
+def local_modules_status():
     plan = _read_optional_json(config_root() / "deployment-plan.json")
-    modular = plan.get("schema") == 2
-    definitions = (execution_profiles(deployment_services()) or {}
-                   if modular else node_roles())
+    definitions = execution_profiles(deployment_services()) or {}
     deployment = _read_optional_json(config_root() / "deployment-status.json")
-    request = _read_optional_json(config_root() / "deployment-request.json")
-    from ..deployment_state import legacy_status_view, operation_state, stale_failure
-    if not request and stale_failure(deployment):
+    request_path = config_root() / "deployment-request.json"
+    pending = _read_optional_json(request_path)
+    from ..deployment_state import operation_state, stale_failure
+    if not pending and stale_failure(deployment):
         deployment = {}
-    deployment = legacy_status_view(operation_state(request, deployment, config_root() / "deployment-request.json"))
-    applied_role, active = plan_scope(plan)
-    node_role = applied_role or installation().get("node_role") or "core"
+    deployment = operation_state(pending, deployment, request_path)
+    active = plan_scope(plan)[1]
     if deployment.get("state") == "APPLYING":
-        active = deployment.get("previous_roles", [])
-        if modular:  # an in-flight status file may predate the schema-2 contract
-            active = sorted({ROLE_MODULES.get(role, role) for role in active})
-    queued = bool(request)
-    # Measured runtime status per role contract, not a static declaration.
-    from ..role_runtime import role_runtime_status
-    runtime = {role: role_runtime_status(role) for role in {*definitions, node_role}}
+        active = deployment.get("previous_selected_modules", [])
+    from ..role_runtime import module_runtime_status
+    runtime = {module_id: module_runtime_status(module_id) for module_id in definitions}
     return {
-        "node_role": node_role,
-        "active_roles": active,
-        "available_roles": [
-            {"id": role, "label": definition.get("label", role),
+        "system_components": plan.get("system_components", []),
+        "active_modules": active,
+        "available_modules": [
+            {"id": module_id, "label": definition.get("label", module_id),
              "services": [service for service in definition.get("services", [])
                           if service not in {"worker", "update-agent"}],
              "capabilities": definition.get("capabilities", []),
              "modules": definition.get("modules", []),
-             "runtime_status": (runtime.get(role) or {}).get("runtime_status", "UNKNOWN"),
-             "runtime_evidence": (runtime.get(role) or {}).get("evidence", {})}
-            for role, definition in definitions.items() if role != "core"
-            and isinstance(definition, dict)
+             "runtime_status": (runtime.get(module_id) or {}).get("runtime_status", "UNKNOWN"),
+             "runtime_evidence": (runtime.get(module_id) or {}).get("evidence", {})}
+            for module_id, definition in definitions.items()
+            if isinstance(definition, dict)
         ],
-        "role_runtime_status": {role: item["runtime_status"] for role, item in runtime.items()},
-        "node_role_evidence": (runtime.get(node_role) or {}).get("evidence", {}),
+        "module_status": {module_id: item["runtime_status"] for module_id, item in runtime.items()},
         "deployment": deployment,
-        "queued": queued,
-        "requested_roles": plan_scope(request)[1] if request else None,
+        "queued": bool(pending),
+        "requested_modules": plan_scope(pending)[1] if pending else None,
     }
 
 
-def request_core_deployment(additional_roles: list[str], engine_runtimes: list[str] | None = None, *, modules: bool = False) -> dict:
-    """Queue one Core plan for the existing deployment executor (roles and engine runtimes).
-
-    Returns QUEUED/UNCHANGED; a conflicting pending request or a running update is 409.
-    """
+def request_core_deployment(selected_modules: list[str], engine_runtimes: list[str] | None = None) -> dict:
+    """Queue one native deployment plan; only the host applies it."""
     current = _read_optional_json(config_root() / "deployment-plan.json")
     runtimes = current.get("engine_runtimes", []) if engine_runtimes is None else engine_runtimes
     try:
-        if modules:
-            plan = create_modular_plan(deployment_services(), "core", application_version(), additional_roles, runtimes)
-        else:
-            plan = create_plan(node_roles(), "core", application_version(), additional_roles, runtimes,
-                               inventory=deployment_services())
+        plan = create_modular_plan(deployment_services(), "core", application_version(), selected_modules, runtimes)
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     path = config_root() / "deployment-request.json"
     pending = _read_optional_json(path)
     if pending:
         if pending.get("plan_sha256") == plan["sha256"]:
-            return {"state": "QUEUED", "requested_roles": plan_scope(plan)[1],
+            return {"state": "QUEUED", "requested_modules": plan_scope(plan)[1],
                     "engine_runtimes": plan.get("engine_runtimes", []),
                     "message": "Зміни передано системному виконавцю"}
-        raise HTTPException(409, "Попередня зміна ролей ще не завершена")
+        raise HTTPException(409, "Попередня зміна модулів ще не завершена")
     update = update_status()
     if update.get("state") in {"PENDING", "RUNNING"} or update.get("pending"):
-        raise HTTPException(409, "Триває оновлення системи; зміна ролей недоступна")
+        raise HTTPException(409, "Триває оновлення системи; зміна модулів недоступна")
     if current.get("sha256") == plan["sha256"]:
-        return {"state": "UNCHANGED", "active_roles": plan_scope(plan)[1],
+        return {"state": "UNCHANGED", "active_modules": plan_scope(plan)[1],
                 "engine_runtimes": plan.get("engine_runtimes", []),
-                "message": "Вибрані ролі вже активні"}
+                "message": "Вибрані модулі вже активні"}
     setup = installation()
     backend = setup.get("ai_backend", {})
     request_value = {
@@ -204,21 +194,20 @@ def request_core_deployment(additional_roles: list[str], engine_runtimes: list[s
         # Atomic no-replace publication: simultaneous API replicas cannot overwrite intent.
         os.link(temporary, path)
     except FileExistsError:
-        raise HTTPException(409, "Попередня зміна ролей ще не завершена")
+        raise HTTPException(409, "Попередня зміна модулів ще не завершена")
     finally:
         temporary.unlink(missing_ok=True)
-    return {"state": "QUEUED", "active_roles": plan_scope(current)[1],
-            "requested_roles": plan_scope(plan)[1],
+    return {"state": "QUEUED", "active_modules": plan_scope(current)[1],
+            "requested_modules": plan_scope(plan)[1],
             "engine_runtimes": plan.get("engine_runtimes", []),
             "message": "Зміни передано системному виконавцю"}
 
 
-@router.post("/api/system/roles")
-def configure_local_roles(payload: dict):
-    requested = payload.get("roles")
-    if not isinstance(requested, list) or any(not isinstance(role, str) for role in requested):
-        raise HTTPException(422, "roles must be a list of role identifiers")
-    # A role change keeps the engine runtimes the plan already runs (#456).
+@router.post("/api/system/modules")
+def configure_local_modules(payload: dict):
+    requested = payload.get("selected_modules")
+    if not isinstance(requested, list) or any(not isinstance(item, str) for item in requested):
+        raise HTTPException(422, "selected_modules must be a list of module identifiers")
     return request_core_deployment(requested)
 
 
@@ -576,7 +565,7 @@ async def system_models():
         except (ValueError, TypeError, AttributeError):
             result.update(local_status="unavailable", local_error="Ollama повернула некоректний список моделей")
         if result["local_status"] == "unavailable" and not _local_ollama_selected():
-            # CORE without a Text role or Ollama backend has no local Ollama to fail:
+            # CORE without a Text module or Ollama backend has no local Ollama to fail:
             # its models live on Text nodes (placement below), not an error here.
             result.update(local_status="not_selected", local_error=None)
     result["nodes"] = model_placement()
@@ -598,10 +587,10 @@ async def select_system_model(request: Request):
 
 
 def _local_ollama_selected() -> bool:
-    """The same selection Health uses: a local Text role or the Ollama backend."""
+    """The same selection Health uses: a local Text module or the Ollama backend."""
     try:
-        from ..health_checks import effective_health_role, health_selection
-        _roles, required = health_selection(effective_health_role())
+        from ..health_checks import effective_health_component, health_selection
+        _modules, required = health_selection(effective_health_component())
         return "ollama" in required
     except (ValueError, OSError):
         return True  # unknown selection: report the failure instead of hiding it
@@ -820,7 +809,7 @@ async def system_test(payload: dict | None = None):
     """Run system self-test (Quick or Full).
 
     Quick test covers CORE API, PostgreSQL, Redis, Dispatcher, storage.
-    Full test additionally verifies Text/Voice/GPU Workers, Backup, Monitoring,
+    Full test additionally verifies Worker and selected module evidence, Backup, Monitoring,
     provider matrix, certificates, storage, task results.
     """
     body = payload or {}
@@ -829,13 +818,12 @@ async def system_test(payload: dict | None = None):
         raise HTTPException(422, "scope must be 'quick' or 'full'")
     from ..deployment_plan import deployed_node_kind
     from ..health_checks import health_status, run_checks
-    checks = await asyncio.to_thread(run_checks, role=deployed_node_kind(config_root()) or "core")
+    checks = await asyncio.to_thread(run_checks, component=deployed_node_kind(config_root()) or "core")
     result = {"scope": scope, "result": health_status(checks), "checks": checks}
     if scope == "full":
         try:
             nodes = await asyncio.to_thread(registered_nodes)
-            result["nodes"] = [{"node_id": n.get("node_id"), "role": n.get("role"),
-                                "status": n.get("status")} for n in nodes]
+            result["nodes"] = [{"node_id": n.get("node_id"), "status": n.get("status")} for n in nodes]
         except Exception as error:
             result["nodes_error"] = str(error)
 
@@ -845,11 +833,12 @@ async def system_test(payload: dict | None = None):
             result["provider_matrix"] = provider_matrix()
             from ..dispatcher import current_tested_capabilities
             from .workers import workers as measured_workers
-            result["runtime_probes"] = [{"node_id": worker.get("node_name"), "role": worker.get("role"),
-                "checked_at": worker["self_test"]["checked_at"], "evidence": worker["self_test"]["evidence"]}
+            result["runtime_probes"] = [{"node_id": worker.get("node_name"),
+                "checked_at": worker["self_test"]["checked_at"], "evidence": worker["self_test"].get("evidence", {}),
+                "modules": worker["self_test"].get("module_results", {})}
                 for worker in measured_workers() if worker.get("status") in {"READY", "FREE", "BUSY"}
                 and current_tested_capabilities(worker)
-                and (worker.get("self_test") or {}).get("evidence")]
+                and ((worker.get("self_test") or {}).get("module_results") or (worker.get("self_test") or {}).get("evidence"))]
         except Exception as error:
             result["provider_matrix_error"] = str(error)
 
@@ -914,16 +903,17 @@ async def system_test(payload: dict | None = None):
             if isinstance(pm, dict) and len(pm) == 0:
                 full_failures.append("provider_matrix(empty)")
             else:
-                probe_roles = {probe["role"] for probe in result.get("runtime_probes", [])}
-                provider_roles = {
-                    "tts": {"voice", "audio"}, "stt": {"voice", "audio"}, "llm": {"text"},
-                    "compute": {"gpu", "image"}, "image": {"gpu", "image"},
-                    "video": {"gpu", "image"}, "lipsync": {"gpu", "image"}, "publisher": {"publisher"},
+                probe_modules = {module_id for probe in result.get("runtime_probes", [])
+                                 for module_id, check in probe["modules"].items()
+                                 if isinstance(check, dict) and check.get("status") == "PASSED"}
+                provider_modules = {
+                    "tts": {"audio"}, "stt": {"audio"}, "llm": {"text"},
+                    "compute": {"image"}, "image": {"image"}, "video": {"image"},
+                    "lipsync": {"image"}, "publisher": {"publisher"},
                 }
                 unavailable = [name for name, provider in pm.items()
-                               if isinstance(provider, dict)
-                               and provider.get("configured") is False
-                               and not (provider_roles.get(name, set()) & probe_roles)]
+                               if isinstance(provider, dict) and provider.get("configured") is False
+                               and not (provider_modules.get(name, set()) & probe_modules)]
                 if unavailable:
                     full_failures.append("providers(unavailable: " + ", ".join(unavailable) + ")")
         if not result.get("runtime_probes"):

@@ -166,7 +166,7 @@ def test_installed_components_reads_the_image_report(tmp_path):
 
 def test_worker_self_test_blocks_a_drifted_gpu_runtime(monkeypatch, tmp_path):
     """A GPU node whose runtime drifted from its pin must fail its self-test."""
-    from worker.service import role_self_test
+    from worker.service import worker_self_test
 
     inventory = _inventory(tmp_path, components={
         "comfyui": {"version": "v0.34.0", "commit": COMMIT_A},
@@ -180,13 +180,14 @@ def test_worker_self_test_blocks_a_drifted_gpu_runtime(monkeypatch, tmp_path):
         "comfyui": {"version": "v0.34.0", "commit": COMMIT_A},
         "ComfyUI-VideoHelperSuite": {"version": "1.0.4", "commit": "c" * 40},
     })
-    result = role_self_test("gpu", {"gpu_available": True})
+    result = worker_self_test({"gpu_available": True}, plan={"schema": 2, "system_components": ["worker"],
+                                      "selected_modules": ["image"]})["module_results"]["image"]
     assert result["status"] == "FAILED"
     assert "ComfyUI-VideoHelperSuite" in result["error"]
 
 
 def test_worker_self_test_passes_for_a_matching_gpu_runtime(monkeypatch, tmp_path):
-    from worker.service import role_self_test
+    from worker.service import worker_self_test
 
     inventory = _inventory(tmp_path)
     monkeypatch.setenv("COMFYUI_RUNTIME_INVENTORY", str(inventory))
@@ -202,7 +203,8 @@ def test_worker_self_test_passes_for_a_matching_gpu_runtime(monkeypatch, tmp_pat
             seen["workflow"] = workflow
             return b"P6\n2 2\n255\n" + b"\x22\x36\x30" * 4, "scene-001.ppm", "image"
 
-    result = role_self_test("gpu", {"gpu_available": True}, _Adapter())
+    result = worker_self_test({"gpu_available": True}, _Adapter(), plan={"schema": 2, "system_components": ["worker"],
+                                      "selected_modules": ["image"]})["module_results"]["image"]
     assert result["status"] == "PASSED"
     assert seen["workflow"] == "workflows/image/demo.json"
 
@@ -269,17 +271,18 @@ def test_compose_delivers_the_runtime_inventory_and_observed_report():
 
 
 def test_production_gpu_readiness_blocks_when_inventory_is_missing(monkeypatch):
-    from worker.service import role_self_test
+    from worker.service import worker_self_test
 
     monkeypatch.delenv("COMFYUI_RUNTIME_INVENTORY", raising=False)
     monkeypatch.setenv("DEMO_MODE", "false")
-    result = role_self_test("gpu", {"gpu_available": True})
+    result = worker_self_test({"gpu_available": True}, plan={"schema": 2, "system_components": ["worker"],
+                                      "selected_modules": ["image"]})["module_results"]["image"]
     assert result["status"] == "FAILED"
     assert "COMFYUI_RUNTIME_INVENTORY" in result["error"]
 
 
 def test_demo_gpu_readiness_does_not_require_inventory(monkeypatch):
-    from worker.service import role_self_test
+    from worker.service import worker_self_test
 
     monkeypatch.delenv("COMFYUI_RUNTIME_INVENTORY", raising=False)
     monkeypatch.setenv("DEMO_MODE", "true")
@@ -288,7 +291,8 @@ def test_demo_gpu_readiness_does_not_require_inventory(monkeypatch):
         def generate_output(self, workflow, topic, task_type="image"):
             return b"P6\n2 2\n255\n" + b"\x22\x36\x30" * 4, "scene-001.ppm", "image"
 
-    assert role_self_test("gpu", {}, _Adapter())["status"] == "PASSED"
+    assert worker_self_test({"gpu_available": True}, _Adapter(), plan={"schema": 2, "system_components": ["worker"],
+                                      "selected_modules": ["image"]})["module_results"]["image"]["status"] == "PASSED"
 
 
 def test_worker_rejects_signature_only_media_for_runtime_inventory():

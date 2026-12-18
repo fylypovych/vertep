@@ -2,52 +2,29 @@
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .deployment_plan import ROLE_MODULES, plan_scope
-
 
 def _strings(value: object) -> list[str]:
     return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
 
 
 def selection_fields(plan: dict) -> dict:
-    """Persist modular intent as modules; legacy requests keep their old shape."""
-    if plan.get("schema") == 2:
-        return {"system_components": _strings(plan.get("system_components")),
-                "selected_modules": _strings(plan.get("selected_modules"))}
-    return {"role": plan.get("role"), "additional_roles": plan_scope(plan)[1]}
+    """Persist native module selection without interpreting legacy records."""
+    if plan.get("schema") != 2:
+        return {}
+    return {"system_components": _strings(plan.get("system_components")),
+            "selected_modules": _strings(plan.get("selected_modules"))}
 
 
-def previous_selection_fields(plan: dict, modular: bool) -> dict:
-    if modular:
-        modules = (_strings(plan.get("selected_modules")) if plan.get("schema") == 2 else [
-            ROLE_MODULES.get(role, role) for role in _strings(plan_scope(plan)[1])
-        ])
-        return {"previous_selected_modules": sorted(set(modules))}
-    return {"previous_roles": plan_scope(plan)[1]}
-
-
-def legacy_status_view(status: dict) -> dict:
-    """Keep compatibility field names without converting modular identifiers."""
-    if "selected_modules" not in status:
-        return status
-    value = dict(status)
-    core = "core" in _strings(status.get("system_components"))
-    value["role"] = "core" if core else "worker"
-    value["additional_roles"] = sorted(_strings(status.get("selected_modules")))
-    if "previous_selected_modules" in status:
-        value["previous_roles"] = sorted(_strings(status.get("previous_selected_modules")))
-    return value
+def previous_selection_fields(plan: dict) -> dict:
+    return {"previous_selected_modules": sorted(set(selection_fields(plan).get("selected_modules", [])))}
 
 
 def operation_state(request: dict, status: dict, path: Path) -> dict:
-    correlated = bool(request) and status.get("request_id") == request.get("request_id")
-    # Legacy requests had no id: their plan/role set is the correlation key.
-    if request and not request.get("request_id"):
-        if request.get("schema") == 2:
-            correlated = bool(request.get("plan_sha256") and status.get("plan_sha256") == request["plan_sha256"])
-        else:
-            correlated = (status.get("role") == request.get("role") and
-                          status.get("additional_roles") == request.get("additional_roles"))
+    correlated = False
+    if request.get("schema") == 2:
+        request_id = request.get("request_id")
+        correlated = (status.get("request_id") == request_id if request_id else
+                      bool(request.get("plan_sha256") and status.get("plan_sha256") == request["plan_sha256"]))
     value = dict(status) if not request or correlated else {
         "state": "QUEUED", "phase": "QUEUED", "request_id": request.get("request_id"),
         **selection_fields(request),

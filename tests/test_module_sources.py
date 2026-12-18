@@ -228,7 +228,7 @@ def test_an_official_module_installed_with_the_release_updates_from_the_official
     trust = TrustStore({"vertep": Publisher("vertep", {"vertep-modules-1": pem(signing)},
                                             ["github.com/fylypovych/vertep"])})
     lifecycle = ModuleLifecycle(tmp_path / "lc", lambda p: verify_package(p, trust), drain_timeout=0.1,
-                                system_versions={"core_runtime": "0.0.4.30"})
+                                system_versions={"core_runtime": "0.0.6.8"})
     lifecycle.install_bundled("publisher")  # no migrations: no database needed here
     installed = lifecycle.record("publisher")["version"]
 
@@ -242,7 +242,7 @@ def test_an_official_module_installed_with_the_release_updates_from_the_official
         {"tag_name": "0.0.4.27", "draft": False, "prerelease": False, "assets": []},
         {"tag_name": "publisher.0.0.9.1", "draft": False, "prerelease": False,
          "assets": [{"name": "package.json", "browser_download_url": asset}]}]).encode()
-    sources = ModuleSources(lifecycle, SourceResolver(network), core_version="0.0.4.30")
+    sources = ModuleSources(lifecycle, SourceResolver(network), core_version="0.0.6.8")
 
     assert sources.pin("publisher")["official"] is True
     assert sources.pin("text") is None  # role modules have no package of their own
@@ -267,9 +267,9 @@ def test_publisher_moves_from_its_role_into_its_container_through_the_official_u
                                     serialization.NoEncryption())
     trust = TrustStore({"vertep": Publisher("vertep", {"vertep-modules-1": pem(signing)},
                                             ["github.com/fylypovych/vertep"])})
-    registry = ModuleInstanceRegistry({"core_runtime": "0.0.4.30"}, PlacementStore(tmp_path / "placement.json"))
+    registry = ModuleInstanceRegistry({"core_runtime": "0.0.6.8"}, PlacementStore(tmp_path / "placement.json"))
     lifecycle = ModuleLifecycle(tmp_path / "lc", lambda p: verify_package(p, trust), drain_timeout=0.1,
-                                registry=registry, system_versions={"core_runtime": "0.0.4.30"})
+                                registry=registry, system_versions={"core_runtime": "0.0.6.8"})
     lifecycle.install_bundled("publisher")
     assert lifecycle._manifest(lifecycle.record("publisher")).kind == "execution"
 
@@ -283,7 +283,7 @@ def test_publisher_moves_from_its_role_into_its_container_through_the_official_u
     network.files["https://api.github.com/repos/fylypovych/vertep/releases?per_page=100"] = json.dumps([
         {"tag_name": f"publisher.{released}", "draft": False, "prerelease": False,
          "assets": [{"name": "package.json", "browser_download_url": asset}]}]).encode()
-    sources = ModuleSources(lifecycle, SourceResolver(network), core_version="0.0.4.30")
+    sources = ModuleSources(lifecycle, SourceResolver(network), core_version="0.0.6.8")
 
     [offer] = [item for item in sources.recommendations() if item["module_id"] == "publisher"]
     assert offer["available"] == released and offer["recommended"], offer
@@ -294,7 +294,7 @@ def test_publisher_moves_from_its_role_into_its_container_through_the_official_u
     assert registry.placement.approvals["publisher"] == ["publishing.publish", "publishing.read"]
     runtime = type("Runtime", (), {"modules": registry, "lifecycle": lifecycle})()
     entry = next(m for m in catalog(runtime)["modules"] if m["module_id"] == "publisher")
-    assert entry["version"] == released and entry["kind"] == "application" and entry["runtime_role"] is None
+    assert entry["version"] == released and entry["kind"] == "application"
     # The container is now installed: the same version is neither offered nor applied again.
     assert next(i for i in sources.recommendations() if i["module_id"] == "publisher")["available"] is None
     with pytest.raises(LifecycleError, match="already installed"):

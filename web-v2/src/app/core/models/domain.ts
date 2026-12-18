@@ -4,7 +4,7 @@ import type { PublicationResult, SelfTestResult } from './operations';
 export interface Worker {
   node_id: string;
   node_name: string;
-  role: string;
+  is_core_local?: boolean;
   status: string;
   capabilities: string[];
   vram_mb?: number;
@@ -338,7 +338,7 @@ export interface Channel {
   metadata: Record<string, unknown>;
 }
 
-export interface SystemRole {
+export interface SystemModule {
   id: string;
   label: string;
   count?: number;
@@ -347,10 +347,10 @@ export interface SystemRole {
   modules?: string[];
   deployment_status?: string;
   runtime_status?: string;
-  runtime_evidence?: RoleRuntimeEvidence;
+  runtime_evidence?: ModuleRuntimeEvidence;
 }
 
-export interface RoleRuntimeEvidence {
+export interface ModuleRuntimeEvidence {
     source?: string;
     nodes?: { node_id?: string; runtime_status?: string; heartbeat?: string; live?: boolean }[];
     local?: {
@@ -363,7 +363,7 @@ export interface RoleRuntimeEvidence {
     } | null;
 }
 
-export interface RolesDeploymentState {
+export interface ModulesDeploymentState {
   state?: string;
   error?: string;
   started_at?: string;
@@ -373,22 +373,21 @@ export interface RolesDeploymentState {
   [key: string]: unknown;
 }
 
-export interface RolesUpdateResponse {
+export interface ModulesUpdateResponse {
   state: string;
-  active_roles?: string[];
-  requested_roles?: string[];
+  active_modules?: string[];
+  requested_modules?: string[];
   message?: string;
 }
 
-export interface SystemRolesResponse {
-  node_role: string;
-  active_roles: string[];
-  available_roles: SystemRole[];
-  role_runtime_status?: Record<string, string>;
-  node_role_evidence?: RoleRuntimeEvidence;
-  deployment?: RolesDeploymentState;
+export interface SystemModulesResponse {
+  system_components: string[];
+  active_modules: string[];
+  available_modules: SystemModule[];
+  module_status?: Record<string, string>;
+  deployment?: ModulesDeploymentState;
   queued?: boolean;
-  requested_roles?: string[] | null;
+  requested_modules?: string[] | null;
 }
 
 export interface ProviderSlot {

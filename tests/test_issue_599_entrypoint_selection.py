@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from core.deployment_plan import create_modular_plan
-from core.deployment_state import legacy_status_view, operation_state, previous_selection_fields
+from core.deployment_state import operation_state, previous_selection_fields
 
 ROOT = Path(__file__).resolve().parents[1]
 BOOTSTRAP = (ROOT / "bootstrap.sh").read_text(encoding="utf-8")
@@ -70,8 +70,9 @@ def test_clean_and_legacy_env_select_same_services_in_bootstrap_and_apply_update
     manifest, inventory_bytes = _manifest(tmp_path, inventory, version)
     (tmp_path / "scripts").mkdir()
     shutil.copyfile(ROOT / "scripts/update-runtime-env.py", tmp_path / "scripts/update-runtime-env.py")
-    bootstrap_selection = _block(BOOTSTRAP, 'applied_plan="$INSTALL_ROOT', 'platform="linux/$arch"')
-    bootstrap_cleanup = _block(BOOTSTRAP, 'python3 - "$existing_env_tmp" "$env_tmp" "$signed_deployment"',
+    bootstrap_selection = _block(BOOTSTRAP, 'applied_plan="$INSTALL_ROOT/config/deployment-plan.json"\nNODE_KIND=',
+                                 'platform="linux/$arch"')
+    bootstrap_cleanup = _block(BOOTSTRAP, 'python3 - "$existing_env_tmp" "$env_tmp"',
                                '[[ -s "$INSTALL_ROOT/config/secret-store.passphrase" ]]')
     cli_selection = _block(CLI, "selected_runtime_services(){", "release_compose(){")
     env_update = _block(CLI, '    python3 "$release_root/scripts/update-runtime-env.py" \\',
@@ -104,7 +105,7 @@ cp "$INSTALL_ROOT/.env" "$existing_env_tmp"
 fail(){ echo "$*" >&2; exit 1; }
 """ + bootstrap_selection + bootstrap_cleanup + """
 printf '%s\n' "$node_capabilities"
-printf '%s\n' "${role_services[@]}"
+printf '%s\n' "${selected_services[@]}"
 """, install, manifest, vendor)
                 caps, *services = result.stdout.splitlines()
                 assert set(caps.split(",")) == expected_capabilities
@@ -112,8 +113,8 @@ printf '%s\n' "${role_services[@]}"
                 assert ("ComfyUI is not started" in result.stderr) == (vendor == "none")
             else:
                 result = _run("""
-ROOT=$1; release_root=$2; target_version=$3
-""" + cli_selection + env_update + "\nselected_runtime_services\n", install, tmp_path, version)
+ROOT=$1; release_root=$2; target_version=$3; GPU_VENDOR=$4
+""" + cli_selection + env_update + "\nselected_runtime_services\n", install, tmp_path, version, vendor)
                 assert set(result.stdout.splitlines()) == expected_services - {"migrate"}
             assert "CUSTOM_KEEP=yes" in env.read_text(encoding="utf-8").splitlines()
             assert not any(line.startswith(("NODE_ROLE=", "NODE_ADDITIONAL_ROLES="))
@@ -124,18 +125,16 @@ ROOT=$1; release_root=$2; target_version=$3
         assert outputs[entrypoint, "clean"] == outputs[entrypoint, "legacy"]
 
 
-def test_status_files_are_modular_and_legacy_roles_exist_only_in_compatibility_view(tmp_path):
+def test_status_files_use_native_selection_through_apply(tmp_path):
     request = {"schema": 2, "system_components": ["core", "worker"], "selected_modules": ["image", "audio"],
                "request_id": "job", "requested_at": datetime.now(timezone.utc).isoformat()}
     queued = operation_state(request, {}, tmp_path / "request.json")
     assert queued["selected_modules"] == ["image", "audio"]
     assert {"role", "additional_roles", "previous_roles"}.isdisjoint(queued)
-    previous = {"schema": 1, "role": "core", "additional_roles": ["voice"]}
-    current = {**queued, "state": "APPLYING", **previous_selection_fields(previous, modular=True)}
+    previous = {"schema": 2, "system_components": ["core", "worker"], "selected_modules": ["audio"]}
+    current = {**queued, "state": "APPLYING", **previous_selection_fields(previous)}
     assert current["previous_selected_modules"] == ["audio"]
-    public = legacy_status_view(current)
-    assert public["additional_roles"] == ["audio", "image"] and public["previous_roles"] == ["audio"]
-    assert "additional_roles" not in current
+    assert {"role", "additional_roles", "previous_roles"}.isdisjoint(current)
 
 
 def test_cpu_recovery_and_rollback_skip_gpu_runtime_without_relabeling_modules(tmp_path):
@@ -148,6 +147,6 @@ def test_cpu_recovery_and_rollback_skip_gpu_runtime_without_relabeling_modules(t
         json.dumps({"schema": 2, "selected_modules": ["image", "text"], "system_components": ["core", "worker"],
                     "services": ["core", "worker", "migrate", "comfyui", "ollama"]}), encoding="utf-8")
     assert recovery.selected_services(tmp_path) == ["core", "ollama", "worker"]
-    rollback = _block(CLI, "rollback_runtime_services(){", "# i.0.0.4.16:")
-    assert _run('ROOT=$1; GPU_VENDOR=none\n' + rollback + "\nrollback_runtime_services core\n",
+    rollback = _block(CLI, "selected_runtime_services(){", "release_compose(){")
+    assert _run('ROOT=$1; GPU_VENDOR=none\n' + rollback + "\nselected_runtime_services\n",
                 tmp_path).stdout.splitlines() == ["core", "worker", "ollama"]

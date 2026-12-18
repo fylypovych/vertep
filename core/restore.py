@@ -60,7 +60,7 @@ def _has_gpu() -> bool:
 def _refresh_health() -> dict[str, Any]:
     """Run health checks and return status."""
     node_kind = os.getenv("NODE_KIND", "core")
-    checks = run_checks(role=node_kind)
+    checks = run_checks(component=node_kind)
     status = health_status(checks)
     return {"status": status, "checks": checks}
 
@@ -98,12 +98,8 @@ def refresh_health_after_restore() -> dict[str, Any]:
     """
     logger.info("Refreshing health status after restore")
     from .first_run import is_configured
-    from .health_checks import effective_health_role
-
-    # Fresh checks on the role this installation actually runs; the previous
-    # status survived the restore only in the persisted journal.
-    role = os.getenv("NODE_KIND") or effective_health_role()
-    checks = run_checks(role=role)
+    # Recompute readiness from the restored applied component plan and Worker health.
+    checks = run_checks()
     checks = _skip_gpu_checks(checks)
     status = health_status(checks)
     logger.info("Health status after restore: %s", status)

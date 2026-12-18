@@ -19,6 +19,8 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
+from core.version import WORKER_API
+
 from core.app import app
 from core.dispatcher import available_worker, compute_load_score
 from core.models import Job, JobStatus
@@ -34,8 +36,18 @@ _WORKER_TOKEN = "queue-semantics-worker-token"
 
 
 @pytest.fixture(autouse=True)
-def _worker_token(monkeypatch):
+def _worker_token(monkeypatch, tmp_path):
+    # A configured registry grant, not discovery alone, enables these test Text Workers.
+    monkeypatch.setattr("core.node_registry._node_record",
+                        lambda node_id: {"node_id": node_id, "capabilities": ["text_generation"]})
     monkeypatch.setenv("NODE_API_TOKEN", _WORKER_TOKEN)
+    monkeypatch.setenv("NODE_CONFIG_PATH", str(tmp_path / "node-credentials.json"))
+    (tmp_path / "deployment-plan.json").write_text(json.dumps({
+        "schema": 2, "selected_modules": ["text"], "capabilities": ["text_generation"],
+    }))
+    (tmp_path / "synced-node-config.json").write_text(json.dumps({
+        "allowed_capabilities": ["text_generation"],
+    }))
 
 
 @pytest.fixture
@@ -57,13 +69,14 @@ def _enqueue(**overrides) -> dict:
 def _worker(**overrides) -> dict:
     now = _now_iso()
     worker = {
-        "node_name": "gpu-01", "status": "FREE", "role": "gpu",
+        "node_name": "gpu-01", "status": "FREE",
         "last_seen": now, "vram_mb": 16000, "free_vram_mb": 12000,
         "gpu_load": 10.0, "cpu_load": 0.1,
         "capabilities": ["image_generation"],
+        "worker_api": WORKER_API, "allowed_capabilities": ["image_generation"],
         "tested_capabilities": ["image_generation"],
         "supported_workflows": ["*"],
-        "self_test": {"status": "PASSED", "role": "gpu", "checked_at": now},
+        "self_test": {"status": "PASSED", "checked_at": now, "module_results": {"image": {"status": "PASSED"}}},
     }
     worker.update(overrides)
     return worker
@@ -196,7 +209,7 @@ def test_dispatch_self_test_gating(monkeypatch):
     worker.pop("self_test")
     worker.pop("tested_capabilities")
     assert available_worker([worker], _job()) is None
-    worker["self_test"] = {"status": "PASSED", "role": "gpu", "checked_at": now}
+    worker["self_test"] = {"status": "PASSED", "checked_at": now, "module_results": {"image": {"status": "PASSED"}}}
     worker["tested_capabilities"] = ["image_generation"]
     assert available_worker([worker], _job())["node_name"] == "gpu-01"
 
@@ -221,6 +234,7 @@ def test_retry_missing_returns_404(client):
 
 def test_maintenance_blocks_claim_and_keeps_job(client, monkeypatch):
     monkeypatch.setenv("NODE_API_TOKEN", "tok")
+    store.workers["gpu-1"] = _worker(node_name="gpu-1")
     job = store.create("kept", "did_samogon", 5)
     set_system_state(SystemState.MAINTENANCE, "test window")
     try:
@@ -248,8 +262,11 @@ def test_storyboard_claim_does_not_require_job_vram(client, monkeypatch):
     """
     monkeypatch.setenv("LOCAL_WORKER_FALLBACK", "false")
     client.post("/api/workers/heartbeat", json={
-        "node_name": "text-node", "vram_mb": 0, "role": "text",
-        "capabilities": ["text_generation"], "supported_tasks": ["text"],
+        "worker_api": WORKER_API,
+        "node_name": "text-node", "vram_mb": 0,
+        "capabilities": ["text_generation"], "detected_capabilities": ["text_generation"],
+        "supported_tasks": ["text"], "self_test": {"status": "PASSED", "checked_at": _now_iso(),
+                                                  "module_results": {"text": {"status": "PASSED"}}},
     })
     # A GPU-heavy job: the storyboard task is text work and must ignore this.
     job = store.create("storyboard vram", "did_samogon", 5, "web", "image", 24576)
@@ -301,8 +318,11 @@ def test_queue_and_metrics_counts_consistent(client):
 
 def _text_worker(client, name: str) -> None:
     client.post("/api/workers/heartbeat", json={
-        "node_name": name, "vram_mb": 0, "role": "text",
-        "capabilities": ["text_generation"], "supported_tasks": ["text"],
+        "worker_api": WORKER_API,
+        "node_name": name, "vram_mb": 0,
+        "capabilities": ["text_generation"], "detected_capabilities": ["text_generation"],
+        "supported_tasks": ["text"], "self_test": {"status": "PASSED", "checked_at": _now_iso(),
+                                                  "module_results": {"text": {"status": "PASSED"}}},
     })
 
 
@@ -405,7 +425,7 @@ def test_script_result_is_accepted_only_from_the_claim_holder(client, monkeypatc
     assert task_queue.inflight_has(task_id)
 
     from worker import role_executor
-    [artifact] = role_executor.execute_role_task("text", claimed)
+    [artifact] = role_executor.execute_role_task(claimed)
 
     def submit(node_name: str, *, cancelled: bool = False):
         return client.post("/api/tasks/result", json={
@@ -465,7 +485,7 @@ def test_script_result_after_lease_expiry_is_rejected(client, monkeypatch):
     from core.api.job_helpers import _script_task_for
     from worker import role_executor
     claimed = dict(_script_task_for(job, "", None), task_id=task_id)
-    [artifact] = role_executor.execute_role_task("text", claimed)
+    [artifact] = role_executor.execute_role_task(claimed)
     response = client.post("/api/tasks/result", json={
         "job_id": job.job_id, "task_id": task_id, "node_name": "text-a",
         "success": True, "artifacts": [artifact],
@@ -505,7 +525,7 @@ def test_script_result_after_deadline_before_watchdog_sweep_is_rejected(client, 
     from core.api.job_helpers import _script_task_for
     from worker import role_executor
     claimed = dict(_script_task_for(job, "", None), task_id=task_id)
-    [artifact] = role_executor.execute_role_task("text", claimed)
+    [artifact] = role_executor.execute_role_task(claimed)
     response = client.post("/api/tasks/result", json={
         "job_id": job.job_id, "task_id": task_id, "node_name": "text-a",
         "success": True, "artifacts": [artifact],

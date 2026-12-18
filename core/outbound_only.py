@@ -1,12 +1,12 @@
-"""Outbound-only connectivity gate for non-Core node roles.
+"""Outbound-only connectivity gate for non-Core workers.
 
-Every non-Core role must reach the fleet exclusively by dialing out: the
+Every worker must reach the fleet exclusively by dialing out: the
 installer, update agent and worker open outbound connections to Core, and Core
-never dials a node.  An accidentally published host port on a worker-role
+never dials a node.  An accidentally published host port on a worker
 service silently breaks that model behind NAT/VPN and firewall setups, so the
 published Compose surface is verified mechanically instead of by prose.
 
-Only the Core role is allowed to publish inbound ports; PostgreSQL stays bound
+Only Core is allowed to publish inbound ports; PostgreSQL stays bound
 to loopback, which is host-local and not reachable from other hosts.
 """
 
@@ -15,12 +15,12 @@ from pathlib import Path
 
 import yaml
 
-from .node_registry import node_roles
+from .deployment_plan import deployment_services
 
-# Services that belong exclusively to non-Core roles and therefore must never
+# Services that belong exclusively to workers and therefore must never
 # publish a host port.  ``core``/``proxy``/``postgres``/``redis`` are the Core
-# role surface and are intentionally excluded.
-WORKER_ROLE_SERVICES = {
+# service surface and are intentionally excluded.
+WORKER_SERVICES = {
     "worker", "comfyui", "tts", "stt", "lora-trainer", "musetalk", "ollama", "publisher-worker", "backup-service",
     "monitoring", "log-store", "log-collector", "grafana", "update-agent",
 }
@@ -31,25 +31,20 @@ COMPOSE_FILES = ("docker-compose.yml", "deploy/docker-compose.yml",
 _LOOPBACK = ("127.0.0.1", "localhost", "::1", "[::1]")
 
 
-def non_core_role_services() -> set[str]:
-    """Every service that only non-Core roles declare, derived from the catalog."""
-    services: set[str] = set()
-    for role, definition in node_roles().items():
-        if role == "core" or not isinstance(definition, dict):
-            continue
-        for service in definition.get("services", []) or []:
-            if service not in {"worker", "update-agent"}:
-                services.add(str(service))
-    return services
+def worker_module_services(root: Path | None = None) -> set[str]:
+    """Collect outbound-only runtime and module services from the deployment inventory."""
+    inventory = deployment_services(root / "config/deployment-services.json" if root else None) or {}
+    return {*inventory.get("worker", ()),
+            *(service for services in inventory.get("modules", {}).values() for service in services)}
 
 
-def inbound_port_violations(compose_path: Path) -> list[dict]:
+def inbound_port_violations(compose_path: Path, forbidden: set[str] | None = None) -> list[dict]:
     """Published host ports for services that must stay outbound-only."""
     try:
         text = compose_path.read_text(encoding="utf-8")
     except OSError:
         return []
-    forbidden = non_core_role_services() | WORKER_ROLE_SERVICES
+    forbidden = forbidden if forbidden is not None else worker_module_services() | WORKER_SERVICES
     services = (yaml.safe_load(text) or {}).get("services") or {}
     violations: list[dict] = []
     for name, service in services.items():
@@ -74,8 +69,9 @@ def inbound_port_violations(compose_path: Path) -> list[dict]:
 
 
 def check_outbound_only(root: Path | None = None) -> dict:
-    """Verify that no non-Core role service publishes a fleet-reachable port."""
+    """Verify that no worker module service publishes a fleet-reachable port."""
     root = Path(root or os.getenv("VERTEP_ROOT", "."))
+    forbidden = worker_module_services(root) | WORKER_SERVICES
     checked = []
     violations: list[dict] = []
     for relative in COMPOSE_FILES:
@@ -83,10 +79,10 @@ def check_outbound_only(root: Path | None = None) -> dict:
         if not path.is_file():
             continue
         checked.append(relative)
-        violations.extend(inbound_port_violations(path))
+        violations.extend(inbound_port_violations(path, forbidden))
     return {
         "outbound_only": not violations,
         "checked_files": checked,
-        "forbidden_services": sorted(non_core_role_services() | WORKER_ROLE_SERVICES),
+        "forbidden_services": sorted(forbidden),
         "violations": violations,
     }

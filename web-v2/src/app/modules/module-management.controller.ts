@@ -18,8 +18,8 @@ const REASON_TEXT: Record<string, string> = {
 };
 
 /**
- * One administrator choice: module and target node (#496). Worker, capabilities and
- * deployment roles stay internal; a node that cannot run a module shows why and
+ * One administrator choice: module and target node (#496). Deployment uses signed
+ * module IDs; a node that cannot run a module shows why and
  * cannot be selected, and nothing is shown ready without a Worker report.
  */
 
@@ -76,13 +76,13 @@ export abstract class ModuleManagementController implements OnInit, OnDestroy {
     if (reason.startsWith('interface_unmet:')) return 'Потрібний інтерфейс недоступний';
     return REASON_TEXT[reason] || reason;
   }
-  isCore(nodeId: string): boolean { return this.nodes().some(node => node.node_id === nodeId && node.role === 'core'); }
+  isCore(nodeId: string): boolean { return this.nodes().some(node => node.node_id === nodeId && node.is_core_local === true); }
   approved(module: CatalogModule): boolean { return module.permissions.every(item => module.approved_permissions.includes(item)); }
   runtimePending(): boolean {
     const runtime = this.core();
     return !!runtime?.queued || ['QUEUED', 'APPLYING'].includes(runtime?.deployment?.state || '');
   }
-  /** Same deployment states the system executor reports (formerly the roles tab). */
+  /** Same deployment states the system executor reports. */
   deploymentText(runtime: CoreRuntimeState): string {
     const deployment = runtime.deployment || {};
     if (deployment.stalled) return 'Потрібна перевірка системного виконавця';
@@ -93,9 +93,9 @@ export abstract class ModuleManagementController implements OnInit, OnDestroy {
       || (runtime.queued ? 'Очікує системного виконавця' : '');
   }
 
-  /** Older responses used role aliases; compose one canonical module selection. */
+  /** Compose the selected modules without duplicates. */
   private runtimeSelection(active: string[], moduleId: string): string[] {
-    return [...new Set([...active, moduleId].map(id => id === 'gpu' ? 'image' : id === 'voice' ? 'audio' : id))];
+    return [...new Set([...active, moduleId])];
   }
 
   /** One click places (or removes) the module on a node; it is saved at once. */
@@ -103,9 +103,9 @@ export abstract class ModuleManagementController implements OnInit, OnDestroy {
     const current = module.placement.filter(item => item !== nodeId);
     const nextPlacement = on ? [...current, nodeId] : current;
     const entry = module.nodes.find(n => n.node_id === nodeId);
-    if (on && module.runtime_role && this.isCore(nodeId) && entry?.runtime_missing && this.core()) {
-      const active = this.core()!.active_roles || [];
-      const prep$ = this.runtime.prepare(this.runtimeSelection(active, module.runtime_role));
+    if (on && module.runtime_module && this.isCore(nodeId) && entry?.runtime_missing && this.core()) {
+      const active = this.core()!.active_modules || [];
+      const prep$ = this.runtime.prepare(this.runtimeSelection(active, module.runtime_module));
       this.act(prep$.pipe(switchMap(() => this.api.placement(module.module_id, nextPlacement))), module.module_id);
       return;
     }
@@ -165,11 +165,11 @@ export abstract class ModuleManagementController implements OnInit, OnDestroy {
     this.act(this.api.lifecycle(action, body), String(body['module_id'] ?? body['bundled'] ?? '') || undefined);
   }
   approve(module: CatalogModule): void { this.act(this.api.approve(module.module_id, module.permissions), module.module_id); }
-  prepareCore(role: string): void {
+  prepareCore(moduleId: string): void {
     const runtime = this.core();
     if (!runtime) return;
-    const active = runtime.active_roles || [];
-    this.act(this.runtime.prepare(this.runtimeSelection(active, role)));
+    const active = runtime.active_modules || [];
+    this.act(this.runtime.prepare(this.runtimeSelection(active, moduleId)));
   }
   uninstall(module: CatalogModule): void {
     if (window.confirm(`${module.label}: видалити модуль? Перед видаленням буде створено й перевірено архів даних.`)) {

@@ -63,9 +63,8 @@ def _worker_headers():
 
 def _complete_script_task(client, job_id, node_name="text-worker"):
     """Simulate a Text Worker claiming, executing, and submitting a script task."""
-    client.post("/api/workers/heartbeat", json={"node_name": node_name, "vram_mb": 0,
-                 "role": "text",
-                 "capabilities": ["text_generation"], "supported_tasks": ["text"]})
+    _heartbeat(client, node_name, vram_mb=0, capabilities=["text_generation"],
+               supported_tasks=["script", "storyboard"])
     task = None
     for _ in range(100):
         resp = client.post("/api/tasks/claim", json={"node_name": node_name, "vram_mb": 0})
@@ -74,7 +73,7 @@ def _complete_script_task(client, job_id, node_name="text-worker"):
             break
         time.sleep(0.01)
     assert task and task.get("task") == "script"
-    [artifact] = role_executor.execute_role_task("text", task)
+    [artifact] = media_harness.execute_fixture_task("text", task)
     response = client.post("/api/tasks/result", json={
         "job_id": job_id, "task_id": task["task_id"], "node_name": node_name,
         "success": True, "artifacts": [artifact]})
@@ -99,7 +98,7 @@ def _new_job_with_voiceover(character_id: str):
     job.script = {"title": "Привіт", "scenes": [
         {"prompt": "кадр", "voiceover": "озвучка одна", "duration": 1}]}
     initialize_plan(job)
-    store.save_worker({"node_name": "voice-worker", "role": "voice",
+    store.save_worker({"node_name": "voice-worker",
                        "capabilities": ["speech_synthesis"], "status": "ONLINE",
                        "last_seen": "2026-01-01T00:00:00+00:00"})
     return job, store.jobs[job.job_id].scenes[0]
@@ -148,7 +147,7 @@ def test_worker_audio_contract_is_validated_and_persisted_by_core(
     monkeypatch.setattr(role_executor.httpx, "post", lambda *args, **kwargs:
                         _Response({"audio_base64": __import__("base64").b64encode(audio).decode(),
                                    "mime_type": "audio/wav", "engine": "espeak-ng"}))
-    [artifact] = role_executor.execute_role_task("voice", task)
+    [artifact] = media_harness.execute_fixture_task("audio", task)
     data = __import__("base64").b64decode(artifact["data_base64"])
     assert data == audio
     contract = artifact["contract"]
@@ -191,6 +190,8 @@ def test_core_rejects_tampered_audio_contract(monkeypatch, tmp_path):
                                "voice": "uk",
                                "sha256": hashlib.sha256(b"different").hexdigest()})
 def _voice_worker(name: str, catalog: dict) -> dict:
+    from core.version import WORKER_API, application_version
+
     return {
         "node_name": name,
         "last_seen": datetime.now(timezone.utc).isoformat(),
@@ -199,6 +200,10 @@ def _voice_worker(name: str, catalog: dict) -> dict:
         "supported_tasks": ["voice"],
         "voice_catalog": catalog,
         "vram_mb": 0,
+        "worker_api": WORKER_API,
+        "version": application_version(),
+        "allowed_capabilities": ["speech_synthesis"],
+        "self_test": media_harness.worker_probe({"audio"}),
     }
 
 
@@ -274,10 +279,7 @@ def _make_wav(duration: float = 0.5, rate: int = 22050) -> bytes:
     w.close()
     return buffer.getvalue()
 def _heartbeat(client, node_name, **overrides):
-    payload = {"node_name": node_name, "vram_mb": 4096}
-    payload.update(overrides)
-    response = client.post("/api/workers/heartbeat", json=payload)
-    assert response.status_code == 200
+    return media_harness.heartbeat(client, node_name, **overrides)
 
 
 def _wait_for(client, job_id, statuses=("READY", "FAILED")):
@@ -387,7 +389,7 @@ def test_full_voice_dispatch_end_to_end(monkeypatch, tmp_path):
     client = TestClient(app, headers=_worker_headers())
     _heartbeat(client, "image-worker", supported_tasks=["image"],
                capabilities=["image_generation"])
-    _heartbeat(client, "voice-worker", supported_tasks=["voice"], role="voice",
+    _heartbeat(client, "voice-worker", supported_tasks=["voice"],
                capabilities=["speech_synthesis"], voice_catalog={"voices": ["uk"], "models": ["uk_male"]})
 
     job_id = client.post("/api/jobs", json={"topic": "Voice e2e", "character_id": "voicechar"}).json()["job_id"]
@@ -428,7 +430,7 @@ def test_full_voice_dispatch_end_to_end(monkeypatch, tmp_path):
     wav = _make_wav()
     monkeypatch.setattr(role_executor.httpx, "post", lambda *a, **k: _Response(
         {"audio_base64": base64.b64encode(wav).decode(), "mime_type": "audio/wav", "engine": "espeak-ng"}))
-    [artifact] = role_executor.execute_role_task("voice", tts_task)
+    [artifact] = media_harness.execute_fixture_task("audio", tts_task)
     assert artifact["contract"]["provider"] == "mock"
     assert artifact["contract"]["voice"] == "uk"
     assert artifact["contract"]["sha256"] == hashlib.sha256(wav).hexdigest()

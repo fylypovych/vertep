@@ -1,7 +1,7 @@
 """Issue #466 (i.0.0.4.66): the Worker script task uses the selected LLMProvider.
 
 Controlled integration: effective provider configuration delivered to the
-Worker -> ``execute_role_task("text", script)`` -> ``providers.llm()`` -> the
+Worker -> ``execute_role_task(script)`` -> ``providers.llm()`` -> the
 selected backend over real HTTP (local stub servers) -> script artifact.
 No paid/live API is used and CORE performs no generation.
 """
@@ -17,6 +17,7 @@ import pytest
 from adapters.llm_clients import LLMBackendError
 from tests.script_llm_stub import staged_response
 from worker import role_executor
+from tests.test_role_executor import apply_modules
 
 SECRET = "controlled-secret-value-466"
 SCRIPT = {"title": "Провайдерний сценарій", "description": "опис", "hashtags": ["#vertep"],
@@ -66,7 +67,8 @@ def backend():
 
 
 @pytest.fixture
-def worker_env(monkeypatch, backend):
+def worker_env(monkeypatch, backend, apply_modules):
+    apply_modules("text")
     import adapters.providers as providers_module
 
     monkeypatch.setattr(providers_module, "_providers", None)
@@ -94,7 +96,7 @@ def task():
 
 
 def run_script():
-    [artifact] = role_executor.execute_role_task("text", task())
+    [artifact] = role_executor.execute_role_task(task())
     assert artifact["kind"] == "script" and artifact["filename"] == "script.json"
     return artifact, json.loads(base64.b64decode(artifact["data_base64"]).decode("utf-8"))
 
@@ -143,7 +145,7 @@ def test_provider_switch_applies_to_next_task_without_restart(worker_env):
 def test_unsupported_backend_fails_explicitly_without_fallback(worker_env, monkeypatch):
     monkeypatch.setenv("VERTEP_LLM_PROVIDER", "mystery-llm")
     with pytest.raises(LLMBackendError, match="Unsupported LLM backend 'mystery-llm'"):
-        role_executor.execute_role_task("text", task())
+        role_executor.execute_role_task(task())
     assert worker_env["calls"] == [], "must not fall back to Ollama or demo"
 
 
@@ -151,7 +153,7 @@ def test_openai_without_key_fails_explicitly(worker_env, monkeypatch):
     monkeypatch.setenv("VERTEP_LLM_PROVIDER", "openai")
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     with pytest.raises(LLMBackendError, match="no API key"):
-        role_executor.execute_role_task("text", task())
+        role_executor.execute_role_task(task())
     assert worker_env["calls"] == []
 
 
@@ -160,7 +162,7 @@ def test_unavailable_backend_fails_explicitly(worker_env, monkeypatch, caplog):
     monkeypatch.setenv("VERTEP_LLM_PROVIDER", "openai")
     monkeypatch.setenv("OPENAI_BASE_URL", worker_env["url"] + "/unavailable/v1")
     with pytest.raises(httpx.HTTPError) as error:
-        role_executor.execute_role_task("text", {**task(), "timeout": 2})
+        role_executor.execute_role_task({**task(), "timeout": 2})
     assert SECRET not in str(error.value)
     assert SECRET not in caplog.text
     assert worker_env["calls"] == []

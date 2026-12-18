@@ -35,12 +35,17 @@ def api(tmp_path, monkeypatch):
         monkeypatch.setenv(name, value)
     runtime = WorkflowRuntime(dag)
     monkeypatch.setattr("core.workflow.runtime.workflow_runtime", lambda: runtime)
-    # Add worker nodes for module catalog
-    nodes = {"text-node": {"role": "text", "gpu_available": False, "vram_mb": 0, "cpu_cores": 4, "ram_mb": 8192},
-             "gpu-node": {"role": "gpu", "gpu_available": True, "vram_mb": 12288, "cpu_cores": 8, "ram_mb": 32768}}
-    for name, facts in nodes.items():
-        monkeypatch.setitem(store.workers, name, {"node_name": name, "status": "READY", **facts})
+    # Enrolled nodes advertise their applied modules and hardware to the catalog.
+    from tests.media_harness import heartbeat
+    config = tmp_path / "node-config"
+    config.mkdir()
+    (config / "installation.json").write_text(json.dumps({"completed_at": "2026-01-01T00:00:00Z"}))
+    monkeypatch.setenv("CONFIG_ROOT", str(config))
     client = TestClient(app)
+    heartbeat(client, "text-node", vram_mb=0, cpu_cores=4, ram_mb=8192,
+              capabilities=["text_generation"])
+    heartbeat(client, "gpu-node", gpu_available=True, vram_mb=12288, cpu_cores=8, ram_mb=32768,
+              capabilities=["image_generation"])
     client.runtime = runtime
     return client
 

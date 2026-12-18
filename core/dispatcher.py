@@ -39,36 +39,56 @@ def _dispatcher_locked(method):
     return call
 
 
-def current_tested_capabilities(worker: dict, now: datetime | None = None) -> set[str]:
-    """Return only capabilities covered by a recent successful role self-test."""
-    self_test = worker.get("self_test") or {}
-    if self_test.get("status") != "PASSED" or self_test.get("role") != worker.get("role"):
-        return set()
+def worker_self_test_fresh(worker: dict, now: datetime | None = None) -> bool:
+    """Require a current Worker probe in the module-aware contract, even if it runs no tasks."""
+    from .version import worker_incompatibility
+    if worker_incompatibility(worker):
+        return False
+
+    test = worker.get("self_test") or {}
+    if (not isinstance(test, dict) or test.get("status") != "PASSED"
+            or not isinstance(test.get("module_results"), dict)):
+        return False
     try:
-        checked_at = datetime.fromisoformat(str(self_test["checked_at"]).replace("Z", "+00:00"))
-        if checked_at.tzinfo is None:
-            return set()
-        age = ((now or datetime.now(timezone.utc)) - checked_at.astimezone(timezone.utc)).total_seconds()
+        checked = datetime.fromisoformat(str(test["checked_at"]).replace("Z", "+00:00"))
+        if checked.tzinfo is None:
+            return False
+        age = ((now or datetime.now(timezone.utc)) - checked).total_seconds()
     except (KeyError, TypeError, ValueError):
+        return False
+    return -int(os.getenv("WORKER_CLOCK_SKEW_SECONDS", "300")) <= age <= int(
+        os.getenv("WORKER_SELF_TEST_MAX_AGE_SECONDS", "900"))
+
+
+def current_tested_capabilities(worker: dict, now: datetime | None = None) -> set[str]:
+    """Only granted and detected capabilities with positive current module evidence."""
+    if not worker_self_test_fresh(worker, now):
         return set()
-    maximum_age = int(os.getenv("WORKER_SELF_TEST_MAX_AGE_SECONDS", "900"))
-    maximum_clock_skew = int(os.getenv("WORKER_CLOCK_SKEW_SECONDS", "300"))
-    if age > maximum_age or age < -maximum_clock_skew:
-        return set()
-    declared = set(worker.get("capabilities") or [])
-    # Only explicitly attested capabilities count as tested.  Unconfirmed
-    # (missing ``tested_capabilities``) must NOT silently fall back to the
-    # declared set, otherwise declared-but-unverified capabilities become
-    # dispatch-eligible.
-    attested = set(worker.get("tested_capabilities") or [])
-    return declared & attested
+    from .deployment_plan import ENGINE_RUNTIMES, deployment_services
+
+    test = worker["self_test"]
+    execution = {**((deployment_services() or {}).get("execution") or {}), **ENGINE_RUNTIMES}
+    available = {
+        capability for module_id, result in test["module_results"].items()
+        if module_id != "core" and isinstance(result, dict) and result.get("status") == "PASSED"
+        for capability in (execution.get(module_id) or {}).get("capabilities", [])
+    }
+    evidence = test.get("evidence") or {}
+    media_capabilities = evidence.get("media_capabilities", []) if isinstance(evidence, dict) else []
+    prerequisites = {"speech_recognition": "audio", "lora_training": "image", "avatar_lipsync": "image"}
+    if isinstance(media_capabilities, list):
+        available.update(capability for capability, module_id in prerequisites.items()
+                         if capability in media_capabilities
+                         and isinstance(test["module_results"].get(module_id), dict)
+                         and test["module_results"][module_id].get("status") == "PASSED")
+    return available & set(worker.get("allowed_capabilities") or []) & set(worker.get("capabilities") or [])
 
 
 def runtime_ready(worker: dict) -> bool:
     """True when the durable self-test ``runtime_status`` does not disqualify a node.
 
     When a worker record carries a persisted ``runtime_status`` (the outcome of
-    its role self-test), an explicitly-failed/pending node is never eligible for
+    its Worker self-test), an explicitly-failed/pending node is never eligible for
     dispatch even if a stale heartbeat claims capability readiness.  Records that
     never carry the field are treated as runtime-ready so existing callers that
     build worker dicts without registry data keep working.
@@ -171,52 +191,23 @@ def _satisfies_locality(worker: dict, job: Job) -> bool:
     return required.issubset(tags)
 
 
-def role_runtime_blocks(worker: dict | str) -> bool:
-    """True when a locally deployed role contract is measured as not ready.
-
-    The role catalog in ``config/node_roles.json`` is only a declaration, so
-    dispatch additionally consults the measured per-role runtime status.  A role
-    that this installation claims to run (its own role or an additional role)
-    but whose runtime is measured ``OFFLINE``/``DEGRADED`` must not keep
-    attracting work.  Roles without evidence stay dispatchable: the per-node
-    self-test guard remains the authoritative runtime gate.
-    """
-    role = worker if isinstance(worker, str) else worker.get("role")
-    if not role:
-        return False
-    try:
-        from .role_runtime import role_blocks_dispatch
-
-        node_id = None if isinstance(worker, str) else worker.get("node_id") or worker.get("node_name")
-        return role_blocks_dispatch(str(role), node_id=node_id)
-    except Exception:
-        return False
-
-
 def available_worker(workers: list[dict], job: Job, task_type: str | None = None, min_vram_mb: int | None = None,
                      voice_requirements: dict | None = None) -> dict | None:
+    from .role_runtime import _heartbeat_fresh
     from .turns import dispatch_policy
 
     now = datetime.now(timezone.utc)
     policy = dispatch_policy()
     candidates: list[dict] = []
     for worker in workers:
-        last_seen = worker.get("last_seen")
-        if not last_seen:
-            continue
-        if (now - datetime.fromisoformat(last_seen)).total_seconds() > 45:
+        if not _heartbeat_fresh(worker, now, int(os.getenv("HEARTBEAT_TIMEOUT", "45"))):
             continue
         if worker.get("status") not in {"ONLINE", "FREE", "READY"}:
             continue
-        if not policy.get("allow_core_worker_execution", True) and worker.get("role") == "core":
+        if not policy.get("allow_core_worker_execution", True) and worker.get("is_core_local") is True:
             continue
-        require_self_test = bool(policy.get("require_self_test")) or os.getenv("REQUIRE_WORKER_SELF_TEST", "false").lower() == "true"
         tested_capabilities = current_tested_capabilities(worker, now)
-        if require_self_test and not tested_capabilities:
-            continue
-        if require_self_test and not runtime_ready(worker):
-            continue
-        if role_runtime_blocks(worker):
+        if not tested_capabilities or not runtime_ready(worker):
             continue
         available_vram = worker.get("free_vram_mb")
         if available_vram is None:
@@ -238,10 +229,7 @@ def available_worker(workers: list[dict], job: Job, task_type: str | None = None
             node_id = worker.get("node_id") or worker.get("node_name")
             if node_id not in allowed_nodes:
                 continue
-        capabilities = tested_capabilities if require_self_test else set(worker.get("capabilities") or [])
-        if capabilities and required_capability not in capabilities:
-            continue
-        if not capabilities and effective_task_type not in worker.get("supported_tasks", ["image"]):
+        if required_capability not in tested_capabilities:
             continue
         supported_workflows = worker.get("supported_workflows", ["*"])
         if "*" not in supported_workflows and (job.workflow or "") not in supported_workflows:
@@ -302,9 +290,9 @@ class TaskResponse:
 class Dispatcher:
     """Dispatcher for assigning tasks to workers/modules with shadow mode.
 
-    Shadow mode routes a task to both a role worker and a module worker in
+    Shadow mode routes a task to both a built-in Worker executor and a managed module in
     parallel, records results for parity comparison, and supports rollback
-    to the role path.
+    to the built-in executor.
     """
 
     RUNTIME_READY_STATUSES = {"ONLINE", "READY", "FREE", "BUSY"}
@@ -315,7 +303,7 @@ class Dispatcher:
         self._task_leases: dict[str, dict] = {}
         self._node_capabilities: dict[str, set] = {}
         self._node_resources: dict[str, dict] = {}
-        # Shadow results: task_id -> {role_result, module_result, parity_ok}
+        # Shadow results: task_id -> {worker_result, module_result, parity_ok}
         self._shadow_results: dict[str, dict] = {}
         self._lock = RLock()
         self._transports = {}
@@ -371,7 +359,7 @@ class Dispatcher:
             return True
 
     @_dispatcher_locked
-    def register_node(self, node_id: str, capabilities: set, resources: dict, role: str, protocol_version: str = "1.0.0") -> None:
+    def register_node(self, node_id: str, capabilities: set, resources: dict, protocol_version: str = "1.0.0") -> None:
         """Register a worker node with its capabilities and resources."""
         from core.protocol.task import compatible_protocol
         if not compatible_protocol(protocol_version):
@@ -379,7 +367,6 @@ class Dispatcher:
         self._node_registry[node_id] = {
             "capabilities": capabilities,
             "resources": resources,
-            "role": role,
             "protocol_version": protocol_version,
             "last_heartbeat": __import__("datetime").datetime.now(__import__("datetime").timezone.utc),
         }
@@ -408,14 +395,10 @@ class Dispatcher:
         existing = self._task_leases.get(task.task_id)
         if existing and existing["expires_at"] > datetime.now(timezone.utc):
             return TaskResponse(accepted=False, declined_reason="Task already has an owner")
-        targeted = isinstance(task.payload, dict) and task.payload.get("module_targets") is not None
-        # A module task is matched by its READY placed instances, not by task type.
-        default_cap = (
-            TASK_REQUIRED_CAPABILITY["lipsync"]
-            if task.task_type == "lipsync"
-            else task.task_type
-        )
-        required_cap = task.capabilities_required or (set() if targeted else {default_cap})
+        default_cap = TASK_REQUIRED_CAPABILITY.get(task.task_type, task.task_type)
+        required_cap = task.capabilities_required or ({default_cap} if default_cap else set())
+        if not required_cap:
+            return TaskResponse(accepted=False, declined_reason="Task has no required capability")
         candidates = self._find_candidates(required_cap, task)
         if not candidates:
             return TaskResponse(
@@ -446,7 +429,7 @@ class Dispatcher:
             self._shadow_results[task.task_id] = {
                 "task_type": task.task_type,
                 "worker": candidate["node_id"],
-                "role_result": None,
+                "worker_result": None,
                 "module_result": None,
                 "parity_ok": None,
             }
@@ -462,22 +445,22 @@ class Dispatcher:
         """Record a shadow execution result for parity comparison."""
         if task_id not in self._shadow_results:
             self._shadow_results[task_id] = {
-                "task_type": "", "worker": "", "role_result": None,
+                "task_type": "", "worker": "", "worker_result": None,
                 "module_result": None, "parity_ok": None,
             }
         entry = self._shadow_results[task_id]
-        if source == "role":
-            entry["role_result"] = result
+        if source == "worker":
+            entry["worker_result"] = result
         elif source == "module":
             entry["module_result"] = result
-        if entry["role_result"] is not None and entry["module_result"] is not None:
-            entry["parity_ok"] = self._compare_results(entry["role_result"], entry["module_result"])
+        if entry["worker_result"] is not None and entry["module_result"] is not None:
+            entry["parity_ok"] = self._compare_results(entry["worker_result"], entry["module_result"])
 
-    def _compare_results(self, role_result: dict, module_result: dict) -> bool:
-        """Compare role and module results for parity."""
+    def _compare_results(self, worker_result: dict, module_result: dict) -> bool:
+        """Compare Worker and module results for parity."""
         return (
-            role_result.get("kind") == module_result.get("kind")
-            and bool(role_result.get("data") or role_result.get("filename"))
+            worker_result.get("kind") == module_result.get("kind")
+            and bool(worker_result.get("data") or worker_result.get("filename"))
             and bool(module_result.get("data") or module_result.get("filename"))
         )
 
@@ -487,8 +470,8 @@ class Dispatcher:
         return self._shadow_results.get(task_id)
 
     @_dispatcher_locked
-    def rollback_to_role(self, task_id: str) -> bool:
-        """Rollback a task from module to role path."""
+    def rollback_to_worker(self, task_id: str) -> bool:
+        """Rollback a task from a managed module to the built-in executor."""
         if task_id in self._shadow_results:
             self._shadow_results[task_id]["parity_ok"] = False
             self._shadow_results[task_id]["rolled_back"] = True
@@ -497,7 +480,16 @@ class Dispatcher:
 
     def _find_candidates(self, required_cap: set, task: TaskRequest) -> list[dict]:
         candidates = []
+        from .turns import dispatch_policy
+
+        policy = dispatch_policy()
         for node_id, info in self._node_registry.items():
+            resources = info["resources"]
+            if not policy.get("allow_core_worker_execution", True) and resources.get("is_core_local") is True:
+                continue
+            restricted = policy.get("capability_nodes") or {}
+            if any(restricted.get(capability) and node_id not in restricted[capability] for capability in required_cap):
+                continue
             transport = self._transports.get(node_id)
             if transport is not None and not transport.is_available():
                 continue
@@ -507,6 +499,14 @@ class Dispatcher:
                    for lease in self._task_leases.values()):
                 continue
             capabilities = info["capabilities"]
+            if resources.get("worker_evidence"):
+                from .state import store
+
+                current = store.workers.get(node_id)
+                if (not current or not worker_self_test_fresh(current) or not runtime_ready(current)
+                        or current.get("desired_state") not in {None, ""}):
+                    continue
+                capabilities &= set(current.get("allowed_capabilities") or []) & set(current.get("capabilities") or [])
             if not required_cap.issubset(capabilities):
                 continue
             resources = info["resources"]

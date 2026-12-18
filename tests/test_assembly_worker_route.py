@@ -38,6 +38,9 @@ from core.models import (Job, JobStatus, StageName, StageStatus, TaskClaim, Task
                          TaskResult, utc_now)
 from core.pipeline import JobStore, finalize_job
 from core.queue import TaskQueue
+from core.deployment_plan import create_modular_plan, deployment_services
+from core.version import WORKER_API, application_version
+from tests.media_harness import worker_probe
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -241,18 +244,28 @@ def _dispatch(state, engine=None) -> Job:
     return store.jobs[job.job_id]
 
 
-def _register_worker(store, name: str = "gpu-01", role: str = "gpu") -> dict:
-    is_cpu = role == "text"
+def _applied_worker_plan(root: Path, module: str = "text") -> str:
+    root.mkdir(exist_ok=True, parents=True)
+    plan = create_modular_plan(deployment_services(), "worker", application_version(), [module])
+    (root / "deployment-plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    (root / "synced-node-config.json").write_text(json.dumps({
+        "allowed_capabilities": plan["capabilities"],
+    }), encoding="utf-8")
+    return str(root / "node-credentials.json")
+
+
+def _register_worker(store, name: str = "gpu-01", module: str = "image") -> dict:
+    is_cpu = module == "text"
+    capabilities = (["text_generation", "video_assembly"] if is_cpu else
+                    ["video_assembly", "video_generation", "image_generation"])
     worker = {
-        "node_name": name, "role": role, "status": "READY", "desired_state": None,
-        "capabilities": (["text_generation", "video_assembly"] if is_cpu else
-                         ["video_assembly", "video_generation", "image_generation"]),
+        "node_name": name, "worker_api": WORKER_API, "status": "READY", "desired_state": None,
+        "capabilities": capabilities, "allowed_capabilities": capabilities,
+        "detected_capabilities": capabilities,
         "supported_tasks": (["text", "script", "storyboard", "assembly"] if is_cpu else
                             ["image", "video", "assembly"]), "current_job": None,
-        "current_task": None, "last_seen": utc_now(),
-        "tested_capabilities": (["text_generation", "video_assembly"] if is_cpu else
-                                ["video_assembly", "video_generation", "image_generation"]),
-        "self_test": {"status": "PASSED", "role": role, "checked_at": utc_now()},
+        "current_task": None, "last_seen": utc_now(), "tested_capabilities": capabilities,
+        "self_test": worker_probe({module}),
         "vram_mb": 0 if is_cpu else 12288,
     }
     store.workers[name] = worker
@@ -260,31 +273,27 @@ def _register_worker(store, name: str = "gpu-01", role: str = "gpu") -> dict:
     return worker
 
 
-def test_cpu_text_worker_advertises_and_can_execute_assembly(monkeypatch):
+def test_cpu_text_worker_advertises_and_can_execute_assembly(monkeypatch, tmp_path):
     from worker import node_role, role_executor
 
-    monkeypatch.setenv("NODE_ROLE", "text")
-    monkeypatch.delenv("NODE_CAPABILITIES", raising=False)
-    monkeypatch.delenv("SUPPORTED_TASKS", raising=False)
-    monkeypatch.delenv("WORKER_REQUIRE_GPU", raising=False)
-    assert "video_assembly" in node_role.node_capabilities()
+    monkeypatch.setenv("NODE_CONFIG_PATH", _applied_worker_plan(tmp_path))
+    assert node_role.effective_modules() == {"text"}
+    assert "video_assembly" in node_role.node_capabilities({"gpu_available": False})
     assert "assembly" in node_role.supported_tasks()
-    assert not node_role.requires_gpu()
 
     task = {"task": "assembly", "job_id": "cpu-assembly"}
     monkeypatch.setitem(role_executor.EXECUTORS, "assembly", lambda value: [value])
-    assert role_executor.execute_role_task("text", task) == [task]
+    assert role_executor.execute_role_task(task) == [task]
 
 
-def test_cpu_text_worker_rejects_a_mismatched_assembly_engine(monkeypatch):
+def test_cpu_text_worker_rejects_a_mismatched_assembly_engine(monkeypatch, tmp_path):
     from worker import node_role, service
 
-    monkeypatch.setenv("NODE_ROLE", "text")
-    monkeypatch.delenv("NODE_CAPABILITIES", raising=False)
+    monkeypatch.setenv("NODE_CONFIG_PATH", _applied_worker_plan(tmp_path))
     monkeypatch.setattr(service, "providers", type("Providers", (), {
         "video_engine": staticmethod(_ForeignEngineWithoutId),
     }))
-    assert "video_assembly" in node_role.node_capabilities()
+    assert "video_assembly" in node_role.node_capabilities({"gpu_available": False})
     assert service._executor_resolves("VERTEP_VIDEO_ENGINE", "native") is False
 
 
@@ -1147,10 +1156,7 @@ def test_native_ffmpeg_cpu_worker_loss_recovers_the_same_assembly_attempt(
         "JOB_ROOT": str(node_root / "jobs"),
         "NODE_NAME": "cpu-first",
         "NODE_API_TOKEN": "worker-token",
-        "NODE_ROLE": "text",
-        "SUPPORTED_TASKS": "assembly",
-        "NODE_CAPABILITIES": "video_assembly",
-        "WORKER_REQUIRE_GPU": "false",
+        "NODE_CONFIG_PATH": _applied_worker_plan(node_root / "config"),
         "PATH": f"{binary_dir}:{os.environ.get('PATH', '')}",
         "FFMPEG_STARTED": str(marker),
         "FFMPEG_RELEASE": str(release),
@@ -1158,7 +1164,7 @@ def test_native_ffmpeg_cpu_worker_loss_recovers_the_same_assembly_attempt(
     }
     program = (
         "import json, sys; from worker.role_executor import execute_role_task; "
-        "print(json.dumps(execute_role_task('text', json.load(sys.stdin))))"
+        "print(json.dumps(execute_role_task(json.load(sys.stdin))))"
     )
     with _core_input_server([]) as base:
         process_env["CORE_ADDRESS"] = base
@@ -1193,7 +1199,8 @@ def test_native_ffmpeg_cpu_worker_loss_recovers_the_same_assembly_attempt(
     assert second["submit_key"] == submit_key
     retry_root = tmp_path_factory.mktemp("cpu-assembly-worker-retry")
     successful_env = {**process_env, "NODE_NAME": "cpu-second", "JOB_ROOT": str(retry_root / "jobs"),
-                      "PATH": os.environ.get("PATH", "")}
+                      "PATH": os.environ.get("PATH", ""),
+                      "NODE_CONFIG_PATH": _applied_worker_plan(retry_root / "config")}
     served: list[str] = []
     with _core_input_server(served) as base:
         successful_env["CORE_ADDRESS"] = base

@@ -19,7 +19,7 @@ from core.workflow.state import WorkflowState
 def engine_at(path):
     engine = WorkflowEngine(WorkflowState(state_root=path))
     transport = PollingWorkerTransport()
-    engine.dispatcher.register_node("synthetic-worker", {"text"}, {"vram_mb": 0}, "text")
+    engine.dispatcher.register_node("synthetic-worker", {"text_generation"}, {"vram_mb": 0})
     engine.dispatcher.register_transport("synthetic-worker", transport)
     return engine, transport
 

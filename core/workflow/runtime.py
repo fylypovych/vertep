@@ -85,7 +85,8 @@ class WorkflowRuntime:
         from core.module.instances import ModuleInstanceRegistry, PlacementStore, default_placement_path
         # One registry keeps node, module definition and node/module instance
         # apart; several nodes may hold READY instances of one module.
-        self.modules = ModuleInstanceRegistry({"core_runtime": (Path(__file__).resolve().parents[2] / "VERSION").read_text().strip()},
+        from core.version import application_version
+        self.modules = ModuleInstanceRegistry({"core_runtime": application_version()},
                                               PlacementStore(default_placement_path()))
         from core.module.character_engine_text import PrivateTextLane
         self.private_text = PrivateTextLane(self.dispatcher, self.modules)
@@ -185,28 +186,21 @@ class WorkflowRuntime:
 
     @synchronized
     def register(self, worker):
-        from core.dispatcher import current_tested_capabilities, runtime_ready
+        from core.dispatcher import current_tested_capabilities, runtime_ready, worker_self_test_fresh
         from core.protocol.task import compatible_protocol
         if not compatible_protocol(worker.get("protocol_version", "1.0.0")):
             raise ValueError("Incompatible worker protocol")
         if not runtime_ready(worker) or worker.get("desired_state") in {"DRAINING", "QUARANTINED", "DISABLED", "REVOKED", "RESTARTING", "UPDATING"}:
             raise ValueError("Worker is not ready")
-        capabilities = current_tested_capabilities(worker)
-        if not capabilities:
-            transport = self.transports.get(worker["node_name"])
-            if transport and transport.active and worker.get("current_task") == transport.active["lease"]["task_id"]:
-                # A long task must not lose its ownership merely because its
-                # pre-dispatch self-test aged while it occupied the worker.
-                self.dispatcher.heartbeat(worker["node_name"])
-                return transport
-            if worker.get("system_only") and worker.get("runtime_status") == "ONLINE":
-                self.modules.report_node(worker["node_name"], worker.get("module_inventory", []))
-                capabilities = self.modules.node_capabilities(worker["node_name"])
-                if not capabilities:
-                    return None
-            else:
-                raise ValueError("Worker has no current tested capabilities")
         name = worker["node_name"]
+        if not worker_self_test_fresh(worker):
+            transport = self.transports.get(name)
+            if transport and transport.active and worker.get("current_task") == transport.active["lease"]["task_id"]:
+                # Preserve current leases, but stale self-tests authorize no new work.
+                self.dispatcher.heartbeat(name)
+                return transport
+            raise ValueError("Worker has no current self-test")
+        capabilities = current_tested_capabilities(worker)
         previous = self.dispatcher.query_worker_status(name)
         previous_instance = (previous or {}).get("resources", {}).get("runtime_instance_id")
         current_instance = worker.get("runtime_instance_id")
@@ -216,13 +210,18 @@ class WorkflowRuntime:
             self.dispatcher.revoke_task(lease["task_id"])
             transport.result(lease["lease_id"], None, "Worker process restarted")
         reported = self.modules.report_node(name, worker.get("module_inventory", []))
+        detected_and_granted = set(worker.get("allowed_capabilities") or []) & set(worker.get("capabilities") or [])
         self._base_capabilities[name] = set(capabilities)
         versions = {instance.module_id: instance.manifest.version for instance in reported if instance.state == "READY"}
-        capabilities = capabilities | self.modules.node_capabilities(name)
-        # A report can change dependency readiness of instances on other nodes.
+        # A READY, placed module is evidence, not a grant. Its capabilities are
+        # retained only where the administrator and the Worker declaration agree.
+        capabilities |= self.modules.attested_execution_capabilities(name, worker["self_test"]["module_results"]) & detected_and_granted
         for other, info in self.dispatcher._node_registry.items():
             if other != name and other in self._base_capabilities:
-                info["capabilities"] = self._base_capabilities[other] | self.modules.node_capabilities(other)
+                other_worker = info["resources"].get("worker_evidence", {})
+                other_grants = set(other_worker.get("allowed_capabilities") or []) & set(other_worker.get("capabilities") or [])
+                info["capabilities"] = (current_tested_capabilities(other_worker)
+                    | (self.modules.attested_execution_capabilities(other, other_worker["self_test"]["module_results"]) & other_grants)) if worker_self_test_fresh(other_worker) else set()
                 self.dispatcher._node_capabilities[other] = info["capabilities"]
                 info["resources"]["module_versions"] = {i.module_id: i.manifest.version for i in self.modules.instances()
                                                         if i.node_id == other and i.state == "READY"}
@@ -230,7 +229,8 @@ class WorkflowRuntime:
         self.dispatcher.register_node(name, capabilities, {"vram_mb": worker.get("free_vram_mb") if worker.get("free_vram_mb") is not None else worker.get("vram_mb", 0),
             "cpu_cores": worker.get("cpu_cores") or 0, "ram_mb": worker.get("ram_mb") or 0,
             "runtime_instance_id": current_instance, "module_versions": versions,
-            "private_character_text": worker.get("private_character_text") is True}, worker["role"], worker.get("protocol_version", "1.0.0"))
+            "is_core_local": worker.get("is_core_local") is True, "worker_evidence": worker,
+            "private_character_text": worker.get("private_character_text") is True}, worker.get("protocol_version", "1.0.0"))
         if name not in self.transports:
             self.transports[name] = PollingWorkerTransport()
             self.dispatcher.register_transport(name, self.transports[name])

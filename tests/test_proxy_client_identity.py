@@ -185,7 +185,7 @@ def stack(tmp_path):
         nodes = {}
         with httpx.Client(base_url=core_url, headers={"Authorization": AUTH}, timeout=30) as admin:
             for node in (NODE, OTHER):
-                token = admin.post("/api/nodes/registration-tokens", json={"role": "voice"})
+                token = admin.post("/api/nodes/registration-tokens", json={})
                 assert token.status_code == 200, token.text
                 directory = tmp_path / f"client-{node}"
                 csr = create_node_csr(node, directory)
@@ -278,7 +278,12 @@ CORE_ROUTES = GENERAL_ROUTES + MTLS_ROUTES
 
 
 def _core_calls(client: httpx.Client, name: str) -> dict[str, httpx.Response]:
-    bodies = {"/api/workers/heartbeat": {"node_name": name, "role": "voice"},
+    from core.protocol.task import PROTOCOL_VERSION
+    from core.version import WORKER_API
+    from tests.media_harness import worker_probe
+
+    bodies = {"/api/workers/heartbeat": {"node_name": name, "worker_api": WORKER_API,
+                                          "protocol_version": PROTOCOL_VERSION, "self_test": worker_probe()},
               "/api/tasks/claim": {"node_name": name},
               "/api/tasks/claim/workflow": {"node_name": name},
               "/api/tasks/result": {"job_id": "none", "task_id": "none", "node_name": name,

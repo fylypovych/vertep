@@ -1,7 +1,8 @@
+schema_version: "2.0"
 name: backup
-version: "0.0.3.91"
+version: "0.0.3.92"
+min_core_version: "0.0.6.8"
 label: BackupModule
-role: backup
 capabilities:
   - backup
 entrypoint: modules.backup.backup_module:BackupModule
@@ -11,8 +12,6 @@ resources:
   cpu_cores: 1
   ram_mb: 512
   gpu_required: false
-coexists_with:
-  - backup_node
 feature_flag: VERTEP_BACKUP_MODULE_ENABLED
 description: >
-  Модуль резервного копіювання (Backup Module) над чинним виконавцем Backup Node; system backup/restore не змінюються.
+  Модуль резервного копіювання (Backup Module); system backup/restore не змінюються.

@@ -21,6 +21,8 @@ import uuid
 import zlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
+from tests.media_harness import enroll_fixture_node, execute_fixture_task, heartbeat, node_worker_headers
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -471,7 +473,7 @@ def _core_client():
 
 
 def _claim_image_storyboard_task(client, node_name="gpu-http"):
-    auth_headers = {"x-vertep-token": "worker-token"}
+    auth_headers = node_worker_headers(node_name)
     for _ in range(200):
         claimed = client.post("/api/tasks/claim",
                               json={"node_name": node_name, "vram_mb": 16384},
@@ -489,7 +491,6 @@ def _dispatched_image_task(monkeypatch):
 
     monkeypatch.setenv("LOCAL_WORKER_FALLBACK", "false")
     monkeypatch.setenv("NODE_API_TOKEN", "worker-token")
-    monkeypatch.setattr("core.security._valid_worker_request", lambda node_name, request: True)
     client = _core_client()
 
     def _queue_storyboard(self, job, revision=None):
@@ -519,13 +520,9 @@ def _dispatched_image_task(monkeypatch):
         return board
 
     monkeypatch.setattr("core.storyboard.StoryboardService.queue", _queue_storyboard)
-    auth_headers = {"x-vertep-token": "worker-token"}
-    client.post("/api/workers/heartbeat", json={"node_name": "text-worker", "vram_mb": 0, "role": "text",
-                                                "capabilities": ["text_generation"], "supported_tasks": ["text"]},
-                headers=auth_headers)
-    client.post("/api/workers/heartbeat", json={"node_name": "gpu-http", "vram_mb": 16384, "role": "gpu",
-                                                "capabilities": ["image_generation"], "supported_tasks": ["image"]},
-                headers=auth_headers)
+    heartbeat(client, "text-worker", vram_mb=0, capabilities=["text_generation"])
+    heartbeat(client, "gpu-http", vram_mb=16384, capabilities=["image_generation"])
+    auth_headers = node_worker_headers("text-worker")
     job_id = client.post("/api/jobs",
                          json={"topic": "HTTP render", "character_id": "did_samogon"}).json()["job_id"]
     # Wait for script task to be queued
@@ -574,10 +571,9 @@ def _dispatched_image_task(monkeypatch):
 
 def test_core_accepts_a_verified_image_artifact_from_a_real_http_render(comfyui, monkeypatch):
     """CORE → GPU Worker → prompt/history/view → verified image artifact."""
-    from worker import role_executor
 
     client, job_id, task = _dispatched_image_task(monkeypatch)
-    artifacts = role_executor.execute_role_task("gpu", task)
+    artifacts = execute_fixture_task("image", task)
     assert artifacts and artifacts[0]["kind"] == "image"
     contract = artifacts[0]["contract"]
     assert contract["format"] == "media_contract/v1"
@@ -586,7 +582,7 @@ def test_core_accepts_a_verified_image_artifact_from_a_real_http_render(comfyui,
     assert contract["mime_type"] == "image/png"
     assert base64.b64decode(artifacts[0]["data_base64"]) == PNG
 
-    auth_headers = {"x-vertep-token": "worker-token"}
+    auth_headers = node_worker_headers("gpu-http")
     response = client.post("/api/tasks/result", json={
         "job_id": job_id, "task_id": task["task_id"], "node_name": "gpu-http",
         "success": True, "artifacts": artifacts}, headers=auth_headers)
@@ -606,7 +602,7 @@ def test_core_rejects_a_tampered_artifact_contract(comfyui, monkeypatch):
     client, job_id, task = _dispatched_image_task(monkeypatch)
     artifact = _media_artifact("scene-001.png", "image", PNG)
     artifact["contract"]["sha256"] = "0" * 64
-    auth_headers = {"x-vertep-token": "worker-token"}
+    auth_headers = node_worker_headers("gpu-http")
     response = client.post("/api/tasks/result", json={
         "job_id": job_id, "task_id": task["task_id"], "node_name": "gpu-http",
         "success": True, "artifacts": [artifact]}, headers=auth_headers)
@@ -620,7 +616,7 @@ def test_core_rejects_a_contract_declaring_the_wrong_media_kind(comfyui, monkeyp
     client, job_id, task = _dispatched_image_task(monkeypatch)
     artifact = _media_artifact("scene-001.png", "image", PNG)
     artifact["contract"]["mime_type"] = "video/mp4"
-    auth_headers = {"x-vertep-token": "worker-token"}
+    auth_headers = node_worker_headers("gpu-http")
     response = client.post("/api/tasks/result", json={
         "job_id": job_id, "task_id": task["task_id"], "node_name": "gpu-http",
         "success": True, "artifacts": [artifact]}, headers=auth_headers)
@@ -647,7 +643,6 @@ def test_worker_renders_a_verified_video_artifact_over_http(comfyui, monkeypatch
     accepts — the video fixture over the same socket (``prompt`` → ``history`` →
     ``view``).
     """
-    from worker.role_executor import execute_role_task
     from core.file_validation import validate_media_contract, validate_signature
 
     comfyui.view_body = MP4_DECODEABLE
@@ -658,7 +653,7 @@ def test_worker_renders_a_verified_video_artifact_over_http(comfyui, monkeypatch
 
     task = {"task": "video", "task_id": "video-task-1",
             "workflow": "image/demo.json", "topic": "HTTP video render"}
-    artifacts = execute_role_task("gpu", task)
+    artifacts = execute_fixture_task("image", task)
 
     assert artifacts and artifacts[0]["kind"] == "video"
     artifact = artifacts[0]
@@ -764,13 +759,9 @@ def _unique_node(prefix="gpu-video"):
     return f"{prefix}-{uuid.uuid4().hex[:6]}"
 
 
-def _register_gpu(client, node_name, *, vram_mb=32768, auth=None):
-    auth = auth or {"x-vertep-token": "worker-token"}
-    client.post("/api/workers/heartbeat", json={
-        "node_name": node_name, "vram_mb": vram_mb, "role": "gpu",
-        "capabilities": ["video_generation", "image_generation"],
-        "supported_tasks": ["video", "image"]}, headers=auth)
-    return auth
+def _register_gpu(client, node_name, *, vram_mb=32768):
+    heartbeat(client, node_name, vram_mb=vram_mb, capabilities=["video_generation", "image_generation"])
+    return node_worker_headers(node_name)
 
 
 def _video_job(monkeypatch, *, min_vram_mb=16384, scenes=1, topic="HTTP video render"):
@@ -800,7 +791,6 @@ def _dispatched_video_task(monkeypatch, *, node_name=None, vram_mb=32768,
     node_name = node_name or _unique_node()
     monkeypatch.setenv("LOCAL_WORKER_FALLBACK", "false")
     monkeypatch.setenv("NODE_API_TOKEN", "worker-token")
-    monkeypatch.setattr("core.security._valid_worker_request", lambda node, request: True)
     # The final assembly is not part of this contour: it would run FFmpeg in a
     # background thread, so it is observed but not executed here.
     monkeypatch.setattr("core.api.task_results._finalize_and_notify", lambda job, images: None)
@@ -823,7 +813,7 @@ def _post_result(client, job, task, *, node_name, success=True, artifacts=None, 
     if error is not None:
         payload["error"] = error
     return client.post("/api/tasks/result", json=payload,
-                       headers={"x-vertep-token": "worker-token"})
+                       headers=node_worker_headers(node_name))
 
 
 def _video_runtime(comfyui):
@@ -843,12 +833,11 @@ def test_core_imports_a_verified_video_scene_from_a_real_http_render(comfyui, mo
     ComfyUI socket and CORE imports the render as a ``video_scene`` artifact
     after re-verifying it structurally.
     """
-    from worker import role_executor
     from core.telegram.handlers import store
 
     _video_runtime(comfyui)
     client, job, task, node_name, _auth = _dispatched_video_task(monkeypatch)
-    artifacts = role_executor.execute_role_task("gpu", task)
+    artifacts = execute_fixture_task("image", task)
     assert artifacts and artifacts[0]["kind"] == "video"
     contract = artifacts[0]["contract"]
     assert contract["format"] == "media_contract/v1"
@@ -877,13 +866,12 @@ def test_core_imports_a_verified_video_scene_from_a_real_http_render(comfyui, mo
 
 def test_core_records_a_malformed_runtime_history_as_a_failed_attempt(comfyui, monkeypatch):
     """A broken runtime history must reach CORE as a failure, never as a render."""
-    from worker import role_executor
 
     _video_runtime(comfyui)
     comfyui.history_override = {"prompt-1": {"outputs": {"9": {"unexpected": []}}}}
     client, job, task, node_name, _auth = _dispatched_video_task(monkeypatch)
     with pytest.raises(RuntimeError):
-        role_executor.execute_role_task("gpu", task)
+        execute_fixture_task("image", task)
     response = _post_result(client, job, task, node_name=node_name, success=False,
                             error="ComfyUI completed without a video output")
     assert response.status_code == 200, response.text
@@ -896,7 +884,6 @@ def test_core_records_a_malformed_runtime_history_as_a_failed_attempt(comfyui, m
 def test_core_records_a_render_timeout_as_a_failed_attempt(comfyui, monkeypatch):
     """A runtime that never answers must fail the attempt, not hang the Job."""
     from adapters.comfyui import ComfyUIAdapter
-    from worker import role_executor
 
     _video_runtime(comfyui)
     comfyui.never_finishes = True
@@ -908,7 +895,7 @@ def test_core_records_a_render_timeout_as_a_failed_attempt(comfyui, monkeypatch)
                         lambda self, prompt_id, timeout=300: original_wait(self, prompt_id, timeout=1))
     client, job, task, node_name, _auth = _dispatched_video_task(monkeypatch)
     with pytest.raises(TimeoutError):
-        role_executor.execute_role_task("gpu", task)
+        execute_fixture_task("image", task)
     response = _post_result(client, job, task, node_name=node_name, success=False,
                             error="ComfyUI prompt timed out")
     assert response.status_code == 200, response.text
@@ -918,12 +905,11 @@ def test_core_records_a_render_timeout_as_a_failed_attempt(comfyui, monkeypatch)
 
 def test_core_refuses_a_late_result_of_an_imported_attempt(comfyui, monkeypatch):
     """A result that arrives twice must never overwrite the accepted render."""
-    from worker import role_executor
     from core.telegram.handlers import store
 
     _video_runtime(comfyui)
     client, job, task, node_name, _auth = _dispatched_video_task(monkeypatch)
-    artifacts = role_executor.execute_role_task("gpu", task)
+    artifacts = execute_fixture_task("image", task)
     assert _post_result(client, job, task, node_name=node_name,
                         artifacts=artifacts).status_code == 200
     stored = (store.root / job.job_id / "video" / "scene-001.mp4").read_bytes()
@@ -936,7 +922,9 @@ def test_core_refuses_a_late_result_of_an_imported_attempt(comfyui, monkeypatch)
 def test_core_refuses_a_result_from_a_node_that_does_not_own_the_attempt(comfyui, monkeypatch):
     """A foreign node must not be able to finish an attempt of another node."""
     client, job, task, _node_name, _auth = _dispatched_video_task(monkeypatch)
-    response = _post_result(client, job, task, node_name=_unique_node("gpu-foreign"),
+    foreign = _unique_node("gpu-foreign")
+    enroll_fixture_node(foreign)
+    response = _post_result(client, job, task, node_name=foreign,
                             success=True, artifacts=[])
     assert response.status_code == 409, response.text
     assert "assigned to another worker" in response.text
@@ -946,7 +934,6 @@ def test_core_does_not_dispatch_a_video_task_to_a_node_without_enough_vram(comfy
     """A node that cannot hold the render must not be handed the task."""
     monkeypatch.setenv("LOCAL_WORKER_FALLBACK", "false")
     monkeypatch.setenv("NODE_API_TOKEN", "worker-token")
-    monkeypatch.setattr("core.security._valid_worker_request", lambda node, request: True)
     monkeypatch.setattr("core.api.task_results._finalize_and_notify", lambda job, images: None)
     client = _core_client()
     small = _unique_node("gpu-small")
@@ -958,7 +945,7 @@ def test_core_does_not_dispatch_a_video_task_to_a_node_without_enough_vram(comfy
     assert refused.get("task") is None
     # A node that can hold the render gets the task.
     big = _unique_node("gpu-big")
-    _register_gpu(client, big, vram_mb=32768, auth=auth)
+    auth = _register_gpu(client, big, vram_mb=32768)
     for _ in range(200):
         claimed = client.post("/api/tasks/claim",
                               json={"node_name": big, "vram_mb": 32768},
@@ -974,12 +961,12 @@ def test_core_does_not_dispatch_a_video_task_to_a_node_without_enough_vram(comfy
 def test_cancelling_one_job_never_reaches_another_node(comfyui, monkeypatch):
     """The cancellation of one Job must not interrupt the work of another node."""
     client, job_a, task_a, node_a, auth = _dispatched_video_task(monkeypatch)
-    _client_b, job_b, task_b, node_b, _auth_b = _dispatched_video_task(monkeypatch)
+    _client_b, job_b, task_b, node_b, auth_b = _dispatched_video_task(monkeypatch)
     assert node_a != node_b
 
     client.post(f"/api/jobs/{job_a.job_id}/cancel")
     cancellations_a = client.get(f"/api/tasks/cancellations/{node_a}", headers=auth).json()
-    cancellations_b = client.get(f"/api/tasks/cancellations/{node_b}", headers=auth).json()
+    cancellations_b = client.get(f"/api/tasks/cancellations/{node_b}", headers=auth_b).json()
     assert [item["task_id"] for item in cancellations_a] == [task_a["task_id"]]
     assert cancellations_b == []
     # The untouched Job keeps its own attempt alive.

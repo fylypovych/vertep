@@ -63,22 +63,22 @@ def install(store) -> dict:
         metadata={},
     ))
 
-    store.save_worker({
+    from tests.media_harness import ready_worker
+
+    store.save_worker(ready_worker("publisher", **{
         "node_name": PUBLISHER_NODE,
-        "role": "worker",
         "status": "READY",
         "supported_tasks": ["publish"],
         "supported_workflows": ["*"],
         "capabilities": ["publishing"],
         "tested_capabilities": [],
-        "self_test": {},
         "cancel_fence_ack": {},
         "model_catalog": {},
         "provider_config": {},
         "current_job": None,
         "current_task": None,
         "last_seen": utc_now(),
-    })
+    }))
 
     return {
         "job_id": job.job_id,

@@ -1235,7 +1235,7 @@ def test_release_gate_passes_on_the_current_repository(tmp_path):
     assert checks["moneyprinter_opt_in"]["passed"] is True
     assert checks["moneyprinter_auto_upload_disabled"]["passed"] is True
     assert checks["moneyprinter_upstream_isolated"]["passed"] is True
-    assert checks["optional_engine_stays_out_of_roles"]["passed"] is True
+    assert checks["optional_engine_stays_out_of_modules"]["passed"] is True
 
 
 def test_release_gate_catches_a_re_enabled_auto_upload(tmp_path):
@@ -1298,7 +1298,7 @@ def test_release_gate_catches_a_published_runtime_port(tmp_path):
     assert checks["moneyprinter_opt_in"]["passed"] is False
 
 
-def test_release_gate_catches_moneyprinter_inside_a_node_role(tmp_path):
+def test_release_gate_catches_moneyprinter_inside_a_module(tmp_path):
     root = _repo_copy(tmp_path / "repo")
     deployment_path = root / "config/deployment-services.json"
     deployment = json.loads(deployment_path.read_text(encoding="utf-8"))
@@ -1307,7 +1307,7 @@ def test_release_gate_catches_moneyprinter_inside_a_node_role(tmp_path):
 
     checks = _qualify_checks(root)
 
-    assert checks["optional_engine_stays_out_of_roles"]["passed"] is False
+    assert checks["optional_engine_stays_out_of_modules"]["passed"] is False
 
 
 def test_release_gate_catches_a_missing_pinned_build_input(tmp_path):

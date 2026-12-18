@@ -7,11 +7,11 @@ deactivated function, survival of a CORE restart and version compatibility.
 """
 
 import json
-from datetime import datetime, timezone
 
 import pytest
 
-from tests.test_text_redis_process import ROOT, TOKEN, claim, contour, create, get_job, result, wait  # noqa: F401
+from tests.test_text_redis_process import (ROOT, TOKEN, claim, contour, create, get_job,  # noqa: F401
+                                          process_worker_heartbeat, result, wait)
 from worker import migration
 
 NODE = "text-process"
@@ -27,22 +27,22 @@ def switch_contour(tmp_path, monkeypatch, request):
                         "VERTEP_MODULE_LIFECYCLE_ROOT": str(tmp_path / "lifecycle"),
                         "VERTEP_MODULE_PLACEMENT_FILE": str(tmp_path / "placement.json"),
                         "VERTEP_MODULE_AUDIT_FILE": str(tmp_path / "audit.jsonl"), "VERTEP_MODULE_DRAIN_SECONDS": "2",
-                        "NODE_ROLE": "text"}.items():
+                        "NODE_CONFIG_PATH": str(tmp_path / "node-credentials.json")}.items():
         monkeypatch.setenv(name, value)
+    from core.deployment_plan import create_modular_plan, deployment_services
+    from core.version import application_version
+    plan = create_modular_plan(deployment_services(), "worker", application_version(), ["text"])
+    (tmp_path / "deployment-plan.json").write_text(json.dumps(plan), encoding="utf-8")
     monkeypatch.delenv("VERTEP_TEXT_MODULE_ENABLED", raising=False)
     yield from contour.__wrapped__(tmp_path, monkeypatch, request)
 
 
 def beat(api, version=None):
-    inventory = migration.inventory()  # the Worker's real report for NODE_ROLE=text
+    inventory = migration.inventory()  # the Worker's real report for its applied plan
     if version:
         inventory = [{**item, "version": version} for item in inventory]
-    body = {"node_name": NODE, "role": "text", "status": "FREE", "vram_mb": 0,
-            "capabilities": ["text_generation"], "supported_tasks": ["text"], "module_inventory": inventory,
-            "voice_catalog": {"voices": ["uk"], "models": ["process-model"]},
-            "self_test": {"status": "PASSED", "role": "text", "checked_at": datetime.now(timezone.utc).isoformat()}}
-    response = api.post("/api/workers/heartbeat", json=body)
-    assert response.status_code == 200, response.text
+    process_worker_heartbeat(api, NODE, {"text"}, ["text_generation"], ["text"], module_inventory=inventory,
+                             voice_catalog={"voices": ["uk"], "models": ["process-model"]})
 
 
 def lifecycle(api, action, **body):
@@ -63,14 +63,14 @@ def test_route_switch_parity_rollback_and_restart(switch_contour):
     api = switch_contour["api"]
     beat(api)
     assert [i["module_id"] for i in api.get("/api/nodes/module-registry").json()["instances"]] == ["text"]
-    assert api.get("/api/nodes/module-registry").json()["instances"][0]["reasons"] == ["bundled_not_managed"]
+    assert api.get("/api/nodes/module-registry").json()["instances"][0]["reasons"] == ["bundled_not_managed", "placement_required"]
 
     # 1. Not managed: the legacy role path, unchanged.
     create(api)
     legacy_task = claim(api)
     assert "module_name" not in legacy_task
     response, legacy = result(api, legacy_task)
-    assert response.status_code == 200 and last_path() == "role"
+    assert response.status_code == 200 and last_path() == "executor"
 
     # 2. Installed only: still the legacy route.
     assert lifecycle(api, "install", bundled="text").json()["state"] == "INSTALLED"
@@ -122,7 +122,7 @@ def test_route_switch_parity_rollback_and_restart(switch_contour):
     resumed = claim(api)
     assert resumed is not None and "module_name" not in resumed
     response, _ = result(api, resumed)
-    assert response.status_code == 200 and last_path() == "role"
+    assert response.status_code == 200 and last_path() == "executor"
     wait(lambda: get_job(api, waiting)["status"] == "SCRIPT_PENDING_APPROVAL")
 
 
@@ -147,16 +147,14 @@ def test_routed_task_cancel_fences_a_stale_module_result(switch_contour):
     assert consistent(switch_contour)["total"]["ready"] == consistent(switch_contour)["total"]["inflight"] == 0
 
 
-def test_the_worker_on_core_reports_the_modules_in_its_applied_plan(monkeypatch, tmp_path):
-    from worker.node_role import configured_role
+def test_the_worker_reports_the_modules_in_its_applied_plan(monkeypatch, tmp_path):
+    from worker.node_role import effective_modules
 
     monkeypatch.setenv("NODE_CONFIG_PATH", str(tmp_path / "node-credentials.json"))
-    monkeypatch.setenv("NODE_ROLE", "gpu")
-    monkeypatch.setenv("NODE_ADDITIONAL_ROLES", "voice")
     plan = tmp_path / "deployment-plan.json"
     plan.write_text('{"schema": 2, "system_components": ["core", "worker"], '
                     '"selected_modules": ["backup", "text"]}', encoding="utf-8")
-    assert configured_role() == "core"
+    assert effective_modules() == {"backup", "text"}
     assert sorted(item["name"] for item in migration.inventory()) == ["backup", "text"]
     plan.write_text('{"schema": 2, "system_components": ["core", "worker"], '
                     '"selected_modules": []}', encoding="utf-8")

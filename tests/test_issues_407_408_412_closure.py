@@ -1,5 +1,6 @@
 """Closing acceptance gaps of i.0.0.4.7, i.0.0.4.8 and i.0.0.4.12."""
 import base64
+from tests.media_harness import execute_fixture_task
 import importlib.util
 import json
 import logging
@@ -29,14 +30,14 @@ def test_execute_publisher_does_not_fake_a_post_outside_demo(monkeypatch):
     monkeypatch.setenv("DEMO_MODE", "false")
     monkeypatch.delenv("YOUTUBE_ACCESS_TOKEN", raising=False)
     monkeypatch.setattr("publishers.oauth._get_secret", lambda name: None)
-    [artifact] = role_executor.execute_role_task("publisher", dict(TASK))
+    [artifact] = execute_fixture_task("publisher", dict(TASK))
     assert _receipt(artifact)["status"] != "PUBLISHED"
 
 
 def test_execute_publisher_mock_stays_available_in_demo(monkeypatch):
     monkeypatch.setenv("PUBLISHER_MOCK", "true")
     monkeypatch.setenv("DEMO_MODE", "true")
-    [artifact] = role_executor.execute_role_task("publisher", dict(TASK))
+    [artifact] = execute_fixture_task("publisher", dict(TASK))
     assert _receipt(artifact)["status"] == "PUBLISHED"
 
 

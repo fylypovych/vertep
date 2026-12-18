@@ -11,7 +11,7 @@ test.beforeEach(async ({ page }) => {
       return route.fulfill({ json: { system: { state: 'NORMAL' } } });
     }
     if (path.endsWith('/setup')) {
-      return route.fulfill({ json: { configured: false, roles: {}, hardware: {} } });
+      return route.fulfill({ json: { configured: false, setup_action: null, deployment_modules: [], hardware: {} } });
     }
     if (path.endsWith('/modules/navigation')) {
       return route.fulfill({ json: { items: [
@@ -288,7 +288,7 @@ test('MC shows the worker confirmation dialog without issuing a request when can
     json: { authenticated: true, user: 'admin', role: 'admin', brands: null },
   }));
   await page.route('**/api/workers', route => route.fulfill({
-    json: [{ node_id: 'node-test', node_name: 'Test node', role: 'worker', status: 'READY', capabilities: [] }],
+    json: [{ node_id: 'node-test', node_name: 'Test node', is_core_local: false, status: 'READY', capabilities: [] }],
   }));
   await page.route('**/api/nodes/node-test/revoke', route => {
     if (route.request().method() === 'POST') revokeCalls++;
@@ -440,13 +440,13 @@ for (const role of ['admin', 'moderator'] as const) {
     await page.route('**/api/nodes/module-catalog', route => route.fulfill({
       json: { nodes: [], modules: [{
         module_id: 'fixture', label: 'Fixture Module', version: '1.0', kind: 'service',
-        bundled: true, state: 'NOT_INSTALLED', runtime_role: null, requires_gpu: false,
+        bundled: true, state: 'NOT_INSTALLED', runtime_module: null, requires_gpu: false,
         target: 'production', scaling: '', resources: {}, dependencies: [], permissions: [],
         approved_permissions: [], placement: [], nodes: [],
       }] },
     }));
-    await page.route('**/api/system/roles', route => route.fulfill({
-      json: { active_roles: [], queued: false, requested_roles: null, deployment: null },
+    await page.route('**/api/system/modules', route => route.fulfill({
+      json: { active_modules: [], queued: false, requested_modules: null, deployment: null },
     }));
     await page.goto('/mc/health');
     const health = page.locator('app-mc-health').getByTestId('health-page');

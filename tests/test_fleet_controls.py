@@ -12,6 +12,8 @@ from datetime import datetime, timezone
 import pytest
 from fastapi.testclient import TestClient
 
+from core.version import WORKER_API
+
 from core.app import app
 from core.state import store
 
@@ -28,13 +30,13 @@ def _now_iso():
 def _add_worker(nid: str, status="READY", **overrides) -> dict:
     """Seed a worker of record in the in-process store (registry + runtime)."""
     worker = {
-        "node_id": nid, "node_name": nid, "status": status, "role": "gpu",
+        "node_id": nid, "node_name": nid, "worker_api": WORKER_API, "status": status,
         "last_seen": _now_iso(), "gpu_name": "demo", "vram_mb": 8192,
         "free_vram_mb": 7000, "gpu_load": 10.0, "cpu_load": 0.1, "temperature": 45.0,
         "ram_mb": 16384, "disk_free_mb": 102400, "capabilities": ["image_generation"],
         "tested_capabilities": ["image_generation"], "version": "0.0.1.0",
         "runtime_version": "3.12", "current_job": None, "current_task": None,
-        "self_test": {"status": "PASSED", "role": "gpu", "capabilities": ["image_generation"]},
+        "self_test": {"status": "PASSED", "capabilities": ["image_generation"]},
     }
     worker.update(overrides)
     store.workers[nid] = worker
@@ -122,7 +124,8 @@ def test_idle_worker_can_acknowledge_drain_after_reconnect(client, monkeypatch, 
     monkeypatch.setattr("core.api.workers.get_system_state", lambda: {"state": "MAINTENANCE"})
 
     result = client.post("/api/workers/heartbeat", json={
-        "node_name": "vertep", "role": "gpu", "status": "READY",
+        "worker_api": WORKER_API,
+        "node_name": "vertep", "status": "READY", "self_test": {"status": "PASSED", "checked_at": _now_iso(), "module_results": {}},
     })
 
     assert result.status_code == 200, result.text
@@ -148,18 +151,20 @@ def test_restart_ack_requires_new_runtime_instance(client, monkeypatch):
     operation_id = restart.json()["restart_operation_id"]
 
     same = client.post("/api/workers/heartbeat", json={
+        "worker_api": WORKER_API,
         "node_name": "rst-ack", "runtime_instance_id": "old-instance",
-        "status": "READY", "role": "gpu", "capabilities": ["image_generation"],
-        "self_test": {"status": "PASSED", "role": "gpu"},
+        "status": "READY", "capabilities": ["image_generation"],
+        "self_test": {"status": "PASSED", "checked_at": _now_iso(), "module_results": {}},
     })
     assert same.status_code == 200
     assert same.json()["desired_state"] == "RESTARTING"
     assert same.json()["restart_operation_id"] == operation_id
 
     restarted = client.post("/api/workers/heartbeat", json={
+        "worker_api": WORKER_API,
         "node_name": "rst-ack", "runtime_instance_id": "new-instance",
-        "status": "READY", "role": "gpu", "capabilities": ["image_generation"],
-        "self_test": {"status": "PASSED", "role": "gpu"},
+        "status": "READY", "capabilities": ["image_generation"],
+        "self_test": {"status": "PASSED", "checked_at": _now_iso(), "module_results": {}},
     })
     assert restarted.status_code == 200
     detail = client.get("/api/nodes/rst-ack").json()

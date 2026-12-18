@@ -63,8 +63,8 @@ def test_integration_workflow_engine_module_system_dispatcher(tmp_path):
 
     # Dispatcher
     dispatcher = Dispatcher()
-    dispatcher.register_node("worker-text", {"text_generation"}, {"vram_mb": 0}, "text")
-    dispatcher.register_node("worker-image", {"image_generation"}, {"vram_mb": 8192}, "gpu")
+    dispatcher.register_node("worker-text", {"text_generation"}, {"vram_mb": 0})
+    dispatcher.register_node("worker-image", {"image_generation"}, {"vram_mb": 8192})
 
     # Dispatch text task
     text_task = TaskRequest(

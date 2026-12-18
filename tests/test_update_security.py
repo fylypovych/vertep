@@ -236,7 +236,8 @@ def test_bootstrap_installs_only_checksum_verified_host_update_executor():
     assert 'vertep-watchdog.timer vertep-startup-recovery.service' not in bootstrap
     assert "SETUP_TOKEN_EXPIRES_AT=" in bootstrap
     assert '.schema == 2 and .product == "vertep"' in bootstrap
-    assert '.roles.catalog_sha256' in bootstrap
+    assert '.deployment == $inventory[0]' in bootstrap
+    assert '.roles.catalog_sha256' not in bootstrap
     assert 'release-sbom.cdx.json' in bootstrap
     assert 'resolved_image(){' in bootstrap
     assert 'monitoring/grafana/dashboards/fleet.json' in bootstrap
@@ -273,10 +274,10 @@ def test_bootstrap_preflight_and_text_model_provisioning_contract():
     assert 'progress "Waiting for runtime health checks"' in bootstrap
     assert 'next_health_report=$((SECONDS+30))' in bootstrap
     assert 'required_services_healthy(){' in bootstrap
-    assert 'for service in "${role_services[@]}"' in bootstrap
+    assert 'for service in "${selected_services[@]}"' in bootstrap
     assert '[[ $service == migrate ]] && continue' in bootstrap
     assert 'ps --services --filter status=running | wc -l' not in bootstrap
-    assert "'.[$kind].services[]'" in bootstrap  # legacy bundle fallback
+    assert "'.[$kind].services[]'" not in bootstrap  # no legacy bundle fallback
     assert "'.deployment.modules[$module][]'" in bootstrap
     assert 'has($service)' in bootstrap  # signed service inventory
     assert "^[0-9a-f]{12}_vertep-" in bootstrap
@@ -325,7 +326,7 @@ def test_signed_update_switches_runtime_images_and_host_executors():
     assert 'sync_host_runtime "$release_root"' in command
     assert '[[ -f "$release_root/config/deployment-services.json" &&' in command
     assert 'install -m 0640 "$release_root/config/deployment-services.json" "$ROOT/config/deployment-services.json"' in command
-    assert '[[ -f "$release_root/config/node_roles.json" &&' in command
+    assert '[[ -f "$release_root/config/node_roles.json" &&' not in command
     assert 'ln -sfn "$ROOT/scripts/vertep" /usr/local/bin/vertep' not in command
     assert "X-Vertep-Internal-Key" in command
     assert "cleanup_stale_compose_replacements" in command

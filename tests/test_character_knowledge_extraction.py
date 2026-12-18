@@ -14,7 +14,7 @@ from core.app import app
 from core.api import character_knowledge_upload as upload, tasks as tasks_api
 from core.module.knowledge_extraction import ingest, parse_result
 from core.state import store, task_queue
-from worker.role_executor import execute_role_task
+from worker.role_executor import execute_knowledge_extract
 
 TEXT = base64.b64encode("Персик має аромат. Самогон з персиків смачний.".encode()).decode()
 BODY = {"title": "Ролик", "filename": "a.txt", "source_type": "text", "data_base64": TEXT,
@@ -124,7 +124,11 @@ def stand(monkeypatch):
     monkeypatch.setattr(tasks_api, "dispatch_allowed", lambda: True)
     saved = dict(store.workers)
     store.workers.clear()
-    store.workers["n1"] = {"node_name": "n1", "role": "text", "status": "READY", "capabilities": ["text_generation"],
+    from core.version import WORKER_API, application_version
+    from tests.media_harness import worker_probe
+    store.workers["n1"] = {"node_name": "n1", "status": "READY", "capabilities": ["text_generation"],
+                           "allowed_capabilities": ["text_generation"], "worker_api": WORKER_API,
+                           "version": application_version(), "self_test": worker_probe({"text"}),
                            "last_seen": datetime.now(timezone.utc).isoformat(), "vram_mb": 0}
     monkeypatch.setattr(store, "save_worker", lambda *_: None)
     for task in [*task_queue.ready_tasks(), *task_queue.inflight_tasks()]:
@@ -152,7 +156,7 @@ def test_queued_task_is_claimed_by_text_worker_and_really_extracted(stand):
     assert task["task"] == "knowledge_extract" and task["data_base64"] == TEXT and task["source_id"] == "src-1"
     assert store.workers["n1"]["current_task"] == task["task_id"] and _claim(stand) is None
     assert stand.post("/api/tasks/renew", json={"node_name": "n1", "task_id": task["task_id"]}).json() == {"renewed": True}
-    extraction = parse_result(execute_role_task("text", task))
+    extraction = parse_result(execute_knowledge_extract(task))
     assert extraction["chunks"] and "Персик" in extraction["chunks"][0]["content"]
 
 

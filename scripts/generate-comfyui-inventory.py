@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Generate the expected ComfyUI runtime inventory of a GPU node.
+"""Generate the expected ComfyUI runtime inventory of a GPU-capable Worker.
 
-Issue #120/#178.1: the GPU node may only become ready when it can prove that its
+Issue #120/#178.1: the GPU-capable Worker may only become ready when it can prove that its
 runtime matches a pinned contract.  The contract has two halves:
 
 * the **expected** inventory — the immutable component pins of the ComfyUI
@@ -15,7 +15,7 @@ runtime matches a pinned contract.  The contract has two halves:
 
 The generated document is written where the Worker expects it
 (``config/comfyui-runtime-inventory.json``), which the deployment mounts into
-the GPU node as ``COMFYUI_RUNTIME_INVENTORY``.
+the GPU-capable Worker as ``COMFYUI_RUNTIME_INVENTORY``.
 
 Usage::
 

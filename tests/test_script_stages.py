@@ -12,6 +12,7 @@ import httpx
 import pytest
 
 from worker import role_executor
+from tests.test_role_executor import apply_modules
 
 
 class Response:
@@ -72,7 +73,8 @@ def _json(value):
 
 
 @pytest.fixture
-def production(monkeypatch):
+def production(monkeypatch, apply_modules):
+    apply_modules("text")
     import adapters.providers as providers_module
     monkeypatch.setattr(providers_module, "_providers", None)
     monkeypatch.setenv("DEMO_MODE", "false")
@@ -95,7 +97,7 @@ def task(**extra):
 
 
 def run(value):
-    [artifact] = role_executor.execute_role_task("text", value)
+    [artifact] = role_executor.execute_role_task(value)
     assert artifact["filename"] == "script.json" and artifact["kind"] == "script"
     return json.loads(base64.b64decode(artifact["data_base64"]).decode("utf-8"))
 
@@ -131,7 +133,7 @@ def test_scene_invalid_after_attempts_fails_without_demo_result(production, monk
     monkeypatch.setenv("SCRIPT_SCENE_MAX_ATTEMPTS", "2")
     fake = production(FakeOllama({"scene-1": [_json({"duration": -1}), "{}"]}))
     with pytest.raises(RuntimeError, match="Scene 1 stayed invalid after 2 attempts"):
-        role_executor.execute_role_task("text", task())
+        role_executor.execute_role_task(task())
     assert [call["stage"] for call in fake.calls] == ["structure", "scene-1", "scene-1"]
 
 
@@ -139,14 +141,14 @@ def test_scene_invalid_after_attempts_fails_without_demo_result(production, monk
 def test_invalid_structure_fails(production, answer):
     fake = production(FakeOllama({"structure": [answer]}))
     with pytest.raises(RuntimeError):
-        role_executor.execute_role_task("text", task())
+        role_executor.execute_role_task(task())
     assert [call["stage"] for call in fake.calls] == ["structure"]
 
 
 def test_backend_error_propagates_and_is_not_retried_as_invalid_scene(production):
     fake = production(FakeOllama({"scene-2": [Response({}, status=500)]}))
     with pytest.raises(httpx.HTTPStatusError):
-        role_executor.execute_role_task("text", task())
+        role_executor.execute_role_task(task())
     assert [call["stage"] for call in fake.calls] == ["structure", "scene-1", "scene-2"]
 
 

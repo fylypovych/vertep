@@ -23,13 +23,15 @@ def contract_builder():
 def release_fixture(tmp_path):
     bundle = tmp_path / "bundle"
     bundle.mkdir()
-    roles = {
-        "core": {"services": ["core", "postgres"], "capabilities": ["scheduling"],
-                 "modules": ["core", "postgresql"]},
-        "gpu": {"services": ["worker", "comfyui"], "capabilities": ["image_generation"],
-                "modules": ["worker", "comfyui"]},
+    inventory = {
+        "core": ["core", "postgres"], "worker": ["worker"], "modules": {"image": ["comfyui"]},
+        "execution": {
+            "core": {"label": "CORE", "capabilities": ["scheduling"], "modules": ["core", "postgresql"]},
+            "image": {"label": "Image", "capabilities": ["image_generation"], "modules": ["worker", "comfyui"]},
+        },
     }
-    (bundle / "node_roles.json").write_text(json.dumps(roles), encoding="utf-8")
+    (bundle / "config").mkdir()
+    (bundle / "config/deployment-services.json").write_text(json.dumps(inventory), encoding="utf-8")
     (bundle / "docker-compose.yml").write_text("name: vertep\n", encoding="utf-8")
     (bundle / "sbom.cdx.json").write_text(json.dumps({"bomFormat": "CycloneDX", "specVersion": "1.6"}),
                                            encoding="utf-8")
@@ -49,22 +51,20 @@ def release_fixture(tmp_path):
     return bundle, image_lock, private_path, public_path
 
 
-def test_release_contract_binds_roles_images_files_and_sbom(tmp_path):
+def test_release_contract_binds_inventory_images_files_and_sbom(tmp_path):
     bundle, image_lock, private_key, public_key = release_fixture(tmp_path)
     issued_at = datetime.now(timezone.utc)
     contract = contract_builder().build_contract(
-        bundle, "0.0.0.12", 12, "stable", "node_roles.json", image_lock,
+        bundle, "0.0.0.12", 12, "stable", image_lock,
         "sbom.cdx.json", issued_at, 30,
-        {"core_api": 1, "worker_api": 1, "database_schema": 7,
+        {"core_api": 2, "worker_api": 2, "database_schema": 7,
          "database_strategy": "expand", "rollback_safe": True,
          "minimum_version": "0.0.0.5"},
         "a" * 40,
-        deployment={"core": ["core", "postgres"], "worker": ["worker"],
-                    "modules": {"image": ["comfyui"]}},
     )
     signed = sign_release_contract(contract, private_key)
     assert validate_release_contract(signed, bundle, public_key)["release_sequence"] == 12
-    assert signed["roles"]["profiles"]["gpu"]["services"] == ["worker", "comfyui"]
+    assert "roles" not in signed
     assert signed["deployment"]["modules"]["image"] == ["comfyui"]
 
     unpinned = json.loads(json.dumps(contract))
@@ -73,9 +73,9 @@ def test_release_contract_binds_roles_images_files_and_sbom(tmp_path):
         validate_release_contract(unpinned, bundle)
 
     altered_profile = json.loads(json.dumps(signed))
-    altered_profile["roles"]["profiles"]["gpu"]["services"] = ["worker"]
+    altered_profile["deployment"]["execution"]["image"]["label"] = "Different image label"
     altered_profile = sign_release_contract(altered_profile, private_key)
-    with pytest.raises(RuntimeError, match="does not match the role catalog"):
+    with pytest.raises(RuntimeError, match="does not match the packaged file"):
         validate_release_contract(altered_profile, bundle, public_key)
 
     (bundle / "docker-compose.yml").write_text("name: hacked\n", encoding="utf-8")
@@ -109,16 +109,16 @@ def test_database_compatibility_follows_shipped_migrations(tmp_path):
         builder.database_compatibility(db)
 
 
-def test_release_contract_rejects_unpinned_role_service(tmp_path):
+def test_release_contract_rejects_unpinned_service(tmp_path):
     bundle, image_lock, private_key, _ = release_fixture(tmp_path)
     images = json.loads(image_lock.read_text(encoding="utf-8"))
     images.pop("comfyui")
     image_lock.write_text(json.dumps(images), encoding="utf-8")
-    with pytest.raises(ValueError, match="missing role services"):
+    with pytest.raises(ValueError, match="without a pinned image"):
         contract_builder().build_contract(
-            bundle, "0.0.0.12", 12, "stable", "node_roles.json", image_lock,
+            bundle, "0.0.0.12", 12, "stable", image_lock,
             "sbom.cdx.json", datetime.now(timezone.utc), 30,
-            {"core_api": 1, "worker_api": 1, "database_schema": 7,
+            {"core_api": 2, "worker_api": 2, "database_schema": 7,
              "database_strategy": "none", "rollback_safe": True,
              "minimum_version": "0.0.0.5"},
             "b" * 40,

@@ -1,4 +1,4 @@
-"""The node role is chosen in the First Run Wizard, never by a bootstrap prompt."""
+"""The installation action is chosen in the First Run Wizard, never by a bootstrap prompt."""
 import re
 from pathlib import Path
 
@@ -10,5 +10,5 @@ def test_bootstrap_does_not_ask_for_roles():
     assert "Select node role" not in source and "Additional roles:" not in source
     assert not re.search(r"read -r -p \"(Role|Additional)", source)
     assert 'applied_plan="$INSTALL_ROOT/config/deployment-plan.json"' in source
-    assert 'NODE_ROLE=unassigned' in source
+    assert 'NODE_KIND=setup_pending' in source
     assert "VERTEP_ROLE" not in source and "VERTEP_ADDITIONAL_ROLES" not in source

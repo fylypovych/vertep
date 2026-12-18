@@ -67,7 +67,7 @@ def _functions():
 def _backup_stage(root: Path, archive_command: str) -> str:
     script = _script()
     stage = script[script.index('    backup_final="$ROOT/backups/update-$stamp"'):script.index('    update_progress 58')]
-    return (f'set -e\nROOT={root}\nrole=worker\nstamp=1\ntarget_version=9\nmkdir -p "$ROOT/backups"\n'
+    return (f'set -e\nROOT={root}\nnode_kind=worker\nstamp=1\ntarget_version=9\nmkdir -p "$ROOT/backups"\n'
             f'archive_live(){{ {archive_command}; }}\n{_functions()}\n{stage}\n')
 
 
@@ -116,7 +116,7 @@ def _finished_copy(bash, root):
 
 
 def _rollback_reads(bash, root):
-    return subprocess.run([bash, "-c", f"set -e\nROOT={root}\n{_functions()}\n{_rollback_check()}\n"],
+    return subprocess.run([bash, "-c", f"set -e\nROOT={root}\nnode_kind=worker\n{_functions()}\n{_rollback_check()}\n"],
                           capture_output=True, text=True)
 
 

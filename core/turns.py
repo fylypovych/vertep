@@ -105,7 +105,7 @@ def save_turn_timeout_seconds(value: object) -> int:
 
 def _identity(worker: dict) -> tuple:
     """What makes two workers interchangeable for any task."""
-    return (worker.get("role"), tuple(sorted(worker.get("capabilities") or [])),
+    return (tuple(sorted(worker.get("capabilities") or [])),
             tuple(sorted(worker.get("supported_tasks") or [])),
             tuple(sorted(worker.get("supported_workflows") or [])),
             tuple(sorted(worker.get("scheduler_tags") or [])),
@@ -136,9 +136,11 @@ def may_claim_now(node_name: str, workers: dict, now: float | None = None) -> bo
     me = workers.get(node_name)
     if not me:
         return True
+    allow_core = dispatch_policy().get("allow_core_worker_execution", True)
     mine = me.get("scheduler_last_claim_at") or 0
     waiting_longer = mine and any(
         name != node_name and _identity(other) == _identity(me) and _idle_and_alive(other, now)
+        and (allow_core or other.get("is_core_local") is not True)
         and (other.get("scheduler_last_claim_at") or 0) < mine
         for name, other in workers.items())
     if not waiting_longer:

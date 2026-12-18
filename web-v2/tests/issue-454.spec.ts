@@ -4,7 +4,7 @@ const CATALOG = { source: 'https://registry.ollama.ai/v2/library', verified_at: 
   { name: 'llama3.2:3b', family: 'Llama 3.2', parameters: '3B', download_bytes: 2019393189 },
   { name: 'qwen2.5:7b', family: 'Qwen 2.5', parameters: '7B', download_bytes: 4683087332 },
 ] };
-const NODE = { node_name: 'text-1', role: 'text', status: 'READY', models: ['qwen2.5:7b'], model_count: 1, stale: false, ready: true, pending_command: false };
+const NODE = { node_name: 'text-1', is_core_local: false, status: 'READY', models: ['qwen2.5:7b'], model_count: 1, stale: false, ready: true, pending_command: false };
 
 interface State {
   modelsFail: number;

@@ -23,7 +23,9 @@ from core.dispatcher import Dispatcher, TASK_MIN_VRAM_MB, TaskRequest, available
 from core.models import Job, JobStatus
 from core.outbound_only import inbound_port_violations
 from services import musetalk_service
-from worker.role_executor import execute_role_task
+from core.protocol.task import PROTOCOL_VERSION
+from core.version import WORKER_API, application_version
+from tests.media_harness import enroll_fixture_node, execute_fixture_task, heartbeat, node_worker_headers, worker_probe
 
 
 def _make_valid_png() -> bytes:
@@ -287,15 +289,15 @@ def test_worker_execute_lipsync_with_character_ref_and_audio_contract(monkeypatc
             "mime_type": "audio/wav",
         },
     }
-    artifacts = execute_role_task(
-        "gpu",
+    artifacts = execute_fixture_task(
+        "image",
         {
             "task": "lipsync",
             "character_id": "kozak",
             "scene_id": "s1",
             "audio_artifact": audio_artifact,
         },
-        _migration=True,
+
     )
     assert len(artifacts) == 1
     art = artifacts[0]
@@ -311,18 +313,18 @@ def test_worker_execute_lipsync_with_character_ref_and_audio_contract(monkeypatc
     # Tampered audio_contract/v1 digest must fail closed.
     bad_audio = dict(audio_artifact, contract={"format": "audio_contract/v1", "sha256": "f" * 64})
     with pytest.raises(RuntimeError, match="audio_contract/v1 sha256"):
-        execute_role_task(
-            "gpu",
+        execute_fixture_task(
+            "image",
             {"task": "lipsync", "character_id": "kozak", "audio_artifact": bad_audio},
-            _migration=True,
+
         )
 
-    # Non-GPU roles are not authorized to execute lipsync.
+    # Workers without image are not authorized to execute lipsync.
     with pytest.raises(PermissionError):
-        execute_role_task(
-            "voice",
+        execute_fixture_task(
+            "audio",
             {"task": "lipsync", "character_id": "kozak", "audio_artifact": audio_artifact},
-            _migration=True,
+
         )
 
 
@@ -343,31 +345,37 @@ def test_dispatcher_capability_and_vram_gating_for_lipsync():
     )
 
     low_vram_gpu = {
+        "worker_api": WORKER_API, "protocol_version": PROTOCOL_VERSION, "version": application_version(),
         "node_name": "gpu-low",
-        "role": "gpu",
         "status": "ONLINE",
         "last_seen": now,
         "vram_mb": 4096,
         "free_vram_mb": 4096,
         "capabilities": ["avatar_lipsync", "image_generation"],
+        "allowed_capabilities": ["avatar_lipsync", "image_generation"],
+        "self_test": {**worker_probe({'image'}), "evidence": {"media_capabilities": ['avatar_lipsync']}},
     }
     no_cap_gpu = {
+        "worker_api": WORKER_API, "protocol_version": PROTOCOL_VERSION, "version": application_version(),
         "node_name": "gpu-nocap",
-        "role": "gpu",
         "status": "ONLINE",
         "last_seen": now,
         "vram_mb": 24576,
         "free_vram_mb": 20000,
         "capabilities": ["image_generation", "video_generation"],
+        "allowed_capabilities": ["image_generation", "video_generation"],
+        "self_test": {**worker_probe({'image'}), "evidence": {"media_capabilities": []}},
     }
     ready_gpu = {
+        "worker_api": WORKER_API, "protocol_version": PROTOCOL_VERSION, "version": application_version(),
         "node_name": "gpu-lipsync",
-        "role": "gpu",
         "status": "ONLINE",
         "last_seen": now,
         "vram_mb": 16384,
         "free_vram_mb": 12288,
         "capabilities": ["avatar_lipsync", "image_generation"],
+        "allowed_capabilities": ["avatar_lipsync", "image_generation"],
+        "self_test": {**worker_probe({'image'}), "evidence": {"media_capabilities": ['avatar_lipsync']}},
     }
 
     assert available_worker([low_vram_gpu, no_cap_gpu], job, task_type="lipsync") is None
@@ -377,8 +385,8 @@ def test_dispatcher_capability_and_vram_gating_for_lipsync():
 
     # Architecture 2.0 Dispatcher also enforces avatar_lipsync capability and VRAM floor.
     disp = Dispatcher()
-    disp.register_node("gpu-low", {"avatar_lipsync"}, {"vram_mb": 4096}, "gpu")
-    disp.register_node("gpu-high", {"avatar_lipsync"}, {"vram_mb": 12288}, "gpu")
+    disp.register_node("gpu-low", {"avatar_lipsync"}, {"vram_mb": 4096})
+    disp.register_node("gpu-high", {"avatar_lipsync"}, {"vram_mb": 12288})
     res = disp.assign_task(TaskRequest(task_id="lip-1", task_type="lipsync"))
     assert res.accepted is True
     assert res.worker_id == "gpu-high"
@@ -435,10 +443,11 @@ def test_core_queues_lipsync_with_verified_audio_and_imports_video(monkeypatch):
     response = client.post(f"/api/jobs/{job.job_id}/lip-sync",
                            json={"audio_artifact_id": audio.artifact_id})
     assert response.status_code == 202, response.text
-    worker = {"node_name": "test-lipsync", "role": "gpu", "vram_mb": 8192,
+    worker = {"node_name": "test-lipsync", "vram_mb": 8192,
               "capabilities": ["avatar_lipsync"], "supported_tasks": ["lipsync"]}
-    assert client.post("/api/workers/heartbeat", json=worker).status_code == 200
-    task = client.post("/api/tasks/claim", json=worker).json()["task"]
+    heartbeat(client, **worker)
+    worker_client = TestClient(app, headers=node_worker_headers(worker["node_name"]))
+    task = worker_client.post("/api/tasks/claim", json=worker).json()["task"]
     assert task["task_id"] == response.json()["task_id"]
     assert task["audio_contract"] == audio_contract
     assert base64.b64decode(task["audio_artifact"]["data_base64"]) == data
@@ -447,7 +456,7 @@ def test_core_queues_lipsync_with_verified_audio_and_imports_video(monkeypatch):
                 "audio_sha256": audio.sha256, "audio_contract_format": "audio_contract/v1",
                 "portrait_sha256": portrait_digest, "size": len(video),
                 "sha256": hashlib.sha256(video).hexdigest()}
-    result = client.post("/api/tasks/result", json={
+    result = worker_client.post("/api/tasks/result", json={
         "job_id": job.job_id, "task_id": task["task_id"], "node_name": "test-lipsync", "success": True,
         "artifacts": [{"contract": contract, "data_base64": base64.b64encode(video).decode()}],
     })
