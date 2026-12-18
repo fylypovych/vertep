@@ -87,7 +87,7 @@ class TestClaimLease:
         import core.app as app_module
         root, store, job = _produce_v1(tmp_path)
         _register_scene_image(store, job)
-        _owner_core_telegram_handlers.store = store
+        monkeypatch.setattr(_owner_core_telegram_handlers, "store", store)
         monkeypatch.setattr("core.state.store", store)
         claim_video_regeneration(store, job, "test")
         assert job.video_regenerating is True
@@ -176,7 +176,7 @@ class TestRenderFencing:
 
             _job_action(job.job_id, JobStatus.CANCELLED, "JOB CANCELLED")
 
-        _owner_core_telegram_handlers.store = store
+        monkeypatch.setattr(_owner_core_telegram_handlers, "store", store)
         monkeypatch.setattr("core.state.store", store)
         claim_video_regeneration(store, job, "test")
         with assembly_worker(store, expected_status=409) as mp:
@@ -201,7 +201,7 @@ class TestRenderFencing:
 
             _job_action(job.job_id, JobStatus.PAUSED, "JOB PAUSED")
 
-        _owner_core_telegram_handlers.store = store
+        monkeypatch.setattr(_owner_core_telegram_handlers, "store", store)
         monkeypatch.setattr("core.state.store", store)
         claim_video_regeneration(store, job, "test")
         with assembly_worker(store, expected_status=409) as mp:

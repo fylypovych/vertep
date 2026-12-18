@@ -666,7 +666,7 @@ class TestIdempotency:
         _owner_core_telegram_handlers._handle_telegram_callback(cb)
         # Recreate the facade as a process restart would; the on-disk claim remains.
         from core.telegram_callbacks import DurableCallbackSet
-        _owner_core_telegram_handlers._telegram_system_callbacks = DurableCallbackSet()
+        monkeypatch.setattr(_owner_core_telegram_handlers, "_telegram_system_callbacks", DurableCallbackSet())
         adapter.reset_mock()
         _owner_core_telegram_handlers._handle_telegram_callback(cb)
         assert "вже оброблено" in adapter.answer_callback.call_args[0][1]
@@ -926,7 +926,7 @@ class TestDurableCallbackCrashRecovery:
         from core.telegram_callbacks import claim_callback, DurableCallbackSet
         # Crash after the claim and before the effect: the record stays CLAIMED.
         claim_callback("cb-crash-handler", actor="telegram:42", action="sys_cancel")
-        _owner_core_telegram_handlers._telegram_system_callbacks = DurableCallbackSet()  # fresh process
+        monkeypatch.setattr(_owner_core_telegram_handlers, "_telegram_system_callbacks", DurableCallbackSet())  # fresh process
         cb = {"id": "cb-crash-handler", "data": "sys_cancel",
               "message": {"chat": {"id": "42"}}}
         _owner_core_telegram_handlers._handle_telegram_callback(cb)
