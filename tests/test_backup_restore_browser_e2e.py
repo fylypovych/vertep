@@ -77,10 +77,11 @@ def test_browser_restore_runs_through_real_core_and_backup_service(
         assert document is not None and document.ok, f"Could not load {backup_page}"
         try:
             expect(page.get_by_test_id("settings-backup")).to_be_visible(timeout=20000)
+            expect(page.get_by_test_id("backup-restore-button").first).to_be_visible(timeout=20000)
         except AssertionError as error:
             raise AssertionError(
                 f"Backup settings did not render at {page.url}; page errors: {page_errors}; "
-                f"script failures: {script_failures}"
+                f"script failures: {script_failures}; page: {page.locator('body').inner_text()[:1500]}"
             ) from error
 
         # A damaged archive: both real processes refuse it, the user sees the error and

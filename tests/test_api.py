@@ -2077,12 +2077,10 @@ def test_telegram_webhook_creates_job_with_character_workflow(tmp_path, monkeypa
     assert job.workflow == "workflows/image/custom.json", "Job should use character's workflow"
 
     # i.0.0.1.57: the created Job must survive a storage reload, not only the
-    # in-process store. A fresh JobStore over the same root re-reads job.json
-    # from disk, proving the webhook-created Job is durably persisted.
-    from core.pipeline import JobStore
+    # in-process store. job.json is re-read from disk without a second JobStore: its
+    # restart recovery would write the Job while the background script run still does.
     from core.repository import FileRepository
-    reloaded = JobStore(root=str(store.root), repository=FileRepository(store.root))
-    persisted = reloaded.jobs.get(job_id)
+    persisted = next((item for item in FileRepository(store.root).load_jobs() if item.job_id == job_id), None)
     assert persisted is not None, "Job must persist after storage reload"
     assert persisted.topic == "Test topic from Telegram"
     assert persisted.character_id == "test-telegram-char"
