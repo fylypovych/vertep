@@ -73,6 +73,22 @@ class ModuleReadiness:
         return getattr(self._diagnostic, "reason", "")
 
     def __call__(self, manifest) -> bool:
+        if manifest.module_id == "telegram":
+            from .lifecycle import bundled_manifest
+            from modules.telegram.polling import TelegramPollingService
+            ready = manifest.version == bundled_manifest("telegram")["version"] and callable(TelegramPollingService.start)
+            self._diagnostic.reason = "" if ready else "Telegram polling version mismatch"
+            return ready
+        if manifest.module_id == "real_tests":
+            # The bundled runner is local to the stand; no Worker executes its checks.
+            from .lifecycle import bundled_manifest
+            from modules.real_tests.scenarios import CHECK_REGISTRY, load_scenarios
+            scenarios = load_scenarios()
+            ready = (manifest.version == bundled_manifest("real_tests")["version"] and bool(scenarios)
+                     and all(callable(CHECK_REGISTRY.get(check))
+                             for scenario in scenarios for check in scenario["checks"]))
+            self._diagnostic.reason = "" if ready else "Real tests catalog or version mismatch"
+            return ready
         timeout = manifest.health["timeout_seconds"]
         if manifest.kind == "application" and self.wait_for_rollout():
             timeout = max(timeout, APPLICATION_ROLLOUT_WAIT_SECONDS)

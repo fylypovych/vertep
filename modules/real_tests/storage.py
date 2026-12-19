@@ -15,8 +15,8 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from ..atomic_write import atomic_write_json
-from ..first_run import config_root
+from core.atomic_write import atomic_write_json
+from core.first_run import config_root
 from .models import CheckResult, CheckStatus, TestRun, TestRunStatus, utc_now
 
 

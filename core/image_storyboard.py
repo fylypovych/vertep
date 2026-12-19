@@ -8,8 +8,8 @@ from adapters.telegram import TelegramAdapter
 
 def _image_task_for(job: Job, storyboard_version: int, scene, image_version: int) -> dict:
     try:
-        from .configuration import load_character
-        ch = load_character(Path(os.getenv("CHARACTERS_ROOT", "characters")), job.character_id)
+        from .configuration import job_character
+        ch = job_character(job)
         workflow = getattr(ch, "workflow", None) or (getattr(ch, "generation", None) or {}).get("workflow")
     except Exception:
         workflow = None

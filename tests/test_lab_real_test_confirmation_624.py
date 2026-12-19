@@ -4,8 +4,8 @@ from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException, Request
 
-from core.api import real_tests
-from core.real_tests import scenarios
+from modules.real_tests import api as real_tests
+from modules.real_tests import scenarios
 
 
 @pytest.fixture
@@ -32,7 +32,7 @@ def test_confirmed_lab_plan_submits_exact_checks_without_running_them(monkeypatc
     monkeypatch.setattr(real_tests, "_run_executor", SimpleNamespace(
         submit=lambda *args: calls.append(args) or fake_future))
     monkeypatch.setattr(real_tests, "update_test_run", lambda _run: None)
-    monkeypatch.setattr("core.real_tests.storage.audit_entry", lambda *_args: None)
+    monkeypatch.setattr("modules.real_tests.storage.audit_entry", lambda *_args: None)
 
     offer = real_tests.lab_confirmation(plan["rt_id"], request)
     assert offer["plan"] == plan and offer["requires_confirmation"]

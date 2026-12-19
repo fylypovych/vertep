@@ -441,3 +441,52 @@ def _handle_publish_result(
         job.publish_error = error
         job_store.event(job, f"PUBLISH TASK FAILED for {channel}: {error}")
         _enqueue_with_backoff(error)
+
+
+def publish_exact_channel(store, job, channel) -> dict:
+    from ...models import StageName, StageStatus
+    from ...orchestration import transition_stage
+    if job.approval_status != "approved":
+        return {"status": "REJECTED", "error": "Job не схвалено для публікації"}
+    if not _has_publisher_worker(store):
+        return {"status": "NOT_CONFIGURED", "error": "Publisher Worker не зареєстровано; публікація неможлива без Publisher Worker"}
+    from core.publishing_targets import exact_brand_channel
+    record = exact_brand_channel(job.brand_id, channel.channel_type, channel.channel_id)
+    if record is None:
+        return {"status": "REJECTED", "error": "Канал не належить бренду або вимкнений"}
+    key = publish_dispatch_key(record.channel_type, record.channel_id)
+    receipts = getattr(job, "publication_results", None) or {}
+    receipt = receipts.get(key)
+    legacy = receipts.get(record.channel_type)
+    if legacy and legacy.get("status") == "PUBLISHED" and not receipt:
+        if legacy.get("channel_id") == record.channel_id or legacy.get("target") == record.target:
+            receipt = legacy
+        elif not (legacy.get("channel_id") or legacy.get("target")):
+            return {"status": "REJECTED", "error": "Попередня публікація не має ID каналу; перевірте її перед повтором"}
+    if receipt and receipt.get("status") == "PUBLISHED":
+        return {"status": "PUBLISHED", "channel": record.channel_type, "channel_id": record.channel_id,
+                "remote_id": receipt.get("remote_id"), "url": receipt.get("url"),
+                "duplicate": True}
+    in_flight = set((getattr(job, "publish_task_ids", None) or {}).values())
+    if key in in_flight or record.channel_type in in_flight:
+        return {"status": "QUEUED", "channel": record.channel_type, "channel_id": record.channel_id, "duplicate": True}
+    from core.api.jobs import check_publication
+    from core.module.navigation import module_ready
+    from core.channel_secrets import mock_publishing, mode
+    from fastapi import HTTPException
+    if not module_ready("publisher"):
+        return {"status": "NOT_CONFIGURED", "error": "Модуль Publisher недоступний"}
+    try:
+        check_publication(job, store, additional=True)
+    except HTTPException as error:
+        return {"status": "REJECTED", "error": error.detail}
+    if not mock_publishing() and mode(record) == "missing":
+        return {"status": "NOT_CONFIGURED", "error": "Не налаштовано облікові дані каналу"}
+    queued = _enqueue_publish_task(store, job, record.channel_type, target=record.target, channel_record=record)
+    if queued is None:
+        return {"status": "NOT_CONFIGURED", "error": f"Publisher для {channel.channel_type} не налаштовано"}
+    if job.status != JobStatus.PUBLISHING:
+        transition_stage(job, StageName.PUBLISH, StageStatus.RUNNING)
+        store.update(job, JobStatus.PUBLISHING,
+                     "PUBLISHING 1 channel(s) via Publisher Worker")
+    return {"status": "QUEUED", "task_id": queued["task_id"], "channel": channel.channel_type}

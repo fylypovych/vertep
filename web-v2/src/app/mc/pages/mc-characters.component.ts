@@ -28,6 +28,23 @@ import { CharactersController } from '../../characters/characters.controller';
         </div>
       </div>
 
+      @if (policy.can('admin_module_migrate').allowed) {
+        @for (id of pendingOwners(); track id) {
+          <div class="flex flex-wrap items-center gap-3">
+            <label>{{ id }}
+              <select #owner class="v3-input">
+                <option value="">{{ 'Оберіть бренд-власник' | t }}</option>
+                @for (brand of brands(); track brand.id) {
+                  @if (brand.enabled) { <option [value]="brand.id">{{ brand.name }}</option> }
+                }
+              </select>
+            </label>
+            <button type="button" class="v3-btn-secondary" (click)="runMigration(id, owner.value)">{{ 'Перенести' | t }}</button>
+          </div>
+        }
+        @for (issue of migrationIssues(); track $index) { <p role="alert">{{ issue }}</p> }
+      }
+
       <div class="panel-page-filters rounded-xl border border-border bg-card p-4 flex flex-col md:flex-row gap-3">
         <input [(ngModel)]="search" (input)="onSearch()" data-testid="characters-search" placeholder="{{ 'Пошук за ім\\'ям або ID...' | t }}" class="rounded-md border border-border bg-card px-2 py-1.5 text-sm flex-1">
         @if (brandFilters.length > 1) {

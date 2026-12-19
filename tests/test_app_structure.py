@@ -137,6 +137,7 @@ def test_all_method_path_contracts_match_the_before_extraction_snapshot():
         ["PUT", "/api/channels/{channel_id}/credentials"],
         ["GET", "/api/modules/self/publications"],  # #502 Publishing module: read and act for a verified user.
         ["POST", "/api/modules/self/publications/{job_id}/publish"],  # #500 review of the exact version/hash.  # owner decision 19.11.2026: brands move into the module.
+        ["POST", "/api/modules/self/observability/archived"],
         ["GET", "/api/modules/self/observability"],  # #503 the Monitoring module ingests CORE collectors.
         ["POST", "/api/nodes/module-registry/sources/{action}"],  # #511 Registry/GitHub sources, pinned updates.
         ["POST", "/api/nodes/module-registry/advisories/enforce"],  # #511 protective block on a confirmed threat.

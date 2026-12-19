@@ -920,49 +920,21 @@ def _resolve_lipsync_portrait(task: dict) -> tuple[bytes, str]:
 
     portrait_path_raw = task.get("portrait_path")
     if isinstance(portrait_path_raw, str) and portrait_path_raw.strip():
-        allowed_roots = (
-            Path(os.getenv("JOB_ROOT", "storage/jobs")).resolve(),
-            Path(os.getenv("CHARACTERS_ROOT", "characters")).resolve(),
-        )
-        candidate = Path(portrait_path_raw)
-        if candidate.is_absolute():
-            resolved = candidate.resolve()
-        else:
-            resolved = (allowed_roots[0] / candidate).resolve()
-            if not resolved.is_file():
-                resolved = (allowed_roots[1] / candidate).resolve()
-        if not any(resolved == root or root in resolved.parents for root in allowed_roots):
+        root = Path(os.getenv("JOB_ROOT", "storage/jobs")).resolve()
+        resolved = (root / portrait_path_raw).resolve()
+        if root not in resolved.parents:
             raise ValueError("Lip-sync portrait_path escapes allowed storage roots")
         if not resolved.is_file():
             raise FileNotFoundError(f"Lip-sync portrait file not found: {portrait_path_raw}")
         return resolved.read_bytes(), resolved.name
 
-    fetched = _fetch_character_references(task)
-    if fetched:
-        filename, data = fetched[0]
-        return data, filename
-
-    character_id = str(task.get("character_id") or "").strip()
-    if character_id:
-        from core.character_references import list_references, reference_path
-
-        requested = str(task.get("portrait_filename") or "").strip()
-        if requested:
-            ref = reference_path(character_id, requested)
-            if ref is None:
-                raise FileNotFoundError(
-                    f"Character reference {requested!r} not found for {character_id!r}"
-                )
-            return ref.read_bytes(), ref.name
-        refs = list_references(character_id)
-        if not refs:
-            raise FileNotFoundError(f"Character {character_id!r} has no reference portrait")
-        ref = reference_path(character_id, refs[0]["filename"])
-        if ref is None:
-            raise FileNotFoundError(f"Character reference missing for {character_id!r}")
-        return ref.read_bytes(), ref.name
-
-    raise ValueError("Lip-sync task requires portrait_base64, portrait_path, or character_id")
+    requested = str(task.get("portrait_filename") or "").strip()
+    for filename, data in _fetch_character_references(task):
+        if not requested or requested == filename:
+            return data, filename
+    if task.get("character_id"):
+        raise FileNotFoundError("Character has no matching reference portrait in this task")
+    raise ValueError("Lip-sync task requires portrait_base64, portrait_path, or character_references")
 
 
 def _resolve_lipsync_audio(task: dict) -> tuple[bytes, str, str | None]:

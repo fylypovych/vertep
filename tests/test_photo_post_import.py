@@ -5,7 +5,7 @@ from zipfile import ZipFile
 import pytest
 from PIL import Image
 
-from core.photo_post_import import PhotoImportError, parse_photo_import
+from modules.publisher.photo_post_import import PhotoImportError, parse_photo_import
 
 
 def archive(items):
@@ -61,7 +61,7 @@ def test_rejects_archive_traversal(jpeg):
         parse_photo_import(document([("test.jpg", "A")]), archive([("../test.jpg", jpeg)]), set())
 
 def test_store_is_brand_isolated_and_persists(tmp_path, jpeg):
-    from core.photo_post_store import PhotoPostStore
+    from modules.publisher.photo_post_store import PhotoPostStore
 
     path = tmp_path / "drafts.sqlite3"
     database = PhotoPostStore(path)

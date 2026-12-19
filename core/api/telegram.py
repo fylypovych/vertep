@@ -27,6 +27,9 @@ def telegram_webhook(update: dict, request: Request):
     webhook_secret = os.getenv("TELEGRAM_WEBHOOK_SECRET", "")
     if not webhook_secret or not secrets.compare_digest(request.headers.get("x-telegram-bot-api-secret-token", ""), webhook_secret):
         raise HTTPException(401, "Invalid Telegram webhook secret")
+    from core.module.telegram import enabled
+    if not enabled(migrate=True):
+        raise HTTPException(503, "Telegram module is inactive")
     callback = update.get("callback_query")
     if callback:
         return _handle_telegram_callback(callback)

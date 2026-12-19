@@ -215,3 +215,39 @@ def test_standard_apply_rescues_before_actual_recreate_and_consumer_reads_back(c
     assert deployment.apply(tmp_path)["state"] == "SUCCEEDED"
     response = _run(["docker", "exec", _container_id(compose_project), "cat", "/app/characters/record.json"])
     assert response.returncode == 0 and json.loads(response.stdout) == newer
+
+
+@docker_gate
+def test_retired_services_follow_target_release_on_upgrade_and_rollback(tmp_path):
+    """Run the CLI service selector against the same persisted plan in both directions."""
+    root = Path(__file__).parents[1]
+    command = (root / "scripts/vertep").read_text()
+    selector = command[command.index("selected_runtime_services(){"):command.index("release_compose(){")]
+    config = tmp_path / "config"
+    config.mkdir()
+    services = ["core", "dispatcher", "scheduler"]
+    (config / "deployment-plan.json").write_text(json.dumps({"schema": 2, "services": services}))
+    catalog = config / "deployment-services.json"
+    compose_file = tmp_path / "compose.yml"
+    project = "vertep637_" + uuid.uuid4().hex[:10]
+    compose = ["docker", "compose", "-p", project, "-f", str(compose_file)]
+
+    def activate(expected):
+        catalog.write_text(json.dumps({"core": expected}))
+        compose_file.write_text(json.dumps({"services": {
+            name: {"image": IMAGE, "command": ["sleep", "300"]} for name in expected
+        }}))
+        selection = _run(["bash", "-c", 'ROOT=$1\n' + selector + '\nselected_runtime_services', "bash", str(tmp_path)])
+        assert selection.stdout.splitlines() == expected, selection.stderr
+        result = _run([*compose, "up", "-d", "--remove-orphans", *selection.stdout.splitlines()])
+        assert result.returncode == 0, result.stderr
+        observed = _run(["docker", "ps", "-a", "--filter", f"label=com.docker.compose.project={project}",
+                         "--format", '{{.Label "com.docker.compose.service"}} {{.State}}'])
+        assert sorted(observed.stdout.splitlines()) == sorted(f"{s} running" for s in expected)
+
+    try:
+        activate(services)
+        activate(["core"])
+        activate(services)
+    finally:
+        _run([*compose, "down", "--remove-orphans"])

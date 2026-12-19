@@ -142,7 +142,7 @@ class JobStore:
     def create(self, topic: str, character_id: str, priority: int, source: str = "web",
                task_type: str = "image", min_vram_mb: int = 0, brand_id: str = "brand01",
                workflow: str | None = None, aspect_ratio: str = "16:9", output_preset: str = "youtube",
-               scheduled_for: str | None = None, required_tags: list[str] | None = None) -> Job:
+               scheduled_for: str | None = None, required_tags: list[str] | None = None, *, profile=None) -> Job:
         with self.lock:
             year = int(utc_now()[:4])
             self.sequence = self.repository.next_job_sequence(year, self.sequence)
@@ -162,6 +162,9 @@ class JobStore:
             directory = self.root / job_id
             for name in ("references", "images", "video", "audio", "subtitles", "final"):
                 (directory / name).mkdir(parents=True, exist_ok=True)
+            if profile is not None:
+                from .configuration import save_job_profile
+                save_job_profile(job, profile)
             self.jobs[job_id] = job
             (directory / "topic.txt").write_text(topic + "\n", encoding="utf-8")
             self._save(job)
@@ -171,6 +174,8 @@ class JobStore:
         with self.lock:
             if job_id not in self.jobs:
                 return False
+            from .configuration import job_profile_path
+            job_profile_path(self.jobs[job_id]).unlink(missing_ok=True)
             del self.jobs[job_id]
             self._deleted.add(job_id)
             self.repository.delete_job(job_id)
@@ -259,19 +264,13 @@ class JobStore:
         self.repository.save_worker(worker)
 
 def _load_character_prompt(job: Job) -> tuple[str, dict | None]:
-    character_root = Path(os.getenv("CHARACTERS_ROOT", "characters")) / job.character_id
-    prompt_path = character_root / "system_prompt.txt"
-    system_prompt = prompt_path.read_text(encoding="utf-8") if prompt_path.exists() else ""
-    character = None
+    from .configuration import job_character
     try:
-        from .configuration import load_character
-        character = load_character(Path(os.getenv("CHARACTERS_ROOT", "characters")), job.character_id)
-        character = character.model_dump()
-    except Exception:
-        pass
-    if not system_prompt and character:
-        system_prompt = character.get("system_prompt") or ""  # a Characters module profile
-    return system_prompt, character
+        profile = job_character(job)
+    except FileNotFoundError:
+        return "", None
+    return profile.system_prompt or "", profile.model_dump()
+
 
 def generate_script(store: JobStore, job: Job) -> Job:
     if job.status in {JobStatus.PAUSED, JobStatus.CANCELLED}:
@@ -755,8 +754,8 @@ def assembly_plan(job_store: JobStore, job: Job, images: list[Path]) -> dict:
     voice = next((path for path in audio_files if path.stem.startswith("voice")), None)
     music = next((path for path in audio_files if path.stem.startswith("music")), None)
     subtitles = _write_subtitles(job_store, job)
-    from .brand_store import get_brand
-    brand = get_brand(job.brand_id) or {}
+    from .configuration import job_brand
+    brand = job_brand(job)
     watermark_value = brand.get("metadata", {}).get("watermark")
     existing = [int(v.version) for v in job.video_versions if v.version is not None]
     next_version = max(existing, default=0) + 1

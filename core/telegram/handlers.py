@@ -19,7 +19,6 @@ from pathlib import Path
 
 from adapters.telegram import (
     TelegramAdapter,
-    TelegramPollingService,
     _integration_secret,
 )
 from core.api.jobs import (
@@ -36,6 +35,7 @@ from core.configuration import (
 from core.job_status_text import job_status_text, scene_status_text
 from core.models import JobStatus
 from core.operations import get_operation
+from core.api.job_helpers.actions import claim_revision
 from core.pipeline import _finalize_video_regenerate
 from core.state import (
     _telegram_pending_brands,
@@ -343,8 +343,8 @@ def _handle_telegram_message(chat_id: str, source_id: str, text: str, message: d
                          if job.storyboard_revision_chat_id == chat_id), None)
     if revision_job and revision_job.storyboard_revision_version:
         version = revision_job.storyboard_revision_version
-        revision_job.storyboard_revision_chat_id = None
-        revision_job.storyboard_revision_version = None
+        if not claim_revision(revision_job, "storyboard", chat_id):
+            return TelegramAdapter().send_message(chat_id, "Ці правки вже прийнято.")
         executor.submit(_regenerate_storyboard_and_notify,
                         revision_job.job_id, version, chat_id, text)
         return TelegramAdapter().send_message(chat_id, "✍️ Правки прийнято. Генерую нову версію…")
@@ -353,8 +353,8 @@ def _handle_telegram_message(chat_id: str, source_id: str, text: str, message: d
                            if job.script_revision_chat_id == chat_id
                            and job.script_revision_pending), None)
     if script_rev_job:
-        script_rev_job.script_revision_chat_id = None
-        script_rev_job.script_revision_pending = False
+        if not claim_revision(script_rev_job, "script", chat_id):
+            return TelegramAdapter().send_message(chat_id, "Ці правки вже прийнято.")
         from core.pipeline import request_script_revision, regenerate_script
         try:
             request_script_revision(store, script_rev_job, text, f"telegram:{chat_id}")
@@ -368,8 +368,8 @@ def _handle_telegram_message(chat_id: str, source_id: str, text: str, message: d
                           if job.video_revision_chat_id == chat_id
                           and job.video_revision_pending), None)
     if video_rev_job:
-        video_rev_job.video_revision_chat_id = None
-        video_rev_job.video_revision_pending = False
+        if not claim_revision(video_rev_job, "video", chat_id):
+            return TelegramAdapter().send_message(chat_id, "Ці правки вже прийнято.")
         from core.pipeline import request_video_revision
         try:
             revised = request_video_revision(store, video_rev_job, text, f"telegram:{chat_id}")
@@ -410,6 +410,10 @@ def _start_telegram_polling() -> None:
         return
     if os.getenv("TELEGRAM_POLLING_ENABLED", "true").lower() != "true":
         return
+    from core.module.telegram import enabled
+    if not enabled(migrate=True) or (telegram_polling_service and telegram_polling_service.running):
+        return
+    from modules.telegram.polling import TelegramPollingService
     telegram_polling_service = TelegramPollingService(
         token=token,
         on_update=_process_telegram_update,

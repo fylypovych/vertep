@@ -4,8 +4,8 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from services import (backup_service, certificate_service, dispatcher_service,
-                      license_service, publisher_service, scheduler_service, tts_service)
+from services import (backup_service, certificate_service,
+                      license_service, publisher_service, tts_service)
 
 def _restore(client, snapshot_id):
     """Two-phase restore: request the confirmation token, then confirm the restore."""
@@ -173,8 +173,6 @@ def test_backup_service_accepts_bootstrap_hex_key(monkeypatch, tmp_path):
 
 
 def test_isolated_runtime_services_are_healthy(monkeypatch, tmp_path):
-    assert TestClient(dispatcher_service.app).get("/health").json()["service"] == "dispatcher"
-    assert TestClient(scheduler_service.app).get("/health").json()["service"] == "scheduler"
     monkeypatch.delenv("VERTEP_LICENSE_KEY", raising=False)
     monkeypatch.delenv("VERTEP_LICENSE_KEY_FILE", raising=False)
     license_status = TestClient(license_service.app).get("/status").json()
@@ -223,14 +221,13 @@ def test_certificate_renewal_keeps_the_files_the_proxy_bind_mounts(monkeypatch, 
     assert not [name for name in os.listdir(tmp_path) if name.startswith(".")]  # no temporary left
 
 
-def test_scheduler_filters_future_jobs(monkeypatch):
-    monkeypatch.setenv("INTERNAL_API_KEY", "schedule-key")
-    assert TestClient(scheduler_service.app).post("/due", json={"jobs": []}).status_code == 401
-    response = TestClient(scheduler_service.app).post("/due", headers={"x-vertep-internal-key": "schedule-key"}, json={"jobs": [
-        {"job_id": "future", "scheduled_for": "2999-01-01T00:00:00Z", "priority": 99},
-        {"job_id": "ready", "scheduled_for": None, "priority": 1},
-    ], "limit": 10})
-    assert [item["job_id"] for item in response.json()["jobs"]] == ["ready"]
+def test_core_filters_future_jobs():
+    from types import SimpleNamespace
+    from core.api.job_helpers import _job_is_due
+    for value, expected in [(None, True), ("invalid", False), ("2000-01-01T00:00:00", True),
+                            ("2999-01-01T00:00:00Z", False)]:
+        assert _job_is_due(SimpleNamespace(scheduled_for=value)) is expected
+
 
 
 def test_backup_service_retention_removes_old_snapshots(monkeypatch, tmp_path):

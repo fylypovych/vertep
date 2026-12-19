@@ -55,18 +55,39 @@ class AlertStore:
         path = self._resolved_path()
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                self._seq = int(data.get("sequence", 0))
+                data = data.get("alerts", [])
             if isinstance(data, list):
                 self._alerts = [item for item in data if isinstance(item, dict)]
         except (OSError, ValueError):
             self._alerts = []
-        self._seq = max((int(item.get("id", 0)) for item in self._alerts if str(item.get("id", "")).isdigit()), default=0)
+        self._seq = max([self._seq, *(int(item["id"]) for item in self._alerts
+                                     if str(item.get("id", "")).isdigit())])
 
     def save(self) -> None:
         path = self._resolved_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self._alerts, ensure_ascii=False), encoding="utf-8")
+        tmp.write_text(json.dumps({"sequence": self._seq, "alerts": self._alerts}, ensure_ascii=False), encoding="utf-8")
         tmp.replace(path)
+
+    def confirm_archived(self, receipts: dict[str, str]) -> int:
+        """Release only resolved records whose exact version Monitoring committed."""
+        with self._lock:
+            retained = [alert for alert in self._alerts if not (
+                alert.get("state") == "resolved" and alert.get("resolved_at")
+                and receipts.get(str(alert["id"])) == alert["resolved_at"]
+            )]
+            removed = len(self._alerts) - len(retained)
+            if removed:
+                previous, self._alerts = self._alerts, retained
+                try:
+                    self.save()
+                except OSError:
+                    self._alerts = previous
+                    raise
+            return removed
 
     def reset(self) -> None:
         with self._lock:

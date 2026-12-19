@@ -256,7 +256,7 @@ def test_characters_ac6_migration_requires_explicit_owner_and_preserves_data(tmp
 
     missing_owner = characters_logic.migrate_existing_characters(module, legacy_root)
     assert missing_owner["migrated"] == []
-    assert missing_owner["skipped"][0]["id"] == "*"
+    assert missing_owner["skipped"] == [{"id": "character-a", "reason": "owner_required"}]
     assert statements == []
 
     result = characters_logic.migrate_existing_characters(module, legacy_root, " owner-brand ")

@@ -12,7 +12,7 @@ import httpx
 import pytest
 
 from core.module import gateway
-from core.telegram import character_bot
+from modules.telegram import character_bot
 from modules.character_engine.module_app import Runtime, Server
 from modules.character_engine.ce5_postgres import TurnLedger
 from modules.character_engine.memory import Scope
@@ -140,7 +140,7 @@ def test_private_polling_signed_gate_selection_and_revocation(module_postgres, m
 
 
 def test_dedicated_poller_has_no_default_start(monkeypatch):
-    from core.telegram import character_bot_polling
+    from modules.telegram import character_bot_polling
     monkeypatch.delenv("VERTEP_CHARACTER_BOT_POLLING", raising=False)
     monkeypatch.setattr(character_bot_polling, "Thread", lambda **_: pytest.fail("poller started without opt-in"))
     character_bot_polling.launch()()

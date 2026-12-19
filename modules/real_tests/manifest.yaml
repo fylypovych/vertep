@@ -1,0 +1,10 @@
+schema_version: "2.0"
+name: real_tests
+version: "0.0.0.1"
+min_core_version: "0.0.6.19"
+label: Реальні тести
+capabilities: [real_tests]
+entrypoint: modules.real_tests.runner:RealTestRunner
+depends_on: []
+resources: {min_vram_mb: 0, cpu_cores: 1, ram_mb: 256, gpu_required: false}
+description: Перевірки стенда з підтвердженням адміністратора або LAB.

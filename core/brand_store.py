@@ -35,12 +35,14 @@ def _root() -> Path:
 
 def _module(method: str, route: str, *, params: dict | None = None, body: object | None = None):
     """``None`` when the Brands module is not in use; otherwise its JSON answer."""
-    from .module.gateway import call_module
+    from .module.gateway import call_module, module_registered
     try:
         answer = call_module("brands", method, route, params, body)
     except (httpx.HTTPError, ValueError) as error:
         raise BrandStoreError(503, "Brands module is unavailable") from error
     if answer is None:
+        if module_registered("brands"):
+            raise BrandStoreError(503, "Brands module is unavailable")
         return None
     status, data = answer
     if status >= 400:
@@ -184,10 +186,15 @@ def migrate_to_module() -> dict:
         raise BrandStoreError(409, "Brands module is not active")
     from .state import store
     brands = []
+    skipped = []
     for path in sorted(_root().glob("*/brand.json")):
         try:
             brands.append(BrandConfig.model_validate(read_json(path)).model_dump())
-        except ValueError:
-            continue
+        except (ValueError, OSError) as error:
+            skipped.append({"brand": path.parent.name, "reason": type(error).__name__})
     channels = [channel.model_dump() for channel in store.repository.list_channels()]
-    return _module("POST", "/migrate", body={"brands": brands, "channels": channels})
+    result = _module("POST", "/migrate", body={"brands": brands, "channels": channels})
+    if not isinstance(result, dict):
+        raise BrandStoreError(503, "Brands migration returned no result")
+    result.setdefault("skipped", []).extend(skipped)
+    return result

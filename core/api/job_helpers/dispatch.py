@@ -8,7 +8,7 @@ import httpx
 from adapters.telegram import TelegramAdapter
 
 from ...artifacts import register_artifact
-from ...configuration import load_character
+from ...configuration import job_character
 from ...dispatcher import can_retry
 from ...models import (
     JobStatus,
@@ -150,7 +150,7 @@ class CharacterVoiceUnavailable(RuntimeError):
 
 def _load_character_voice(job):
     try:
-        return load_character(Path(os.getenv("CHARACTERS_ROOT", "characters")), job.character_id)
+        return job_character(job)
     except Exception as error:
         raise CharacterVoiceUnavailable("TTS FAILED: Characters voice profile unavailable") from error
 

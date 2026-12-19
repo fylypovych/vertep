@@ -53,29 +53,6 @@ services:
     tmpfs: ["/tmp:rw,noexec,nosuid,size=16m"]
     security_opt: ["no-new-privileges:true"]
     cap_drop: ["ALL"]
-  dispatcher:
-    image: ${VERTEP_DISPATCHER_IMAGE:-${VERTEP_CORE_IMAGE:-${VERTEP_IMAGE_REPOSITORY}/core:${VERTEP_VERSION}}}
-    command: ["uvicorn", "services.dispatcher_service:app", "--host", "0.0.0.0", "--port", "8094"]
-    environment:
-      REQUIRE_WORKER_SELF_TEST: "true"
-      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-}
-    healthcheck: {test: ["CMD", "curl", "-fsS", "http://localhost:8094/health"], interval: 15s, timeout: 5s, retries: 20}
-    restart: unless-stopped
-    read_only: true
-    tmpfs: ["/tmp:rw,noexec,nosuid,size=16m"]
-    security_opt: ["no-new-privileges:true"]
-    cap_drop: ["ALL"]
-  scheduler:
-    image: ${VERTEP_SCHEDULER_IMAGE:-${VERTEP_CORE_IMAGE:-${VERTEP_IMAGE_REPOSITORY}/core:${VERTEP_VERSION}}}
-    command: ["uvicorn", "services.scheduler_service:app", "--host", "0.0.0.0", "--port", "8095"]
-    environment:
-      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-}
-    healthcheck: {test: ["CMD", "curl", "-fsS", "http://localhost:8095/health"], interval: 15s, timeout: 5s, retries: 20}
-    restart: unless-stopped
-    read_only: true
-    tmpfs: ["/tmp:rw,noexec,nosuid,size=16m"]
-    security_opt: ["no-new-privileges:true"]
-    cap_drop: ["ALL"]
   certificate-manager:
     image: ${VERTEP_CERTIFICATE_MANAGER_IMAGE:-${VERTEP_CORE_IMAGE:-${VERTEP_IMAGE_REPOSITORY}/core:${VERTEP_VERSION}}}
     command: ["uvicorn", "services.certificate_service:app", "--host", "0.0.0.0", "--port", "8096"]
@@ -140,9 +117,6 @@ services:
     depends_on:
       migrate: {condition: service_completed_successfully}
       redis: {condition: service_healthy}
-      license-manager: {condition: service_healthy}
-      dispatcher: {condition: service_healthy}
-      scheduler: {condition: service_healthy}
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8080/api/health/control"]
       interval: 10s

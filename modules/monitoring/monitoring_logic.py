@@ -479,6 +479,8 @@ def collect(module: "MonitoringModule", snapshot: Dict[str, Any], source: str = 
                               "resolved_reason"):
                     if alert.get(field) is not None:
                         labels[field] = str(alert[field])
+                if state == "resolved":
+                    labels["record"] = alert
                 previous = conn.run("SELECT labels->>'state' FROM alerts WHERE id = :id", id=alert_id)
                 conn.run("INSERT INTO alerts (id, name, severity, condition, message, active, fired_at, resolved_at, labels) "
                          "VALUES (:id, :name, :severity, :condition, :message, :active, :fired_at, :resolved_at, :labels) "
@@ -517,7 +519,7 @@ def collect(module: "MonitoringModule", snapshot: Dict[str, Any], source: str = 
                          "VALUES (:id, :component, :status, :message, :details, :ts)",
                          id=f"h_{uuid.uuid4().hex}", component=source,
                          status="healthy" if health["status"] == "HEALTHY" else "unhealthy",
-                         message=str(health["status"]), details=json.dumps({"source": source}), ts=at)
+                         message=str(health["status"]), details=json.dumps({"source": source, "checks": checks}), ts=at)
                 counts["health_checks"] += 1
             conn.run("COMMIT")
         except Exception:

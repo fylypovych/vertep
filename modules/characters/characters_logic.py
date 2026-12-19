@@ -586,7 +586,8 @@ class CharactersModule:
         return True, []
 
 
-def migrate_existing_characters(module: CharactersModule, legacy_root: Path, default_owner_brand: str | None = None) -> dict:
+def migrate_existing_characters(module: CharactersModule, legacy_root: Path, default_owner_brand: str | None = None,
+                                *, owners: dict[str, str] | None = None) -> dict:
     """Migrate existing characters from filesystem to module database.
 
     Scans the legacy CHARACTERS_ROOT for complete character directories and imports them
@@ -601,16 +602,8 @@ def migrate_existing_characters(module: CharactersModule, legacy_root: Path, def
     if not legacy_root.is_dir():
         return results
 
-    if not isinstance(default_owner_brand, str) or not default_owner_brand.strip():
-        # AC6: No silent default owner assignment
-        results["skipped"].append({
-            "id": "*",
-            "reason": "default_owner_brand not provided. AC6 requires explicit owner mapping for migration."
-        })
-        return results
-    default_owner_brand = default_owner_brand.strip()
-
-    for char_dir in legacy_root.iterdir():
+    default_owner_brand = (default_owner_brand or "").strip()
+    for char_dir in sorted(legacy_root.iterdir()):
         if not char_dir.is_dir():
             continue
         character_id = char_dir.name
@@ -627,6 +620,11 @@ def migrate_existing_characters(module: CharactersModule, legacy_root: Path, def
         existing = query("SELECT 1 FROM characters WHERE id = %s", (character_id,))
         if existing:
             results["skipped"].append({"id": character_id, "reason": "already exists in module database"})
+            continue
+
+        owner = owners.get(character_id, "").strip() if owners is not None else default_owner_brand
+        if not owner:
+            results["skipped"].append({"id": character_id, "reason": "owner_required"})
             continue
 
         try:
@@ -659,7 +657,7 @@ def migrate_existing_characters(module: CharactersModule, legacy_root: Path, def
                 INSERT INTO characters (id, name, language, enabled, workflow, owner_brand_id, active, created_at, updated_at)
                 VALUES (%s, %s, %s, %s, %s, %s, FALSE, NOW(), NOW())
             """, (character_id, config["name"], config.get("language", "uk"), config.get("enabled", True),
-                  config.get("workflow"), default_owner_brand))
+                  config.get("workflow"), owner))
 
             # Insert profile
             execute("""
@@ -696,7 +694,7 @@ def migrate_existing_characters(module: CharactersModule, legacy_root: Path, def
             execute("""
                 INSERT INTO character_audit (character_id, action, actor_brand_id, details, at)
                 VALUES (%s, 'migrate', %s, %s, NOW())
-            """, (character_id, default_owner_brand, json.dumps({"source": "legacy_filesystem"})))
+            """, (character_id, owner, json.dumps({"source": "legacy_filesystem"})))
 
             results["migrated"].append(character_id)
 

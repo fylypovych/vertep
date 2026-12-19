@@ -226,8 +226,8 @@ def test_secret_corpus_never_crosses_real_surfaces(monkeypatch, tmp_path):
     from core.api.observability import logs as api_logs
     from core import operations
     from core.api.auth import _json_error
-    from core.real_tests.runner import RealTestRunner
-    from core.real_tests.models import TestRun, CheckResult, CheckStatus
+    from modules.real_tests.runner import RealTestRunner
+    from modules.real_tests.models import TestRun, CheckResult, CheckStatus
     from adapters.telegram import TelegramAdapter
 
     values = list(SECRET_CORPUS.values())

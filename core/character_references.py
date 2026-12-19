@@ -3,6 +3,7 @@
 import hashlib
 import os
 import re
+from urllib.parse import quote
 from pathlib import Path
 
 MAX_REFERENCES = 5
@@ -28,23 +29,37 @@ def _module_get(route: str, *, raw: bool = False):
     """A READY Characters module's answer (#499: module characters live in its own volume)."""
     import httpx
 
-    from .module.gateway import call_module
+    from .module.gateway import call_module, module_registered
     try:
         answer = call_module("characters", "GET", route, raw=raw)
-    except (httpx.HTTPError, ValueError):
+    except (httpx.HTTPError, ValueError) as error:
+        raise ValueError("Characters module is unavailable") from error
+    if answer is None:
+        if module_registered("characters"):
+            raise ValueError("Characters module is unavailable")
         return None
-    return answer[1] if answer is not None and answer[0] == 200 else None
+    if answer[0] == 404:
+        return b"" if raw else []
+    if answer[0] != 200 or answer[1] is None:
+        raise ValueError("Characters module cannot provide references")
+    return answer[1]
+
+
+def _safe_reference(name: str) -> bool:
+    return bool(name and name not in {".", ".."} and "/" not in name and "\\" not in name
+                and "\x00" not in name and len(name) <= 255)
 
 
 def list_references(character_id: str) -> list[dict]:
-    directory = _directory(character_id)
-    if not directory.is_dir():
-        from urllib.parse import quote
-        listed = _module_get(f"/characters/{quote(character_id, safe='')}/references")
+    listed = _module_get(f"/characters/{quote(character_id, safe='')}/references")
+    if listed is not None:
         return [{"filename": item["filename"], "sha256": item["sha256"], "size": item.get("size")}
                 for item in (listed if isinstance(listed, list) else [])
-                if isinstance(item, dict) and _SAFE_NAME.fullmatch(str(item.get("filename")))
-                and isinstance(item.get("sha256"), str)]
+                if isinstance(item, dict) and isinstance(item.get("filename"), str)
+                and _safe_reference(item["filename"]) and isinstance(item.get("sha256"), str)]
+    directory = _directory(character_id)
+    if not directory.is_dir():
+        return []
     return [{"filename": path.name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
              "size": path.stat().st_size}
             for path in sorted(directory.iterdir()) if _SAFE_NAME.fullmatch(path.name)]
@@ -70,15 +85,14 @@ def save_reference(character_id: str, data: bytes) -> dict:
 
 
 def reference_bytes(character_id: str, filename: str) -> bytes | None:
-    """The reference image from the character folder, else from the Characters module."""
-    path = reference_path(character_id, filename)
-    if path is not None:
-        return path.read_bytes()
-    if not _SAFE_NAME.fullmatch(filename) or _directory(character_id).is_dir():
+    """Fetch the module's version even if an old import has the same filename."""
+    if not _safe_reference(filename):
         return None
-    from urllib.parse import quote
-    data = _module_get(f"/characters/{quote(character_id, safe='')}/references/{filename}", raw=True)
-    return data if isinstance(data, bytes) and _suffix(data) else None
+    data = _module_get(f"/characters/{quote(character_id, safe='')}/references/{quote(filename, safe='')}", raw=True)
+    if data is not None:
+        return data if isinstance(data, bytes) and _suffix(data) else None
+    path = reference_path(character_id, filename)
+    return path.read_bytes() if path is not None else None
 
 
 def reference_path(character_id: str, filename: str) -> Path | None:

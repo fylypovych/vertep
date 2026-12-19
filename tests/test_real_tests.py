@@ -1,4 +1,4 @@
-"""Tests for core/real_tests module — models, storage, runner, scenarios and API (GitHub reporting moved to the LAB, #561)."""
+"""Tests for modules/real_tests module — models, storage, runner, scenarios and API (GitHub reporting moved to the LAB, #561)."""
 
 from __future__ import annotations
 
@@ -12,14 +12,14 @@ import pytest
 from fastapi.testclient import TestClient
 
 from core.app import app
-from core.real_tests.models import (
+from modules.real_tests.models import (
     CheckResult, CheckStatus, TestRun, TestRunStatus, utc_now,
 )
-from core.real_tests.runner import RealTestRunner
-from core.real_tests.scenarios import (
+from modules.real_tests.runner import RealTestRunner
+from modules.real_tests.scenarios import (
     CHECK_REGISTRY, available_checks, find_scenario, load_scenarios,
 )
-from core.real_tests.storage import (
+from modules.real_tests.storage import (
     append_check, audit_entry, create_test_run, delete_test_run,
     get_test_run, list_test_runs, update_test_run,
 )
@@ -171,12 +171,12 @@ class TestScenarioSpecificChecks:
 
     def test_every_scenario_has_checks(self):
         for scenario_id in ("S01", "S03", "S04", "S05", "S06"):
-            from core.real_tests.scenarios import _scenario_checks
+            from modules.real_tests.scenarios import _scenario_checks
             checks = _scenario_checks(scenario_id)
             assert checks, f"{scenario_id} must declare scenario-specific checks"
 
     def test_no_scenario_falls_back_to_generic_probes(self):
-        from core.real_tests.scenarios import _scenario_checks
+        from modules.real_tests.scenarios import _scenario_checks
         generic = {"docker", "core_api", "health_core", "monitoring",
                    "ollama_probe", "postgres_tcp", "redis_tcp", "tts",
                    "publisher", "backup"}
@@ -187,33 +187,33 @@ class TestScenarioSpecificChecks:
             )
 
     def test_unknown_scenario_id_has_no_checks(self):
-        from core.real_tests.scenarios import _scenario_checks
+        from modules.real_tests.scenarios import _scenario_checks
         assert _scenario_checks("S99") == []
 
     def test_run_rt_check_names_unknown_is_empty(self):
-        from core.real_tests.runner import run_rt_check_names
+        from modules.real_tests.runner import run_rt_check_names
         assert run_rt_check_names("rt::NONEXISTENT") == []
 
     def test_run_rt_check_names_returns_scenario_checks(self):
-        from core.real_tests.runner import run_rt_check_names
+        from modules.real_tests.runner import run_rt_check_names
         assert run_rt_check_names("rt::S04") == ["backup_roundtrip"]
 
-    # S02, S07 and S08 were removed (core/real_tests/scenarios.py); iterating them proved nothing.
+    # S02, S07 and S08 were removed (modules/real_tests/scenarios.py); iterating them proved nothing.
     CURRENT_SCENARIOS = ("S01", "S03", "S04", "S05", "S06")
 
     def test_scenario_checks_are_registered(self):
-        from core.real_tests.scenarios import _scenario_checks
+        from modules.real_tests.scenarios import _scenario_checks
         for scenario_id in self.CURRENT_SCENARIOS:
             for name in _scenario_checks(scenario_id):
                 assert name in CHECK_REGISTRY, f"{scenario_id}: '{name}' not registered"
 
     def test_success_policy_is_pass_only(self):
-        from core.real_tests.scenarios import get_scenario_success_policy
+        from modules.real_tests.scenarios import get_scenario_success_policy
         for scenario_id in self.CURRENT_SCENARIOS:
             assert get_scenario_success_policy(scenario_id) == {CheckStatus.PASS}
 
     def test_success_policy_blocks_close_gate_statuses(self):
-        from core.real_tests.scenarios import get_scenario_success_policy
+        from modules.real_tests.scenarios import get_scenario_success_policy
         blocked = {CheckStatus.WARNING, CheckStatus.SKIPPED,
                    CheckStatus.FAIL, CheckStatus.NOT_CONFIGURED}
         for scenario_id in self.CURRENT_SCENARIOS:
@@ -283,7 +283,7 @@ class TestScenarioSourceContract:
 
 
     def test_catalog_has_five_scenarios_after_removing_closed_issue_ones(self):
-        from core.real_tests.scenarios import load_scenarios
+        from modules.real_tests.scenarios import load_scenarios
         scenarios = load_scenarios()
         assert [s["id"] for s in scenarios] == ["S01", "S03", "S04", "S05", "S06"]
 
@@ -327,15 +327,15 @@ class TestRunner:
     def test_run_checks_emulates_lifecycle(self, runner, monkeypatch):
         run = runner.start("rt::S01", initiator="test")
         monkeypatch.setattr(
-            "core.real_tests.scenarios.check_docker",
+            "modules.real_tests.scenarios.check_docker",
             lambda: (True, "docker ok"),
         )
         monkeypatch.setattr(
-            "core.real_tests.scenarios.check_core_api",
+            "modules.real_tests.scenarios.check_core_api",
             lambda: (True, "core_api ok"),
         )
         monkeypatch.setattr(
-            "core.real_tests.scenarios._check_health_core",
+            "modules.real_tests.scenarios._check_health_core",
             lambda: (True, "health ok"),
         )
         run = runner.run_checks(run, check_names=["docker", "core_api"])
@@ -385,6 +385,8 @@ class TestRunner:
 
 @pytest.fixture
 def admin_client(tmp_path, monkeypatch):
+    from core.api.lab_lease import require_real_tests
+    monkeypatch.setitem(app.dependency_overrides, require_real_tests, lambda: None)
     monkeypatch.setenv("REAL_TESTS_STORAGE_DIR", str(tmp_path / "rt_storage"))
     monkeypatch.setenv("ADMIN_USER", "admin")
     monkeypatch.setenv("ADMIN_PASSWORD", "secret123")
@@ -432,8 +434,8 @@ class TestRealTestsAPI:
     def test_run_endpoint_persists_background_execution_failure(
         self, admin_client, monkeypatch
     ):
-        from core.api import real_tests as api
-        from core.real_tests.storage import get_test_run as _get_run
+        from modules.real_tests import api
+        from modules.real_tests.storage import get_test_run as _get_run
 
         monkeypatch.setattr(api, "_runner", None)
 
@@ -470,14 +472,14 @@ class TestRealTestsAPI:
         assert resp.status_code == 404
 
     def test_list_runs_endpoint(self, admin_client, tmp_path, monkeypatch):
-        monkeypatch.setattr("core.api.real_tests._runner", None)
+        monkeypatch.setattr("modules.real_tests.api._runner", None)
         resp = admin_client.get("/api/real-tests/runs", auth=("admin", "secret123"))
         assert resp.status_code == 200
         data = resp.json()
         assert "runs" in data
 
     def test_get_run_endpoint(self, admin_client, tmp_path, monkeypatch):
-        monkeypatch.setattr("core.api.real_tests._runner", None)
+        monkeypatch.setattr("modules.real_tests.api._runner", None)
         r = RealTestRunner()
         def mock_start(self, *args, **kwargs):
             run = TestRun(
@@ -521,8 +523,8 @@ class TestRealTestsAPI:
     ):
         """#188.1: if _execute_run raises unexpectedly, _observe_run marks run FAIL,
         not RUNNING forever."""
-        from core.api import real_tests as api
-        from core.real_tests.storage import get_test_run as _get_run
+        from modules.real_tests import api
+        from modules.real_tests.storage import get_test_run as _get_run
 
         monkeypatch.setattr(api, "_runner", None)
 
@@ -578,7 +580,7 @@ class TestGenerationGateCompliance:
     """Verify real_tests module doesn't introduce forbidden CORE generation calls."""
 
     def test_models_no_generation_imports(self):
-        from core.real_tests.models import TestRun as TR
+        from modules.real_tests.models import TestRun as TR
         import inspect
         src = inspect.getsource(TR)
         assert "providers.llm" not in src
@@ -609,7 +611,7 @@ class TestSecretRedaction:
     """Negative tests for secret redaction patterns."""
 
     def test_redact_key_value_pairs(self):
-        from core.real_tests.runner import _redact_secrets
+        from modules.real_tests.runner import _redact_secrets
         cases = [
             ("api_key=sk-1234567890abcdef", "api_key = ***REDACTED***"),
             ('token: g' 'hp_abcde' 'fghij123' '4567890', "token = ***REDACTED***"),
@@ -626,7 +628,7 @@ class TestSecretRedaction:
             assert "mysecretpassword123" not in result
 
     def test_redact_json_values(self):
-        from core.real_tests.runner import _redact_secrets
+        from modules.real_tests.runner import _redact_secrets
         text = '{"api_ke' 'y": "sk-' 'proj-123' '4567890a' 'bcdef", ' '"token":' ' "ghp_ab' 'cdefghij' '12345678' '90"}'
         result = _redact_secrets(text)
         assert "sk-proj-1234567890abcdef" not in result
@@ -634,7 +636,7 @@ class TestSecretRedaction:
         assert "***REDACTED***" in result
 
     def test_redact_extended_patterns(self):
-        from core.real_tests.runner import _redact_secrets
+        from modules.real_tests.runner import _redact_secrets
         cases = [
             "credentials: userpass12345678",
             'access_k' 'ey=AKIAI' 'OSFODNN7' 'EXAMPLE',
@@ -648,20 +650,20 @@ class TestSecretRedaction:
             assert "***REDACTED***" in result, f"Failed to redact: {text}"
 
     def test_redact_short_values_not_redacted(self):
-        from core.real_tests.runner import _redact_secrets
+        from modules.real_tests.runner import _redact_secrets
         text = "token=short"
         result = _redact_secrets(text)
         assert "short" in result
         assert "***REDACTED***" not in result
 
     def test_redact_clean_text_unchanged(self):
-        from core.real_tests.runner import _redact_secrets
+        from modules.real_tests.runner import _redact_secrets
         text = "All checks passed. Docker is running. PostgreSQL connected."
         result = _redact_secrets(text)
         assert result == text
 
     def test_redact_mixed_content(self):
-        from core.real_tests.runner import _redact_secrets
+        from modules.real_tests.runner import _redact_secrets
         text = (
             'Check do' 'cker: OK' '\napi_key' '=sk-1234' '567890ab' 'cdef1234' '5678\nChe' 'ck postg' 'res: OK\n' 'password' '=SuperSe' 'cretPass' 'word1234' '56'
         )
@@ -672,20 +674,20 @@ class TestSecretRedaction:
         assert "SuperSecretPassword123456" not in result
 
     def test_redact_already_redacted(self):
-        from core.real_tests.runner import _redact_secrets
+        from modules.real_tests.runner import _redact_secrets
         text = "token = ***REDACTED***"
         result = _redact_secrets(text)
         assert result.count("***REDACTED***") == 1
 
     def test_redact_keeps_benign_colon_text(self):
-        from core.real_tests.runner import _redact_secrets
+        from modules.real_tests.runner import _redact_secrets
         text = "RuntimeError: controlled runner failure"
         assert _redact_secrets(text) == text
 
     def test_secret_pattern_covers_all_key_names(self):
         """Verify the regex covers all expected secret key names."""
         import re
-        from core.real_tests.runner import _SECRET_PATTERN
+        from modules.real_tests.runner import _SECRET_PATTERN
         # Key names that match the regex directly
         direct_keys = [
             "api_key", "apikey", "token", "secret", "password", "passwd", "pwd",
@@ -724,12 +726,12 @@ class TestIssue95:
             return True, "ok"
 
         monkeypatch.setenv("CORE_ADDRESS", "http://core:8080")
-        monkeypatch.setattr("core.real_tests.scenarios.check_core_api", fake_check)
+        monkeypatch.setattr("modules.real_tests.scenarios.check_core_api", fake_check)
         assert CHECK_REGISTRY["core_api"]() == (True, "ok")
         assert called["url"] == "http://core:8080"
 
     def test_git_commit_has_no_version_or_unknown_fallback(self, monkeypatch, tmp_path):
-        from core.real_tests import runner as runner_mod
+        from modules.real_tests import runner as runner_mod
         from core import release_identity
         monkeypatch.delenv("GITHUB_SHA", raising=False)
         # No baked release identity in this environment.
@@ -772,8 +774,8 @@ class TestIssue96:
 
     def test_start_persists_prerequisites_and_progress(self, tmp_path, monkeypatch):
         """start() must persist prerequisites/progress for the control surface."""
-        from core.real_tests.runner import DESTRUCTIVE_CHECKS, RealTestRunner
-        from core.real_tests.storage import get_test_run as _get_run
+        from modules.real_tests.runner import DESTRUCTIVE_CHECKS, RealTestRunner
+        from modules.real_tests.storage import get_test_run as _get_run
 
         monkeypatch.setenv("REAL_TESTS_STORAGE_DIR", str(tmp_path / "rt_store2"))
         runner = RealTestRunner()
@@ -792,15 +794,15 @@ class TestIssue96:
         """i.0.0.1.50: DESTRUCTIVE_CHECKS must use the factual CHECK_REGISTRY
         IDs — legacy aliases never appear in any scenario and hid the Web
         confirmation, so factual IDs become the destructive contract."""
-        from core.real_tests.runner import DESTRUCTIVE_CHECKS
-        from core.real_tests.scenarios import CHECK_REGISTRY
+        from modules.real_tests.runner import DESTRUCTIVE_CHECKS
+        from modules.real_tests.scenarios import CHECK_REGISTRY
         for name in DESTRUCTIVE_CHECKS:
             assert name in CHECK_REGISTRY, f"{name} is not a real check ID"
 
     def test_destructive_subset_requires_confirmation_for_s04(self, tmp_path, monkeypatch):
         """i.0.0.1.50: S04 (backup_roundtrip) requires the destructive confirmation."""
-        from core.real_tests.runner import DESTRUCTIVE_CHECKS, RealTestRunner
-        from core.real_tests.scenarios import find_scenario
+        from modules.real_tests.runner import DESTRUCTIVE_CHECKS, RealTestRunner
+        from modules.real_tests.scenarios import find_scenario
         monkeypatch.setenv("REAL_TESTS_STORAGE_DIR", str(tmp_path / "rt_store_dc"))
         assert "backup_roundtrip" in DESTRUCTIVE_CHECKS
         assert set(find_scenario(rt_id="rt::S04")["checks"]) == {"backup_roundtrip"}
@@ -811,20 +813,20 @@ class TestIssue96:
 
     def test_run_checks_updates_progress(self, tmp_path, monkeypatch):
         """run_checks() must advance the persisted progress string."""
-        from core.real_tests.runner import RealTestRunner
-        from core.real_tests.storage import get_test_run as _get_run
+        from modules.real_tests.runner import RealTestRunner
+        from modules.real_tests.storage import get_test_run as _get_run
 
         monkeypatch.setenv("REAL_TESTS_STORAGE_DIR", str(tmp_path / "rt_store3"))
         monkeypatch.setattr(
-            "core.real_tests.scenarios.check_docker",
+            "modules.real_tests.scenarios.check_docker",
             lambda: (True, "docker ok"),
         )
         monkeypatch.setattr(
-            "core.real_tests.scenarios.check_core_api",
+            "modules.real_tests.scenarios.check_core_api",
             lambda: (True, "core_api ok"),
         )
         monkeypatch.setattr(
-            "core.real_tests.scenarios._check_health_core",
+            "modules.real_tests.scenarios._check_health_core",
             lambda: (True, "health ok"),
         )
         runner = RealTestRunner()
@@ -855,7 +857,7 @@ class TestIssue138:
 
 
     def test_environment_carries_release_identity(self, tmp_path, monkeypatch):
-        from core.real_tests import runner as runner_mod
+        from modules.real_tests import runner as runner_mod
         sha = "b" * 40
         monkeypatch.delenv("GITHUB_SHA", raising=False)
         monkeypatch.setenv("VERTEP_RELEASE_IDENTITY_FILE",
@@ -978,8 +980,8 @@ if __name__ == "__main__":
 
 def test_gpu_scenario_is_not_applicable_on_a_stand_without_gpu(monkeypatch, tmp_path):
     """S03 on a NOGPU stand failed with health_probe_failed; the stand simply has no GPU."""
-    from core.real_tests import scenarios
-    from core.real_tests.models import CheckStatus
+    from modules.real_tests import scenarios
+    from modules.real_tests.models import CheckStatus
     monkeypatch.setattr("core.first_run.runtime_hardware", lambda: {"gpu": {"vendor": "none"}})
     monkeypatch.setattr("core.first_run.config_root", lambda: tmp_path)
     (tmp_path / "deployment-plan.json").write_text(json.dumps({"schema": 2, "system_components": ["core", "worker"], "selected_modules": ["text"]}))
@@ -1052,8 +1054,8 @@ class TestRunnerWithoutGitHub:
     def test_run_endpoint_executes_checks_and_persists_terminal_progress(
         self, admin_client, monkeypatch
     ):
-        from core.api import real_tests as api
-        from core.real_tests.storage import get_test_run as _get_run
+        from modules.real_tests import api
+        from modules.real_tests.storage import get_test_run as _get_run
 
         monkeypatch.setattr(api, "_runner", None)
         entered_check = threading.Event()
@@ -1095,8 +1097,8 @@ class TestRunnerWithoutGitHub:
 
     def test_green_web_run_flow_full_lifecycle(self, admin_client, monkeypatch):
         """#188.2: green Web list→prerequisites→confirmation→run→progress→report/history."""
-        from core.api import real_tests as api
-        from core.real_tests.storage import get_test_run as _get_run
+        from modules.real_tests import api
+        from modules.real_tests.storage import get_test_run as _get_run
 
         monkeypatch.setattr(api, "_runner", None)
 
@@ -1209,8 +1211,8 @@ class TestRunnerWithoutGitHub:
 
     def test_run_endpoint_persists_confirmation(self, admin_client, monkeypatch):
         """POST /api/real-tests/run must persist confirmation + actor."""
-        from core.real_tests.runner import RealTestRunner
-        from core.real_tests.storage import get_test_run as _get_run
+        from modules.real_tests.runner import RealTestRunner
+        from modules.real_tests.storage import get_test_run as _get_run
 
         real_start = RealTestRunner.start
 
@@ -1233,7 +1235,7 @@ class TestRunnerWithoutGitHub:
 
     def test_list_runs_exposes_progress_and_initiator(self, admin_client, monkeypatch):
         """GET /api/real-tests/runs must expose progress/initiator/confirmation."""
-        from core.real_tests.runner import RealTestRunner
+        from modules.real_tests.runner import RealTestRunner
 
         monkeypatch.setattr(RealTestRunner, "run_checks", lambda self, run, check_names=None: run)
         monkeypatch.setattr(RealTestRunner, "finalize", lambda self, run: run)
@@ -1292,8 +1294,8 @@ class TestS03PrerequisitesAlignment:
 
     def test_s03_checks_not_in_destructive_checks(self):
         """S03 scenario checks (comfyui_probe, gpu) are NOT in DESTRUCTIVE_CHECKS."""
-        from core.real_tests.runner import DESTRUCTIVE_CHECKS
-        from core.real_tests.scenarios import find_scenario
+        from modules.real_tests.runner import DESTRUCTIVE_CHECKS
+        from modules.real_tests.scenarios import find_scenario
 
         scenario = find_scenario(rt_id="rt::S03")
         assert scenario is not None, "S03 scenario must exist"
@@ -1306,8 +1308,8 @@ class TestS03PrerequisitesAlignment:
 
     def test_s04_checks_in_destructive_checks(self):
         """S04 scenario check (backup_roundtrip) IS in DESTRUCTIVE_CHECKS."""
-        from core.real_tests.runner import DESTRUCTIVE_CHECKS
-        from core.real_tests.scenarios import find_scenario
+        from modules.real_tests.runner import DESTRUCTIVE_CHECKS
+        from modules.real_tests.scenarios import find_scenario
 
         scenario = find_scenario(rt_id="rt::S04")
         assert scenario is not None, "S04 scenario must exist"
@@ -1344,9 +1346,9 @@ class TestS03PrerequisitesAlignment:
 
     def test_run_endpoint_allows_s03_without_confirm_destructive(self, admin_client, monkeypatch):
         """POST /api/real-tests/run allows S03 without confirm_destructive."""
-        from core.real_tests.runner import RealTestRunner
-        from core.real_tests.models import TestRun, TestRunStatus, CheckResult, CheckStatus
-        from core.real_tests.storage import get_test_run as _get_run
+        from modules.real_tests.runner import RealTestRunner
+        from modules.real_tests.models import TestRun, TestRunStatus, CheckResult, CheckStatus
+        from modules.real_tests.storage import get_test_run as _get_run
         import time
 
         # Mock runner to complete immediately
@@ -1417,8 +1419,8 @@ class TestS03PrerequisitesAlignment:
 
     def test_run_endpoint_accepts_s04_with_confirm_destructive(self, admin_client, monkeypatch):
         """POST /api/real-tests/run accepts S04 WITH confirm_destructive."""
-        from core.real_tests.runner import RealTestRunner
-        from core.real_tests.models import TestRun, TestRunStatus, CheckResult, CheckStatus
+        from modules.real_tests.runner import RealTestRunner
+        from modules.real_tests.models import TestRun, TestRunStatus, CheckResult, CheckStatus
         import time
 
         def mock_start(self, rt_id, initiator="api", **kwargs):

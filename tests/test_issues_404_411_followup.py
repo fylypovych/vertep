@@ -94,18 +94,6 @@ def _status_line(monkeypatch):
     return next(line for line in handlers._system_status_text().splitlines() if line.startswith("Dispatcher"))
 
 
-def test_dispatcher_indicator_reports_the_service(monkeypatch):
-    monkeypatch.setenv("DISPATCHER_URL", "http://dispatcher:8094")
-    monkeypatch.setattr(httpx, "get", lambda url, timeout: httpx.Response(
-        200, request=httpx.Request("GET", url)))
-    assert _status_line(monkeypatch) == "Dispatcher: running"
-
-    def down(url, timeout):
-        raise httpx.ConnectError("down")
-
-    monkeypatch.setattr(httpx, "get", down)
-    assert _status_line(monkeypatch) == "Dispatcher: error"
-
 
 def test_in_core_dispatcher_reports_whether_it_dispatches(monkeypatch):
     monkeypatch.delenv("DISPATCHER_URL", raising=False)

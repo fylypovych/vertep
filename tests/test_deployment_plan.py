@@ -51,7 +51,7 @@ def test_native_plan_schema_and_digest_do_not_change():
     from core.deployment_plan import create_modular_plan, deployment_request_fields, deployment_services
 
     inventory = deployment_services(Path("config/deployment-services.json"))
-    expected = {'core': '29142c732f03b71ffed871d05289343acea922805149885c0ceebcbbce21b27a', 'worker': '7c42f1f2846c9a59cd9da2db9071b48c27b4183d5a921b2dfeb114a2c12ba940'}
+    expected = {'core': '36d6bf8ba72080456b8cf01a2938851616d546ab357630c691ca290467449d57', 'worker': '7c42f1f2846c9a59cd9da2db9071b48c27b4183d5a921b2dfeb114a2c12ba940'}
     for component, previous_digest in expected.items():
         plan = create_modular_plan(inventory, component, "1.2.3", [])
         assert plan["schema"] == 2 and verify_plan(plan)
@@ -115,7 +115,6 @@ def test_appliance_images_can_be_pinned_by_signed_contract():
                      "VERTEP_OLLAMA_IMAGE", "VERTEP_MONITORING_IMAGE", "VERTEP_GRAFANA_IMAGE",
                      "VERTEP_LOG_STORE_IMAGE", "VERTEP_LOG_COLLECTOR_IMAGE",
                      "VERTEP_UPDATE_AGENT_IMAGE", "VERTEP_LICENSE_MANAGER_IMAGE",
-                     "VERTEP_DISPATCHER_IMAGE", "VERTEP_SCHEDULER_IMAGE",
                      "VERTEP_CERTIFICATE_MANAGER_IMAGE"):
         assert "${" + variable in compose
 

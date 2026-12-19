@@ -97,12 +97,6 @@ def _check_character_module(character_id: str, brand_id: str) -> str | None:
         raise HTTPException(503, "Characters module is unavailable")
     if body.get("allowed") is not True:
         reasons = [str(item) for item in body.get("reasons") or []] or ["not allowed"]
-        if any("not found" in r.lower() for r in reasons):
-            try:
-                load_character(Path(os.getenv("CHARACTERS_ROOT", "characters")), character_id)
-                return None
-            except (OSError, ValueError):
-                pass
         raise HTTPException(422, f"Character {character_id!r} cannot be used by brand {brand_id!r}: {'; '.join(reasons)}")
     owner = body.get("owner_brand_id")
     return owner if isinstance(owner, str) and owner else None
@@ -124,6 +118,11 @@ def _load_character_for_job(characters_root: Path, character_id: str) -> Charact
 
 @router.post("/api/jobs")
 def create_job(request: JobCreate, http_request: Request = None):
+    return create_job_record(request, http_request)
+
+
+def create_job_record(request: JobCreate, http_request: Request | None = None, *, defer_dispatch: bool = False):
+    """Telegram records its attachments before submitting the same validated Job."""
     from ..module.navigation import MODULE_INACTIVE, inactive_job_modules
     if inactive_job_modules():
         raise HTTPException(503, MODULE_INACTIVE)
@@ -138,12 +137,12 @@ def create_job(request: JobCreate, http_request: Request = None):
             request.character_id = default_character_id()
         except DefaultCharacterError as error:
             raise HTTPException(422, str(error)) from error
+    character_owner = _check_character_module(request.character_id, request.brand_id)
     # i.0.0.4.85: a new job never starts from an incomplete character (§3.2), also
     # when it is named explicitly; reading existing jobs stays permissive.
-    missing = missing_character_files(Path(os.getenv("CHARACTERS_ROOT", "characters")), request.character_id)
+    missing = [] if character_owner else missing_character_files(Path(os.getenv("CHARACTERS_ROOT", "characters")), request.character_id)
     if missing and (Path(os.getenv("CHARACTERS_ROOT", "characters")) / request.character_id).is_dir():
         raise HTTPException(422, f"Character {request.character_id!r} is incomplete: missing {', '.join(missing)}")
-    character_owner = _check_character_module(request.character_id, request.brand_id)
     if request.workflow_template:
         from core.workflow.runtime import workflow_runtime
         runtime = workflow_runtime()
@@ -182,7 +181,7 @@ def create_job(request: JobCreate, http_request: Request = None):
     job = store.create(request.topic, request.character_id, request.priority, request.source,
                        request.task_type, request.min_vram_mb, request.brand_id, request.workflow,
                        request.aspect_ratio, request.output_preset, request.scheduled_for,
-                       request.required_tags)
+                       request.required_tags, profile=character if character_owner else None)
     if character_owner and character_owner != job.brand_id:
         # Material of another brand's character: publication needs that brand's approval.
         job.character_owner_brand = character_owner
@@ -196,6 +195,8 @@ def create_job(request: JobCreate, http_request: Request = None):
         except ValueError as error:
             store.delete(job.job_id)
             raise HTTPException(422, "scheduled_for must be an ISO-8601 datetime") from error
+    if defer_dispatch:
+        return job
     if job.status == JobStatus.NEW and _job_is_due(job):
         executor.submit(_prepare_and_dispatch, job)
     elif job.status == JobStatus.NEW:
@@ -309,12 +310,15 @@ def create_job_from_scenario_snapshot(
             raise HTTPException(422, str(error)) from error
     all_chars = [primary_char, *[c for c in scene_characters if c != primary_char]]
     characters_root = Path(os.getenv("CHARACTERS_ROOT", "characters"))
+    primary_owner = None
     foreign_owners: list[str] = []
     for cid in all_chars:
-        missing = missing_character_files(characters_root, cid)
+        owner = _check_character_module(cid, brand_id)
+        if cid == primary_char:
+            primary_owner = owner
+        missing = [] if owner else missing_character_files(characters_root, cid)
         if missing and (characters_root / cid).is_dir():
             raise HTTPException(422, f"Character {cid!r} is incomplete: missing {', '.join(missing)}")
-        owner = _check_character_module(cid, brand_id)
         if owner and owner != brand_id and owner not in foreign_owners:
             foreign_owners.append(owner)
     try:
@@ -378,6 +382,7 @@ def create_job_from_scenario_snapshot(
         job = store.create(
             resolved_topic, primary_char, int(priority), f"scenario:{scenario_id}:v{version}",
             task_type, min_vram_mb, brand_id, workflow, resolved_aspect, resolved_preset,
+            profile=character if primary_owner else None,
         )
         sb_version = StoryboardVersion(
             version=1,
@@ -770,6 +775,9 @@ def cancel_job(job_id: str, request: Request = None):
     # Issue #122 P5/P6: an in-flight attempt is fenced and the owning Worker
     # stops the upstream work; a late result is discarded, never imported.
     with _job_action_guard(job_id, request, "cancel") as actor:
+        job = store.jobs.get(job_id)
+        if job and job.status == JobStatus.PENDING_APPROVAL:
+            job.approval_status = "rejected"
         job = _job_action(job_id, JobStatus.CANCELLED, "JOB CANCELLED")
         _record_board_action(job, actor, "cancel")
         return job
@@ -780,8 +788,13 @@ def approve_job(job_id: str):
     job = store.jobs.get(job_id)
     if not job:
         raise HTTPException(404, "Job not found")
-    job.approved = True
-    return store.event(job, "JOB APPROVED")
+    with result_locks[job_id]:
+        if job.status == JobStatus.PENDING_APPROVAL:
+            job.approved = True
+            job.approval_status = "approved"
+            return store.update(job, JobStatus.READY, "JOB APPROVED")
+        job.approved = True
+        return store.event(job, "JOB APPROVED")
 
 
 class ScriptAction(BaseModel):
@@ -1002,11 +1015,8 @@ def shared_publication(job_id: str, body: dict, http_request: Request = None):
     return derived
 
 
-@router.post("/api/jobs/{job_id}/publish", dependencies=[require_module("publisher")])
-def publish_job(job_id: str, channels: list[str] | None = None):
-    job = store.jobs.get(job_id)
-    if not job:
-        raise HTTPException(404, "Job not found")
+def check_publication(job, store, *, additional: bool = False) -> None:
+    """Shared version, approval, rights and state checks for every publisher command."""
     retryable_publish_failure = (job.status == JobStatus.FAILED and bool(job.publication_results)
                                  and bool(job.output_path) and Path(job.output_path).is_file())
     if job.status in {JobStatus.VIDEO_PENDING_APPROVAL, JobStatus.VIDEO_REVISION_REQUESTED, JobStatus.VIDEO_APPROVED}:
@@ -1016,7 +1026,7 @@ def publish_job(job_id: str, channels: list[str] | None = None):
         active = next((v for v in job.video_versions if v.version == job.active_video_version), None)
         if active is None or not active.approved:
             raise HTTPException(409, "Job's active video version is not approved for publication")
-    if job.status != JobStatus.READY and not retryable_publish_failure:
+    if job.status != JobStatus.READY and not retryable_publish_failure and not (additional and job.status == JobStatus.PUBLISHING):
         raise HTTPException(409, "Job is not ready")
     from ..shared_content import publication_allowed
     with store.lock:
@@ -1035,6 +1045,14 @@ def publish_job(job_id: str, channels: list[str] | None = None):
             raise HTTPException(503, "Character knowledge rights verification is unavailable") from error
         except KnowledgeRightsBlocked as error:
             raise HTTPException(409, "Publication is blocked by character knowledge legal or critical hold") from error
+
+
+@router.post("/api/jobs/{job_id}/publish", dependencies=[require_module("publisher")])
+def publish_job(job_id: str, channels: list[str] | None = None):
+    job = store.jobs.get(job_id)
+    if not job:
+        raise HTTPException(404, "Job not found")
+    check_publication(job, store)
     targets = channels or ["youtube"]
     from ..channel_secrets import mock_publishing, mode
     from ..publishing_targets import brand_channel

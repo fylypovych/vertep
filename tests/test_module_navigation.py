@@ -12,7 +12,7 @@ pytestmark = pytest.mark.strict_module_pages
 
 
 def _instance(module_id: str, state: str = "READY", manifest: ModuleManifest | None = None):
-    return SimpleNamespace(module_id=module_id, node_id="core", state=state,
+    return SimpleNamespace(module_id=module_id, node_id="core", state=state, endpoint=None,
                            manifest=manifest or ModuleManifest.from_dict(bundled_manifest(module_id)))
 
 
@@ -61,6 +61,8 @@ def test_core_api_of_a_module_page_answers_503_without_the_module(monkeypatch):
         path = response.request.url.path
         assert response.status_code == 503 and response.json()["code"] == "module_is_not_active", path
     _registry(monkeypatch, _instance("characters"))
+    monkeypatch.setattr("core.api.characters.call_module", lambda *args, **kwargs: (200, [{"id": "owned"}]))
+    assert client.get("/api/characters", auth=auth).json() == [{"id": "owned"}]
     assert client.get("/api/characters", auth=auth).status_code == 200  # READY: served
 
 

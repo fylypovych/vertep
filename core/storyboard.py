@@ -4,7 +4,7 @@ import json
 import os
 from pathlib import Path
 
-from .configuration import load_character, read_json
+from .configuration import job_character, read_json
 from .models import Job, JobStatus, StoryboardScene, StoryboardVersion, utc_now
 from .script_schema import normalize_script
 from .storyboard_prompt import PROMPT_VERSION, build_storyboard_prompt
@@ -52,9 +52,9 @@ class StoryboardService:
             job.storyboard_active_revision = storyboard_active_revision
         self.store.update(job, JobStatus.STORYBOARD_QUEUED, "STORYBOARD QUEUED")
 
-        character = load_character(Path(os.getenv("CHARACTERS_ROOT", "characters")), job.character_id).model_dump()
-        from .brand_store import get_brand
-        brand = get_brand(job.brand_id) or {}
+        character = job_character(job).model_dump()
+        from .configuration import job_brand
+        brand = job_brand(job)
         prompt = build_storyboard_prompt(job, character, brand, job.storyboard_active_revision)
 
         version = (job.storyboards[-1].version + 1 if job.storyboards else 1)

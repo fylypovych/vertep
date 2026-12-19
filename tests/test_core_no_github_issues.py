@@ -18,7 +18,7 @@ def _core_sources():
 
 
 def test_core_has_no_github_issue_calls():
-    assert not (ROOT / "core/real_tests/github.py").exists()
+    assert not (ROOT / "modules/real_tests/github.py").exists()
     for name, text in _core_sources():
         assert not re.search(r"""["'/]issues\b|/comments\b|\bgh\b["']|GitHubReporter|comment_issue""", text), name
         # The token name may appear only in the secret-redaction patterns.
@@ -50,6 +50,11 @@ def test_lab_token_opens_only_the_runner_api(tmp_path, monkeypatch):
     monkeypatch.setenv("LAB_LEASE_TOKEN", "lab-secret")
     client = TestClient(app)
     lab = {"X-Vertep-Lab-Token": "lab-secret"}
+    from core.workflow.runtime import module_runtime
+    lifecycle = module_runtime().lifecycle
+    assert client.get("/api/real-tests/scenarios", headers=lab).status_code == 503
+    lifecycle.install_bundled("real_tests")
+    lifecycle.activate("real_tests")
     answer = client.get("/api/real-tests/scenarios", headers=lab)
     assert answer.status_code == 200, answer.text
     body = answer.json()
@@ -60,3 +65,7 @@ def test_lab_token_opens_only_the_runner_api(tmp_path, monkeypatch):
     assert client.get("/api/real-tests/runs", headers={"X-Vertep-Lab-Token": "wrong"}).status_code == 401
     assert client.get("/api/settings", headers=lab).status_code == 401  # nothing else opens
     assert client.post("/api/real-tests/runs/x/retry-report", headers=lab).status_code in {404, 405}
+    lifecycle.deactivate("real_tests")
+    assert client.get("/api/real-tests/runs", headers=lab).status_code == 503
+    from core.lab_connection import lab_token_valid
+    assert lab_token_valid("lab-secret")

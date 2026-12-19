@@ -86,7 +86,7 @@ def _wait_until(predicate, timeout=60, interval=0.2, message="condition", on_tim
 @contextmanager
 def _character_catalog(base, monkeypatch):
     """Expose the harness profiles through the real Gateway and Characters HTTP API."""
-    from core.api import resources
+    from core.configuration import read_import_profile
     from core.module import gateway
     from core.module.instances import ModuleInstance
     from core.module.lifecycle import bundled_manifest
@@ -102,10 +102,14 @@ def _character_catalog(base, monkeypatch):
 
         def list_characters(self, brand_id):
             assert brand_id is None
-            return resources.characters()
+            return [self.get_character(path.parent.name, brand_id)
+                    for path in self.characters_root.glob("*/character.json")]
+
+        def get_character(self, character_id, brand_id):
+            return read_import_profile(self.characters_root, character_id).model_dump()
 
         def check_generation_allowed(self, character_id, brand_id):
-            for profile in resources.characters():
+            for profile in self.list_characters(None):
                 if profile["id"] == character_id and profile["enabled"]:
                     return True, []
             return False, ["Missing or inactive fixture character"]

@@ -25,6 +25,8 @@ def _make_job(status_str="SCRIPT_PENDING_APPROVAL", source="telegram:42",
         video_revision_chat_id=None, video_revision_pending=False,
         video_versions=[], active_video_version=None,
         video_revisions=[], video_regenerating=False,
+        active_task_ids={}, tts_active_task_ids={}, assembly_task_ids={}, publish_task_ids={},
+        script_task_id=None, storyboard_task_id=None, stages={},
         model_dump=lambda **kw: {"job_id": job_id},
     )
 

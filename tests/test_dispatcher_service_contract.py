@@ -1,15 +1,15 @@
-"""CORE selects the same worker with and without the isolated dispatcher service."""
+"""CORE ignores retired service URLs during upgrades."""
 
 from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 import yaml
-from fastapi.testclient import TestClient
+import httpx
 
 from core.api import job_helpers
 from core.models import Job
-from services.dispatcher_service import app
+
 from tests.media_harness import ready_worker
 
 
@@ -42,11 +42,7 @@ def test_service_selection_matches_in_process_selection(monkeypatch, worker, tas
     monkeypatch.delenv("REQUIRE_WORKER_SELF_TEST", raising=False)
     # Parametrized at collection: refresh the heartbeat or a long run makes the worker stale.
     worker = {**worker, "last_seen": datetime.now(timezone.utc).isoformat()}
-    monkeypatch.setenv("INTERNAL_API_KEY", "dispatch-key")
-    client = TestClient(app)
-    monkeypatch.setattr(job_helpers.common.httpx, "post",
-                        lambda url, json, headers, timeout: client.post("/select", json=json, headers=headers))
-
+    monkeypatch.setattr(httpx, "post", lambda *a, **kw: pytest.fail("unexpected HTTP selection"))
     monkeypatch.delenv("DISPATCHER_URL", raising=False)
     local = job_helpers._select_worker([dict(worker)], _job(), task_type, min_vram_mb)
     monkeypatch.setenv("DISPATCHER_URL", "http://dispatcher")
@@ -56,34 +52,28 @@ def test_service_selection_matches_in_process_selection(monkeypatch, worker, tas
     assert (remote or {}).get("node_name") == expected
 
 
-def test_service_applies_voice_requirements(monkeypatch):
-    monkeypatch.setenv("INTERNAL_API_KEY", "dispatch-key")
+def test_local_selection_applies_voice_requirements():
     worker = {**_worker("voice", ["speech_synthesis"]), "voice_catalog": {"voices": ["known"]}}
-    response = TestClient(app).post("/select", headers={"x-vertep-internal-key": "dispatch-key"}, json={
-        "job": _job().model_dump(mode="json"), "workers": [worker], "task_type": "voice", "min_vram_mb": 0,
-        "voice_requirements": {"voice": "missing"}})
-
-    assert response.status_code == 200
-    assert response.json()["worker"] is None
+    assert job_helpers._select_worker([worker], _job(), "voice", 0, {"voice": "missing"}) is None
 
 
-def test_production_dispatcher_is_read_only_and_enforces_worker_self_test():
-    compose = yaml.safe_load(Path("deploy/docker-compose.yml").read_text(encoding="utf-8"))
-    dispatcher = compose["services"]["dispatcher"]
-    assert dispatcher["environment"]["REQUIRE_WORKER_SELF_TEST"] == "true"
-    assert dispatcher["read_only"] is True
-    assert "services.dispatcher_service:app" in dispatcher["command"]
-    assert dispatcher["tmpfs"] == ["/tmp:rw,noexec,nosuid,size=16m"]
+def test_production_core_starts_independently():
+    services = yaml.safe_load(Path("deploy/docker-compose.yml").read_text())["services"]
+    assert {"dispatcher", "scheduler"}.isdisjoint(services)
+    assert "license-manager" in services
+    assert "license-manager" not in services["core"]["depends_on"]
+    assert services["core"]["environment"]["REQUIRE_WORKER_SELF_TEST"] == "true"
 
 
-@pytest.mark.parametrize("configured,sent", [("", ""), ("dispatch-key", ""), ("dispatch-key", "wrong")])
-def test_service_refuses_a_call_without_the_internal_key(monkeypatch, configured, sent):
-    """I-12: only CORE holding INTERNAL_API_KEY may ask for a selection; no key configured = refused."""
-    monkeypatch.setenv("INTERNAL_API_KEY", configured)
-    response = TestClient(app).post("/select", headers={"x-vertep-internal-key": sent},
-                                    json={"job": _job().model_dump(mode="json"), "workers": []})
-    assert response.status_code == 401
-    assert TestClient(app).get("/health").status_code == 200
+def test_license_outage_is_visible(monkeypatch):
+    from core.api.status import _license_manager_status
+    monkeypatch.setenv("LICENSE_MANAGER_URL", "http://license-manager:8093")
+
+    def offline(*args, **kwargs):
+        raise httpx.ConnectError("down")
+
+    monkeypatch.setattr(httpx, "get", offline)
+    assert _license_manager_status() == "unavailable"
 
 
 def test_configure_logging_falls_back_to_stream_on_readonly_fs(monkeypatch):
@@ -100,32 +90,3 @@ def test_configure_logging_falls_back_to_stream_on_readonly_fs(monkeypatch):
     configured = configure_logging(service)
     assert any(isinstance(h, logging.StreamHandler) for h in configured.handlers)
     configured.handlers.clear()
-
-
-def test_select_worker_logs_warning_on_dispatcher_http_error(monkeypatch, caplog):
-    import httpx
-    from core.api.job_helpers import scene_tasks
-    from core.models import Job
-
-    monkeypatch.setenv("DISPATCHER_URL", "http://dispatcher.invalid")
-    monkeypatch.setattr("core.module.routing.eligible", lambda workers, task_type: workers)
-    monkeypatch.setattr(
-        httpx,
-        "post",
-        lambda *a, **kw: (_ for _ in ()).throw(httpx.ConnectError("connection refused")),
-    )
-    job = Job(
-        job_id="j-1",
-        topic="test",
-        character_id="c-1",
-        priority=1,
-        status="SCRIPT_QUEUED",
-        created_at="2026-12-07T00:00:00Z",
-    )
-    workers = [{"worker_id": "w1", "status": "READY", "capabilities": ["text_generation"]}]
-
-    with caplog.at_level("WARNING"):
-        selected = scene_tasks._select_worker(workers, job, task_type="text")
-
-    assert selected is None
-    assert any("Dispatcher /select failed" in r.message for r in caplog.records)

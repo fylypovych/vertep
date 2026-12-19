@@ -74,7 +74,7 @@ def installed(api, tmp_path, monkeypatch, module_postgres, character_database_po
     assert core_registry.ready_instances("characters")
     yield {"lifecycle": lifecycle, "module": module, "server": server, "dsn": module_postgres,
            "credentials": credentials, "files": files, "connection": connection, "api": api}
-    from core.api.real_tests import _run_executor
+    from modules.real_tests.api import _run_executor
     from core.state import executor
     from tests.conftest import _finish_executor_work
     _finish_executor_work(_run_executor)
@@ -249,3 +249,30 @@ def test_changing_the_character_is_checked_and_adds_its_owner(installed):
     assert _call(installed, "POST", "/characters/villain/activate?brand_id=brand-c", role="admin", brands="*")[0] == 200
     assert api.patch(f"/api/jobs/{job_id}", json={"character_id": "villain"}).status_code == 200
     assert foreign_owners(store.jobs[job_id]) == ["brand-b", "brand-c"]
+
+
+def test_migration_owner_is_selected_per_character(installed):
+    for cid in ("ownerless-a", "ownerless-b"):
+        hero = installed["files"] / cid
+        hero.mkdir(parents=True)
+        profile = complete_profile(cid, cid)
+        (hero / "character.json").write_text(json.dumps({k: profile[k] for k in ("id", "name", "language", "enabled")}))
+        (hero / "system_prompt.txt").write_text(profile["system_prompt"])
+        for name in ("voice", "visual", "generation", "publishing"):
+            (hero / f"{name}.json").write_text(json.dumps(profile[name]))
+
+    def migrate(owners):
+        status, data = _call(installed, "POST", "/migrate", role="admin", brands="*", body={"owners": owners})
+        assert status == 200 and not data["errors"], data
+        return data
+
+    assert _call(installed, "POST", "/migrate", body={"owners": {"ownerless-a": "brand-b"}})[0] == 403
+    assert [row["id"] for row in migrate({})["skipped"]] == ["ownerless-a", "ownerless-b"]
+    check = installed["module"].check_generation_allowed
+    assert not check("ownerless-a", "brand-b")[0]
+    assignment = {"ownerless-a": "brand-b"}
+    assert migrate(assignment)["migrated"] == ["ownerless-a"]
+    assert migrate(assignment)["migrated"] == []
+    assert check("ownerless-a", "brand-b")[0]
+    assert not check("ownerless-a", "brand-c")[0]
+    assert not check("ownerless-b", "brand-b")[0]

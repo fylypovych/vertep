@@ -1,64 +1,14 @@
-"""#633 acceptance across the real HTTP Dispatcher, CORE and module Gateway."""
+"""#633 acceptance across CORE and module Gateway."""
 import base64
 from datetime import datetime, timezone
 import json
-import os
-import shutil
-import subprocess
 import time
 import uuid
 
-import httpx
 import pytest
-import yaml
 
-from tests.test_backup_process_acceptance import ROOT, backup_process, wait_for  # noqa: F401
 from tests.test_characters_lifecycle_e2e import installed, _call, complete_profile, api  # noqa: F401
-from tests.test_issue_618_database_reconnect import module_postgres, restartable_postgres  # noqa: F401
-
-
-@pytest.fixture(params=["process", "container"])
-def dispatcher_url(request, backup_process):
-    """Same production application in both cases; only Docker proves read-only rootfs."""
-    key = uuid.uuid4().hex
-    if request.param == "process":
-        _, client = backup_process["launch"](
-            {"REQUIRE_WORKER_SELF_TEST": "true", "INTERNAL_API_KEY": key},
-            app_name="services.dispatcher_service:app")
-        yield str(client.base_url).rstrip("/"), key
-        return
-
-    image = os.environ.get("VERTEP_633_DISPATCHER_IMAGE")
-    required = os.environ.get("VERTEP_REQUIRE_633_DOCKER") == "1"
-    if not image or not shutil.which("docker"):
-        if required:
-            pytest.fail("Docker and VERTEP_633_DISPATCHER_IMAGE (built from the tested checkout) are required")
-        pytest.skip("set VERTEP_633_DISPATCHER_IMAGE to run the read-only container acceptance")
-
-    def docker(*args):
-        return subprocess.check_output(["docker", *args], text=True, timeout=90).strip()
-
-    spec = yaml.safe_load((ROOT / "deploy/docker-compose.yml").read_text())["services"]["dispatcher"]
-    assert spec["read_only"]
-    container = docker("run", "-d", "--rm", "--pull=never", "--read-only", "--tmpfs", spec["tmpfs"][0],
-                       "--cap-drop=ALL", "--security-opt=no-new-privileges:true",
-                       "-e", "REQUIRE_WORKER_SELF_TEST=true", "-e", f"INTERNAL_API_KEY={key}",
-                       "-p", "127.0.0.1::8094", image, *spec["command"])
-    try:
-        assert docker("inspect", "-f", "{{.HostConfig.ReadonlyRootfs}}", container) == "true"
-        port = docker("port", container, "8094/tcp").rsplit(":", 1)[1]
-        url = f"http://127.0.0.1:{port}"
-
-        def ready():
-            try:
-                return httpx.get(url + "/health", timeout=1, trust_env=False).status_code == 200
-            except httpx.HTTPError:
-                return False
-
-        wait_for(ready, timeout=40)
-        yield url, key
-    finally:
-        docker("rm", "-f", container)
+from tests.module_postgres import module_postgres  # noqa: F401
 
 
 def _json(response, status=200):
@@ -68,15 +18,15 @@ def _json(response, status=200):
 
 @pytest.mark.parametrize("succeeds", [True, False])
 def test_module_only_character_script_routes_to_a_cpu_worker(
-        dispatcher_url, installed, tmp_path, monkeypatch, caplog, succeeds):
+        installed, tmp_path, monkeypatch, succeeds):
     from modules.characters.characters_logic import migrate_existing_characters
     from tests.test_characters_lifecycle_e2e import PNG
     from worker.role_executor import execute_role_task
 
     client = installed["api"]
-    url, key = dispatcher_url
+    key = uuid.uuid4().hex
     monkeypatch.setenv("INTERNAL_API_KEY", key)
-    monkeypatch.setenv("DISPATCHER_URL", url)
+    monkeypatch.setenv("DISPATCHER_URL", "http://retired.invalid")
     monkeypatch.setenv("REQUIRE_WORKER_SELF_TEST", "true")
     monkeypatch.setenv("LOCAL_WORKER_FALLBACK", "false")
     monkeypatch.setenv("NODE_API_TOKEN", key)
@@ -96,9 +46,13 @@ def test_module_only_character_script_routes_to_a_cpu_worker(
     migration = migrate_existing_characters(installed["module"], legacy, "brand-b")
     assert migration["migrated"] == [character] and not migration["errors"]
     assert _call(installed, "POST", f"/characters/{character}/activate?brand_id=brand-b")[0] == 200
-    empty = tmp_path / "empty-core-characters"
-    empty.mkdir()
-    monkeypatch.setenv("CHARACTERS_ROOT", str(empty))
+    # An obsolete import must never override the module on the first attempt or retry.
+    (hero / "system_prompt.txt").write_text("STALE IMPORT")
+    (hero / "references/face.png").write_bytes(b"stale")
+    monkeypatch.setenv("CHARACTERS_ROOT", str(legacy))
+    from core.character_references import list_references, reference_bytes
+    assert [ref["filename"] for ref in list_references(character)] == ["face.png"]
+    assert reference_bytes(character, "face.png") == PNG
     path = f"/api/characters/{character}"
     query = {"brand_id": "brand-b"}
     read = _json(client.get(path, params=query))
@@ -158,15 +112,6 @@ def test_module_only_character_script_routes_to_a_cpu_worker(
             time.sleep(.025)
         pytest.fail("No script reached the self-tested zero-VRAM worker through Dispatcher")
 
-    # Wrong internal credentials cause a genuine HTTP route failure. No worker
-    # fallback may claim the task until the correct credentials are restored.
-    monkeypatch.setenv("INTERNAL_API_KEY", uuid.uuid4().hex)
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline and "Dispatcher /select failed" not in caplog.text:
-        assert claim() is None
-        time.sleep(.025)
-    assert "Dispatcher /select failed" in caplog.text
-    monkeypatch.setenv("INTERNAL_API_KEY", key)
 
     def complete(task, artifacts=None):
         data = {"node_name": node, "job_id": job, "task_id": task["task_id"],

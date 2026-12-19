@@ -588,3 +588,19 @@ def test_prometheus_metrics_re_exports_worker_availability(monkeypatch, tmp_path
     assert f"vertep_workers_expected {len(store.workers)}" in text
     assert 'vertep_worker_up{node="gpu-1"} 1' in text
     assert 'vertep_worker_up{node="text-1"} 1' in text
+
+
+def test_archive_receipts_match_resolution_and_preserve_ids_after_restart(tmp_path):
+    from core.alert_store import AlertStore
+    path = tmp_path / "alerts.json"
+    alerts = AlertStore(path)
+    first = alerts.record({"type": "TEST"})
+    assert alerts.confirm_archived({first["id"]: "stale"}) == 0
+    alerts.resolve({"type": "TEST"}, "recovered")
+    assert alerts.confirm_archived({first["id"]: "stale"}) == 0
+    receipts = {first["id"]: first["resolved_at"]}
+    assert alerts.confirm_archived(receipts) == 1
+    assert alerts.confirm_archived(receipts) == 0
+    reopened = AlertStore(path)
+    assert not reopened.list()
+    assert reopened.record({"type": "TEST"})["id"] != first["id"]

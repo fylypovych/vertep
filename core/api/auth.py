@@ -271,7 +271,7 @@ class AdminAuthMiddleware(BaseHTTPMiddleware):
         # #561: the LAB runs the real-test scenarios on the stand with its connection token only.
         lab_runner = False
         if request.url.path.startswith("/api/real-tests/") and request.headers.get("x-vertep-lab-token"):
-            from .real_tests import lab_token_valid
+            from ..lab_connection import lab_token_valid
             lab_runner = lab_token_valid(request.headers["x-vertep-lab-token"])
         if (lab_runner or module_machine or worker_input or worker_secrets or worker_exact or request.url.path.startswith(machine)
                 or re.fullmatch(r"/api/nodes/[a-z0-9-]+/(renew|token)", request.url.path)):

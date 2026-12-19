@@ -495,6 +495,17 @@ class Handler(BaseHTTPRequestHandler):
         if path_ == "/migrate":
             if self.headers.get("x-vertep-role") != "admin":
                 return self._send(403, {"error": "administrator role required"})
+            if "owners" in body:
+                from re import fullmatch
+                owners = body["owners"]
+                if not isinstance(owners, dict) or not all(
+                    isinstance(owner, str) and fullmatch(r"[a-z0-9][a-z0-9_-]{1,63}", owner)
+                    for owner in owners.values()
+                ):
+                    return self._send(422, {"error": "Invalid brand assignment"})
+                from .characters_logic import migrate_existing_characters
+                module = CharactersModule()
+                return self._send(200, migrate_existing_characters(module, module.characters_root, owners=owners))
             default_owner = body.get("default_owner_brand")
             if not isinstance(default_owner, str) or not default_owner.strip():
                 return self._send(400, {

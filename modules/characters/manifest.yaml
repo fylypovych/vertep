@@ -24,6 +24,7 @@ api:
   version: "1.0"
   routes:
     - "/characters"
+    - "/migrate"
     - "/characters/{id}"
     - "/characters/{id}/references"
     - "/characters/{id}/references/{filename}"

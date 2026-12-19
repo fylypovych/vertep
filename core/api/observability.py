@@ -1,3 +1,5 @@
+from pydantic import BaseModel
+import httpx
 import hashlib
 import json
 import os
@@ -109,6 +111,17 @@ async def watchdog_report(request: Request):
 
 
 
+def _monitoring_history(route: str, params=None):
+    from ..module.gateway import call_module
+    try:
+        answer = call_module("monitoring", "GET", route, params)
+    except (httpx.HTTPError, ValueError):
+        return None
+    if answer and answer[0] == 200 and isinstance(answer[1], list):
+        return [row for row in answer[1] if isinstance(row, dict)]
+    return None
+
+
 @router.get("/api/health/history")
 def health_history(limit: int = 100, changes: int = 0):
     """Unhealthy events of the current and previous UTC day.
@@ -126,7 +139,15 @@ def health_history(limit: int = 100, changes: int = 0):
         return output
 
     try:
-        lines = read_lines(default_update_state_dir())
+        rows = _monitoring_history("/health/core/history", {"limit": 1000})
+        if rows is None:
+            lines = read_lines(default_update_state_dir())
+        else:
+            lines = [json.dumps({"timestamp": row["checked_at"], "component": "core",
+                                 "status": row["message"], "checks": row["details"]["checks"]})
+                     for row in reversed(rows) if row.get("status") != "healthy"
+                     and "checked_at" in row and "message" in row
+                     and isinstance(row.get("details"), dict) and isinstance(row["details"].get("checks"), dict)]
         if changes > 0:
             return {"history": [public(entry) for entry in incidents(lines, min(changes, 100))]}
         lines = lines[-max(1, min(limit, 1000)):]
@@ -464,7 +485,16 @@ def _prometheus_label(value: str) -> str:
 @router.get("/api/alerts")
 def alerts(limit: int = 200, state: str | None = None):
     _reconcile_alerts()
-    return get_alert_store().list(limit=min(max(limit, 1), 1000), state=state)
+    limit = min(max(limit, 1), 1000)
+    current = get_alert_store().list(limit=limit, state=state)
+    if state not in {None, "resolved"}:
+        return current
+    archived = _monitoring_history("/alerts") or []
+    records = {row["id"]: row for item in archived
+               if isinstance(item.get("labels"), dict) and isinstance(row := item["labels"].get("record"), dict)
+               and row.get("state") == "resolved" and row.get("id")}
+    records.update({row["id"]: row for row in current})
+    return sorted(records.values(), key=lambda row: row.get("created_at", ""), reverse=True)[:limit]
 
 
 @router.post("/api/alerts/{alert_id}/acknowledge")
@@ -584,3 +614,25 @@ def _read_optional_json(path: Path) -> dict:
         return value if isinstance(value, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+class ErrorReport(BaseModel):
+    timestamp: str
+    error: str
+    user_agent: str | None = None
+    url: str | None = None
+
+
+@router.post("/api/errors/collect")
+def collect_errors(report: ErrorReport):
+    """Collect page errors from Web UI for diagnostics."""
+    # Fail closed: store error metadata, do not expose secrets
+    import logging
+    logger = logging.getLogger("vertep.errors")
+    logger.warning("Collected page error", extra={
+        "timestamp": report.timestamp,
+        "user_agent": report.user_agent,
+        "url": report.url,
+        "error": str(report.error)[:500],
+    })
+    return {"accepted": True}

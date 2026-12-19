@@ -72,6 +72,9 @@ def test_preparation_stops_at_script_approval_before_any_tts(monkeypatch, tmp_pa
 
     monkeypatch.setattr(TTSAdapter, "synthesize", synthesize)
     store = JobStore(str(tmp_path), MemoryRepository())
+    profile = tmp_path / "characters" / "did_samogon"
+    profile.mkdir(parents=True, exist_ok=True)
+    (profile / "character.json").write_text('{"id":"did_samogon","name":"Test"}')
     job = store.create("TTS after approval", "did_samogon", 5)
 
     prepare_job(store, job)

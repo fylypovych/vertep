@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from .photo_post_store import PhotoPostStore
+from modules.publisher.photo_post_store import PhotoPostStore
 
 
 class PhotoScheduleError(ValueError):
@@ -74,7 +74,7 @@ class PhotoSchedule(PhotoPostStore):
             db.execute("BEGIN IMMEDIATE")
             for post_id in post_ids:
                 key = (brand_id, post_id)
-                if db.execute("SELECT 1 FROM photo_drafts WHERE brand_id=? AND id=?", key).fetchone() is None:
+                if not self.draft_exists(db, *key):
                     raise PhotoScheduleError("draft_not_found")
                 db.execute(
                     "INSERT INTO photo_approvals VALUES (?, ?, ?, ?) "
@@ -96,7 +96,7 @@ class PhotoSchedule(PhotoPostStore):
             db.execute("BEGIN IMMEDIATE")
             for post_id in post_ids:
                 key = (brand_id, post_id)
-                if db.execute("SELECT 1 FROM photo_drafts WHERE brand_id=? AND id=?", key).fetchone() is None:
+                if not self.draft_exists(db, *key):
                     raise PhotoScheduleError("draft_not_found")
                 if approval_required and db.execute(
                     "SELECT 1 FROM photo_approvals WHERE brand_id=? AND post_id=?", key,
@@ -139,8 +139,7 @@ class PhotoSchedule(PhotoPostStore):
             db.execute("UPDATE photo_deliveries SET status='unknown', lease_until=NULL, error='lease_expired' "
                        "WHERE status='sending' AND lease_until <= ?", (timestamp,))
             post = db.execute(
-                "SELECT p.brand_id, p.post_id, f.text, f.photo FROM photo_plans p "
-                "JOIN photo_drafts f ON p.brand_id=f.brand_id AND p.post_id=f.id "
+                "SELECT p.brand_id, p.post_id FROM photo_plans p "
                 "WHERE p.cancelled=0 AND p.scheduled_at<=? AND EXISTS (SELECT 1 FROM photo_deliveries d "
                 "WHERE p.brand_id=d.brand_id AND p.post_id=d.post_id AND d.status='pending') "
                 "ORDER BY p.scheduled_at, p.brand_id, p.post_id LIMIT 1", (timestamp,),
@@ -148,6 +147,9 @@ class PhotoSchedule(PhotoPostStore):
             if post is None:
                 return []
             key = (post["brand_id"], post["post_id"])
+            draft = self.draft_content(db, *key)
+            if draft is None:
+                raise PhotoScheduleError("draft_not_found")
             result = []
             for item in db.execute(
                 "SELECT channel_id, platform, target FROM photo_deliveries "
@@ -160,7 +162,7 @@ class PhotoSchedule(PhotoPostStore):
                     (attempt, timestamp + lease_seconds, *key, item["channel_id"]),
                 )
                 result.append(Delivery(*key, item["channel_id"], item["platform"], item["target"],
-                                       attempt, post["text"], post["photo"]))
+                                       attempt, draft["text"], draft["photo"]))
             return result
 
     def finish(self, delivery: Delivery, status: str, *, external_id: str | None = None,

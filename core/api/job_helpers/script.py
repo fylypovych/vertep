@@ -1,10 +1,8 @@
 """Script task queueing, local generation and script results."""
 
 import json
-import os
-from pathlib import Path
 
-from ...configuration import load_character
+from ...configuration import job_character
 from ...models import JobStatus
 from ...script_schema import normalize_script
 from ...state import logger, task_queue
@@ -57,12 +55,7 @@ def _enqueue_script_task(
 
 
 def _load_character_prompt(job) -> tuple[str, dict | None]:
-    character = load_character(
-        Path(
-            os.getenv(
-                "CHARACTERS_ROOT",
-                "characters")),
-        job.character_id)
+    character = job_character(job)
     system_prompt = (character.system_prompt or "").strip()
     character_dict = character.model_dump() if character else None
     return system_prompt, character_dict

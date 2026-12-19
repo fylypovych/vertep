@@ -4,17 +4,14 @@ import os
 import time
 from pathlib import Path
 
-import httpx
 
 from ...dispatcher import available_worker
 from ...models import StageName
 from ...state import (
-    logger,
     store,
     task_queue,
     workflow_registry,
 )
-from .._internal import _internal_auth_headers
 from .tts import _authorize_voice_task
 
 
@@ -28,32 +25,8 @@ def _select_worker(
     workers = eligible(workers, task_type)  # #497: lifecycle-managed functions run only on READY placed instances
     if not workers:
         return None
-    dispatcher_url = os.getenv("DISPATCHER_URL", "").rstrip("/")
-    if not dispatcher_url:
-        return available_worker(
-            workers,
-            job,
-            task_type=task_type,
-            min_vram_mb=min_vram_mb,
-            voice_requirements=voice_requirements)
-    try:
-        payload = {"workers": workers, "job": job.model_dump(mode="json")}
-        if task_type:
-            payload["task_type"] = task_type
-        if min_vram_mb is not None:
-            payload["min_vram_mb"] = min_vram_mb
-        if voice_requirements:
-            payload["voice_requirements"] = voice_requirements
-        response = httpx.post(f"{dispatcher_url}/select",
-                              json=payload, headers=_internal_auth_headers(), timeout=3)
-        response.raise_for_status()
-        return response.json().get("worker")
-    except (httpx.HTTPError, ValueError) as exc:
-        logger.warning(
-            "Dispatcher /select failed",
-            extra={"dispatcher_url": dispatcher_url, "error": str(exc)},
-        )
-        return None
+    return available_worker(workers, job, task_type=task_type, min_vram_mb=min_vram_mb,
+                            voice_requirements=voice_requirements)
 
 
 def _task_for(job, scene=None) -> dict:

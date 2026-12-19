@@ -95,10 +95,30 @@ def main() -> None:
         return
     if mode == "serve":
         import uvicorn
+        from core.module.lifecycle import bundled_manifest
+        from core.module.manifest import ModuleManifest
+        from core.workflow.runtime import module_runtime
+        from telegram_acceptance_fixtures import PUBLISHER_NODE
 
+        from contextlib import asynccontextmanager
+        from core.app import app
+        startup = app.router.lifespan_context
+
+        @asynccontextmanager
+        async def with_publisher(application):
+            async with startup(application):
+                registry = module_runtime().modules
+                manifest = ModuleManifest.from_dict(bundled_manifest("publisher"))
+                registry.report_node(PUBLISHER_NODE, [{**manifest.to_dict(), "ready": True, "origin": "bundled"}])
+                registry.set_placement("publisher", [PUBLISHER_NODE])
+                registry.approve_permissions("publisher", list(manifest.permissions))
+                assert registry.ready_instances("publisher"), [item.reasons for item in registry.instances("publisher")]
+                yield
+
+        app.router.lifespan_context = with_publisher
         if "--crash-after-ack" in sys.argv:
             _watch_for_restart_ack(sys.argv[sys.argv.index("--crash-after-ack") + 1])
-        uvicorn.run("core.app:app", host="127.0.0.1", port=int(sys.argv[2]),
+        uvicorn.run(app, host="127.0.0.1", port=int(sys.argv[2]),
                     log_level="warning", access_log=False)
         return
     raise SystemExit(f"Unknown mode: {mode}")

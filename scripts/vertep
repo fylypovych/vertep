@@ -166,15 +166,17 @@ for line in sys.stdin:
 ' "$VERTEP_UPDATE_STATUS_FILE"
 }
 selected_runtime_services(){
-  python3 - "${1:-$ROOT/config/deployment-plan.json}" "${GPU_VENDOR:-none}" <<'PY'
+  python3 - "${1:-$ROOT/config/deployment-plan.json}" "${GPU_VENDOR:-none}" "${2:-${release_root:-$ROOT}}/config/deployment-services.json" <<'PY'
 import json, sys
 from pathlib import Path
 try:
     value = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
     if value.get("schema") != 2:
         raise ValueError("native deployment plan required")
+    catalog = Path(sys.argv[3])
+    retired = {"dispatcher", "scheduler"} - set(json.loads(catalog.read_text())["core"]) if catalog.is_file() else set()
     for service in value.get("services", []):
-        if service != "migrate" and not (service == "comfyui" and sys.argv[2] == "none"):
+        if service not in retired and service != "migrate" and not (service == "comfyui" and sys.argv[2] == "none"):
             print(service)
 except (OSError, ValueError):
     pass
@@ -470,7 +472,7 @@ print("\x1f".join(str(s.get(k, "")) for k in ("request_id", "state", "progress",
     source "$env_file"
     set +a
     release_compose "$payload" "$env_file"
-    mapfile -t services < <(selected_runtime_services)
+    mapfile -t services < <(selected_runtime_services "" "$payload")
     if [[ "$node_kind" == worker ]]; then
       services=(worker)
     else

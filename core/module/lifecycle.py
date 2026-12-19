@@ -39,7 +39,9 @@ JOURNAL_FORMAT = "vertep-module-journal/1"
 INSTALLED, ACTIVE, INACTIVE, FAILED, UNINSTALLED = "INSTALLED", "ACTIVE", "INACTIVE", "FAILED", "UNINSTALLED"
 # Execution modules shipped inside the signed Vertep release (#497): their code
 # and manifest come with the release itself, so no separate package signature.
-BUNDLED = ("text", "image", "audio", "publisher", "backup", "characters", "brands", "storyboard", "monitoring", "web-ui")
+_BUNDLED_NAMES = ("text", "image", "audio", "publisher", "backup", "characters", "brands", "storyboard", "monitoring", "telegram", "real_tests", "web-ui")
+BUNDLED = tuple(name for name in _BUNDLED_NAMES if name not in {"real_tests", "telegram"}
+                or (Path(__file__).resolve().parents[2] / "modules" / name / "manifest.yaml").is_file())
 
 
 MODULE_IMAGES = Path(__file__).resolve().parents[2] / "config" / "module-images.json"

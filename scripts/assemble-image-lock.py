@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 ALIASES = {
-    "core": ("core", "worker", "license-manager", "dispatcher", "scheduler",
+    "core": ("core", "worker", "license-manager",
              "certificate-manager", "migrate", "update-agent"),
     "publisher-worker": ("publisher-worker",),
     "backup-service": ("backup-service",),

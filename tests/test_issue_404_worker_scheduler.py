@@ -45,13 +45,13 @@ def test_transient_renew_failure_keeps_the_lease_and_the_loop():
     assert "lease_lost" not in task
 
 
-def test_scheduler_failure_falls_back_to_the_local_rule(monkeypatch):
+def test_legacy_scheduler_url_is_ignored(monkeypatch):
     monkeypatch.setenv("SCHEDULER_URL", "http://scheduler")
 
     def fail(*args, **kwargs):
-        raise httpx.ConnectError("down")
+        pytest.fail("unexpected scheduler HTTP request")
 
-    monkeypatch.setattr(job_helpers.common.httpx, "post", fail)
+    monkeypatch.setattr(httpx, "post", fail)
     job = SimpleNamespace(scheduled_for=None, model_dump=lambda mode: {})
     assert job_helpers._job_is_due(job) is True
     job.scheduled_for = "2999-01-01T00:00:00Z"

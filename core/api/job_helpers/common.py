@@ -1,19 +1,15 @@
 """Shared job helpers: result serialization, scheduling and scene lookup."""
 
-import logging
 import os
 from datetime import datetime
 from datetime import timezone
 from functools import wraps
 
-import httpx
 from fastapi import Request
 
 from ...models import TaskResult
 from ...state import result_locks
-from .._internal import _internal_auth_headers
 
-logger = logging.getLogger(__package__)
 
 
 MAX_VIDEO_ARTIFACT_BYTES = 268435456
@@ -42,23 +38,6 @@ def _serialize_job_result(function):
 
 
 def _job_is_due(job) -> bool:
-    scheduler_url = os.getenv("SCHEDULER_URL", "").rstrip("/")
-    if scheduler_url:
-        try:
-            response = httpx.post(
-                f"{scheduler_url}/due",
-                json={
-                    "jobs": [
-                        job.model_dump(
-                            mode="json")],
-                    "limit": 1},
-                headers=_internal_auth_headers(),
-                timeout=3)
-            response.raise_for_status()
-            return bool(response.json().get("jobs"))
-        except (httpx.HTTPError, ValueError, AttributeError):
-            # An unavailable scheduler must not stop due jobs: the rule is local too.
-            logger.warning("Scheduler unavailable; using the local due check")
     if not job.scheduled_for:
         return True
     try:

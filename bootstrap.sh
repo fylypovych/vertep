@@ -12,7 +12,7 @@ INSTALL_ROOT=${VERTEP_INSTALL_ROOT:-/opt/vertep}
 NODE_KIND=setup_pending
 CORE_URL=${VERTEP_CORE_URL:-}
 REGISTRATION_TOKEN=${VERTEP_NODE_TOKEN:-}
-BOOTSTRAP_SERVICES=(proxy web-ui core license-manager dispatcher scheduler certificate-manager migrate postgres redis update-agent)
+BOOTSTRAP_SERVICES=(proxy web-ui core license-manager certificate-manager migrate postgres redis update-agent)
 MIN_RAM_MB=${VERTEP_MIN_RAM_MB:-4096}
 MIN_DISK_MB=${VERTEP_MIN_DISK_MB:-20480}
 select_host_platform(){
@@ -1014,8 +1014,6 @@ VERTEP_PROXY_IMAGE=$(resolved_image proxy)
 VERTEP_WEB_UI_IMAGE=$(optional_image web-ui)
 VERTEP_CORE_IMAGE=$(resolved_image core)
 VERTEP_LICENSE_MANAGER_IMAGE=$(resolved_image license-manager)
-VERTEP_DISPATCHER_IMAGE=$(resolved_image dispatcher)
-VERTEP_SCHEDULER_IMAGE=$(resolved_image scheduler)
 VERTEP_CERTIFICATE_MANAGER_IMAGE=$(resolved_image certificate-manager)
 VERTEP_WORKER_IMAGE=$(resolved_image worker)
 VERTEP_COMFYUI_IMAGE=$(resolved_image "$comfyui_image_service")
@@ -1075,8 +1073,6 @@ GPU_VENDOR=$gpu_vendor
 VERTEP_NVIDIA_DEVICE_DRIVER=$nvidia_device_driver
 VERTEP_NVIDIA_DEVICE_ID=$nvidia_device_id
 LICENSE_MANAGER_URL=http://license-manager:8093
-DISPATCHER_URL=http://dispatcher:8094
-SCHEDULER_URL=http://scheduler:8095
 CERTIFICATE_MANAGER_URL=http://certificate-manager:8096
 BACKUP_URL=http://backup-service:8092
 OLLAMA_URL=http://ollama:11434
@@ -1287,6 +1283,7 @@ required_services_healthy(){
   local service container_id state health
   for service in "${health_services[@]}"; do
     [[ $service == migrate ]] && continue
+    [[ $service == license-manager ]] && continue
     container_id=$("${compose[@]}" ps -q "$service")
     if [[ -z $container_id ]]; then
       echo "HEALTH CHECK: service $service is not running (no container)" >&2

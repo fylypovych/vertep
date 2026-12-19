@@ -138,6 +138,12 @@ def _modules_or_none():
     return None if runtime is None else runtime.modules
 
 
+def module_registered(module_id: str) -> bool:
+    """An offline instance still owns its data during restarts and upgrades."""
+    registry = _modules_or_none()
+    return bool(registry and registry.instances(module_id))
+
+
 def _registry():
     registry = _modules_or_none()
     if registry is None:
@@ -480,6 +486,19 @@ async def module_publish(job_id: str, request: Request):
         raise
     audit("module.publications.publish", "allowed", module=caller.module_id, job=job_id, actor=user, channels=channels)
     return _publications(result)
+
+
+@router.post("/api/modules/self/observability/archived")
+def confirm_monitoring_archive(request: Request, receipts: dict[str, str]):
+    from core.alert_store import get_alert_store
+    caller = _caller_module(request, _registry())
+    if caller is None or caller.module_id != "monitoring" or "monitoring.read" not in caller.manifest.permissions:
+        raise HTTPException(403, "Monitoring module required")
+    if len(receipts) > 1000:
+        raise HTTPException(413, "Too many receipts")
+    removed = get_alert_store().confirm_archived(receipts)
+    audit("module.observability.archived", "allowed", module=caller.module_id, count=removed)
+    return {"archived": removed}
 
 
 @router.get("/api/modules/self/observability")

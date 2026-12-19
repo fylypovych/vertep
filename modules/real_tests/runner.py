@@ -31,7 +31,7 @@ from core.logging_config import secret_redact as _log_secret_redact
 
 # Checks that mutate state on the deployment and therefore require an explicit
 # pre-execution confirmation before the Web UI may launch them (i.0.0.0.96).
-# Kept here (not in core.api.real_tests) so both the runner and the API can
+# Kept here (not in modules.real_tests.api) so both the runner and the API can
 # share it without a circular import.
 # Names must match the factual catalog IDs in CHECK_REGISTRY (i.0.0.1.50);
 # legacy aliases never appear in the registry and hid the confirmation.

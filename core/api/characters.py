@@ -18,7 +18,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import resources
 from ..configuration import CharacterConfig
-from ..module.gateway import call_module, issue_user_context
+from ..module.gateway import call_module, issue_user_context, module_registered
 from ..module.navigation import require_module
 
 router = APIRouter()
@@ -95,7 +95,7 @@ def _brand_params(brand_id: str | None) -> dict[str, Any] | None:
 @router.get("/api/characters", dependencies=[require_module("characters")])
 def list_characters(request: Request, brand_id: str | None = Query(None)):
     """List characters visible to the acting brand (owner + active)."""
-    if brand_id is None:
+    if brand_id is None and not module_registered(_MODULE):
         return resources.characters()
     return _call(request, "GET", "/characters", params=_brand_params(brand_id))
 
@@ -103,7 +103,7 @@ def list_characters(request: Request, brand_id: str | None = Query(None)):
 @router.get("/api/characters/{character_id}", dependencies=[require_module("characters")])
 def get_character(request: Request, character_id: str, brand_id: str | None = Query(None)):
     """Get a single character with its full profile."""
-    if brand_id is None:
+    if brand_id is None and not module_registered(_MODULE):
         return resources.get_character(character_id)
     return _call(
         request,
@@ -122,13 +122,13 @@ async def create_character(request: Request, response: Response, brand_id: str |
         body = {}
     if not isinstance(body, dict):
         raise HTTPException(422, "Request body must be a JSON object")
-    if brand_id is None:
+    if brand_id is None and not module_registered(_MODULE):
         response.status_code = 200
         return await run_in_threadpool(resources.create_character, _legacy_config(body))
     if not body.get("name"):
         raise HTTPException(422, "name is required")
     return await run_in_threadpool(
-        _call, request, "POST", "/characters", params={"brand_id": brand_id}, json_body=body,
+        _call, request, "POST", "/characters", params=_brand_params(brand_id), json_body=body,
     )
 
 
@@ -143,14 +143,14 @@ async def update_character(
         body = {}
     if not isinstance(body, dict):
         raise HTTPException(422, "Request body must be a JSON object")
-    if brand_id is None:
+    if brand_id is None and not module_registered(_MODULE):
         return await run_in_threadpool(resources.put_character, character_id, _legacy_config(body))
     return await run_in_threadpool(
         _call,
         request,
         "PUT",
         f"/characters/{_segment(character_id)}",
-        params={"brand_id": brand_id},
+        params=_brand_params(brand_id),
         json_body=body,
     )
 
@@ -158,13 +158,13 @@ async def update_character(
 @router.delete("/api/characters/{character_id}", dependencies=[require_module("characters")])
 def delete_character(request: Request, character_id: str, brand_id: str | None = Query(None)):
     """Delete a character (owner only, no remaining references)."""
-    if brand_id is None:
+    if brand_id is None and not module_registered(_MODULE):
         return resources.delete_character(character_id)
     return _call(
         request,
         "DELETE",
         f"/characters/{_segment(character_id)}",
-        params={"brand_id": brand_id},
+        params=_brand_params(brand_id),
     )
 
 
@@ -175,7 +175,7 @@ def activate_character(request: Request, character_id: str, brand_id: str = Quer
         request,
         "POST",
         f"/characters/{_segment(character_id)}/activate",
-        params={"brand_id": brand_id},
+        params=_brand_params(brand_id),
     )
 
 
@@ -186,14 +186,14 @@ def deactivate_character(request: Request, character_id: str, brand_id: str = Qu
         request,
         "POST",
         f"/characters/{_segment(character_id)}/deactivate",
-        params={"brand_id": brand_id},
+        params=_brand_params(brand_id),
     )
 
 
 @router.get("/api/characters/{character_id}/references", dependencies=[require_module("characters")])
 def list_references(request: Request, character_id: str, brand_id: str | None = Query(None)):
     """List reference images of a character the acting brand may read."""
-    if brand_id is None:
+    if brand_id is None and not module_registered(_MODULE):
         return resources.character_references(character_id)
     return _call(
         request,
@@ -213,7 +213,7 @@ async def upload_reference(
     also accepts ``{"data_base64": ...}``. The raw form is re-encoded as
     JSON so the Gateway forwards one uniform content type.
     """
-    if brand_id is None:
+    if brand_id is None and not module_registered(_MODULE):
         response.status_code = 200
         return await resources.upload_character_reference(character_id, request)
     if request.headers.get("content-type", "").startswith("application/json"):
@@ -234,7 +234,7 @@ async def upload_reference(
         request,
         "POST",
         f"/characters/{_segment(character_id)}/references",
-        params={"brand_id": brand_id},
+        params=_brand_params(brand_id),
         json_body=payload,
         extra_headers={"content-type": "application/json"},
     )
@@ -243,13 +243,13 @@ async def upload_reference(
 @router.delete("/api/characters/{character_id}/references/{filename}", dependencies=[require_module("characters")])
 def delete_reference(request: Request, character_id: str, filename: str, brand_id: str | None = Query(None)):
     """Delete one reference image (owner only)."""
-    if brand_id is None:
+    if brand_id is None and not module_registered(_MODULE):
         return resources.delete_character_reference(character_id, filename)
     return _call(
         request,
         "DELETE",
         f"/characters/{_segment(character_id)}/references/{_segment(filename)}",
-        params={"brand_id": brand_id},
+        params=_brand_params(brand_id),
     )
 
 
@@ -288,7 +288,7 @@ async def character_knowledge_context(
         request,
         "POST",
         f"/characters/{_segment(character_id)}/context",
-        params={"brand_id": brand_id},
+        params=_brand_params(brand_id),
         json_body=body,
     )
 

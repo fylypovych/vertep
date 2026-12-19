@@ -13,10 +13,9 @@ from fastapi import HTTPException
 from adapters.telegram import TelegramAdapter
 from core.api.job_helpers import (
     _prepare_and_dispatch,
-    _enqueue_publish_task,
-    _has_publisher_worker,
 )
-from core.artifacts import register_artifact
+from core import brand_store
+from core.api.job_helpers.actions import await_revision, register_input, record_input_failure
 from core.configuration import (
     DefaultCharacterError,
     default_character_id,
@@ -26,10 +25,7 @@ from core.configuration import (
 from core.job_status_text import job_status_text
 from core.models import (
     JobStatus,
-    StageName,
-    StageStatus,
 )
-from core.orchestration import transition_stage
 from core.pipeline import _finalize_video_regenerate
 from core.state import (
     _telegram_pending_brands,
@@ -79,13 +75,13 @@ def _module_characters(brand_id: str):
     None when the optional module is not in use (configuration characters only, like a
     Web UI job); _MODULE_UNAVAILABLE when a READY module does not answer."""
     import httpx
-    from core.module.gateway import call_module
+    from core.module.gateway import call_module, module_registered
     try:
         answer = call_module("characters", "GET", "/characters", {"brand_id": brand_id})
     except (httpx.HTTPError, ValueError):
         return _MODULE_UNAVAILABLE
     if answer is None:
-        return None
+        return _MODULE_UNAVAILABLE if module_registered("characters") else None
     if answer[0] != 200 or not isinstance(answer[1], list):
         return _MODULE_UNAVAILABLE
     return [{"id": item["id"], "name": item.get("name") or item["id"]}
@@ -147,10 +143,11 @@ def _handle_approve_job(callback: dict, chat_id: str, job_id: str) -> dict:
         return TelegramAdapter().answer_callback(callback_id, "Job not found")
     if job.approval_status == "approved":
         return TelegramAdapter().answer_callback(callback_id, f"{job_id} вже схвалено.")
-    job.approval_status = "approved"
-    job.status = JobStatus.READY
-    store.update(job, JobStatus.READY, "APPROVED via Telegram")
-    channels = store.repository.list_channels(job.brand_id)
+    from core.api.jobs import approve_job
+    if job.status != JobStatus.PENDING_APPROVAL:
+        return TelegramAdapter().answer_callback(callback_id, "Завдання не очікує погодження")
+    approve_job(job_id)
+    channels = brand_store.list_channels(job.brand_id)
     active_channels = [ch for ch in channels if ch.enabled]
     if not active_channels:
         TelegramAdapter().send_message(
@@ -173,8 +170,10 @@ def _handle_reject_job(callback: dict, chat_id: str, job_id: str) -> dict:
     job = store.jobs.get(job_id)
     if not job:
         return TelegramAdapter().answer_callback(callback_id, "Job not found")
-    job.approval_status = "rejected"
-    store.update(job, JobStatus.CANCELLED, "REJECTED via Telegram")
+    from core.api.jobs import cancel_job
+    if job.status != JobStatus.PENDING_APPROVAL:
+        return TelegramAdapter().answer_callback(callback_id, "Завдання не очікує погодження")
+    cancel_job(job_id)
     return TelegramAdapter().answer_callback(callback_id, f"{job_id} відхилено")
 
 
@@ -184,7 +183,7 @@ def _handle_publish_channel(callback: dict, chat_id: str, payload: str) -> dict:
     job = store.jobs.get(job_id)
     if not job:
         return TelegramAdapter().answer_callback(callback_id, "Job not found")
-    channel = store.repository.get_channel(channel_id)
+    channel = brand_store.get_channel(channel_id)
     if not channel:
         return TelegramAdapter().answer_callback(callback_id, "Канал не знайдено")
     result = _publish_to_channel(job, channel)
@@ -203,7 +202,7 @@ def _handle_publish_all(callback: dict, chat_id: str, job_id: str) -> dict:
     job = store.jobs.get(job_id)
     if not job:
         return TelegramAdapter().answer_callback(callback_id, "Job not found")
-    channels = [ch for ch in store.repository.list_channels(job.brand_id) if ch.enabled]
+    channels = [ch for ch in brand_store.list_channels(job.brand_id) if ch.enabled]
     results = []
     statuses = []
     for channel in channels:
@@ -232,44 +231,9 @@ def _handle_publish_all(callback: dict, chat_id: str, job_id: str) -> dict:
 
 def _publish_to_channel(job, channel) -> dict:
     # Repeated/cross-device callbacks must not race the durable per-channel map.
+    from core.api.job_helpers.publish import publish_exact_channel
     with store.lock:
-        return _publish_to_channel_locked(job, channel)
-
-
-def _publish_to_channel_locked(job, channel) -> dict:
-    if job.approval_status != "approved":
-        return {"status": "REJECTED", "error": "Job не схвалено для публікації"}
-    if not _has_publisher_worker(store):
-        return {"status": "NOT_CONFIGURED", "error": "Publisher Worker не зареєстровано; публікація неможлива без Publisher Worker"}
-    from core.api.job_helpers.publish import publish_dispatch_key
-    from core.publishing_targets import exact_brand_channel
-    record = exact_brand_channel(job.brand_id, channel.channel_type, channel.channel_id)
-    if record is None:
-        return {"status": "REJECTED", "error": "Канал не належить бренду або вимкнений"}
-    key = publish_dispatch_key(record.channel_type, record.channel_id)
-    receipts = getattr(job, "publication_results", None) or {}
-    receipt = receipts.get(key)
-    legacy = receipts.get(record.channel_type)
-    if legacy and legacy.get("status") == "PUBLISHED" and not receipt:
-        if legacy.get("channel_id") == record.channel_id or legacy.get("target") == record.target:
-            receipt = legacy
-        elif not (legacy.get("channel_id") or legacy.get("target")):
-            return {"status": "REJECTED", "error": "Попередня публікація не має ID каналу; перевірте її перед повтором"}
-    if receipt and receipt.get("status") == "PUBLISHED":
-        return {"status": "PUBLISHED", "channel": record.channel_type, "channel_id": record.channel_id,
-                "remote_id": receipt.get("remote_id"), "url": receipt.get("url"),
-                "duplicate": True}
-    in_flight = set((getattr(job, "publish_task_ids", None) or {}).values())
-    if key in in_flight or record.channel_type in in_flight:
-        return {"status": "QUEUED", "channel": record.channel_type, "channel_id": record.channel_id, "duplicate": True}
-    queued = _enqueue_publish_task(store, job, record.channel_type, target=record.target, channel_record=record)
-    if queued is None:
-        return {"status": "NOT_CONFIGURED", "error": f"Publisher для {channel.channel_type} не налаштовано"}
-    if job.status != JobStatus.PUBLISHING:
-        transition_stage(job, StageName.PUBLISH, StageStatus.RUNNING)
-        store.update(job, JobStatus.PUBLISHING,
-                                  f"PUBLISHING {channel.channel_type} via Publisher Worker")
-    return {"status": "QUEUED", "task_id": queued["task_id"], "channel": channel.channel_type}
+        return publish_exact_channel(store, job, channel)
 
 
 def _send_approval_request(job) -> None:
@@ -297,8 +261,7 @@ def _save_telegram_attachments(job, message: dict, root: Path) -> None:
         reference = root / job.job_id / "references" / "telegram.json"
         reference.parent.mkdir(parents=True, exist_ok=True)
         reference.write_text(json.dumps(attachments, ensure_ascii=False, indent=2), encoding="utf-8")
-        register_artifact(job, root, reference, "input", workflow="telegram:webhook")
-        store.event(job, "TELEGRAM REFERENCES RECORDED")
+        register_input(job, root, reference, workflow="telegram:webhook")
     adapter = TelegramAdapter()
     file_ids = []
     if message.get("photo"):
@@ -314,9 +277,9 @@ def _save_telegram_attachments(job, message: dict, root: Path) -> None:
                 if downloaded.exists():
                     downloaded = downloaded.with_name(f"{downloaded.stem}-{hashlib.sha256(data).hexdigest()[:8]}{downloaded.suffix}")
                 downloaded.write_bytes(data)
-                register_artifact(job, root, downloaded, "input", workflow="telegram:download")
+                register_input(job, root, downloaded, workflow="telegram:download")
             except Exception as error:
-                store.event(job, f"TELEGRAM DOWNLOAD FAILED: {error}")
+                record_input_failure(job, error)
 
 
 def _create_job_from_telegram(pending: dict, brand_id: str, character_id: str | None = None):
@@ -343,32 +306,14 @@ def _create_job_from_telegram(pending: dict, brand_id: str, character_id: str | 
     from core.system_state import jobs_may_be_created
     if not jobs_may_be_created():
         raise HTTPException(503, "Створення завдань тимчасово вимкнено поточним станом системи. Спробуйте пізніше.")
-    # The character comes from the Characters module, checked exactly as for a Web UI job.
-    from core.api.jobs import _check_character_module, _load_character_for_job
-    characters_root = Path(os.getenv("CHARACTERS_ROOT", "characters"))
-    missing = missing_character_files(characters_root, character_id)
-    if missing and (characters_root / character_id).is_dir():
-        # i.0.0.4.85: a Telegram job is a new job too; an incomplete character is refused.
-        raise HTTPException(422, f"Character {character_id!r} is incomplete: missing {', '.join(missing)}")
-    character_owner = _check_character_module(character_id, brand_id)
+    from core.api.jobs import create_job_record
+    from core.models import JobCreate
     try:
-        character = _load_character_for_job(characters_root, character_id)
-    except Exception as error:
-        raise HTTPException(400, f"Unknown character: {character_id}") from error
-    generation = character.generation if hasattr(character, 'generation') else {}
-    workflow = generation.get("workflow") if isinstance(generation, dict) else getattr(character, 'workflow', None)
-    job = store.create(text, character_id, int(os.getenv("TELEGRAM_DEFAULT_PRIORITY", "5")), source, workflow=workflow)
-    job.brand_id = brand_id
-    job.approval_status = "pending"
-    if character_owner and character_owner != brand_id:
-        # Material of another brand's character: publication needs that brand's approval.
-        job.character_owner_brand = character_owner
-    # A Telegram job follows the same chain as a Web UI job: NEW -> script -> storyboard.
-    from core.system_state import dispatch_allowed, get_system_state
-    if dispatch_allowed():
-        store.update(job, JobStatus.NEW, f"JOB CREATED for brand {brand_id or 'default'}")
-    else:
-        store.update(job, JobStatus.WAITING_FOR_SYSTEM, f"WAITING FOR SYSTEM: {get_system_state()['state']}")
+        request = JobCreate(topic=text, character_id=character_id, brand_id=brand_id, source=source,
+                            priority=int(os.getenv("TELEGRAM_DEFAULT_PRIORITY", "5")))
+    except ValueError as error:
+        raise HTTPException(422, "Перевірте тему, бренд, персонажа й пріоритет завдання.") from error
+    job = create_job_record(request, defer_dispatch=True)
     if source_id:
         store.repository.record_telegram_update(chat_id, source_id, message)
     if pending.get("attachments"):
@@ -411,10 +356,7 @@ def _handle_storyboard_callback(callback: dict, chat_id: str, action: str, paylo
             if job.storyboard_revision_chat_id and job.storyboard_revision_version:
                 from core.storyboard import StoryboardConflict
                 raise StoryboardConflict("Правки до розкадровки вже очікують на повідомлення")
-            job.storyboard_revision_chat_id = chat_id
-            job.storyboard_revision_version = version
-            job.storyboard_image_revision_pending = False
-            store.event(job, f"STORYBOARD {version} AWAITS REVISION TEXT")
+            await_revision(job, "storyboard", chat_id, version)
             text = "Надішліть одним повідомленням, що потрібно змінити."
         elif action == "sb_img_ok":
             job = service.approve_images(job_id, version, f"telegram:{chat_id}", expected_image_version=image_version)
@@ -423,11 +365,6 @@ def _handle_storyboard_callback(callback: dict, chat_id: str, action: str, paylo
         elif action == "sb_img_regen":
             service.request_image_revision(job_id, version, f"telegram:{chat_id}", None, None, expected_image_version=image_version)
             text = "🔁 Перегенеровую всі превʼю розкадровки."
-            job = store.jobs.get(job_id)
-            if job:
-                sb = next((s for s in job.storyboards if s.version == version), None)
-                if sb and all(s.image_artifact_id for s in sb.scenes):
-                    sb.image_status = "ready"
         elif action == "sb_img_edit":
             job = store.jobs.get(job_id)
             if not job or job.active_storyboard_version != version:
@@ -436,10 +373,7 @@ def _handle_storyboard_callback(callback: dict, chat_id: str, action: str, paylo
             if job.storyboard_revision_chat_id and job.storyboard_image_revision_pending:
                 from core.storyboard import StoryboardConflict
                 raise StoryboardConflict("Правки до превʼю вже очікують на повідомлення")
-            job.storyboard_revision_chat_id = chat_id
-            job.storyboard_revision_version = version
-            job.storyboard_image_revision_pending = True
-            store.event(job, f"IMAGE STORYBOARD {version} AWAITS REVISION TEXT")
+            await_revision(job, "storyboard", chat_id, version, images=True)
             text = "Надішліть правки до превʼю одним повідомленням."
         elif action == "sb_img_scene":
             service.request_image_revision(job_id, version, f"telegram:{chat_id}", [scene_index] if scene_index else None, None, expected_image_version=image_version)
@@ -483,9 +417,7 @@ def _handle_script_callback(callback: dict, chat_id: str, action: str, payload: 
                 raise ValueError(f"Сценарій не очікує правок (status={job.status.value})")
             if job.script_revision_pending and job.script_revision_chat_id:
                 raise ValueError("Правки до сценарію вже очікують на повідомлення")
-            job.script_revision_chat_id = chat_id
-            job.script_revision_pending = True
-            store.event(job, f"SCRIPT AWAITS REVISION TEXT")
+            await_revision(job, "script", chat_id)
             text = "Надішліть одним повідомленням, що потрібно змінити у сценарії."
         elif action == "sc_regen":
             if job.status in {JobStatus.SCRIPT_REVISION_REQUESTED, JobStatus.SCRIPT_PENDING_APPROVAL}:
@@ -499,7 +431,10 @@ def _handle_script_callback(callback: dict, chat_id: str, action: str, payload: 
             else:
                 text = f"Неможливо перегенерувати: {job_status_text(job.status)}"
         elif action == "sc_reject":
-            store.update(job, JobStatus.CANCELLED, "SCRIPT REJECTED via Telegram")
+            if job.status != JobStatus.SCRIPT_PENDING_APPROVAL:
+                raise ValueError(f"Cannot reject script in status {job.status.value}")
+            from core.api.jobs import cancel_job
+            cancel_job(job_id)
             text = f"❌ Сценарій {job_id} відхилено."
         else:
             text = f"Невідома дія: {action}"
@@ -537,9 +472,7 @@ def _handle_video_callback(callback: dict, chat_id: str, action: str, payload: s
                 raise ValueError(f"Відео не очікує правок (status={job.status.value})")
             if job.video_revision_pending and job.video_revision_chat_id:
                 raise ValueError("Правки до відео вже очікують на повідомлення")
-            job.video_revision_chat_id = chat_id
-            job.video_revision_pending = True
-            store.event(job, "VIDEO AWAITS REVISION TEXT")
+            await_revision(job, "video", chat_id)
             text = "Надішліть одним повідомленням, що потрібно змінити у відео."
         elif action == "vid_regen":
             if job.video_regenerating:
@@ -558,7 +491,10 @@ def _handle_video_callback(callback: dict, chat_id: str, action: str, payload: s
         elif action == "vid_reject":
             if expected_version is not None and expected_version != job.active_video_version:
                 raise ValueError(f"Stale video rejection: expected v{expected_version}, active is v{job.active_video_version}")
-            store.update(job, JobStatus.CANCELLED, "VIDEO REJECTED via Telegram")
+            if job.status != JobStatus.VIDEO_PENDING_APPROVAL:
+                raise ValueError(f"Cannot reject video in status {job.status.value}")
+            from core.api.jobs import cancel_job
+            cancel_job(job_id)
             text = f"❌ Відео {job_id} відхилено."
         else:
             text = f"Невідома дія: {action}"

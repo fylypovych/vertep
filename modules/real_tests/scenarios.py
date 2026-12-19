@@ -21,7 +21,7 @@ from __future__ import annotations
 import os
 from typing import Any, Callable
 
-from ..health_checks import (
+from core.health_checks import (
     check_comfyui,
     check_core_api,
     check_docker,
@@ -35,8 +35,8 @@ from ..health_checks import (
     check_monitoring,
     check_tcp,
 )
-from ..node_registry import registered_nodes
-from ..version import application_version
+from core.node_registry import registered_nodes
+from core.version import application_version
 from .models import CheckStatus
 
 
@@ -46,7 +46,7 @@ CheckFn = Callable[[], tuple[bool, str]]
 def _check_node_connectivity() -> tuple[bool, str]:
     nodes = registered_nodes()
     if not nodes:
-        from ..health_checks import effective_health_component
+        from core.health_checks import effective_health_component
         if effective_health_component() == "core":
             return True, "no remote nodes expected on core-only"
         return False, "no registered nodes"
@@ -71,7 +71,7 @@ def _check_worker_enrollment() -> tuple[bool, str]:
 
 
 def _check_health_core() -> tuple[bool, str]:
-    from ..health_checks import health_status, run_checks
+    from core.health_checks import health_status, run_checks
     checks = run_checks()
     status = health_status(checks)
     return status == "HEALTHY", status
@@ -126,7 +126,7 @@ NOT_APPLICABLE = "not_applicable:"
 def _gpu_stand() -> bool:
     """The stand has a GPU or runs the image module / ComfyUI runtime (else GPU checks do not apply)."""
     import json
-    from ..first_run import config_root, runtime_hardware
+    from core.first_run import config_root, runtime_hardware
     if str((runtime_hardware().get("gpu") or {}).get("vendor", "none")).lower() not in {"", "none"}:
         return True
     try:
@@ -309,12 +309,12 @@ def find_scenario(rt_id: str | None = None) -> dict | None:
 
 
 def hardware_summary() -> dict[str, Any]:
-    from ..first_run import runtime_hardware
+    from core.first_run import runtime_hardware
     return runtime_hardware()
 
 
 def core_node_id() -> str | None:
-    from ..first_run import installation
+    from core.first_run import installation
     return installation().get("installation_id")
 
 

@@ -33,6 +33,7 @@ api:
     - "/alerts/{id}/fire"
     - "/alerts/{id}/resolve"
     - "/health-checks"
+    - "/health/core/history"
     - "/logs"
     - "/stats"
     - "/settings/retention"

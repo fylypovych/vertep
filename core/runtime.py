@@ -4,8 +4,6 @@ from core.api.job_helpers import _job_is_due
 from core.api.job_helpers import _prepare_and_dispatch
 from core.api.job_helpers import _recover_stale_workers
 from core.api.job_helpers import _scene_for_task
-from core.configuration import load_character
-from core.configuration import read_json
 from core.maintenance import cleanup_jobs
 from core.maintenance import cleanup_temporary_files
 from core.maintenance import cleanup_work_files
@@ -91,12 +89,11 @@ def handle_expired_storyboard_lease(store, task: dict) -> bool:
         # burning the same budget and reuses the pinned revision instead of a
         # stale ``revision_request`` from a superseded version.
         from .storyboard import build_storyboard_prompt
-        from .configuration import load_character, read_json
+        from .configuration import job_character
         import os as _os
-        from pathlib import Path as _Path
-        character = load_character(_Path(_os.getenv("CHARACTERS_ROOT", "characters")), job.character_id).model_dump()
-        from .brand_store import get_brand
-        brand = get_brand(job.brand_id) or {}
+        character = job_character(job).model_dump()
+        from .configuration import job_brand
+        brand = job_brand(job)
         active_revision = getattr(job, "storyboard_active_revision", None)
         prompt = build_storyboard_prompt(job, character, brand, active_revision)
         version = (job.storyboards[-1].version + 1 if job.storyboards else 1)
@@ -309,7 +306,7 @@ async def _watchdog_tick() -> None:
             await asyncio.to_thread(store.update, job, JobStatus.NEW, "SYSTEM RETURNED TO NORMAL")
         if (job.status == JobStatus.NEW and job.job_id not in _preparing
                 and await asyncio.to_thread(_job_is_due, job)):
-            # The scheduler call yields the loop, so the Job may have changed.
+            # The due check yields the loop, so the Job may have changed.
             if job.status != JobStatus.NEW or job.job_id not in store.jobs:
                 continue
             await asyncio.to_thread(store.update, job, JobStatus.SCRIPTING, "SCHEDULED JOB STARTED")

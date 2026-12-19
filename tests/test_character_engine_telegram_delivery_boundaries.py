@@ -5,8 +5,8 @@ import os
 
 import pytest
 
-from core.telegram import character_bot
-from core.telegram.character_bot_outbox import ReplyOutbox
+from modules.telegram import character_bot
+from modules.telegram.character_bot_outbox import ReplyOutbox
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX private outbox")
 KEY = b"fixture-only-outbox-key-material"

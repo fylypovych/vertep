@@ -15,8 +15,6 @@ IMAGE_KEYS = {
     "web-ui": "VERTEP_WEB_UI_IMAGE",
     "core": "VERTEP_CORE_IMAGE",
     "license-manager": "VERTEP_LICENSE_MANAGER_IMAGE",
-    "dispatcher": "VERTEP_DISPATCHER_IMAGE",
-    "scheduler": "VERTEP_SCHEDULER_IMAGE",
     "certificate-manager": "VERTEP_CERTIFICATE_MANAGER_IMAGE",
     "worker": "VERTEP_WORKER_IMAGE",
     "tts": "VERTEP_TTS_IMAGE",

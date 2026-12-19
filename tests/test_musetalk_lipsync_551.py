@@ -18,7 +18,6 @@ from adapters.media_integrity import MediaIntegrityError
 from adapters.providers import LipSyncProvider, MuseTalkProvider, provider_matrix, providers
 from adapters.providers.lipsync_backends import LIPSYNC_CONTRACT_FORMAT
 from core.api.nodes import CAPABILITY_BACKENDS
-from core.character_references import save_reference
 from core.dispatcher import Dispatcher, TASK_MIN_VRAM_MB, TaskRequest, available_worker
 from core.models import Job, JobStatus
 from core.outbound_only import inbound_port_violations
@@ -244,13 +243,13 @@ def test_musetalk_service_health_and_lipsync(monkeypatch, tmp_path):
 
 
 def test_worker_execute_lipsync_with_character_ref_and_audio_contract(monkeypatch, tmp_path):
-    monkeypatch.setenv("CHARACTERS_ROOT", str(tmp_path / "characters"))
     monkeypatch.setenv("MUSETALK_URL", "http://musetalk:8102")
     png = _make_valid_png()
     wav = _make_valid_wav()
     mp4 = _make_valid_mp4()
 
-    save_reference("kozak", png)
+    monkeypatch.setattr("worker.role_executor._fetch_character_references",
+                        lambda task: [(entry["filename"], png) for entry in task["character_references"]])
 
     class _FakeResp:
         def raise_for_status(self):
@@ -294,6 +293,7 @@ def test_worker_execute_lipsync_with_character_ref_and_audio_contract(monkeypatc
         {
             "task": "lipsync",
             "character_id": "kozak",
+            "character_references": [{"filename": "portrait.png", "sha256": hashlib.sha256(png).hexdigest()}],
             "scene_id": "s1",
             "audio_artifact": audio_artifact,
         },

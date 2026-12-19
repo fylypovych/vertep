@@ -1922,7 +1922,7 @@ def test_telegram_polling_service_init_without_offset_file_uses_config_root(tmp_
     startup, leaving vertep-core-1 unhealthy.
     """
     from adapters.telegram import TelegramPollingService
-    import adapters.telegram as telegram_module
+    import modules.telegram.polling as telegram_module
 
     config_dir = tmp_path / "config"
     monkeypatch.setattr(telegram_module, "config_root", lambda: config_dir)
@@ -1998,6 +1998,7 @@ def test_telegram_webhook_creates_job_with_character_workflow(tmp_path, monkeypa
     workflows_root = tmp_path / "workflows"
     (workflows_root / "image").mkdir(parents=True, exist_ok=True)
     (workflows_root / "image" / "custom.json").write_text(json.dumps({"nodes": {}}), encoding="utf-8")
+    monkeypatch.setattr("core.state.workflow_registry.root", workflows_root)
 
     # Create brand
     brands_root = tmp_path / "brands"

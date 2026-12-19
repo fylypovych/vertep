@@ -571,7 +571,7 @@ def test_tts_character_profile_outage_never_marks_voice_ready(monkeypatch, tmp_p
     def unavailable(*_args, **_kwargs):
         raise OSError("Characters service is offline")
 
-    monkeypatch.setattr(dispatch, "load_character", unavailable)
+    monkeypatch.setattr(dispatch, "job_character", unavailable)
     dispatch._dispatch_tts(store, job)
     assert job.status == JobStatus.FAILED
     assert job.stages["TTS"].status == StageStatus.FAILED
@@ -585,7 +585,7 @@ def test_tts_explicit_none_is_a_valid_skip(monkeypatch, tmp_path):
 
     job, _ = _voice_job_with_budget(monkeypatch, tmp_path)
     job.status = JobStatus.TTS_GENERATING
-    monkeypatch.setattr(dispatch, "load_character", lambda *_args, **_kwargs: SimpleNamespace(voice={"provider": "none"}))
+    monkeypatch.setattr(dispatch, "job_character", lambda *_args, **_kwargs: SimpleNamespace(voice={"provider": "none"}))
     monkeypatch.setattr(dispatch, "_ordered_scene_files", lambda _job: [])
     dispatch._dispatch_tts(store, job)
     assert job.status == JobStatus.TTS_READY

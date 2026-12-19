@@ -5,11 +5,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 import sqlite3
 
-from .photo_post_import import ImportRow
+from base64 import b64encode
+from io import BytesIO
+
+from PIL import Image
+
+from .photo_post_import import ImportRow, parse_photo_import
 
 
 class PhotoPostStore:
-    """A local CORE-only ledger. Uniqueness is scoped to the owning brand."""
+    """Publisher draft storage. Uniqueness is scoped to the owning brand."""
 
     def __init__(self, path: Path):
         self.path = path
@@ -68,3 +73,47 @@ class PhotoPostStore:
                 "SELECT photo FROM photo_drafts WHERE brand_id = ? AND id = ?", (brand_id, draft_id),
             ).fetchone()
             return row[0] if row is not None else None
+
+    @staticmethod
+    def draft_content(db, brand_id: str, draft_id: str):
+        return db.execute(
+            "SELECT text, photo FROM photo_drafts WHERE brand_id=? AND id=?", (brand_id, draft_id)
+        ).fetchone()
+
+    @staticmethod
+    def draft_exists(db, brand_id: str, draft_id: str) -> bool:
+        return db.execute(
+            "SELECT 1 FROM photo_drafts WHERE brand_id=? AND id=?", (brand_id, draft_id)
+        ).fetchone() is not None
+
+
+def _thumbnail(photo: bytes) -> str:
+    with Image.open(BytesIO(photo), formats=["JPEG"]) as image:
+        image.thumbnail((128, 128))
+        output = BytesIO()
+        image.convert("RGB").save(output, "JPEG", quality=60)
+    return b64encode(output.getvalue()).decode("ascii")
+
+
+def process_import(posts: PhotoPostStore, brand_id: str, document: bytes, images: bytes, save: bool) -> dict:
+    rows = parse_photo_import(document, images, posts.known(brand_id))
+    added = posts.save(brand_id, rows) if save else set()
+    public_rows = []
+    thumbnails: dict[int, str] = {}
+    for row in rows:
+        status = "duplicate" if save and row.status == "ready" and row.key not in added else row.status
+        item = {"key": row.key, "text": row.text, "filename": row.filename,
+                "status": status, "error": row.error}
+        if not save and row.status == "ready" and row.photo is not None:
+            photo_key = id(row.photo)
+            if photo_key not in thumbnails:
+                thumbnails[photo_key] = _thumbnail(row.photo)
+            item["thumbnail_base64"] = thumbnails[photo_key]
+        public_rows.append(item)
+    return {
+        "rows": public_rows,
+        "ready_count": sum(row["status"] == "ready" for row in public_rows),
+        "duplicate_count": sum(row["status"] == "duplicate" for row in public_rows),
+        "error_count": sum(row["status"] == "error" for row in public_rows),
+        "draft_ids": sorted(added),
+    }

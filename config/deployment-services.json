@@ -1,5 +1,5 @@
 {
-  "core": ["proxy", "web-ui", "core", "license-manager", "dispatcher", "scheduler", "certificate-manager", "migrate", "postgres", "redis", "update-agent", "samba"],
+  "core": ["proxy", "web-ui", "core", "license-manager", "certificate-manager", "migrate", "postgres", "redis", "update-agent", "samba"],
   "worker": ["worker", "update-agent"],
   "modules": {
     "image": ["comfyui"],
@@ -10,7 +10,7 @@
     "monitoring": ["monitoring", "node-exporter", "log-store", "log-collector", "grafana"]
   },
   "execution": {
-    "core": {"label": "Core", "capabilities": ["orchestration", "scheduling", "license_management"], "modules": ["core", "api", "dispatcher", "scheduler", "redis", "postgresql", "web_ui", "license_manager", "certificate_manager", "update_agent"]},
+    "core": {"label": "Core", "capabilities": ["orchestration", "scheduling", "license_management"], "modules": ["core", "api", "redis", "postgresql", "web_ui", "license_manager", "certificate_manager", "update_agent"]},
     "image": {"label": "Image", "capabilities": ["image_generation", "image_upscale", "controlnet", "inpainting", "video_generation", "video_assembly"], "modules": ["worker", "comfyui", "cuda_runtime", "update_agent"]},
     "text": {"label": "Text", "capabilities": ["text_generation", "video_assembly"], "modules": ["worker", "ollama", "llm_runtime", "update_agent"]},
     "audio": {"label": "Audio", "capabilities": ["speech_synthesis"], "modules": ["worker", "tts_runtime", "voice_models", "update_agent"]},

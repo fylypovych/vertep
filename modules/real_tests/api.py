@@ -12,7 +12,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import secrets
 from threading import Lock
 import time
@@ -21,28 +20,22 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from ..real_tests.runner import DESTRUCTIVE_CHECKS, RealTestRunner
-from ..real_tests.scenarios import available_checks, load_scenarios
-from ..real_tests.storage import get_test_run, list_test_runs, update_test_run
-from ..system_state import operation_allowed
-from ..version import application_version
+from core.lab_connection import lab_token_valid
+from .runner import DESTRUCTIVE_CHECKS, RealTestRunner
+from .scenarios import available_checks, load_scenarios
+from .storage import get_test_run, list_test_runs, update_test_run
+from core.system_state import operation_allowed
+from core.version import application_version
 
 
 router = APIRouter()
 
 
-def lab_token_valid(supplied: str) -> bool:
-    """The LAB connection token (#491) — the one credential the LAB holds for CORE."""
-    import secrets
-    from ..lab_connection import lease_token_valid
-    token = os.getenv("LAB_LEASE_TOKEN", "")
-    return bool(supplied) and ((bool(token) and secrets.compare_digest(supplied, token))
-                               or lease_token_valid(supplied))
 _runner: RealTestRunner | None = None
 _run_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="real-test-run")
 _logger = logging.getLogger(__name__)
 
-# Shared with core.real_tests.runner (single source of truth, i.0.0.0.96).
+# Shared with modules.real_tests.runner (single source of truth, i.0.0.0.96).
 _DESTRUCTIVE_CHECKS = DESTRUCTIVE_CHECKS
 
 
@@ -51,13 +44,6 @@ class RunRequest(BaseModel):
     check_names: list[str] | None = None
     confirm_destructive: bool = False
     confirmation_token: str | None = Field(default=None, max_length=128)
-
-class ErrorReport(BaseModel):
-    timestamp: str
-    error: str
-    user_agent: str | None = None
-    url: str | None = None
-
 
 def _get_runner() -> RealTestRunner:
     global _runner
@@ -76,8 +62,8 @@ def _check_operation() -> None:
 
 def _execute_run(runner: RealTestRunner, run, check_names: list[str] | None,
                  confirmed_plan: dict | None = None) -> None:
-    from ..real_tests.models import TestRunStatus, utc_now
-    from ..logging_config import secret_redact
+    from .models import TestRunStatus, utc_now
+    from core.logging_config import secret_redact
 
     def _terminal_failure(exc: Exception) -> None:
         try:
@@ -94,7 +80,7 @@ def _execute_run(runner: RealTestRunner, run, check_names: list[str] | None,
 
     try:
         if confirmed_plan is not None:
-            from ..real_tests.scenarios import find_scenario
+            from .scenarios import find_scenario
             scenario = find_scenario(rt_id=run.rt_id)
             if scenario is None or _lab_plan(run.rt_id, scenario) != confirmed_plan:
                 raise RuntimeError("The confirmed LAB plan changed before execution")
@@ -113,9 +99,9 @@ def _observe_run(future: Future, test_run_id: str) -> None:
         future.result()
     except Exception:
         _logger.exception("Real test run %s background task failed", test_run_id)
-        from ..real_tests.models import TestRunStatus, utc_now
-        from ..logging_config import secret_redact
-        from ..real_tests.storage import get_test_run, update_test_run
+        from .models import TestRunStatus, utc_now
+        from core.logging_config import secret_redact
+        from .storage import get_test_run, update_test_run
         run = get_test_run(test_run_id)
         if run is not None and run.status == TestRunStatus.RUNNING:
             run.status = TestRunStatus.FAIL
@@ -157,8 +143,8 @@ _LAB_CONFIRMATION_SECONDS = 120
 
 
 def _lab_plan(rt_id: str, scenario: dict) -> dict:
-    from ..real_tests import scenarios as helpers
-    from ..real_tests.runner import _git_commit
+    from . import scenarios as helpers
+    from .runner import _git_commit
     return {"rt_id": rt_id, "name": scenario.get("name", ""),
             "checks": list(scenario.get("checks") or []),
             "core_node_id": helpers.core_node_id(),
@@ -174,7 +160,7 @@ def _plan_fingerprint(plan: dict, credential: str) -> str:
 @router.get("/api/real-tests/scenarios/{rt_id}/lab-confirmation")
 def lab_confirmation(rt_id: str, request: Request):
     _check_operation()
-    from ..real_tests.scenarios import find_scenario
+    from .scenarios import find_scenario
     credential = request.headers.get("x-vertep-lab-token", "")
     if not lab_token_valid(credential):
         raise HTTPException(403, "LAB connection is required")
@@ -201,7 +187,7 @@ def lab_confirmation(rt_id: str, request: Request):
 @router.post("/api/real-tests/run")
 def run_test(payload: RunRequest, request: Request):
     _check_operation()
-    from ..real_tests.scenarios import find_scenario
+    from .scenarios import find_scenario
 
     scenario = find_scenario(rt_id=payload.rt_id)
     requires_confirmation = bool(
@@ -246,12 +232,12 @@ def run_test(payload: RunRequest, request: Request):
     except ValueError as exc:
         # Issue #84: a Runner error may embed provider credentials, so the API
         # response must not echo the raw exception text.
-        from ..logging_config import redact_payload, secret_redact
+        from core.logging_config import redact_payload, secret_redact
 
         raise HTTPException(status_code=404, detail=secret_redact(str(exc))) from exc
     # i.0.0.0.96: persist the pre-execution confirmation with the run.
-    from ..real_tests.models import utc_now as _utc_now
-    from ..real_tests.storage import audit_entry as _audit
+    from .models import utc_now as _utc_now
+    from .storage import audit_entry as _audit
     run.destructive_confirmation = bool(payload.confirm_destructive)
     run.confirmation_timestamp = _utc_now()
     update_test_run(run)
@@ -287,7 +273,7 @@ def scenario_prerequisites(rt_id: str):
     """i.0.0.0.96: describe what a run will actually execute before the user
     confirms it, so destructive checks are visible up front."""
     _check_operation()
-    from ..real_tests.scenarios import find_scenario
+    from .scenarios import find_scenario
     scenario = find_scenario(rt_id=rt_id)
     if scenario is None:
         raise HTTPException(status_code=404, detail="Unknown rt_id")
@@ -328,18 +314,3 @@ def get_run_progress(test_run_id: str):
         "started_at": run.started_at,
         "finished_at": run.finished_at,
     }
-
-
-@router.post("/api/errors/collect")
-def collect_errors(report: ErrorReport):
-    """Collect page errors from Web UI for diagnostics."""
-    # Fail closed: store error metadata, do not expose secrets
-    import logging
-    logger = logging.getLogger("vertep.errors")
-    logger.warning("Collected page error", extra={
-        "timestamp": report.timestamp,
-        "user_agent": report.user_agent,
-        "url": report.url,
-        "error": str(report.error)[:500],
-    })
-    return {"accepted": True}

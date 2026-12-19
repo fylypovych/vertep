@@ -187,7 +187,7 @@ def restore_resource_roots():
 def reset_in_process_api_state(monkeypatch):
     """Do not leak process-local API state between otherwise isolated tests."""
     from core.state import executor, request_windows, setup_request_windows, store, task_queue
-    from core.api.real_tests import _run_executor
+    from modules.real_tests.api import _run_executor
 
     def finish_background_work() -> None:
         _finish_executor_work(_run_executor)

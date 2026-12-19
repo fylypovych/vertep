@@ -30,7 +30,7 @@ REQUIRED_IMAGES = {
     "core", "worker", "comfyui", "tts", "publisher-worker", "backup-service",
     "proxy", "postgres", "redis", "ollama", "monitoring", "grafana",
     "log-store", "log-collector", "update-agent", "license-manager",
-    "dispatcher", "scheduler", "certificate-manager", "moneyprinter",
+    "certificate-manager", "moneyprinter",
     "node-exporter", "stt", "lora-trainer", "musetalk", "samba",
 }
 
@@ -329,7 +329,7 @@ def qualify(root: Path, run_compose: bool = False, artifact_root: Path | None = 
                 "scripts/apply-deployment.py", "installer/vertep-deployment.service",
                 "installer/vertep-deployment.path",
                 "services/tts_service.py", "services/publisher_service.py", "services/backup_service.py",
-                "services/license_service.py", "services/dispatcher_service.py", "services/scheduler_service.py",
+                "services/license_service.py",
                 "services/certificate_service.py",
                 "docker/tts/Dockerfile", "docker/publisher/Dockerfile", "docker/backup/Dockerfile",
                 "docker/proxy/Dockerfile", "docker/proxy/entrypoint.sh", "docker/monitoring/Dockerfile",
@@ -390,7 +390,6 @@ def qualify(root: Path, run_compose: bool = False, artifact_root: Path | None = 
                        "VERTEP_OLLAMA_IMAGE", "VERTEP_MONITORING_IMAGE", "VERTEP_GRAFANA_IMAGE",
                        "VERTEP_LOG_STORE_IMAGE", "VERTEP_LOG_COLLECTOR_IMAGE",
                        "VERTEP_UPDATE_AGENT_IMAGE", "VERTEP_LICENSE_MANAGER_IMAGE",
-                       "VERTEP_DISPATCHER_IMAGE", "VERTEP_SCHEDULER_IMAGE",
                        "VERTEP_CERTIFICATE_MANAGER_IMAGE", "VERTEP_MONEYPRINTER_IMAGE",
                        "VERTEP_STT_IMAGE", "VERTEP_LORA_TRAINER_IMAGE", "VERTEP_MUSETALK_IMAGE",
                        "VERTEP_SAMBA_IMAGE"}

@@ -359,9 +359,24 @@ export abstract class CharactersController implements OnInit {
     });
   }
 
-  runMigration(): void {
-    this.resources.moduleMigrateCharacters().subscribe({
-      next: (result: any) => this.toast.show(`Міграція завершена: ${result.migrated} перенесено, ${result.skipped} пропущено`, 'success'),
+  pendingOwners = signal<string[]>([]);
+  migrationIssues = signal<string[]>([]);
+
+  runMigration(id?: string, owner?: string): void {
+    if (id && (!owner || !this.brands().some(b => b.enabled && b.id === owner))) return;
+    this.resources.moduleMigrateCharacters(id && owner ? { [id]: owner } : {}).subscribe({
+      next: (result) => {
+        this.pendingOwners.set(result.skipped.filter(r => r.reason === 'owner_required').map(r => r.id));
+        this.migrationIssues.set([
+          ...result.errors.map(r => [r.id, r.error].join(' — ')),
+          ...result.skipped.filter(r => r.reason !== 'owner_required' && r.reason !== 'already exists in module database')
+            .map(r => [r.id, r.reason].join(' — ')),
+        ]);
+        if (result.migrated.length) this.loadCharacters();
+        if (!this.pendingOwners().length && !this.migrationIssues().length) {
+          this.toast.show(result.migrated.length ? 'Персонажів перенесено' : 'Немає персонажів для перенесення', 'success');
+        }
+      },
       error: (err) => this.toast.show(err.message || 'Помилка міграції', 'error'),
     });
   }

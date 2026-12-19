@@ -7,7 +7,6 @@ import re
 import time
 from pathlib import Path
 
-import httpx
 
 from adapters.telegram import TelegramAdapter
 from core.api._internal import _sync_internal_api
@@ -92,17 +91,8 @@ def _system_status_text() -> str:
     core_url = os.getenv("CORE_ADDRESS", "")
     core_ok, core_msg = check_core_api(core_url) if core_url else (None, "not configured")
 
-    dispatcher_url = os.getenv("DISPATCHER_URL", "").rstrip("/")
-    # Without a separate Dispatcher service it runs inside CORE: report whether it
-    # actually hands out tasks now instead of an unchecked "running".
     from core.system_state import dispatch_allowed
     dispatcher_ok = "running" if dispatch_allowed() else "paused"
-    if dispatcher_url:
-        dispatcher_ok = "running"
-        try:
-            httpx.get(f"{dispatcher_url}/health", timeout=3).raise_for_status()
-        except httpx.HTTPError:
-            dispatcher_ok = "error"
 
     lines = [
         f"Система: {state_name}",
@@ -312,7 +302,7 @@ def _release_notes_for(version: str) -> list[str]:
     """
     if not version:
         return []
-    root = Path(__file__).resolve().parents[1]
+    root = Path(__file__).resolve().parents[2]
     text = ""
     try:
         text = (root / "releases" / f"{version}.md").read_text(encoding="utf-8")
@@ -340,76 +330,25 @@ def _update_target_version() -> str | None:
 
 
 def _deliver_pending_telegram_notifications() -> None:
-    """Retry final operation delivery after CORE/process restarts."""
-    adapter = TelegramAdapter()
-    for notification in pending_notifications():
-        try:
-            result = adapter.send_message(notification["chat_id"], notification["message"])
-        except Exception as error:
-            logger.warning("Telegram operation notification delivery failed: %s", error)
-            continue
-        if isinstance(result, dict) and result.get("status") == "STUB":
-            # Nothing was delivered (the bot token is not configured), so the
-            # notification has to stay queued for the next attempt
-            # (Issue #174.2).
-            logger.warning("Telegram operation notification was not delivered: %s",
-                           result.get("reason"))
-            continue
-        acknowledge_notification(notification["notification_id"])
+    from modules.telegram.dialogs import deliver_notifications
+    deliver_notifications(TelegramAdapter(), pending_notifications(), acknowledge_notification)
 
 
-def _send_confirmation(chat_id: str, message: str, confirm_data: str,
-                       cancel_data: str = "sys_cancel"):
-    _Adapter = TelegramAdapter
-    _Adapter().send_message(
-        chat_id,
-        message,
-        reply_markup={"inline_keyboard": [
-            [{"text": "✅ Підтвердити", "callback_data": confirm_data}],
-            [{"text": "❌ Скасувати", "callback_data": cancel_data}],
-        ]},
-    )
+def _send_confirmation(chat_id: str, message: str, confirm_data: str, cancel_data: str = "sys_cancel"):
+    from modules.telegram.dialogs import send_confirmation
+    return send_confirmation(TelegramAdapter(), chat_id, message, confirm_data, cancel_data)
 
 
 def _send_system_menu(chat_id: str) -> dict:
-    menu = {
-        "inline_keyboard": [
-            [
-                {"text": "📊 Статус", "callback_data": "sys_status:menu"},
-                {"text": "🔄 Оновлення", "callback_data": "sys_update:menu"},
-                {"text": "🔁 Рестарт", "callback_data": "sys_restart:menu"},
-            ],
-            [
-                {"text": "💾 Резервна копія", "callback_data": "sys_backup:menu"},
-                {"text": "♻️ Відновлення", "callback_data": "sys_restore:menu"},
-                {"text": "🧪 Тест", "callback_data": "sys_test:menu"},
-            ],
-        ]
-    }
-    return TelegramAdapter().send_message(chat_id, "🛠 Керування системою:", reply_markup=menu)
+    from modules.telegram.dialogs import send_system_menu
+    return send_system_menu(TelegramAdapter(), chat_id)
 
 
 def _send_backups_list(chat_id: str, snapshots: list) -> dict:
-    _Adapter = TelegramAdapter
-    lines = [f"⚠️ ПЕРШЕ підтвердження відновлення\nОберіть snapshot:"]
-    keyboard = []
-    for snap in snapshots[:10]:
-        sid = snap.get("snapshot_id", "?")
-        created = snap.get("created_at", "?")
-        size = snap.get("size", "?")
-        keyboard.append([{"text": f"💾 {sid[:18]} ({created[:10]})",
-                          "callback_data": f"sys_restore_select:{sid}"}])
-    keyboard.append([{"text": "❌ Скасувати", "callback_data": "sys_cancel"}])
-    return _Adapter().send_message(chat_id, "\n".join(lines), reply_markup={"inline_keyboard": keyboard})
+    from modules.telegram.dialogs import send_backups_list
+    return send_backups_list(TelegramAdapter(), chat_id, snapshots)
 
 
 def _send_nodes_list(chat_id: str, nodes: list, confirm_prefix: str) -> dict:
-    _Adapter = TelegramAdapter
-    keyboard = []
-    for node in nodes:
-        node_id = node.get("node_id") or node.get("node_name", "?")
-        status = node.get("status", "?")
-        keyboard.append([{"text": f"🖥 {node_id} ({status})",
-                          "callback_data": f"{confirm_prefix}:{node_id}"}])
-    keyboard.append([{"text": "❌ Скасувати", "callback_data": "sys_cancel"}])
-    return _Adapter().send_message(chat_id, "Оберіть вузол:", reply_markup={"inline_keyboard": keyboard})
+    from modules.telegram.dialogs import send_nodes_list
+    return send_nodes_list(TelegramAdapter(), chat_id, nodes, confirm_prefix)

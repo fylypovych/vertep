@@ -11,6 +11,7 @@ from core.system_state import get_system_state
 from core.update_manager import update_status
 from core.version import application_version
 import os
+import httpx
 import psutil
 import secrets
 import socket
@@ -64,6 +65,18 @@ def _get_system_resources() -> dict | None:
         return None
 
 
+def _license_manager_status() -> str:
+    url = os.getenv("LICENSE_MANAGER_URL", "").rstrip("/")
+    if not url:
+        return "not_configured"
+    try:
+        response = httpx.get(f"{url}/health", timeout=1)
+        response.raise_for_status()
+    except (httpx.HTTPError, httpx.InvalidURL):
+        return "unavailable"
+    return "healthy"
+
+
 @router.get("/api/status")
 def system_status():
     try:
@@ -79,6 +92,7 @@ def system_status():
             "queue": {"backend": task_queue.backend, "depth": task_queue.depth(),
                       "inflight": task_queue.inflight_depth(),
                       "dead_letter": len(task_queue.dead_letters())},
+            "license_manager": _license_manager_status(),
             "scheduler": {"pending": len(scheduled), "next_run": scheduled[0] if scheduled else None},
             "orchestration": {"active_jobs": sum(job.status not in {JobStatus.READY, JobStatus.PUBLISHED,
                                                                        JobStatus.FAILED, JobStatus.CANCELLED}

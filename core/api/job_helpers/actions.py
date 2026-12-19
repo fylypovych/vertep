@@ -169,3 +169,59 @@ def _job_action(job_id: str, status: JobStatus, event: str):
             if job.stages[StageName.TTS.value].status == StageStatus.PAUSED:
                 transition_stage(job, StageName.TTS, StageStatus.RUNNING)
     return store.update(job, status, event)
+
+
+def await_revision(job, stage: str, chat_id: str, version: int | None = None, *, images=False):
+    """Persist the conversation that may submit the next revision of this Job."""
+    from ...state import result_locks
+    with result_locks[job.job_id]:
+        if stage == "storyboard":
+            from ...storyboard import StoryboardConflict
+            if version != job.active_storyboard_version or job.storyboard_revision_chat_id:
+                raise StoryboardConflict("Версія змінилася або правки вже очікують на повідомлення")
+            job.storyboard_revision_chat_id = chat_id
+            job.storyboard_revision_version = version
+            job.storyboard_image_revision_pending = images
+            label = ("IMAGE " if images else "") + f"STORYBOARD {version}"
+        elif stage == "script":
+            if job.script_revision_pending or job.status not in {
+                JobStatus.SCRIPT_PENDING_APPROVAL, JobStatus.SCRIPT_REVISION_REQUESTED
+            }:
+                raise ValueError("Сценарій не очікує правок")
+            job.script_revision_chat_id = chat_id
+            job.script_revision_pending = True
+            label = "SCRIPT"
+        elif stage == "video":
+            if job.video_revision_pending or job.status != JobStatus.VIDEO_PENDING_APPROVAL:
+                raise ValueError("Відео не очікує правок")
+            job.video_revision_chat_id = chat_id
+            job.video_revision_pending = True
+            label = "VIDEO"
+        else:
+            raise ValueError("Unknown review stage")
+        store.event(job, f"{label} AWAITS REVISION TEXT")
+
+
+def claim_revision(job, stage: str, chat_id: str) -> bool:
+    """Only one message from the waiting chat can consume the pending revision."""
+    from ...state import result_locks
+    with result_locks[job.job_id]:
+        if stage not in {"script", "video", "storyboard"} or getattr(job, f"{stage}_revision_chat_id") != chat_id:
+            return False
+        setattr(job, f"{stage}_revision_chat_id", None)
+        if stage == "storyboard":
+            job.storyboard_revision_version = None
+        else:
+            setattr(job, f"{stage}_revision_pending", False)
+        return True
+
+
+def register_input(job, root, path, *, workflow: str):
+    from ...artifacts import register_artifact
+    register_artifact(job, root, path, "input", workflow=workflow)
+    store.event(job, "TELEGRAM REFERENCES RECORDED")
+
+
+def record_input_failure(job, error):
+    from ...logging_config import secret_redact
+    store.event(job, f"TELEGRAM DOWNLOAD FAILED: {secret_redact(str(error))}")

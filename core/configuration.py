@@ -25,6 +25,12 @@ def default_character_id(*preferred: str) -> str:
         value = os.getenv(name, "").strip()
         if not value:
             continue
+        if SAFE_ID.fullmatch(value):
+            try:
+                if _module_character(value) is not None:
+                    return value
+            except ValueError as error:
+                raise DefaultCharacterError(str(error)) from error
         if not SAFE_ID.fullmatch(value) or not (root / value / "character.json").is_file():
             raise DefaultCharacterError(
                 f"Configured default character {name}={value!r} does not exist")
@@ -96,19 +102,15 @@ def missing_character_files(root: Path, character_id: str) -> list[str]:
 
 
 def load_character(root: Path, character_id: str, *, require_complete: bool = False) -> CharacterConfig:
-    """Load a character; ``require_complete`` refuses one missing a §3.2 file.
+    """A module response always takes precedence over an import directory."""
+    profile = _module_character(character_id)
+    if profile is not None:
+        return profile
+    return read_import_profile(root, character_id, require_complete=require_complete)
 
-    The standard paths that announce a character as ready (character listing,
-    default selection, Telegram selection) require completeness; an explicit
-    id keeps loading as before.
-    """
+
+def read_import_profile(root: Path, character_id: str, *, require_complete: bool = True) -> CharacterConfig:
     directory = root / character_id
-    if not (directory / "character.json").exists():
-        # #499: with the Characters module in use, a character absent from the
-        # configuration catalog comes from the module (the one library).
-        profile = _module_character(character_id)
-        if profile is not None:
-            return profile
     if require_complete:
         missing = missing_character_files(root, character_id)
         if missing:
@@ -131,16 +133,18 @@ def _module_character(character_id: str) -> CharacterConfig | None:
 
     import httpx
 
-    from .module.gateway import call_module
+    from .module.gateway import call_module, module_registered
     try:
         answer = call_module("characters", "GET", f"/characters/{quote(str(character_id), safe='')}")
-    except (httpx.HTTPError, ValueError):
-        return None
+    except (httpx.HTTPError, ValueError) as error:
+        raise ValueError("Characters module is unavailable") from error
     if answer is None:
+        if module_registered("characters"):
+            raise ValueError("Characters module is unavailable")
         return None
     status, profile = answer
     if status != 200 or not isinstance(profile, dict) or profile.get("id") != character_id:
-        return None
+        raise ValueError(f"Characters module cannot provide {character_id!r} (HTTP {status})")
     return CharacterConfig.model_validate(profile)
 
 
@@ -152,3 +156,52 @@ def save_character(root: Path, config: CharacterConfig) -> None:
     (directory / "system_prompt.txt").write_text(config.system_prompt, encoding="utf-8")
     for name in ("voice", "visual", "generation", "publishing"):
         (directory / f"{name}.json").write_text(json.dumps(getattr(config, name), ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def job_profile_path(job) -> Path:
+    """Keep the generation profile outside publicly served job artifacts."""
+    import hashlib
+    from .first_run import config_root
+
+    key = json.dumps([job.job_id, job.created_at, job.brand_id, job.character_id]).encode()
+    return config_root() / "job-profiles" / (hashlib.sha256(key).hexdigest() + ".json")
+
+
+def save_job_profile(job, profile: CharacterConfig) -> None:
+    from tempfile import NamedTemporaryFile
+    from .brand_store import get_brand
+
+    brand = get_brand(job.brand_id) or {}
+    snapshot = {"character": profile.model_dump(exclude={"publishing"}),
+                "brand": {key: brand[key] for key in ("id", "name", "metadata") if key in brand}}
+
+    path = job_profile_path(job)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with NamedTemporaryFile(dir=path.parent, delete=False) as output:
+        temporary = Path(output.name)
+        try:
+            output.write(json.dumps(snapshot).encode())
+            output.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def job_character(job) -> CharacterConfig:
+    """Use the accepted profile throughout generation, including after a restart."""
+    if all(hasattr(job, key) for key in ("job_id", "created_at", "brand_id")):
+        path = job_profile_path(job)
+        if path.is_file():
+            return CharacterConfig.model_validate(json.loads(path.read_bytes())["character"])
+    return load_character(Path(os.getenv("CHARACTERS_ROOT", "characters")), job.character_id)
+
+
+def job_brand(job) -> dict:
+    """Generation metadata only. Publication always checks live channel policy."""
+    from .brand_store import get_brand
+
+    if all(hasattr(job, key) for key in ("job_id", "created_at", "brand_id", "character_id")):
+        path = job_profile_path(job)
+        if path.is_file():
+            return json.loads(path.read_bytes())["brand"]
+    return get_brand(job.brand_id) or {}

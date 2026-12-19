@@ -315,7 +315,7 @@ export class ResourcesApiService {
   moduleCharacterCollaborations = (id: string): Observable<string[]> => this.http.get<string[]>(`${this.base.url}/modules/characters/v1/characters/${this.base.enc(id)}/collaborations`, { headers: this.h() }).pipe(catchError(this.base.handleError));
   moduleAddCollaboration = (id: string, brandId: string, ownerBrandId?: string): Observable<ModuleCharacter> => this.http.post<ModuleCharacter>(`${this.base.url}/modules/characters/v1/characters/${this.base.enc(id)}/collaborations${ownerBrand(ownerBrandId)}`, { brand_id: brandId }, { headers: this.h() }).pipe(catchError(this.base.handleError));
   moduleRemoveCollaboration = (id: string, brandId: string, ownerBrandId?: string): Observable<{ removed: string }> => this.http.delete<{ removed: string }>(`${this.base.url}/modules/characters/v1/characters/${this.base.enc(id)}/collaborations/${this.base.enc(brandId)}${ownerBrand(ownerBrandId)}`, { headers: this.h() }).pipe(catchError(this.base.handleError));
-  moduleMigrateCharacters = (defaultOwnerBrand = 'vertep'): Observable<MigrationResult> => this.http.post<MigrationResult>(`${this.base.url}/modules/characters/v1/migrate`, { default_owner_brand: defaultOwnerBrand }, { headers: this.h() }).pipe(catchError(this.base.handleError));
+  moduleMigrateCharacters = (owners: Record<string, string> = {}): Observable<MigrationResult> => this.http.post<MigrationResult>(`${this.base.url}/modules/characters/v1/migrate`, { owners }, { headers: this.h() }).pipe(catchError(this.base.handleError));
 
   // Brands Module API (Application Module)
   moduleBrands = (): Observable<ModuleBrand[]> => this.http.get<ModuleBrand[]>(`${this.base.url}/modules/brands/v1/brands`, { headers: this.h() }).pipe(catchError(this.base.handleError));

@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 from ...artifacts import register_artifact
-from ...configuration import load_character
+from ...configuration import job_character
 from ...knowledge_context import (
     KnowledgeRightsBlocked,
     KnowledgeVerificationUnavailable,
@@ -28,7 +28,7 @@ from ...state import (
 
 def _tts_task_for(job, scene, *, character=None) -> dict:
     if character is None:
-        character = load_character(Path(os.getenv("CHARACTERS_ROOT", "characters")), job.character_id)
+        character = job_character(job)
     voice_config = character.voice or {}
     return {
         "job_id": job.job_id,

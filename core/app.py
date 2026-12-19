@@ -17,12 +17,11 @@ from .api.jobs import router as jobs_router
 from .api.photo_posts import router as photo_posts_router
 from .api.production_board import router as production_board_router
 from .api.tasks import router as tasks_router
-from .api.lab_lease import router as lab_lease_router
+from .api.lab_lease import mount_real_tests, router as lab_lease_router
 from .api.workers import router as workers_router
 from .api.nodes import router as nodes_router
 from .api.observability import router as observability_router
 from .api.storyboards import router as storyboards_router
-from .api.real_tests import router as real_tests_router
 from .api.system import router as system_router
 from .api.backups import router as backups_router
 from .api.operations import router as operations_router
@@ -53,7 +52,7 @@ app.include_router(workers_router)
 app.include_router(nodes_router)
 app.include_router(observability_router)
 app.include_router(storyboards_router)
-app.include_router(real_tests_router)
+mount_real_tests(app)
 app.include_router(system_router)
 app.include_router(backups_router)
 app.include_router(operations_router)

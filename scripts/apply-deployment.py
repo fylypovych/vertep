@@ -25,7 +25,7 @@ from core.persistent_data import (
 )
 
 
-BOOTSTRAP_SERVICES = {"proxy", "core", "license-manager", "dispatcher", "scheduler",
+BOOTSTRAP_SERVICES = {"proxy", "core", "license-manager",
                       "certificate-manager", "migrate", "postgres", "redis", "update-agent"}
 SAFE_VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z._+-]{0,63}")
 SAFE_MODEL = re.compile(r"[0-9A-Za-z][0-9A-Za-z._:/+-]{0,127}")
@@ -265,7 +265,7 @@ def assert_migrate_evidence(rows: list[dict]) -> None:
 def wait_for_healthy(compose: list[str], selected: set[str], runner=subprocess.run,
                      timeout_seconds: int = 600) -> None:
     deadline = time.monotonic() + timeout_seconds
-    required_running = selected - {"migrate"}
+    required_running = selected - {"migrate", "license-manager"}
     migrate_confirmed = False
     while True:
         rows = compose_rows(compose, selected, runner)
@@ -286,6 +286,7 @@ def wait_for_healthy(compose: list[str], selected: set[str], runner=subprocess.r
                  if ((item.get("State") == "running" and item.get("Health") == "healthy")
                      or (item.get("Service") == "migrate" and item.get("State") == "exited" and item.get("ExitCode", 0) == 0))}
         failed = [item.get("Service") for item in rows
+                  if item.get("Service") != "license-manager"
                   if item.get("Health") == "unhealthy"
                   or (item.get("State") == "exited" and item.get("Service") != "migrate")
                   or (item.get("Service") == "migrate" and item.get("State") == "exited" and item.get("ExitCode", 0) != 0)]
@@ -634,7 +635,7 @@ def _apply(root: Path, runner=subprocess.run) -> dict:
         inventory["missing_services"] = sorted(missing)
         inventory["runtime_set_verified"] = True
         unhealthy = [item["service"] for item in inventory["containers"]
-                     if item["service"] not in awaiting_enrollment
+                     if item["service"] not in awaiting_enrollment | {"license-manager"}
                      and ((item["state"] != "running" and item["service"] != "migrate")
                           or item["health"] not in {"", "healthy"})]
         if unhealthy:

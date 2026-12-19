@@ -66,8 +66,22 @@ def _core_observability() -> Dict[str, Any]:
         return json.loads(response.read())
 
 
+def _confirm_archived(receipts: dict) -> None:
+    request = urllib.request.Request(CORE + "/api/modules/self/observability/archived",
+                                     data=json.dumps(receipts).encode(),
+                                     headers={"x-vertep-module-token": TOKEN, "content-type": "application/json"})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        response.read()
+
+
 def collect_once() -> Dict[str, int]:
-    return collect(module(), _core_observability())
+    snapshot = _core_observability()
+    result = collect(module(), snapshot)
+    receipts = {str(item["id"]): item["resolved_at"] for item in snapshot.get("alerts", [])
+                if item.get("state") == "resolved" and item.get("resolved_at")}
+    if receipts:
+        _confirm_archived(receipts)
+    return result
 
 
 def collector_loop(stop: threading.Event) -> None:

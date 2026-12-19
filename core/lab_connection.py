@@ -221,3 +221,10 @@ def connect(token: str, csr_pem: str, panel_url: str) -> dict:
     set_panel_url(panel)
     return {"panel_certificate": certificate, "panel_ca": ca, "resource_token": lease_token}
 
+
+
+def lab_token_valid(supplied: str) -> bool:
+    """The LAB connection token (#491) — the one credential the LAB holds for CORE."""
+    token = os.getenv("LAB_LEASE_TOKEN", "")
+    return bool(supplied) and ((bool(token) and secrets.compare_digest(supplied, token))
+                               or lease_token_valid(supplied))

@@ -7,7 +7,7 @@ import secrets
 
 from pydantic import BaseModel, Field
 
-from ..version import application_version
+from core.version import application_version
 
 
 class TestRunStatus(str, Enum):

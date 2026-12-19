@@ -63,10 +63,15 @@ def install(store) -> dict:
         metadata={},
     ))
 
+    from core.channel_secrets import save
+    save(store.repository.get_channel(CHANNEL_ID), {"youtube_access_token": "fixture-only"})
+
     from tests.media_harness import ready_worker
+    from core.module.lifecycle import bundled_manifest
 
     store.save_worker(ready_worker("publisher", **{
         "node_name": PUBLISHER_NODE,
+        "module_inventory": [{**bundled_manifest("publisher"), "ready": True, "origin": "bundled"}],
         "status": "READY",
         "supported_tasks": ["publish"],
         "supported_workflows": ["*"],

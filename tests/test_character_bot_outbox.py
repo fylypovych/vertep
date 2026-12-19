@@ -4,8 +4,8 @@ import os
 
 import pytest
 
-from core.telegram import character_bot
-from core.telegram.character_bot_outbox import DeliveryRejected, ReplyOutbox
+from modules.telegram import character_bot
+from modules.telegram.character_bot_outbox import DeliveryRejected, ReplyOutbox
 
 KEY = b"fixture-installation-key-material"
 

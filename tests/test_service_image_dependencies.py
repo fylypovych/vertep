@@ -85,7 +85,7 @@ def test_core_image_ships_every_script_module_the_runtime_imports():
     dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     copied = set(re.findall(r"^COPY scripts/([\w-]+)\.py ", dockerfile, re.MULTILINE))
     imported = set()
-    for package in ("core", "worker", "services", "adapters"):
+    for package in ("core", "worker", "services", "adapters", "modules/real_tests"):
         for path in (ROOT / package).rglob("*.py"):
             imported.update(name.split(".")[1] for name in _imports(path)
                             if name.startswith("scripts.") and name.count(".") == 1)

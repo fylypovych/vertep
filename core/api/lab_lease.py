@@ -317,3 +317,21 @@ async def inference(operation: str, request: Request) -> dict:
             return response.json()
         except (httpx.HTTPError, ValueError) as error:
             raise HTTPException(502, "GPU endpoint failed") from error
+
+
+def require_real_tests() -> None:
+    """Only an explicitly activated, bundled stand runner may handle these routes."""
+    from fastapi import HTTPException
+    from core.workflow.runtime import module_runtime
+    runtime = module_runtime()
+    record = runtime.lifecycle.record("real_tests") if runtime else None
+    if not record or record["state"] != "ACTIVE" or record["package"].get("bundled") != "real_tests":
+        raise HTTPException(503, "Real tests module is not active")
+
+
+def mount_real_tests(app) -> None:
+    from importlib.util import find_spec
+    from fastapi import Depends
+    if find_spec("modules.real_tests") is not None:
+        from modules.real_tests.api import router as runner_routes
+        app.include_router(runner_routes, dependencies=[Depends(require_real_tests)])

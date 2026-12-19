@@ -54,6 +54,12 @@ def monitoring(api, tmp_path, monkeypatch, module_postgres):
                            headers={"x-vertep-module-token": monitoring_module.TOKEN, "Authorization": ""})
         assert response.status_code == 200, response.text
         return response.json()
+    def confirm_archived(receipts):
+        response = api.post("/api/modules/self/observability/archived", json=receipts,
+                            headers={"x-vertep-module-token": monitoring_module.TOKEN, "Authorization": ""})
+        assert response.status_code == 200, response.text
+
+    monkeypatch.setattr(monitoring_module, "_confirm_archived", confirm_archived)
     monkeypatch.setattr(monitoring_module, "_core_observability", core_observability)
     server = ThreadingHTTPServer(("127.0.0.1", 0), monitoring_module.MonitoringHandler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -150,8 +156,8 @@ def test_placed_on_a_non_core_node_it_ingests_metrics_health_and_the_alert_histo
     history = [entry["context"]["to"] for entry in sorted(logs, key=lambda entry: entry["id"])
                if entry["context"]["alert_id"] == f"core-{core_id}"]
     assert history == ["firing", "acknowledged", "resolved"]
-    # CORE stays the source of truth: its own store has the same states.
-    assert get_alert_store().list(state="resolved")[0]["id"] == core_id
+    assert get_alert_store().get(core_id) is None
+    assert any(item["id"] == core_id for item in api.get("/api/alerts?state=resolved").json())
     status, stats = _get(monitoring, "/stats")
     latest = _get(monitoring, "/metrics?name=workers_online")[1]
     assert status == 200 and stats["online_nodes"] == int(latest[0]["value"]), (stats, latest)

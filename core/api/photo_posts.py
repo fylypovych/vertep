@@ -1,6 +1,5 @@
 """Brand-scoped import and schedule management for Publisher photo posts (#636)."""
 
-from base64 import b64encode
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import re
@@ -9,15 +8,15 @@ from typing import Annotated
 from zipfile import ZipFile
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, Response, UploadFile
-from PIL import Image
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 from starlette.concurrency import run_in_threadpool
 
 from .. import brand_store
 from ..configuration import SAFE_ID
 from ..module.navigation import require_module
-from ..photo_post_import import (
-    ARCHIVE_LIMIT, DOCUMENT_LIMIT, IMAGE_LIMIT, MAX_ROWS, PhotoImportError, parse_photo_import,
+from modules.publisher.photo_post_store import process_import
+from modules.publisher.photo_post_import import (
+    ARCHIVE_LIMIT, DOCUMENT_LIMIT, IMAGE_LIMIT, MAX_ROWS, PhotoImportError,
 )
 from ..photo_post_policy import destination_plan
 from ..photo_post_queue import Destination, PhotoSchedule, PhotoScheduleError
@@ -75,40 +74,11 @@ async def _photos(images: UploadFile | None, image_files: list[UploadFile] | Non
     return buffer.getvalue()
 
 
-def _thumbnail(photo: bytes) -> str:
-    with Image.open(BytesIO(photo), formats=["JPEG"]) as image:
-        image.thumbnail((128, 128))
-        output = BytesIO()
-        image.convert("RGB").save(output, "JPEG", quality=60)
-    return b64encode(output.getvalue()).decode("ascii")
-
-
 def _process(brand_id: str, document: bytes, images: bytes, save: bool) -> dict:
-    posts = _posts()
     try:
-        rows = parse_photo_import(document, images, posts.known(brand_id))
+        return process_import(_posts(), brand_id, document, images, save)
     except PhotoImportError as error:
         raise HTTPException(422, str(error)) from error
-    added = posts.save(brand_id, rows) if save else set()
-    public_rows = []
-    thumbnails: dict[int, str] = {}
-    for row in rows:
-        status = "duplicate" if save and row.status == "ready" and row.key not in added else row.status
-        item = {"key": row.key, "text": row.text, "filename": row.filename,
-                "status": status, "error": row.error}
-        if not save and row.status == "ready" and row.photo is not None:
-            photo_key = id(row.photo)
-            if photo_key not in thumbnails:
-                thumbnails[photo_key] = _thumbnail(row.photo)
-            item["thumbnail_base64"] = thumbnails[photo_key]
-        public_rows.append(item)
-    return {
-        "rows": public_rows,
-        "ready_count": sum(row["status"] == "ready" for row in public_rows),
-        "duplicate_count": sum(row["status"] == "duplicate" for row in public_rows),
-        "error_count": sum(row["status"] == "error" for row in public_rows),
-        "draft_ids": sorted(added),
-    }
 
 
 @router.post("/import/preview")

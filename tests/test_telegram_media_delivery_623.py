@@ -45,6 +45,7 @@ def test_publish_all_reports_queued_as_pending(monkeypatch):
     job = SimpleNamespace(brand_id="brand")
     channel = SimpleNamespace(enabled=True, channel_type="telegram", target="channel-id")
     repository = SimpleNamespace(list_channels=lambda _: [channel])
+    monkeypatch.setattr("core.brand_store.list_channels", repository.list_channels)
     monkeypatch.setattr(callbacks, "store", SimpleNamespace(jobs={"job": job}, repository=repository))
     monkeypatch.setattr(callbacks, "TelegramAdapter", lambda: telegram)
     monkeypatch.setattr(callbacks, "_admin_chat_ids", lambda: ["42"])
@@ -88,7 +89,6 @@ def test_distinct_telegram_channels_keep_independent_tasks_and_receipts(tmp_path
     monkeypatch.setattr(task_results, "store", host)
     monkeypatch.setattr(callbacks, "store", host)
     monkeypatch.setattr(publish, "_has_publisher_worker", lambda _store: True)
-    monkeypatch.setattr(callbacks, "_has_publisher_worker", lambda _store: True)
 
     assert all(callbacks._publish_to_channel(job, channel)["status"] == "QUEUED" for channel in channels)
     assert set(job.publish_task_ids.values()) == {"telegram:chat-a", "telegram:chat-b"}

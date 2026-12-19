@@ -49,8 +49,8 @@ from telegram_transport import ControlledTelegramTransport  # noqa: E402
 
 WORKER_TOKEN = "acceptance-worker-token"
 INTERNAL_KEY = "acceptance-internal-key"
-TARGET_VERSION = "0.0.2.71"
-CURRENT_VERSION = "0.0.2.70"
+TARGET_VERSION = "0.0.6.19"
+CURRENT_VERSION = "0.0.6.18"
 RESTART_NODE = "gpu-1"
 
 

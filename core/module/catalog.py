@@ -12,7 +12,7 @@ from .lifecycle import BUNDLED, bundled_manifest
 from .manifest import ModuleManifest
 
 BUNDLED_LABELS = {"text": "Текст і сценарії", "image": "Зображення та відео", "audio": "Голос",
-                  "publisher": "Публікація", "backup": "Резервні копії", "characters": "Персонажі", "brands": "Бренди", "storyboard": "Сторіборд", "monitoring": "Моніторинг", "web-ui": "Web UI"}
+                  "publisher": "Публікація", "backup": "Резервні копії", "characters": "Персонажі", "brands": "Бренди", "storyboard": "Сторіборд", "monitoring": "Моніторинг", "real_tests": "Реальні тести", "telegram": "Telegram", "web-ui": "Web UI"}
 # Legacy bundled module IDs merged into another official module (hide stale on-disk records).
 RETIRED_BUNDLED = frozenset({"publishing"})
 

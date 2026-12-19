@@ -162,9 +162,33 @@ async def lifespan(_app):
         logger.warning("Model operation reconcile failed: %s", reconcile_error)
     # The polling service delivers the durable notifications that the
     # reconciliation above has queued, so it starts after the recovery.
-    _start_telegram_polling()
-    from core.telegram.character_bot_polling import launch as launch_character_polling
-    stop_character_polling = launch_character_polling()
+    from core.module.telegram import enabled as telegram_enabled
+
+    async def supervise_telegram():
+        active = False
+        first_start = True
+        stop_private = None
+        try:
+            while True:
+                ready = await asyncio.to_thread(telegram_enabled, migrate=first_start)
+                first_start = False
+                if ready and not active:
+                    from modules.telegram.character_bot_polling import launch
+                    await asyncio.to_thread(_start_telegram_polling)
+                    stop_private = await asyncio.to_thread(launch)
+                elif active and not ready:
+                    await asyncio.to_thread(_stop_telegram_polling)
+                    if stop_private:
+                        await asyncio.to_thread(stop_private)
+                        stop_private = None
+                active = ready
+                await asyncio.sleep(3)
+        finally:
+            if stop_private:
+                await asyncio.to_thread(stop_private)
+            await asyncio.to_thread(_stop_telegram_polling)
+
+    telegram_task = asyncio.create_task(supervise_telegram())
     crl_task = asyncio.create_task(_refresh_node_crl()) if mtls_required else None
     try:
         yield
@@ -173,8 +197,9 @@ async def lifespan(_app):
             crl_task.cancel()
         watchdog_task.cancel()
         module_setup_task.cancel()
-        stop_character_polling()
-        _stop_telegram_polling()
+        telegram_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await telegram_task
         with suppress(asyncio.CancelledError):
             await watchdog_task
 
