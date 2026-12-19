@@ -11,6 +11,8 @@ from fastapi import APIRouter, File, Form, HTTPException, Request, Response, Upl
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 from starlette.concurrency import run_in_threadpool
 
+from publishers.photo_contract import MAX_PHOTO_DESTINATIONS
+
 from .. import brand_store
 from ..configuration import SAFE_ID
 from ..module.navigation import require_module
@@ -18,7 +20,7 @@ from modules.publisher.photo_post_store import process_import
 from modules.publisher.photo_post_import import (
     ARCHIVE_LIMIT, DOCUMENT_LIMIT, IMAGE_LIMIT, MAX_ROWS, PhotoImportError,
 )
-from ..photo_post_policy import destination_plan
+from ..photo_post_policy import destination_plan, verified_destinations
 from ..photo_post_queue import Destination, PhotoSchedule, PhotoScheduleError
 from ..state import store
 
@@ -129,7 +131,7 @@ class DraftSet(BrandChange):
 
 
 class ScheduleChange(DraftSet):
-    channel_ids: list[ChannelID] = Field(min_length=1, max_length=100)
+    channel_ids: list[ChannelID] = Field(min_length=1, max_length=MAX_PHOTO_DESTINATIONS)
     scheduled_at: AwareDatetime
 
     @field_validator("scheduled_at", mode="before")
@@ -148,22 +150,29 @@ class RetryChange(BrandChange):
 
 @dataclass(frozen=True)
 class DeliveryReadiness:
-    """Verified, exact targets of the future delivery backend, including granted scopes."""
-    targets: frozenset[Destination]
+    """Transport readiness. Runtime authorization is checked on the exact requested channel."""
+    targets: frozenset[Destination] | None
     instagram_media_ready: bool
 
 
 def _delivery_readiness() -> DeliveryReadiness | None:
-    # The current build has no Worker transport or scoped Instagram media host.
-    # Do not advertise scheduling, accept queued work or infer OAuth scopes from
-    # a stored token until that integration can return verified capabilities.
-    return None
+    from ..photo_post_media import photo_media_config
+    from ..photo_post_runtime import photo_transport_ready
+
+    if not photo_transport_ready():
+        return None
+    return DeliveryReadiness(targets=None, instagram_media_ready=photo_media_config() is not None)
 
 
 def _destinations(brand_id: str, channel_ids: list[str]) -> tuple[list[Destination], bool]:
     ready = _delivery_readiness()
     if ready is None:
         raise HTTPException(503, "photo_post_delivery_unavailable")
+    if ready.targets is None:
+        choices, approval_required, _ = verified_destinations(
+            brand_id, channel_ids, instagram_media_ready=ready.instagram_media_ready,
+        )
+        return choices, approval_required
     choices, approval_required = destination_plan(
         brand_id, channel_ids, instagram_media_ready=ready.instagram_media_ready,
     )

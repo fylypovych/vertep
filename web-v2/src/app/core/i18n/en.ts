@@ -1,5 +1,9 @@
 // English text by its Ukrainian source; a missing entry shows Ukrainian (#433, #434).
 export const EN: Record<string, string> = {
+  "Готові сцени": "Completed scenes",
+  "Локація студії": "Studio location",
+  "Вертеп": "Vertep",
+  "Майстерня": "Workshop",
   "Фотодописи": "Photo posts",
   "Є незавершена робота": "Work in progress",
   "Відпочинок": "Resting",

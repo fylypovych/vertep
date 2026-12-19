@@ -104,8 +104,13 @@ def test_queue_survives_restart_and_retries_only_confirmed_failed(tmp_path, jpeg
     assert fb.photo == ig.photo == jpeg
     assert fb.caption == ig.caption == "text"
     assert reopened.claim(when) == []
+    assert reopened.instagram_delivery_photo("brand", key, "ig", ig.attempt, when) == jpeg
+    assert reopened.instagram_delivery_photo("brand", key, "fb", fb.attempt, when) is None
+    assert reopened.instagram_delivery_photo("other-brand", key, "ig", ig.attempt, when) is None
+    assert reopened.instagram_delivery_photo("brand", key, "ig", ig.attempt, when + timedelta(seconds=900)) is None
     assert reopened.finish(fb, "published", external_id="123")
     assert reopened.finish(ig, "failed", error="graph_rejected")
+    assert reopened.instagram_delivery_photo("brand", key, "ig", ig.attempt, when) is None
     with pytest.raises(PhotoScheduleError, match="not_confirmed_failed"):
         reopened.retry_failed("brand", key, fb.channel_id)
     reopened.retry_failed("brand", key, ig.channel_id)
@@ -327,3 +332,129 @@ def test_schedule_routes_gate_delivery_and_use_real_brand_auth(tmp_path, jpeg, m
         "brand_id": "alpha", "channel_id": "ig",
     }).json()["detail"] == "not_confirmed_failed"
     assert queue.claim(when + timedelta(hours=5)) == []
+
+
+def test_hundred_photo_posts_from_api_through_reopened_queue_and_meta_adapters(tmp_path, jpeg, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from threading import Barrier
+    from types import SimpleNamespace
+
+    import httpx
+    from fastapi import FastAPI, Request
+    from fastapi.testclient import TestClient
+
+    from core import photo_post_policy
+    from core.api import photo_posts
+    from core.models import Channel
+    from core.module import navigation
+    from core.photo_post_media import PhotoMediaScope, build_photo_media_url
+    from core.photo_post_queue import Destination, PhotoSchedule
+    from publishers.photo_delivery import execute_claimed_photo, send_claimed_photo_channels
+    from publishers.transport import FakeTransport
+
+    monkeypatch.setattr(photo_posts, "store", SimpleNamespace(root=tmp_path))
+    monkeypatch.setattr(photo_posts.brand_store, "get_brand", lambda brand: {
+        "id": brand, "enabled": True, "publication_policy": "approval_required",
+    })
+    monkeypatch.setattr(navigation, "module_ready", lambda module: True)
+    targets = [Destination("fb", "facebook", "123"), Destination("ig", "instagram", "456")]
+    monkeypatch.setattr(photo_post_policy.brand_store, "list_channels", lambda brand: [
+        Channel(channel_id=dest.channel_id, channel_type=dest.platform, brand_id=brand, target=dest.target)
+        for dest in targets
+    ])
+    monkeypatch.setattr(photo_post_policy.brand_store, "module_active", lambda: False)
+    monkeypatch.setattr(photo_post_policy, "ensure_secret_store", lambda: {
+        "channel:fb:facebook_access_token": "fixture-fb", "channel:ig:instagram_access_token": "fixture-ig",
+    })
+    # This fixture stands in for readiness verification; it deliberately does not enable stock runtime delivery.
+    monkeypatch.setattr(photo_posts, "_delivery_readiness", lambda: photo_posts.DeliveryReadiness(frozenset(targets), True))
+
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def give_brand_scope(request: Request, call_next):
+        request.state.vertep_identity = ("editor", "moderator")
+        request.state.vertep_brands = {"alpha"}
+        return await call_next(request)
+
+    app.include_router(photo_posts.router)
+    client = TestClient(app)
+    base = "/api/publisher/photo-posts"
+    drafts = [(f"{index}.jpg", f"Caption {index}") for index in range(100)]
+    files = {"document": ("posts.docx", document(drafts)),
+             "images": ("photos.zip", archive([(name, jpeg) for name, _ in drafts]))}
+    imported = client.post(base + "/import/commit", data={"brand_id": "alpha"}, files=files)
+    assert imported.status_code == 200, imported.text
+    ids = imported.json()["draft_ids"]
+    assert len(ids) == 100
+    assert client.post(base + "/approve", json={"brand_id": "alpha", "ids": ids}).status_code == 200
+    scheduled = datetime.now(timezone.utc) + timedelta(hours=1)
+    assert client.post(base + "/schedule", json={"brand_id": "alpha", "ids": ids,
+        "channel_ids": [str(i) for i in range(17)], "scheduled_at": scheduled.isoformat()}).status_code == 422
+    response = client.post(base + "/schedule", json={"brand_id": "alpha", "ids": ids,
+                           "channel_ids": ["fb", "ig"], "scheduled_at": scheduled.isoformat()})
+    assert response.status_code == 200, response.text
+
+    # Reopen the durable queue with no in-memory state, simulating downtime past the deadline.
+    queue = PhotoSchedule(tmp_path / ".publisher-photo-posts.sqlite3")
+    assert queue.claim(scheduled - timedelta(seconds=1)) == []
+    resumed_at = scheduled + timedelta(hours=2)
+    requests = []
+
+    def ok(**body):
+        return httpx.Response(200, json=body)
+
+    def lost_ack():
+        raise httpx.ReadTimeout("simulated acknowledgement loss")
+
+    def send(delivery, together=None, ig_result=None):
+        assert delivery.photo == jpeg
+        if together is not None:
+            together.wait(timeout=3)
+        requests.append((delivery.post_id, delivery.platform, delivery.target, delivery.caption))
+        if delivery.platform == "facebook":
+            transport = FakeTransport([ok(id="101"), ok(permalink_url="https://example.test/fb")])
+            receipt = execute_claimed_photo(delivery.platform, delivery.target, delivery.caption,
+                task_token="fixture-fb", jpeg=delivery.photo, transport=transport)
+            assert transport.requests[0][2]["data"]["access_token"] == "fixture-fb"
+            return receipt
+        transport = FakeTransport([ok(id="102"), ok(status_code="FINISHED"),
+            ig_result if ig_result is not None else ok(id="103"), ok(permalink="https://example.test/ig")])
+        now = int(resumed_at.timestamp())
+        media_url = build_photo_media_url(origin="https://media.example.test", key=b"x" * 32,
+            scope=PhotoMediaScope(delivery.brand_id, delivery.post_id, delivery.channel_id, delivery.attempt),
+            now=now, lease_expires_at=now + 900)
+        return execute_claimed_photo(delivery.platform, delivery.target, delivery.caption,
+            task_token="fixture-ig", media_origin="https://media.example.test",
+            image_url=media_url, transport=transport)
+
+    def finish(delivery, result):
+        assert queue.finish(delivery, result.status, external_id=result.external_id, url=result.url, error=result.error)
+
+    rejected = httpx.Response(400, json={"error": {"code": 100, "message": "bad test target"}})
+    for index in range(100):
+        claim = queue.claim(resumed_at)
+        assert len(claim) == 2 and claim[0].post_id == claim[1].post_id
+        assert claim[0].caption == claim[1].caption
+        if index == 0:
+            failed_id = claim[0].post_id
+        elif index == 1:
+            unknown_id = claim[0].post_id
+        together = Barrier(2)
+        ig_result = rejected if index == 0 else lost_ack if index == 1 else None
+        send_claimed_photo_channels(claim, lambda delivery: send(delivery, together, ig_result), finish)
+
+    assert len(requests) == 200 and queue.claim(resumed_at) == []
+    assert len({caption for _, _, _, caption in requests}) == 100
+    assert client.post(base + f"/{unknown_id}/retry", json={"brand_id": "alpha", "channel_id": "ig"}).json()[
+        "detail"] == "not_confirmed_failed"
+    retry = client.post(base + f"/{failed_id}/retry", json={"brand_id": "alpha", "channel_id": "ig"})
+    assert retry.status_code == 200, retry.text
+    only_retry = queue.claim(resumed_at)
+    assert [(delivery.post_id, delivery.platform) for delivery in only_retry] == [(failed_id, "instagram")]
+    send_claimed_photo_channels(only_retry, send, finish)
+    assert sum(platform == "facebook" for _, platform, _, _ in requests) == 100
+    assert sum(platform == "instagram" for _, platform, _, _ in requests) == 101
+    records = {row["id"]: row for row in client.get(base, params={"brand_id": "alpha"}).json()["items"]}
+    assert {channel["status"] for channel in records[failed_id]["channels"]} == {"published"}
+    assert {channel["status"] for channel in records[unknown_id]["channels"]} == {"published", "unknown"}

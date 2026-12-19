@@ -15,6 +15,9 @@ from .api.models import router as models_router
 from .api.setup import router as setup_router
 from .api.jobs import router as jobs_router
 from .api.photo_posts import router as photo_posts_router
+from .api.photo_post_media import router as photo_post_media_router
+from .api.photo_post_tasks import router as photo_post_tasks_router
+from .photo_post_media import suppress_photo_media_access_logs
 from .api.production_board import router as production_board_router
 from .api.tasks import router as tasks_router
 from .api.lab_lease import mount_real_tests, router as lab_lease_router
@@ -35,6 +38,7 @@ from .api.telegram import router as telegram_router
 from .api.status import router as status_router
 from .module.gateway import router as module_gateway_router
 
+suppress_photo_media_access_logs()
 app = FastAPI(title="Vertep CORE", version=application_version(), lifespan=lifespan)
 app.add_middleware(AdminAuthMiddleware)
 app.include_router(workflows_router)
@@ -45,6 +49,8 @@ app.include_router(models_router)
 app.include_router(setup_router)
 app.include_router(jobs_router)
 app.include_router(photo_posts_router)
+app.include_router(photo_post_media_router)
+app.include_router(photo_post_tasks_router)
 app.include_router(production_board_router)
 app.include_router(tasks_router)
 app.include_router(lab_lease_router)

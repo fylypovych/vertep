@@ -329,12 +329,15 @@ class CharactersModule:
             (character_id, action, actor_brand_id, json.dumps(details) if details else None),
         )
 
-    def list_characters(self, brand_id: str | None = None, include_inactive: bool = False) -> list[dict]:
+    def list_characters(self, brand_id: str | None = None, include_inactive: bool = False, *,
+                        allowed_brands: tuple[str, ...] | None = None) -> list[dict]:
         """List characters visible to the brand.
 
         Per AC3: Active characters are available to all brands without allowlist.
         Owner sees their characters + all active characters from other owners.
         """
+        if allowed_brands is not None and not allowed_brands:
+            return []
         if brand_id:
             # Owner's characters + all active characters (AC3: no allowlist)
             rows = query("""
@@ -343,6 +346,13 @@ class CharactersModule:
                 WHERE c.owner_brand_id = %s OR c.active = TRUE
                 ORDER BY c.owner_brand_id = %s DESC, c.created_at DESC
             """, (brand_id, brand_id))
+        elif allowed_brands is not None:
+            rows = query("""
+                SELECT id, name, language, enabled, workflow, owner_brand_id, active, created_at, updated_at
+                FROM characters
+                WHERE owner_brand_id = ANY(%s) OR active = TRUE
+                ORDER BY created_at DESC
+            """, (list(allowed_brands),))
         else:
             rows = query("SELECT id, name, language, enabled, workflow, owner_brand_id, active, created_at, updated_at FROM characters ORDER BY created_at DESC")
         result = []

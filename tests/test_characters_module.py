@@ -164,6 +164,18 @@ def test_characters_ac2_ownership(api, characters_db):
     assert characters_db.get_character("character-a", "brand-b") is None
 
 
+def test_unqualified_moderator_catalog_includes_owned_inactive_and_shared_active(api, characters_db):
+    for brand in ("brand-a", "brand-b", "brand-c"):
+        characters_db.create_character(brand, complete_profile(brand + "-private"))
+    characters_db.create_character("brand-c", complete_profile("shared"))
+    characters_db.activate_character("shared", "brand-c")
+    assert {row["id"] for row in characters_db.list_characters(allowed_brands=("brand-a", "brand-b"))} == {
+        "brand-a-private", "brand-b-private", "shared",
+    }
+    assert characters_db.list_characters(allowed_brands=()) == []
+    assert len(characters_db.list_characters()) == 4
+
+
 def test_characters_module_refuses_an_unsafe_character_id(api, characters_db):
     """The ID names the character's directory: the module applies CORE's rule, so no
     directory outside the character library is created."""

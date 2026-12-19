@@ -12,6 +12,7 @@ import secrets
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Event
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack
 import httpx
@@ -23,6 +24,7 @@ from adapters.providers.base import ComputeProvider
 from core.gpu_profiles import gpu_profile
 from core.logging_config import configure_logging
 from worker.model_memory import TASK_ENGINES, make_room
+from worker.photo_posts import poll_photo_batch
 from worker.role_executor import execute_role_task
 from worker.node_role import (  # noqa: F401
     detect_hardware_capabilities,
@@ -918,6 +920,7 @@ def main() -> None:
     workload_enabled = bool(capabilities)
     from worker.private_character_text import configured_origin
     payload = {"private_character_text": configured_origin() is not None,
+               "photo_post_delivery_v1": True,
                "node_name": os.getenv("NODE_NAME", "worker"),
                "runtime_instance_id": uuid.uuid4().hex, **metrics, **host_metrics(),
                "status": worker_status(metrics, False),
@@ -935,6 +938,7 @@ def main() -> None:
     pool = ThreadPoolExecutor(max_workers=1)
     future = None
     active_task = None
+    photo_claimed = None
     enrollment_verify = os.getenv("CORE_CA_PATH", "")
     if core.startswith("https://") and os.getenv("REGISTRATION_TOKEN") and not enrollment_verify:
         raise RuntimeError("CORE_CA_PATH is required to pin Core before sending a registration token")
@@ -1043,14 +1047,22 @@ def main() -> None:
                 if future is None:
                     payload["status"] = worker_status(metrics, False)
                 if future and future.done():
-                    result = future.result()
-                    if active_task and active_task.get("architecture_workflow"):
-                        result.update(architecture_workflow=True, lease_id=active_task["lease_id"])
-                    submit_result(client, core, result)
+                    if photo_claimed is not None:
+                        try:
+                            future.result()
+                        except Exception:
+                            # Do not log the task body, credentials or signed URL.
+                            logger.warning("Photo delivery did not finish cleanly", extra={"node_name": payload["node_name"]})
+                    else:
+                        result = future.result()
+                        if active_task and active_task.get("architecture_workflow"):
+                            result.update(architecture_workflow=True, lease_id=active_task["lease_id"])
+                        submit_result(client, core, result)
                     payload.update({"current_job": None, "status": "READY"})
                     payload["current_task"] = None
                     future = None
                     active_task = None
+                    photo_claimed = None
                 if (claim_control_seen and workload_enabled and future is None
                         and desired_state not in {"DRAINING", "QUARANTINED", "UPDATING", "ROLLBACK", "DISABLED", "RESTARTING", "REVOKED"}):
                     # Also check node status to prevent claims on DISABLED/RESTARTING/REVOKED
@@ -1087,6 +1099,11 @@ def main() -> None:
                                 future.set_result({"job_id": task["job_id"], "task_id": task["task_id"],
                                                    "node_name": payload["node_name"], "success": False,
                                                    "error": "Task requires a current Worker capability grant"})
+                        elif "publishing" in payload["capabilities"] and "publish" in payload["supported_tasks"]:
+                            photo_claimed = Event()
+                            future = pool.submit(poll_photo_batch, client, core, payload["node_name"], photo_claimed)
+                if photo_claimed is not None and photo_claimed.is_set():
+                    payload.update({"current_job": None, "current_task": None, "status": "BUSY"})
                 if future is not None and active_task and not active_task.get("lease_lost"):
                     cancellations = renew_active_task(client, core, payload["node_name"], active_task)
                     if any(item["task_id"] == active_task["task_id"] for item in cancellations):

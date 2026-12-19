@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import quote
 
 import httpx
@@ -65,3 +66,32 @@ def destination_plan(brand_id: str, channel_ids: list[str], *,
         approval_required |= _policy(brand, brand_id, channel) == "approval_required"
         output.append(Destination(channel_id, platform, target))
     return output, approval_required
+
+
+def verified_destinations(brand_id: str, channel_ids: list[str], *, instagram_media_ready: bool
+                          ) -> tuple[list[Destination], bool, dict[str, str]]:
+    """Resolve live policy and exact token/target pairs. Never log or persist the tokens."""
+    from .photo_post_meta import verify_photo_channel
+
+    destinations, approval_required = destination_plan(
+        brand_id, channel_ids, instagram_media_ready=instagram_media_ready,
+    )
+    secrets = ensure_secret_store()
+    tokens: dict[str, str] = {}
+    for item in destinations:
+        token = secrets.get(channel_secrets.key(item.channel_id, f"{item.platform}_access_token"))
+        if not isinstance(token, str) or not token:
+            raise PhotoScheduleError("channel_permissions_not_verified")
+        tokens[item.channel_id] = token
+    # Query the bounded set of exact targets together; one slow provider must
+    # not multiply verification latency by the number of selected channels.
+    if len(destinations) == 1:
+        item = destinations[0]
+        allowed = verify_photo_channel(item.platform, item.target, tokens[item.channel_id])
+    else:
+        with ThreadPoolExecutor(max_workers=len(destinations)) as pool:
+            allowed = all(pool.map(lambda item: verify_photo_channel(
+                item.platform, item.target, tokens[item.channel_id]), destinations))
+    if not allowed:
+        raise PhotoScheduleError("channel_permissions_not_verified")
+    return destinations, approval_required, tokens

@@ -1,5 +1,5 @@
 import { NgTemplateOutlet } from '@angular/common';
-import { STUDIO_SPRITES, StudioFrame, VERTEP_STUDIO_THEME } from './virtual-studio-theme';
+import { STUDIO_SPRITES, STUDIO_THEMES, StudioFrame } from './virtual-studio-theme';
 import { HttpClient } from '@angular/common/http';
 import { Component, computed, DestroyRef, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -11,7 +11,8 @@ import { statusLabel } from '../../core/presentation';
 type Task = { task_id: string; stage: string | null; status: string; scene_id?: string | number;
   attempt?: number; version?: number; worker?: string | { node_name: string } | null };
 type Job = { job_id: string; topic: string; status: string; lane: string; character_ids: string[];
-  tasks: Task[]; channels: { channel: string; status: string }[] };
+  progress?: { ready_scenes?: number; total_scenes?: number };
+  tasks: Task[]; channels: { channel: string; status: string; version?: number | null }[] };
 type Snapshot = { observed_at: string; jobs: Job[]; incomplete?: boolean };
 type Actor = { id: string; name: string; sprite: string | null; frame?: StudioFrame };
 const TERMINAL = new Set(['terminal', 'failed']);
@@ -30,7 +31,8 @@ export class VirtualStudioComponent {
   protected readonly characters = signal<Actor[]>([]);
   protected readonly selected = signal('');
   protected readonly selectedRole = signal('');
-  protected readonly theme = VERTEP_STUDIO_THEME;
+  protected readonly themes = STUDIO_THEMES;
+  protected readonly theme = signal(STUDIO_THEMES[0]);
   protected readonly now = signal(Date.now());
   protected readonly badSprites = signal(new Set<string>());
   protected readonly statusText = statusLabel;
@@ -47,7 +49,7 @@ export class VirtualStudioComponent {
 
   protected readonly liveRoles = computed(() => {
     if (!this.fresh()) return [];
-    return this.theme.roles.flatMap(role => {
+    return this.theme().roles.flatMap(role => {
       const tasks = (this.snapshot()?.jobs ?? []).flatMap(job => job.tasks
         .filter(task => task.status === 'RUNNING' && task.worker &&
           role.stages.includes(task.stage?.toLowerCase() ?? ''))
@@ -83,6 +85,12 @@ export class VirtualStudioComponent {
     });
   }
 
+  protected changeTheme(event: Event): void {
+    const id = (event.target as HTMLSelectElement).value;
+    const theme = this.themes.find(item => item.id === id);
+    if (theme) this.theme.set(theme);
+  }
+
   protected selectActor(id: string): void {
     this.selectedRole.set('');
     this.selected.set(id);
@@ -94,7 +102,7 @@ export class VirtualStudioComponent {
   }
 
   protected actorX(index: number, total: number): number {
-    return this.theme.actorArea.x + (index + 0.5) * this.theme.actorArea.width / total;
+    return this.theme().actorArea.x + (index + 0.5) * this.theme().actorArea.width / total;
   }
 
   private jobsFor(id: string): Job[] {

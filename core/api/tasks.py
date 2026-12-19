@@ -74,6 +74,11 @@ def claim_task(payload: TaskClaim, request: Request):
         raise HTTPException(401, "Token is not valid for this worker")
     # Concurrent claims of one node would both pass the "no current_task" check.
     with _claim_locks.setdefault(payload.node_name, threading.Lock()):
+        from .photo_posts import _posts
+        from datetime import datetime, timezone
+
+        if _posts().has_live_worker_claim(payload.node_name, datetime.now(timezone.utc)):
+            return {"task": None, "worker_state": "BUSY"}
         if not may_claim_now(payload.node_name, store.workers):
             return {"task": None, "worker_state": "WAITING_FOR_TURN"}
         answer = _claim_task(payload)

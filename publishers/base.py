@@ -44,6 +44,10 @@ class PhotoOutcomeUnknown(RuntimeError):
     """The call might have reached Meta; the next action is reconciliation."""
 
 
+class PhotoRejected(RuntimeError):
+    """Meta explicitly rejected the publication without creating a post."""
+
+
 def photo_publish_response(send):
     """Send exactly once; a lost acknowledgement is not proof of failure."""
     try:
@@ -52,6 +56,21 @@ def photo_publish_response(send):
         raise PhotoOutcomeUnknown("No reliable acknowledgement from Meta") from exc
     if response.status_code >= 500 or 300 <= response.status_code < 400:
         raise PhotoOutcomeUnknown("Meta did not confirm the photo publication")
+    if 400 <= response.status_code < 500:
+        # A proxy's status page is not a confirmed Meta rejection. Require
+        # an explicit Graph error and do not persist provider error bodies.
+        try:
+            error = response.json().get("error")
+        except (ValueError, AttributeError) as exc:
+            raise PhotoOutcomeUnknown("No verifiable rejection from Meta") from exc
+        # Parameter (100), invalid credential (190), and denied permission
+        # (10/200) are rejected before the platform can create a post. Do
+        # not treat rate limits, timeouts, or transient Graph errors as proof.
+        if (response.status_code in {400, 401, 403}
+                and isinstance(error, dict) and error.get("is_transient", False) is False
+                and type(error.get("code")) is int and error["code"] in {10, 100, 190, 200}):
+            raise PhotoRejected("Meta rejected the photo publication")
+        raise PhotoOutcomeUnknown("No verifiable rejection from Meta")
     check_response(response)
     try:
         result = response.json()

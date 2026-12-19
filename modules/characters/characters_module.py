@@ -353,11 +353,19 @@ class Handler(BaseHTTPRequestHandler):
         if len(parts) >= 3 and parts[0] == "characters" and parts[2] in ("knowledge", "timelines", "canon", "memory"):
             return self._handle_knowledge_get(parts, brand_id, _query_params(self.path))
 
-        # List characters
+        # Scope moderator reads before loading profiles or references:
+        # unqualified requests see owned inactive plus shared active.
         if path_ == "/characters":
+            allowed_brands = None
+            if _caller_role(self.headers) == "moderator":
+                raw_brands = self.headers.get("x-vertep-brands", "")
+                allowed_brands = tuple(sorted({item.strip() for item in raw_brands.split(",") if item.strip()}))
+                if brand_id and brand_id not in allowed_brands:
+                    return self._send(403, {"error": "brand access required"})
             try:
                 module = CharactersModule()
-                chars = module.list_characters(brand_id)
+                chars = module.list_characters(brand_id) if allowed_brands is None else module.list_characters(
+                    brand_id, allowed_brands=allowed_brands)
                 return self._send(200, chars)
             except Exception as error:
                 return self._send(503, {"error": str(error)})

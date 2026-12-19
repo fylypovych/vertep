@@ -60,10 +60,10 @@ class FacebookPublisher(Publisher):
             "upload": {"mode": "graph-api-multipart"},
         }
 
-    def publish_photo(self, photo_path: str, caption: str, *, page_id: str) -> dict:
+    def publish_photo(self, photo_path: str, caption: str, *, page_id: str, task_token: str | None = None) -> dict:
         if not isinstance(page_id, str) or not re.fullmatch(r"[0-9]+", page_id):
             raise ValueError("A valid explicit Facebook Page ID is required")
-        token = FacebookTokenProvider().access_token()
+        token = FacebookTokenProvider().access_token() if task_token is None else task_token
         if not token:
             raise ValueError("Facebook Page credentials are unavailable")
         path = Path(photo_path)

@@ -241,8 +241,11 @@ def update_readiness():
     required_nodes = {node.get("node_id") for node in registered if node.get("node_id")}
     if not required_nodes:
         required_nodes.update(known)
-    busy = [node_id for node_id in sorted(required_nodes) if known.get(node_id)
-            and (known[node_id].get("status") == "BUSY" or known[node_id].get("current_task"))]
+    from .photo_posts import _posts
+    busy = sorted(_posts().live_claim_workers(datetime.now(timezone.utc)) | {
+        node_id for node_id in required_nodes if known.get(node_id)
+        and (known[node_id].get("status") == "BUSY" or known[node_id].get("current_task"))
+    })
     if queue_paused:
         for node_id in sorted(required_nodes):
             worker = known.get(node_id)

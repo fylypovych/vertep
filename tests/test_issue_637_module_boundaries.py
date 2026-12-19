@@ -126,3 +126,19 @@ def test_accepted_job_keeps_generation_inputs_after_restart(tmp_path, monkeypatc
     assert configuration.job_brand(restored) == {"name": "Original"}
     assert store.delete(job.job_id)
     assert not path.exists()
+
+
+def test_failed_telegram_notification_does_not_log_the_bot_token(caplog):
+    from modules.telegram.dialogs import deliver_notifications
+
+    token = "123456789:" + "A" * 35
+
+    class Adapter:
+        def send_message(self, *_):
+            raise RuntimeError(f"Client error for url 'https://api.telegram.org/bot{token}/sendMessage'")
+
+    acknowledged = []
+    deliver_notifications(Adapter(), [{"chat_id": "1", "message": "x", "notification_id": "n"}], acknowledged.append)
+    assert "delivery failed" in caplog.text
+    assert token not in caplog.text
+    assert acknowledged == []

@@ -92,14 +92,21 @@ test('the legacy MC storyboard link opens the module host', async ({ page }) => 
   await expect(storyboard.locator('body')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
 });
 
-const panelPages = [
-  '', '/jobs', '/queue', '/workers', '/workflows', '/modules', '/logs', '/health', '/profile',
-  '/characters', '/brands', '/published', '/settings', '/lab', '/modules/storyboard',
+const panelPages: ReadonlyArray<readonly [string, string, string]> = [
+  ['', 'dashboard', 'app-mc-dashboard'], ['/jobs', 'jobs', 'app-mc-jobs'],
+  ['/queue', 'queue', 'app-mc-queue'], ['/workers', 'workers', 'app-mc-workers'],
+  ['/workflows', 'workflows', 'app-mc-workflows'], ['/modules', 'modules', 'app-mc-modules'],
+  ['/logs', 'logs', 'app-mc-logs'], ['/health', 'health', 'app-mc-health'],
+  ['/profile', 'profile', 'app-mc-profile'], ['/characters', 'characters', 'app-mc-characters'],
+  ['/brands', 'brands', 'app-mc-brands'], ['/published', 'published', 'app-mc-published'],
+  ['/settings?tab=request-limit', 'settings-request-limit', 'app-mc-settings'],
+  ['/lab', 'lab', 'app-mc-lab'], ['/modules/storyboard', 'storyboard', 'app-mc-module-extension'],
 ];
 
 for (const width of [1280, 390]) {
   for (const theme of ['void', 'light']) {
     test(`MC pages stay within ${width}px in ${theme}`, async ({ page }) => {
+      test.setTimeout(60_000);
       await page.setViewportSize({ width, height: 900 });
       await page.addInitScript(value => localStorage.setItem('vertep_mc_theme', value), theme);
       await page.route('**/api/**/session', route => route.fulfill({
@@ -110,14 +117,105 @@ for (const width of [1280, 390]) {
         { path: '/brands', label: 'Бренди' },
         { path: '/published', label: 'Опубліковано' },
       ] } }));
-      for (const path of panelPages) {
-        await page.goto('/mc' + path, { waitUntil: 'domcontentloaded' });
-        await expect(page.locator('.mc-shell main')).toBeVisible();
-        await expect(page).toHaveURL(url => url.pathname === '/mc' + path);
-        await expect.poll(() => page.locator('html').evaluate(root => root.scrollWidth)).toBeLessThanOrEqual(width);
+      await page.route('**/api/modules/ui-extensions', route => route.fulfill({ json: { extensions: [
+        { module_id: 'storyboard', url: '/api/modules/ui/storyboard/index.html' },
+      ] } }));
+      await page.route('**/api/modules/ui/storyboard/index.html', route => route.fulfill({
+        contentType: 'text/html',
+        headers: {
+          'Content-Security-Policy': "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'self'",
+        },
+        body: readFileSync('../modules/storyboard/ui/index.html', 'utf8'),
+      }));
+      for (const [path, name, selector] of panelPages) {
+        await test.step(name, async () => {
+          await page.goto('/mc' + path, { waitUntil: 'domcontentloaded' });
+          await expect(page).toHaveURL(url => url.pathname + url.search === '/mc' + path);
+          await expect(page.locator('html')).toHaveAttribute('data-vertep-mc-theme', theme);
+          await expect(page.locator('.mc-shell main').locator(selector)).toBeVisible();
+          if (name === 'storyboard') {
+            await expect(page.frameLocator('[data-testid="module-extension-frame"]')
+              .getByRole('heading', { name: 'Бібліотека сценаріїв' })).toBeVisible();
+          }
+          await expect.poll(() => page.locator('html').evaluate(root => root.scrollWidth)).toBeLessThanOrEqual(width);
+          const screenshots = process.env['VERTEP_628_SCREENSHOT_DIR'];
+          if (screenshots) {
+            await page.evaluate(() => document.fonts.ready);
+            await page.screenshot({path: `${screenshots}/${name}-${theme}-${width}.png`, animations: 'disabled', caret: 'hide'});
+          }
+        });
       }
     });
   }
+}
+
+const mcThemes = [
+  'void', 'midnight-blue', 'synthwave', 'solarized-dark', 'catppuccin', 'dracula', 'nord',
+  'vercel', 'retro-terminal', 'light', 'paper',
+];
+
+test('all 11 MC palette choices apply beyond the layout shell and persist', async ({ page }) => {
+  await page.goto('/mc');
+  const root = page.locator('html');
+  const body = page.locator('body');
+  const toggle = page.getByTestId('mc-theme-toggle');
+  for (const id of mcThemes) {
+    await toggle.click();
+    const item = page.getByTestId(`mc-theme-${id}`);
+    await expect(item).toBeVisible();
+    await item.focus();
+    await item.press('Enter');
+    await expect(root).toHaveAttribute('data-vertep-mc-theme', id);
+    await expect(root).toHaveCSS('color-scheme', ['light', 'paper'].includes(id) ? 'light' : 'dark');
+    const shellBackground = await page.locator('.mc-shell').evaluate(el => getComputedStyle(el).backgroundColor);
+    await expect(body).toHaveCSS('background-color', shellBackground);
+    await expect(body).toHaveCSS('font-family', /Inter/);
+    expect(await page.evaluate(() => localStorage.getItem('vertep_mc_theme'))).toBe(id);
+  }
+  await page.reload();
+  await expect(root).toHaveAttribute('data-vertep-mc-theme', 'paper');
+  await toggle.click();
+  await expect(page.getByTestId('mc-theme-paper')).toHaveAttribute('aria-checked', 'true');
+  await page.getByTestId('switch-to-v3').click();
+  await expect(page).toHaveURL(/\/v3(?:[?#]|$)/);
+  await expect(root).not.toHaveAttribute('data-vertep-mc-theme', /.+/);
+});
+
+const themedModuleIds = ['brands', 'characters', 'monitoring', 'publisher', 'storyboard', 'web-ui'];
+for (const width of [1280, 390]) {
+  test(`official module extensions receive the MC palette at ${width}px`, async ({ page }) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize({ width, height: 900 });
+    await page.route('**/api/modules/ui-extensions', route => route.fulfill({ json: {
+      extensions: themedModuleIds.map(module_id => ({ module_id, url: `/api/modules/ui/${module_id}/index.html` })),
+    } }));
+    await page.route('**/api/modules/ui/*/index.html', route => {
+      const moduleId = new URL(route.request().url()).pathname.split('/').at(-2);
+      if (!moduleId || !themedModuleIds.includes(moduleId)) return route.fulfill({ status: 404 });
+      return route.fulfill({
+        contentType: 'text/html',
+        headers: {
+          'Content-Security-Policy': "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'self'",
+        },
+        body: readFileSync(`../modules/${moduleId}/ui/index.html`, 'utf8'),
+      });
+    });
+    for (const id of themedModuleIds) {
+      await test.step(id, async () => {
+        await page.goto(`/mc/modules/${id}`, { waitUntil: 'domcontentloaded' });
+        const frame = page.getByTestId('module-extension-frame');
+        await expect(frame).toHaveAttribute('sandbox', 'allow-scripts');
+        const body = frame.contentFrame().locator('body');
+        for (const [theme, background] of [['void', 'rgb(7, 10, 13)'], ['light', 'rgb(255, 255, 255)']]) {
+          await page.getByTestId('mc-theme-toggle').click();
+          await page.getByTestId(`mc-theme-${theme}`).click();
+          await expect(body).toHaveCSS('background-color', background);
+          const screenshots = process.env['VERTEP_628_SCREENSHOT_DIR'];
+          if (screenshots) await page.screenshot({path: `${screenshots}/module-${id}-${theme}-${width}.png`, animations: 'disabled', caret: 'hide'});
+        }
+      });
+    }
+  });
 }
 
 async function asAdmin(page: Page) {

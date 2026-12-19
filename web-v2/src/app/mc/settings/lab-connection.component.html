@@ -1,0 +1,37 @@
+<section aria-labelledby="mc-lab-settings-title"
+         class="min-w-0 rounded-xl border border-border bg-card p-3 md:p-4"
+         data-testid="lab-panel">
+  <header class="mb-4 border-b border-border pb-3">
+    <h3 id="mc-lab-settings-title" class="text-sm font-semibold text-foreground">{{ 'Лабораторія (LAB)' | t }}</h3>
+  </header>
+  @if (showPanelSettings()) {
+    <div class="space-y-2">
+      <label class="block text-sm font-medium text-foreground" for="mc-lab-panel-url">{{ 'Адреса панелі LAB' | t }}</label>
+      <p class="text-sm text-muted-foreground">{{ 'Необов’язково. Окрема лабораторія на своїй VM, наприклад https://10.10.10.20:8444. Після збереження адміністратор бачить пункт «Лабораторія» й входить у LAB через Vertep. Порожнє поле вимикає підключення.' | t }}</p>
+      <div class="flex flex-col items-stretch gap-2 sm:flex-row">
+        <input id="mc-lab-panel-url" type="url" placeholder="https://" [ngModel]="labPanelUrl()" (ngModelChange)="labPanelUrl.set($event)"
+               [disabled]="!policy.can('update_settings').allowed" data-testid="lab-panel-url"
+               class="min-w-0 grow rounded-md border border-border bg-background px-2.5 py-1.5 text-sm text-foreground disabled:opacity-50">
+        <button type="button" class="rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground disabled:opacity-50"
+                [disabled]="!policy.can('update_settings').allowed" (click)="saveLabPanel()" data-testid="lab-panel-save">{{ 'Зберегти' | t }}</button>
+      </div>
+    </div>
+  }
+  <div class="space-y-2 text-sm" [class.mt-4]="showPanelSettings()" [class.pt-3]="showPanelSettings()"
+       [class.border-t]="showPanelSettings()" [class.border-border]="showPanelSettings()" data-testid="lab-connection">
+    @if (labConnected()) {
+      <p class="break-words text-success" data-testid="lab-connected"><span aria-hidden="true">✓</span> {{ 'Лабораторію підключено' | t }} · {{ labPanelUrl() }}</p>
+      <button type="button" class="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-1.5 text-destructive disabled:opacity-50"
+              [disabled]="!policy.can('update_settings').allowed" (click)="disconnectLab()" data-testid="lab-disconnect">{{ 'Відключити лабораторію' | t }}</button>
+    } @else {
+      <p class="text-muted-foreground">{{ (showPanelSettings() ? 'Виконайте одноразову команду на окремій машині LAB.' : 'Виконайте одноразову команду на машині, де вже встановлено LAB. Вона підключить LAB до Vertep і перезапустить її панель та службу керування.') | t }}</p>
+      <button type="button" class="rounded-md bg-primary px-3 py-1.5 text-primary-foreground disabled:opacity-50"
+              [disabled]="!policy.can('update_settings').allowed" (click)="connectLab()" data-testid="lab-connect">{{ 'Підключити лабораторію' | t }}</button>
+      @if (labCommand()) {
+        <pre class="select-all whitespace-pre-wrap break-all rounded-md border border-border bg-background p-2 text-xs text-foreground" data-testid="lab-connect-command">{{ labCommand() }}</pre>
+        <button type="button" class="rounded-md border border-border px-3 py-1.5 text-foreground hover:bg-accent"
+                (click)="loadConnection()">{{ 'Перевірити підключення LAB' | t }}</button>
+      }
+    }
+  </div>
+</section>

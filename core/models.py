@@ -485,6 +485,7 @@ class Job(BaseModel):
 
 class WorkerHeartbeat(BaseModel):
     private_character_text: bool = False
+    photo_post_delivery_v1: bool = False
     worker_api: int | None = None
     protocol_version: str = "1.0.0"
     scheduler_tags: list[str] = Field(default_factory=list)

@@ -12,9 +12,11 @@ from zipfile import BadZipFile, ZipFile
 
 from PIL import Image, UnidentifiedImageError
 
+from publishers.photo_contract import MAX_PHOTO_BYTES
+
 DOCUMENT_LIMIT = 4 * 1024 * 1024
 ARCHIVE_LIMIT = 128 * 1024 * 1024
-IMAGE_LIMIT = 8 * 1024 * 1024
+IMAGE_LIMIT = MAX_PHOTO_BYTES
 MAX_ROWS = 1000
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 

@@ -1,4 +1,6 @@
 :host { display: block; min-width: 0; }
+.studio-theme { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-block: .5rem 1rem; }
+.studio-theme select { background: hsl(var(--card)); color: inherit; border: 1px solid hsl(var(--border)); padding: .25rem .5rem; border-radius: .35rem; }
 .studio-stage { position: relative; isolation: isolate; max-width: 74rem;
   aspect-ratio: 3 / 2; overflow: hidden; background: #100e2e; border-radius: .75rem; }
 .studio-background { display: block; width: 100%; height: 100%; object-fit: contain; }
@@ -6,6 +8,22 @@
 .studio-actor { position: absolute; display: grid; place-items: center; padding: 0;
   width: 10%; height: 16%; min-width: 24px; min-height: 24px; transform: translate(-50%, -100%);
   border: 0; border-radius: .5rem; background: transparent; color: white; z-index: 1; cursor: pointer; }
+.studio-workplace { animation: studio-enter 1.15s ease-out; }
+.studio-workplace > .studio-pose { inset: 0; position: absolute; background: none;
+  border: 0; padding: 0; scale: var(--actor-scale); transform-origin: bottom; }
+.studio-pose > svg { width: 100%; height: 100%; image-rendering: pixelated; }
+.studio-pose-entry { visibility: hidden; animation: studio-entry-pose 1.15s step-end, studio-step .22s ease-in-out 5 alternate; }
+.studio-pose-work { animation: studio-work 1.2s 1.15s steps(1, end) backwards infinite; }
+.studio-pose-alt { visibility: hidden; animation-name: studio-work-alt; }
+@keyframes studio-entry-pose { from { visibility: visible; } to { visibility: hidden; } }
+@keyframes studio-work { 0%, 100% { opacity: 0; } 1% { opacity: 1; } 55% { opacity: 0; } }
+@keyframes studio-work-alt { 0%, 100% { opacity: 0; visibility: hidden; } 55% { opacity: 1; visibility: visible; } }
+@keyframes studio-enter {
+  0% { left: var(--entry-x); top: var(--entry-y); }
+  65% { left: var(--approach-x); top: var(--approach-y); }
+  100% { left: var(--workplace-x); top: var(--workplace-y); }
+}
+@keyframes studio-step { to { translate: 0 -3%; rotate: -3deg; } }
 .studio-actor[aria-pressed="true"], .studio-actor:focus-visible { outline: 2px solid white; outline-offset: 3px; z-index: 2; }
 .studio-actor > img, .studio-actor > svg { width: 100%; height: 100%; object-fit: contain; image-rendering: pixelated; }
 .studio-actor span { border: 1px solid currentColor; border-radius: 50%; padding: .25em;
@@ -13,4 +31,6 @@
 .studio-empty { position: absolute; inset: auto 0 .25rem; text-align: center; color: white; }
 .studio-detail { margin-top: 1rem; padding: 1rem; border: 1px solid hsl(var(--border)); border-radius: .75rem; }
 .studio-detail article { padding-block: .5rem; }
-@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}

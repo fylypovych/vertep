@@ -1,7 +1,7 @@
 import { MC_SETTINGS_LAYOUT, SettingsSectionLayout } from './mc-settings-layout';
 import { panelRoutePrefix } from '../../core/services/ui-version.service';
 import { TPipe } from '../../core/i18n/t.pipe';
-import { Component, Input, OnInit, computed, inject, signal } from '@angular/core';
+import { Component, Directive, Input, OnInit, computed, inject, signal } from '@angular/core';
 import { TimeoutError, timeout } from 'rxjs';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
@@ -13,28 +13,9 @@ import { PolicyService } from '../../core/services/policy.service';
 /** How long an explicit save may wait for the server before the form is released (#464). */
 export const PUBLISHING_SAVE_TIMEOUT_MS = 30_000;
 
-/** Settings → Публікація: public address used by publishing platforms. */
-@Component({
-  selector: 'app-settings-publishing',
-  standalone: true,
-  host: { '[attr.data-settings-layout]': 'layout' },
-  styles: [MC_SETTINGS_LAYOUT],
-  imports: [TPipe, CommonModule, FormsModule, RouterLink],
-  template: `<div class="mc-settings-surface bg-white rounded-xl border border-slate-200 p-5" data-testid="settings-publishing" [attr.data-part]="part">
-    <h3 class="text-lg font-semibold mb-1">{{ (part === 'address' ? 'Публічна адреса Vertep' : 'Публікація') | t }}</h3>
-    <p *ngIf="part === 'all'" class="text-sm text-slate-600 mb-4" data-testid="publishing-brands-hint">{{ 'Куди публікувати, вирішують бренди: канал і його облікові дані задаються в' | t }}
-      <a [routerLink]="[routePrefix + '/brands']" class="text-blue-700">«{{ 'Бренди → Канали' | t }}»</a>.</p>
-    <div *ngIf="error()" class="text-red-600 text-sm mb-2" data-testid="publishing-error">{{ error()! | t }}</div>
-    <label class="block text-sm font-medium text-slate-700 mb-1" for="publishing-public-url">{{ 'Публічна адреса Vertep' | t }}</label>
-    <input id="publishing-public-url" data-testid="publishing-public-url" [ngModel]="publicUrl()" (ngModelChange)="publicUrl.set($event)" [disabled]="!canEdit()"
-           placeholder="https://vertep.example.com" class="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm">
-    <p class="text-xs text-slate-500 mt-1 mb-4">{{ 'Потрібна для Threads: платформа сама завантажує відео за посиланням, тому адреса має відкриватися з інтернету. Внутрішня адреса не підійде.' | t }}</p>
-    <button class="px-3 py-1 bg-emerald-600 text-white rounded text-sm disabled:opacity-50" data-testid="publishing-save"
-            [disabled]="!canEdit() || saving()" (click)="save()">{{ (saving() ? 'Збереження...' : 'Зберегти') | t }}</button>
-  </div>`,
-})
-export class PublishingSectionComponent implements OnInit {
-  @Input() layout: SettingsSectionLayout = 'default';
+/** Shared controller for the public address used by publishing platforms. */
+@Directive()
+export abstract class PublishingSectionController implements OnInit {
   @Input() part: 'all' | 'address' = 'all';
   private readonly router = inject(Router);
   get routePrefix(): string { return panelRoutePrefix(this.router.url); }
@@ -75,3 +56,36 @@ export class PublishingSectionComponent implements OnInit {
     });
   }
 }
+
+@Component({
+  selector: 'app-settings-publishing',
+  standalone: true,
+  host: { '[attr.data-settings-layout]': 'layout' },
+  styles: [MC_SETTINGS_LAYOUT],
+  imports: [TPipe, CommonModule, FormsModule, RouterLink],
+  template: `<div class="mc-settings-surface bg-white rounded-xl border border-slate-200 p-5" data-testid="settings-publishing" [attr.data-part]="part">
+    <h3 class="text-lg font-semibold mb-1">{{ (part === 'address' ? 'Публічна адреса Vertep' : 'Публікація') | t }}</h3>
+    <p *ngIf="part === 'all'" class="text-sm text-slate-600 mb-4" data-testid="publishing-brands-hint">{{ 'Куди публікувати, вирішують бренди: канал і його облікові дані задаються в' | t }}
+      <a [routerLink]="[routePrefix + '/brands']" class="text-blue-700">«{{ 'Бренди → Канали' | t }}»</a>.</p>
+    <div *ngIf="error()" class="text-red-600 text-sm mb-2" data-testid="publishing-error">{{ error()! | t }}</div>
+    <label class="block text-sm font-medium text-slate-700 mb-1" for="publishing-public-url">{{ 'Публічна адреса Vertep' | t }}</label>
+    <input id="publishing-public-url" data-testid="publishing-public-url" [ngModel]="publicUrl()" (ngModelChange)="publicUrl.set($event)" [disabled]="!canEdit()"
+           placeholder="https://vertep.example.com" class="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm">
+    <p class="text-xs text-slate-500 mt-1 mb-4">{{ 'Потрібна для Threads: платформа сама завантажує відео за посиланням, тому адреса має відкриватися з інтернету. Внутрішня адреса не підійде.' | t }}</p>
+    <button class="px-3 py-1 bg-emerald-600 text-white rounded text-sm disabled:opacity-50" data-testid="publishing-save"
+            [disabled]="!canEdit() || saving()" (click)="save()">{{ (saving() ? 'Збереження...' : 'Зберегти') | t }}</button>
+  </div>`,
+})
+export class PublishingSectionComponent extends PublishingSectionController {
+  @Input() layout: SettingsSectionLayout = 'default';
+}
+
+@Component({
+  selector: 'app-mc-settings-publishing',
+  standalone: true,
+  host: { 'data-settings-layout': 'mc' },
+  styles: [MC_SETTINGS_LAYOUT],
+  imports: [TPipe, FormsModule, RouterLink],
+  templateUrl: '../../mc/settings/publishing.component.html',
+})
+export class McPublishingSectionComponent extends PublishingSectionController {}

@@ -1,0 +1,120 @@
+<div class="mc-settings-surface w-full min-w-0 max-w-full rounded-xl border border-border bg-card space-y-4" data-testid="settings-users">
+  <div>
+    <h3 class="text-sm font-semibold text-foreground mb-1">{{ 'Користувачі' | t }}</h3>
+    <p class="text-sm text-muted-foreground">{{ 'Адміністратор має повний доступ. Модератор працює лише з обраними брендами.' | t }}</p>
+  </div>
+  <div class="mc-settings-scroll relative w-full min-w-0 max-w-full overflow-x-auto rounded-lg border border-border" style="contain: inline-size"><table class="w-full text-sm [&_td]:px-2 [&_th]:px-2">
+    <thead><tr class="text-left text-muted-foreground">
+      <th scope="col" class="py-1">{{ 'Логін' | t }}</th><th scope="col">{{ 'Роль' | t }}</th><th scope="col">{{ 'Бренди' | t }}</th><th scope="col" [attr.aria-label]="'Дії' | t"></th>
+    </tr></thead>
+    <tbody>
+      @for (item of users(); track item.user) {
+        <tr class="border-t border-border" [attr.data-testid]="'user-' + item.user">
+          <td class="py-2 font-mono">{{ item.user }}</td>
+          <td>{{ (item.role === 'admin' ? 'Адміністратор' : 'Модератор') | t }}</td>
+          <td>
+            @if (item.role === 'moderator') {
+              {{ assignedBrands(item) || ('Немає призначених брендів' | t) }}
+            } @else { <span class="text-muted-foreground">{{ 'усі' | t }}</span> }
+          </td>
+          <td class="text-right whitespace-nowrap">
+            @if (item.editable) {
+              <button type="button" class="text-primary text-xs mr-2" (click)="edit(item)" [disabled]="savingEdit()">{{ 'Редагувати' | t }}</button>
+              <button type="button" class="text-primary text-xs mr-2" (click)="resetPassword(item)" [disabled]="savingReset()">{{ 'Новий пароль' | t }}</button>
+              <button type="button" class="text-destructive text-xs" (click)="remove(item)">{{ 'Видалити' | t }}</button>
+            }
+          </td>
+        </tr>
+        @if (resetForm; as rForm) {
+          @if (rForm.user === item.user) {
+            <tr>
+              <td colspan="4" class="pb-3">
+                <fieldset class="min-w-0 rounded-md bg-muted p-3 flex flex-wrap items-center gap-2" [disabled]="savingReset()" data-testid="user-reset-password-form">
+                  <span class="text-sm font-medium">{{ 'Новий пароль' | t }} · {{ item.user }}</span>
+                  <input type="password" class="min-w-0 rounded-md border border-border bg-background px-2 py-1 text-foreground text-sm max-w-full" [(ngModel)]="rForm.password"
+                         placeholder="{{ 'Новий пароль (від 12 символів)' | t }}" data-testid="user-reset-password-input">
+                  <button type="button" class="px-3 py-1.5 bg-primary text-primary-foreground rounded text-xs disabled:opacity-50"
+                          [disabled]="!rForm.password || savingReset()" (click)="saveResetPassword()" data-testid="user-reset-password-save">{{ 'Зберегти пароль' | t }}</button>
+                  <button type="button" class="text-xs text-muted-foreground" (click)="resetForm = null">{{ 'Скасувати' | t }}</button>
+                </fieldset>
+              </td>
+            </tr>
+          }
+        }
+        @if (editForm; as form) {
+          @if (form.user === item.user) {
+            <tr>
+              <td colspan="4" class="pb-3">
+                <fieldset class="min-w-0 rounded-md bg-muted p-3 space-y-3" [disabled]="savingEdit()" data-testid="user-edit">
+                  <legend class="px-1 font-medium">{{ 'Редагувати користувача' | t }} · {{ item.user }}</legend>
+                  <label class="flex items-center gap-2">
+                    {{ 'Роль' | t }}
+                    <select class="min-w-0 rounded-md border border-border bg-background px-2 py-1 text-foreground" [(ngModel)]="form.role" [attr.data-testid]="'user-role-' + item.user">
+                      <option value="admin">{{ 'Адміністратор' | t }}</option>
+                      <option value="moderator">{{ 'Модератор' | t }}</option>
+                    </select>
+                  </label>
+                  @if (form.role === 'moderator') {
+                    <div class="flex flex-wrap gap-2">
+                      <span class="text-muted-foreground">{{ 'Бренди' | t }}:</span>
+                      @if (brandsState() === 'ready') {
+                        @for (brand of editBrandOptions(item); track brand.id) {
+                          <label class="inline-flex items-center gap-1">
+                            <input type="checkbox" [checked]="form.brands.includes(brand.id)"
+                                   (change)="toggleBrand(form, brand.id)"
+                                   [attr.data-testid]="'user-brand-' + item.user + '-' + brand.id">{{ brand.name }}
+                          </label>
+                        }
+                      }
+                      <ng-container *ngTemplateOutlet="brandAvailability" />
+                    </div>
+                  }
+                  <div class="flex gap-3">
+                    <button type="button" class="px-3 py-1.5 bg-primary text-primary-foreground rounded" (click)="saveEdit()" data-testid="user-edit-save">{{ 'Зберегти' | t }}</button>
+                    <button type="button" (click)="editForm = null">{{ 'Скасувати' | t }}</button>
+                  </div>
+                </fieldset>
+              </td>
+            </tr>
+          }
+        }
+      }
+    </tbody>
+  </table></div>
+  <div class="border-t border-border pt-4 grid min-w-0 grid-cols-1 md:grid-cols-4 gap-2 items-end" data-testid="user-create">
+    <input class="min-w-0 rounded-md border border-border bg-background px-2 py-1 text-foreground" [(ngModel)]="form.user" placeholder="{{ 'Логін' | t }}" data-testid="user-create-login">
+    <select class="min-w-0 rounded-md border border-border bg-background px-2 py-1 text-foreground" [(ngModel)]="form.role">
+      <option value="moderator">{{ 'Модератор' | t }}</option>
+      <option value="admin">{{ 'Адміністратор' | t }}</option>
+    </select>
+    <input class="min-w-0 rounded-md border border-border bg-background px-2 py-1 text-foreground" type="password" [(ngModel)]="form.password" placeholder="{{ 'Пароль (від 12 символів)' | t }}" data-testid="user-create-password">
+    <button class="px-3 py-1.5 bg-primary text-primary-foreground rounded" (click)="create()" data-testid="user-create-button">{{ 'Додати користувача' | t }}</button>
+    @if (form.role === 'moderator') {
+      <div class="md:col-span-4 flex flex-wrap gap-2 text-sm">
+        <span class="text-muted-foreground">{{ 'Бренди' | t }}:</span>
+        @if (brandsState() === 'ready') {
+          @for (brand of brands(); track brand.id) {
+            <label class="inline-flex items-center gap-1">
+              <input type="checkbox" [checked]="form.brands.includes(brand.id)" (change)="toggleBrand(form, brand.id)">{{ brand.name }}
+            </label>
+          }
+        }
+        <ng-container *ngTemplateOutlet="brandAvailability" />
+      </div>
+    }
+  </div>
+  <ng-template #brandAvailability>
+    @switch (brandsState()) {
+      @case ('loading') { <span class="text-muted-foreground">{{ 'Завантаження…' | t }}</span> }
+      @case ('error') {
+        <span class="text-destructive">{{ 'Не вдалося завантажити бренди. Перевірте, чи активний модуль «Бренди».' | t }}</span>
+        <button type="button" class="text-primary" (click)="loadBrands()">{{ 'Повторити' | t }}</button>
+      }
+      @case ('ready') {
+        @if (!brands().length) {
+          <span class="text-muted-foreground">{{ 'Щоб призначити бренд, спочатку створіть його.' | t }}</span>
+        }
+      }
+    }
+  </ng-template>
+</div>

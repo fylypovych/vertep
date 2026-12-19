@@ -1,6 +1,6 @@
 import { MC_SETTINGS_LAYOUT, SettingsSectionLayout } from './mc-settings-layout';
 import { TPipe } from '../../core/i18n/t.pipe';
-import { Component, Input, OnInit, signal } from '@angular/core';
+import { Component, Directive, Input, OnInit, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { HttpClient } from '@angular/common/http';
@@ -20,6 +20,130 @@ interface AccessUser {
 }
 
 /** Settings → Користувачі: the administrator manages moderators and their brands. */
+@Directive()
+export abstract class UsersSectionController implements OnInit {
+  users = signal<AccessUser[]>([]);
+  brands = signal<{ id: string; name: string }[]>([]);
+  brandsState = signal<'loading' | 'ready' | 'error'>('loading');
+  editForm: { user: string; role: AccessUser['role']; brands: string[] } | null = null;
+  savingEdit = signal(false);
+  resetForm: { user: string; password: string } | null = null;
+  savingReset = signal(false);
+  form = { user: '', role: 'moderator' as 'admin' | 'moderator', password: '', brands: [] as string[] };
+
+  constructor(private http: HttpClient, private base: BaseApiService, private resources: ResourcesApiService,
+              private toast: ToastService, private confirm: ConfirmService) {}
+
+  ngOnInit(): void {
+    this.load();
+    this.loadBrands();
+  }
+
+  private url(path = ''): string { return `${this.base.url}/settings/users${path}`; }
+
+  load(): void {
+    this.http.get<{ users: AccessUser[] }>(this.url(), { headers: this.base.headers() }).pipe(catchError(this.base.handleError))
+      .subscribe({ next: (data) => this.users.set(data.users), error: (error) => this.toast.show(error?.message || 'Помилка', 'error') });
+  }
+
+  private update(user: string, body: Record<string, unknown>) {
+    return this.http.put<AccessUser>(this.url(`/${encodeURIComponent(user)}`), body, { headers: this.base.headers() })
+      .pipe(catchError(this.base.handleError));
+  }
+
+  loadBrands(): void {
+    this.brandsState.set('loading');
+    this.resources.brands().subscribe({
+      next: (items) => {
+        this.brands.set(items.map(({ id, name }) => ({ id, name: name || id })));
+        this.brandsState.set('ready');
+      },
+      error: () => this.brandsState.set('error'),
+    });
+  }
+
+  assignedBrands(item: AccessUser): string {
+    return (item.brands ?? []).map(id => this.brands().find(brand => brand.id === id)?.name ?? id).join(', ');
+  }
+
+  editBrandOptions(item: AccessUser): { id: string; name: string }[] {
+    const brands = this.brands();
+    return [...brands, ...(item.brands ?? []).filter(id => !brands.some(brand => brand.id === id))
+      .map(id => ({ id, name: id }))];
+  }
+
+  edit(item: AccessUser): void {
+    this.editForm = { user: item.user, role: item.role, brands: [...(item.brands ?? [])] };
+  }
+
+  toggleBrand(form: { brands: string[] }, brand: string): void {
+    form.brands = form.brands.includes(brand) ? form.brands.filter(id => id !== brand) : [...form.brands, brand];
+  }
+
+  saveEdit(): void {
+    const form = this.editForm;
+    if (!form || this.savingEdit()) return;
+    const original = this.users().find(item => item.user === form.user);
+    const changedBrands = form.role === 'moderator' && this.brandsState() === 'ready'
+      && (form.brands.length !== (original?.brands?.length ?? 0)
+          || form.brands.some(id => !original?.brands?.includes(id)));
+    const body = changedBrands ? { role: form.role, brands: form.brands } : { role: form.role };
+    this.savingEdit.set(true);
+    this.update(form.user, body).subscribe({
+      next: (updated) => {
+        this.users.update(items => items.map(item => item.user === updated.user ? updated : item));
+        this.editForm = null;
+        this.savingEdit.set(false);
+        this.toast.show('Збережено', 'success');
+      },
+      error: (error) => {
+        this.savingEdit.set(false);
+        this.toast.show(error?.message || 'Помилка', 'error');
+      },
+    });
+  }
+
+  resetPassword(item: AccessUser): void {
+    this.resetForm = { user: item.user, password: '' };
+  }
+
+  saveResetPassword(): void {
+    const form = this.resetForm;
+    if (!form || !form.password || this.savingReset()) return;
+    this.savingReset.set(true);
+    this.update(form.user, { password: form.password }).subscribe({
+      next: () => {
+        this.savingReset.set(false);
+        this.resetForm = null;
+        this.toast.show('Пароль оновлено', 'success');
+        this.load();
+      },
+      error: (error) => {
+        this.savingReset.set(false);
+        this.toast.show(error?.message || 'Помилка', 'error');
+      },
+    });
+  }
+
+  remove(item: AccessUser): void {
+    this.confirm.confirm({ title: 'Видалити користувача', message: `Видалити користувача ${item.user}?` }).subscribe((ok) => {
+      if (!ok) return;
+      this.http.delete(this.url(`/${encodeURIComponent(item.user)}`), { headers: this.base.headers() }).pipe(catchError(this.base.handleError))
+        .subscribe({ next: () => this.load(), error: (error) => this.toast.show(error?.message || 'Помилка', 'error') });
+    });
+  }
+
+  create(): void {
+    const body = { user: this.form.user.trim(), role: this.form.role, password: this.form.password,
+                   brands: this.form.role === 'moderator' ? this.form.brands : undefined };
+    this.http.post<AccessUser>(this.url(), body, { headers: this.base.headers() }).pipe(catchError(this.base.handleError))
+      .subscribe({
+        next: () => { this.form = { user: '', role: 'moderator', password: '', brands: [] }; this.load(); },
+        error: (error) => this.toast.show(error?.message || 'Помилка', 'error'),
+      });
+  }
+}
+
 @Component({
   selector: 'app-settings-users',
   standalone: true,
@@ -147,126 +271,16 @@ interface AccessUser {
     </ng-template>
   </div>`,
 })
-export class UsersSectionComponent implements OnInit {
+export class UsersSectionComponent extends UsersSectionController {
   @Input() layout: SettingsSectionLayout = 'default';
-  users = signal<AccessUser[]>([]);
-  brands = signal<{ id: string; name: string }[]>([]);
-  brandsState = signal<'loading' | 'ready' | 'error'>('loading');
-  editForm: { user: string; role: AccessUser['role']; brands: string[] } | null = null;
-  savingEdit = signal(false);
-  resetForm: { user: string; password: string } | null = null;
-  savingReset = signal(false);
-  form = { user: '', role: 'moderator' as 'admin' | 'moderator', password: '', brands: [] as string[] };
-
-  constructor(private http: HttpClient, private base: BaseApiService, private resources: ResourcesApiService,
-              private toast: ToastService, private confirm: ConfirmService) {}
-
-  ngOnInit(): void {
-    this.load();
-    this.loadBrands();
-  }
-
-  private url(path = ''): string { return `${this.base.url}/settings/users${path}`; }
-
-  load(): void {
-    this.http.get<{ users: AccessUser[] }>(this.url(), { headers: this.base.headers() }).pipe(catchError(this.base.handleError))
-      .subscribe({ next: (data) => this.users.set(data.users), error: (error) => this.toast.show(error?.message || 'Помилка', 'error') });
-  }
-
-  private update(user: string, body: Record<string, unknown>) {
-    return this.http.put<AccessUser>(this.url(`/${encodeURIComponent(user)}`), body, { headers: this.base.headers() })
-      .pipe(catchError(this.base.handleError));
-  }
-
-  loadBrands(): void {
-    this.brandsState.set('loading');
-    this.resources.brands().subscribe({
-      next: (items) => {
-        this.brands.set(items.map(({ id, name }) => ({ id, name: name || id })));
-        this.brandsState.set('ready');
-      },
-      error: () => this.brandsState.set('error'),
-    });
-  }
-
-  assignedBrands(item: AccessUser): string {
-    return (item.brands ?? []).map(id => this.brands().find(brand => brand.id === id)?.name ?? id).join(', ');
-  }
-
-  editBrandOptions(item: AccessUser): { id: string; name: string }[] {
-    const brands = this.brands();
-    return [...brands, ...(item.brands ?? []).filter(id => !brands.some(brand => brand.id === id))
-      .map(id => ({ id, name: id }))];
-  }
-
-  edit(item: AccessUser): void {
-    this.editForm = { user: item.user, role: item.role, brands: [...(item.brands ?? [])] };
-  }
-
-  toggleBrand(form: { brands: string[] }, brand: string): void {
-    form.brands = form.brands.includes(brand) ? form.brands.filter(id => id !== brand) : [...form.brands, brand];
-  }
-
-  saveEdit(): void {
-    const form = this.editForm;
-    if (!form || this.savingEdit()) return;
-    const original = this.users().find(item => item.user === form.user);
-    const changedBrands = form.role === 'moderator' && this.brandsState() === 'ready'
-      && (form.brands.length !== (original?.brands?.length ?? 0)
-          || form.brands.some(id => !original?.brands?.includes(id)));
-    const body = changedBrands ? { role: form.role, brands: form.brands } : { role: form.role };
-    this.savingEdit.set(true);
-    this.update(form.user, body).subscribe({
-      next: (updated) => {
-        this.users.update(items => items.map(item => item.user === updated.user ? updated : item));
-        this.editForm = null;
-        this.savingEdit.set(false);
-        this.toast.show('Збережено', 'success');
-      },
-      error: (error) => {
-        this.savingEdit.set(false);
-        this.toast.show(error?.message || 'Помилка', 'error');
-      },
-    });
-  }
-
-  resetPassword(item: AccessUser): void {
-    this.resetForm = { user: item.user, password: '' };
-  }
-
-  saveResetPassword(): void {
-    const form = this.resetForm;
-    if (!form || !form.password || this.savingReset()) return;
-    this.savingReset.set(true);
-    this.update(form.user, { password: form.password }).subscribe({
-      next: () => {
-        this.savingReset.set(false);
-        this.resetForm = null;
-        this.toast.show('Пароль оновлено', 'success');
-        this.load();
-      },
-      error: (error) => {
-        this.savingReset.set(false);
-        this.toast.show(error?.message || 'Помилка', 'error');
-      },
-    });
-  }
-
-  remove(item: AccessUser): void {
-    this.confirm.confirm({ title: 'Видалити користувача', message: `Видалити користувача ${item.user}?` }).subscribe((ok) => {
-      if (!ok) return;
-      this.http.delete(this.url(`/${encodeURIComponent(item.user)}`), { headers: this.base.headers() }).pipe(catchError(this.base.handleError))
-        .subscribe({ next: () => this.load(), error: (error) => this.toast.show(error?.message || 'Помилка', 'error') });
-    });
-  }
-
-  create(): void {
-    const body = { user: this.form.user.trim(), role: this.form.role, password: this.form.password,
-                   brands: this.form.role === 'moderator' ? this.form.brands : undefined };
-    this.http.post<AccessUser>(this.url(), body, { headers: this.base.headers() }).pipe(catchError(this.base.handleError))
-      .subscribe({
-        next: () => { this.form = { user: '', role: 'moderator', password: '', brands: [] }; this.load(); },
-        error: (error) => this.toast.show(error?.message || 'Помилка', 'error'),
-      });
-  }
 }
+
+@Component({
+  selector: 'app-mc-settings-users',
+  standalone: true,
+  host: { 'data-settings-layout': 'mc' },
+  styles: [MC_SETTINGS_LAYOUT],
+  imports: [TPipe, CommonModule, FormsModule],
+  templateUrl: '../../mc/settings/users.component.html',
+})
+export class McUsersSectionComponent extends UsersSectionController {}

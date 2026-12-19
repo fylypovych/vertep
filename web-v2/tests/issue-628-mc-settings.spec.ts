@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
 
 const sections = {
-  'request-limit': 'request-limit', branding: 'branding', 'workflow-mode': 'workflow-mode', share: 'share',
+  backup: 'backup', providers: 'providers', dispatch: 'dispatch', bindings: 'dispatch', 'request-limit': 'request-limit', branding: 'branding', 'workflow-mode': 'workflow-mode', share: 'share',
   telegram: 'telegram', secrets: 'secrets', security: 'security', certificates: 'security',
   'video-engine': 'video-engine', 'self-test': 'maintenance', cleanup: 'maintenance', restart: 'maintenance',
   'module-archives': 'maintenance', update: 'update', 'rolling-update': 'update',
@@ -10,8 +10,14 @@ const sections = {
 
 const settingsFixtures: Record<string, unknown> = {
   '/api/setup': { configured: true },
+  '/api/system/backups': { snapshots: [{ snapshot_id: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', created_at: '2026-12-19T13:00:00Z' }] },
   '/api/status': { system: { state: 'NORMAL' } },
   '/api/modules/navigation': { items: [] },
+  '/api/settings/providers': { matrix: {
+    llm: { backend: 'ollama', options: ['ollama', 'openai'], configured: true },
+    stt: { backend: 'faster-whisper', options: ['faster-whisper'], configured: false },
+  } },
+  '/api/settings/dispatch': { worker_turn_timeout_seconds: 73, require_self_test: true, allow_core_worker_execution: false, capability_nodes: { image_generation: ['fixture-node'] } },
   '/api/settings/request-limit': { max_request_mb: 64, min_mb: 1, max_mb: 128 },
   '/api/settings/workflow-mode': { mode: 'static', dynamic_available: true, active_dynamic_jobs: 0 },
   '/api/settings/share': { enabled: false, share: 'vertep_share', users: [] },
@@ -58,6 +64,35 @@ for (const width of [1280, 390]) for (const theme of ['void', 'light']) {
       const section = page.locator(`app-mc-settings-${view}`).getByTestId(`settings-${view}`);
       await expect(section).toBeVisible();
       await expect(page.locator(`app-settings-${view}`)).toHaveCount(0);
+      if (tab === 'backup') {
+        await expect(section.getByTestId('backup-create-button')).toBeVisible();
+        await expect(section.getByTestId('backup-download-link')).toHaveAttribute('href', /\/api\/system\/backups\/[a-f0-9]+\/download$/);
+        await expect(section.getByTestId('backup-restore-button')).toBeVisible();
+        await expect.poll(() => section.evaluate(el => {
+          const styles = getComputedStyle(el);
+          const probe = document.createElement('span');
+          probe.style.backgroundColor = 'hsl(var(--card))';
+          el.append(probe);
+          const background = getComputedStyle(probe).backgroundColor;
+          probe.remove();
+          return styles.backgroundColor === background;
+        })).toBe(true);
+      }
+      if (tab === 'providers') {
+        await expect(section.getByTestId('provider-select-llm')).toHaveValue('ollama');
+        await expect(section.getByTestId('provider-switch-llm')).toBeDisabled();
+        await expect(section.getByTestId('providers-worker-link-stt')).toHaveAttribute('href', '/mc/workers');
+      }
+      if (tab === 'dispatch') {
+        await expect(section.getByTestId('turn-timeout').locator('input')).toHaveValue('73');
+        await expect(section.getByTestId('dispatch-require-self-test')).toBeChecked();
+        await expect(section.getByTestId('dispatch-allow-core')).not.toBeChecked();
+        await expect(section.getByTestId('dispatch-capability-nodes')).toHaveCount(0);
+      }
+      if (tab === 'bindings') {
+        await expect(section.getByTestId('dispatch-binding-image_generation')).toContainText('fixture-node');
+        await expect(section.getByTestId('turn-timeout')).toHaveCount(0);
+      }
       if (tab === 'request-limit') await expect(section.getByTestId('request-limit-mb')).toHaveValue('64');
       if (tab === 'workflow-mode') await expect(section.getByTestId('workflow-mode-select')).toHaveValue('static');
       if (tab === 'telegram') await expect(section.getByTestId('telegram-access-save')).toBeDisabled();

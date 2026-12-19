@@ -1,6 +1,8 @@
 """Telegram notification delivery and system dialogs. CORE authorizes each action."""
 import logging
 
+from core.logging_config import secret_redact
+
 logger = logging.getLogger(__name__)
 
 
@@ -10,7 +12,8 @@ def deliver_notifications(adapter, notifications, acknowledge_notification) -> N
         try:
             result = adapter.send_message(notification["chat_id"], notification["message"])
         except Exception as error:
-            logger.warning("Telegram operation notification delivery failed: %s", error)
+            logger.warning("Telegram operation notification delivery failed: %s",
+                           secret_redact(str(error)))  # str(error) carries the token URL
             continue
         if isinstance(result, dict) and result.get("status") == "STUB":
             # Nothing was delivered (the bot token is not configured), so the

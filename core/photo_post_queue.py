@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import sqlite3
 from uuid import uuid4
 
 from modules.publisher.photo_post_store import PhotoPostStore
+from publishers.photo_contract import MAX_PHOTO_DESTINATIONS
 
 
 class PhotoScheduleError(ValueError):
@@ -18,6 +21,14 @@ class Destination:
     channel_id: str
     platform: str
     target: str
+
+
+@dataclass(frozen=True)
+class DuePhotoPost:
+    brand_id: str
+    post_id: str
+    scheduled_at: float
+    destinations: tuple[Destination, ...]
 
 
 @dataclass(frozen=True)
@@ -52,10 +63,21 @@ class PhotoSchedule(PhotoPostStore):
             CREATE TABLE IF NOT EXISTS photo_deliveries (
                 brand_id TEXT NOT NULL, post_id TEXT NOT NULL, channel_id TEXT NOT NULL,
                 platform TEXT NOT NULL, target TEXT NOT NULL, status TEXT NOT NULL,
-                attempt TEXT, lease_until REAL, external_id TEXT, url TEXT, error TEXT,
+                attempt TEXT, lease_until REAL, external_id TEXT, url TEXT, error TEXT, claimed_by TEXT,
                 PRIMARY KEY (brand_id, post_id, channel_id)
             )
         """)
+        def has_owner_column():
+            return any(row["name"] == "claimed_by" for row in db.execute("PRAGMA table_info(photo_deliveries)"))
+
+        if not has_owner_column():
+            try:
+                db.execute("ALTER TABLE photo_deliveries ADD COLUMN claimed_by TEXT")
+            except sqlite3.OperationalError as exc:
+                # A concurrent first connection can add the column after our check.
+                if "duplicate column name" not in str(exc) or not has_owner_column():
+                    raise
+
         db.execute("""
             CREATE TABLE IF NOT EXISTS photo_approvals (
                 brand_id TEXT NOT NULL, post_id TEXT NOT NULL, actor TEXT NOT NULL,
@@ -63,6 +85,8 @@ class PhotoSchedule(PhotoPostStore):
             )
         """)
         db.execute("CREATE INDEX IF NOT EXISTS photo_plans_due ON photo_plans(cancelled, scheduled_at)")
+        db.execute("CREATE INDEX IF NOT EXISTS photo_deliveries_live_worker ON photo_deliveries"
+                   "(claimed_by, lease_until) WHERE status='sending'")
 
 
     def approve(self, brand_id: str, post_ids: list[str], actor: str, now: datetime) -> None:
@@ -89,7 +113,8 @@ class PhotoSchedule(PhotoPostStore):
             raise PhotoScheduleError("future_time_required")
         if not post_ids or len(set(post_ids)) != len(post_ids):
             raise PhotoScheduleError("invalid_draft_ids")
-        if (not destinations or len({d.channel_id for d in destinations}) != len(destinations)
+        if (not 0 < len(destinations) <= MAX_PHOTO_DESTINATIONS
+                or len({d.channel_id for d in destinations}) != len(destinations)
                 or any(d.platform not in {"facebook", "instagram"} for d in destinations)):
             raise PhotoScheduleError("invalid_channels")
         with self._connect() as db:
@@ -129,6 +154,111 @@ class PhotoSchedule(PhotoPostStore):
             if not changed:
                 raise PhotoScheduleError("not_cancellable")
 
+    @staticmethod
+    def _expire_leases(db, timestamp: float) -> None:
+        db.execute("UPDATE photo_deliveries SET status='unknown', lease_until=NULL, error='lease_expired' "
+                   "WHERE status='sending' AND lease_until <= ?", (timestamp,))
+
+    @staticmethod
+    def _pending_destinations(db, key: tuple[str, str]) -> tuple[Destination, ...]:
+        return tuple(Destination(row["channel_id"], row["platform"], row["target"]) for row in db.execute(
+            "SELECT channel_id, platform, target FROM photo_deliveries "
+            "WHERE brand_id=? AND post_id=? AND status='pending' ORDER BY channel_id", key,
+        ))
+
+    @staticmethod
+    def _claim_destinations(db, key, draft, destinations, timestamp, lease_seconds, worker_id):
+        result = []
+        for item in destinations:
+            attempt = uuid4().hex
+            db.execute(
+                "UPDATE photo_deliveries SET status='sending', attempt=?, lease_until=?, claimed_by=? "
+                "WHERE brand_id=? AND post_id=? AND channel_id=? AND status='pending'",
+                (attempt, timestamp + lease_seconds, worker_id, *key, item.channel_id),
+            )
+            result.append(Delivery(*key, item.channel_id, item.platform, item.target, attempt,
+                                   draft["text"], draft["photo"]))
+        return result
+
+    def due_for_worker(self, now: datetime, *, limit: int = 100,
+                       after: tuple[float, str, str] | None = None) -> list[DuePhotoPost]:
+        """Page through due metadata; skipping an unverified target does not block later plans."""
+        if not 0 < limit <= 1000:
+            raise PhotoScheduleError("invalid_candidate_limit")
+        timestamp = utc_timestamp(now)
+        page = "AND (p.scheduled_at, p.brand_id, p.post_id) > (?, ?, ?) " if after is not None else ""
+        params = (timestamp, *(after or ()), limit)
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self._expire_leases(db, timestamp)
+            posts = db.execute(
+                "SELECT p.brand_id, p.post_id, p.scheduled_at FROM photo_plans p "
+                "WHERE p.cancelled=0 AND p.scheduled_at<=? AND EXISTS (SELECT 1 FROM photo_deliveries d "
+                "WHERE p.brand_id=d.brand_id AND p.post_id=d.post_id AND d.status='pending') "
+                + page + "ORDER BY p.scheduled_at, p.brand_id, p.post_id LIMIT ?", params,
+            ).fetchall()
+            return [DuePhotoPost(row["brand_id"], row["post_id"], row["scheduled_at"],
+                                 self._pending_destinations(db, (row["brand_id"], row["post_id"])))
+                    for row in posts]
+
+    @staticmethod
+    def _worker_claim_live(db, worker_id: str, timestamp: float) -> bool:
+        return db.execute(
+            "SELECT 1 FROM photo_deliveries WHERE claimed_by=? AND status='sending' AND lease_until>? LIMIT 1",
+            (worker_id, timestamp),
+        ).fetchone() is not None
+
+    def has_live_worker_claim(self, worker_id: str, now: datetime) -> bool:
+        """Check a Worker's live batch without creating, migrating or changing the queue."""
+        timestamp = utc_timestamp(now)
+        if not worker_id or not self.path.is_file():
+            return False
+        with closing(sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=15)) as db:
+            if not any(row[1] == "claimed_by" for row in db.execute("PRAGMA table_info(photo_deliveries)")):
+                return False
+            return self._worker_claim_live(db, worker_id, timestamp)
+
+    def live_claim_workers(self, now: datetime) -> set[str]:
+        """Durable photo holders also block system drain if their heartbeat disappeared."""
+        if not self.path.is_file():
+            return set()
+        with closing(sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=15)) as db:
+            if not any(row[1] == "claimed_by" for row in db.execute("PRAGMA table_info(photo_deliveries)")):
+                return set()
+            return {row[0] for row in db.execute("SELECT DISTINCT claimed_by FROM photo_deliveries "
+                "WHERE claimed_by IS NOT NULL AND status='sending' AND lease_until>?", (utc_timestamp(now),))}
+
+    def claim_for_worker(self, worker_id: str, candidate: DuePhotoPost, now: datetime, *,
+                         lease_seconds: int = 900, approval_required: bool = True) -> list[Delivery]:
+        """Claim a CORE-verified batch only if the schedule, targets, and approval still match."""
+        if not worker_id or lease_seconds < 1:
+            raise PhotoScheduleError("invalid_lease")
+        timestamp = utc_timestamp(now)
+        key = (candidate.brand_id, candidate.post_id)
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self._expire_leases(db, timestamp)
+            if self._worker_claim_live(db, worker_id, timestamp):
+                return []
+            plan = db.execute(
+                "SELECT 1 FROM photo_plans WHERE brand_id=? AND post_id=? "
+                "AND cancelled=0 AND scheduled_at=? AND scheduled_at<=?",
+                (*key, candidate.scheduled_at, timestamp),
+            ).fetchone()
+            if plan is None:
+                return []
+            destinations = self._pending_destinations(db, key)
+            if not destinations or destinations != candidate.destinations:
+                return []
+            if approval_required and db.execute(
+                "SELECT 1 FROM photo_approvals WHERE brand_id=? AND post_id=?", key,
+            ).fetchone() is None:
+                return []
+            draft = self.draft_content(db, *key)
+            if draft is None:
+                return []
+            return self._claim_destinations(db, key, draft, destinations, timestamp, lease_seconds, worker_id)
+
     def claim(self, now: datetime, *, lease_seconds: int = 900) -> list[Delivery]:
         """Claim every pending target of one due post atomically; crash expiry is unknown, not retry."""
         if lease_seconds < 1:
@@ -136,8 +266,7 @@ class PhotoSchedule(PhotoPostStore):
         timestamp = utc_timestamp(now)
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            db.execute("UPDATE photo_deliveries SET status='unknown', lease_until=NULL, error='lease_expired' "
-                       "WHERE status='sending' AND lease_until <= ?", (timestamp,))
+            self._expire_leases(db, timestamp)
             post = db.execute(
                 "SELECT p.brand_id, p.post_id FROM photo_plans p "
                 "WHERE p.cancelled=0 AND p.scheduled_at<=? AND EXISTS (SELECT 1 FROM photo_deliveries d "
@@ -150,33 +279,66 @@ class PhotoSchedule(PhotoPostStore):
             draft = self.draft_content(db, *key)
             if draft is None:
                 raise PhotoScheduleError("draft_not_found")
-            result = []
-            for item in db.execute(
-                "SELECT channel_id, platform, target FROM photo_deliveries "
-                "WHERE brand_id=? AND post_id=? AND status='pending' ORDER BY channel_id", key,
-            ).fetchall():
-                attempt = uuid4().hex
-                db.execute(
-                    "UPDATE photo_deliveries SET status='sending', attempt=?, lease_until=? "
-                    "WHERE brand_id=? AND post_id=? AND channel_id=?",
-                    (attempt, timestamp + lease_seconds, *key, item["channel_id"]),
-                )
-                result.append(Delivery(*key, item["channel_id"], item["platform"], item["target"],
-                                       attempt, draft["text"], draft["photo"]))
-            return result
+            return self._claim_destinations(db, key, draft, self._pending_destinations(db, key),
+                                            timestamp, lease_seconds, None)
 
     def finish(self, delivery: Delivery, status: str, *, external_id: str | None = None,
                url: str | None = None, error: str | None = None) -> bool:
-        """Fence stale receipts; accept a late result while its unchanged attempt is still unknown."""
-        if status not in {"published", "failed", "unknown"} or (status == "published" and not external_id):
+        """Finish a legacy unowned receipt; this cannot acknowledge a remote Worker's batch."""
+        return self._finish(None, delivery.brand_id, delivery.post_id, delivery.channel_id, delivery.attempt,
+                            status, external_id, url, error)
+
+    def finish_for_worker(self, worker_id: str, brand_id: str, post_id: str, channel_id: str,
+                          attempt: str, status: str, *, external_id: str | None = None,
+                          url: str | None = None, error: str | None = None) -> bool:
+        """Acknowledge this authenticated Worker's exact attempt, including idempotent repeats."""
+        if not worker_id:
+            return False
+        return self._finish(worker_id, brand_id, post_id, channel_id, attempt, status, external_id, url, error)
+
+    def _finish(self, worker_id, brand_id, post_id, channel_id, attempt, status, external_id, url, error):
+        if (status not in {"published", "failed", "unknown"} or (status == "published" and not external_id)
+                or error == "lease_expired"):
             raise PhotoScheduleError("invalid_receipt")
+        key = (brand_id, post_id, channel_id, attempt, worker_id)
+        outcome = (status, external_id, url, error)
         with self._connect() as db:
-            return bool(db.execute(
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT status, external_id, url, error FROM photo_deliveries "
+                "WHERE brand_id=? AND post_id=? AND channel_id=? AND attempt=? AND claimed_by IS ?", key,
+            ).fetchone()
+            if row is None:
+                return False
+            if tuple(row) == outcome:
+                return True
+            if row["status"] != "sending" and not (row["status"] == "unknown" and row["error"] == "lease_expired"):
+                return False
+            # A late receipt from the original owner can resolve an expired (unknown) lease;
+            # a conflicting repeat of an already recorded receipt cannot change it.
+            db.execute(
                 "UPDATE photo_deliveries SET status=?, external_id=?, url=?, error=?, lease_until=NULL "
-                "WHERE brand_id=? AND post_id=? AND channel_id=? AND attempt=? AND status IN ('sending','unknown')",
-                (status, external_id, url, error, delivery.brand_id, delivery.post_id, delivery.channel_id,
-                 delivery.attempt),
-            ).rowcount)
+                "WHERE brand_id=? AND post_id=? AND channel_id=? AND attempt=? AND claimed_by IS ?",
+                (*outcome, *key),
+            )
+            return True
+
+    def instagram_delivery_photo(self, brand_id: str, post_id: str, channel_id: str,
+                                 attempt: str, now: datetime) -> bytes | None:
+        """Resolve one photo only while its exact Instagram delivery lease is active."""
+        with self._connect() as db:
+            db.execute("BEGIN")
+            active = db.execute(
+                "SELECT 1 FROM photo_deliveries d JOIN photo_plans p "
+                "ON p.brand_id=d.brand_id AND p.post_id=d.post_id "
+                "WHERE d.brand_id=? AND d.post_id=? AND d.channel_id=? AND d.attempt=? "
+                "AND d.platform='instagram' AND d.status='sending' AND d.lease_until>? AND p.cancelled=0",
+                (brand_id, post_id, channel_id, attempt, utc_timestamp(now)),
+            ).fetchone()
+            if active is None:
+                return None
+            draft = self.draft_content(db, brand_id, post_id)
+            return draft["photo"] if draft is not None else None
 
     def retry_failed(self, brand_id: str, post_id: str, channel_id: str, *,
                      expected: Destination | None = None, approval_required: bool = True) -> None:
@@ -197,7 +359,7 @@ class PhotoSchedule(PhotoPostStore):
             ).fetchone() is None:
                 raise PhotoScheduleError("approval_required")
             db.execute(
-                "UPDATE photo_deliveries SET status='pending', attempt=NULL, error=NULL "
+                "UPDATE photo_deliveries SET status='pending', attempt=NULL, claimed_by=NULL, lease_until=NULL, external_id=NULL, url=NULL, error=NULL "
                 "WHERE brand_id=? AND post_id=? AND channel_id=?", key,
             )
 

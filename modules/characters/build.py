@@ -25,6 +25,7 @@ MIGRATIONS = {
     "0.0.4.23": ["m001_initial", "m002_knowledge_memory", "m003_epistemic_state"],
     "0.0.4.24": ["m001_initial", "m002_knowledge_memory", "m003_epistemic_state", "m004_conversation_memory"],
     "0.0.4.25": ["m001_initial", "m002_knowledge_memory", "m003_epistemic_state", "m004_conversation_memory"],
+    "0.0.4.26": ["m001_initial", "m002_knowledge_memory", "m003_epistemic_state", "m004_conversation_memory"],
 }
 # Version that introduced each migration (as in manifest.yaml); migrations apply by id.
 INTRODUCED = {"m001_initial": "1.0.0", "m002_knowledge_memory": "0.0.4.18",
@@ -65,6 +66,7 @@ def package(version: str, pinned_image: str, private_key, signer: str, publisher
         "requires": [],
         "api": {"namespace": "characters", "version": "1.0", "routes": [
             "/characters",
+            "/migrate",
             "/characters/{id}",
             "/characters/{id}/references",
             "/characters/{id}/references/{filename}",

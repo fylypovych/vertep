@@ -12,8 +12,35 @@ const crew = (column: 0 | 1 | 2 | 3 | 4) => {
   return frame('crew.jpeg', x, 0, width, 540, 'light');
 };
 
-export const VERTEP_STUDIO_THEME = {
+const actionCrops = [[0, 296], [296, 279], [575, 280], [855, 324], [1179, 357]] as const;
+const actionFrame = (column: number, alternate = false) => {
+  const [x, width] = actionCrops[column];
+  return frame('crew-tools.jpeg', x, alternate ? 515 : 15, width, 482, 'light');
+};
+
+type StudioPoint = { x: number; y: number };
+interface StudioWorkplace extends StudioPoint {
+  id: string;
+  name: string;
+  stages: readonly string[];
+  frame: StudioFrame;
+  working: readonly [StudioFrame, StudioFrame];
+  entry: StudioPoint;
+  approach: StudioPoint;
+  scale?: number;
+  depth?: number;
+}
+interface StudioTheme {
+  id: string;
+  name: string;
+  background: string;
+  actorArea: StudioPoint & { width: number };
+  roles: readonly StudioWorkplace[];
+}
+
+const VERTEP_STUDIO_THEME: StudioTheme = {
   id: 'vertep',
+  name: 'Вертеп',
   background: asset + 'vertep.jpeg',
   actorArea: { x: 30, y: 82, width: 35 },
   roles: [
@@ -26,8 +53,43 @@ export const VERTEP_STUDIO_THEME = {
       frame: frame('photo.jpeg', 795, 0, 510, 1024, 'light') },
     { id: 'camera', name: 'Камерамен', stages: ['video'], x: 76, y: 83,
       frame: frame('camera.jpeg', 846, 0, 424, 1024, 'light') },
-  ],
+  ].map((role, index) => ({
+    ...role,
+    working: (index < 5
+      ? [actionFrame(index), actionFrame(index, true)]
+      : [role.frame, index === 5
+        ? frame('photo.jpeg', 180, 0, 515, 1024, 'light')
+        : frame('camera.jpeg', 149, 0, 500, 1024, 'light')]) as [StudioFrame, StudioFrame],
+    // These are positions on the occupied floor, not diagonal shortcuts
+    // through walls or furniture. The final point is anchored at the feet.
+    entry: { x: role.y < 60 ? 32 : 46, y: role.y },
+    approach: { x: role.x, y: role.y },
+    depth: role.y < 60 ? 1 : 2,
+  })),
 };
+
+const WORKSHOP_POSITIONS: Record<string, StudioPoint> = {
+  writer: { x: 13, y: 53 }, editor: { x: 25, y: 53 }, artist: { x: 37, y: 53 },
+  sound: { x: 63, y: 53 }, assembly: { x: 79, y: 53 }, photo: { x: 65, y: 82 },
+  camera: { x: 85, y: 82 },
+};
+const WORKSHOP_STUDIO_THEME: StudioTheme = {
+  id: 'workshop',
+  name: 'Майстерня',
+  background: asset + 'workshop.svg',
+  actorArea: { x: 12, y: 86, width: 42 },
+  roles: VERTEP_STUDIO_THEME.roles.map(role => {
+    const site = WORKSHOP_POSITIONS[role.id];
+    return { ...role, ...site,
+      entry: { x: 50, y: 71 },
+      approach: { x: site.x, y: 71 },
+      scale: 0.9,
+      depth: site.y > 60 ? 2 : 1,
+    };
+  }),
+};
+
+export const STUDIO_THEMES: readonly StudioTheme[] = [VERTEP_STUDIO_THEME, WORKSHOP_STUDIO_THEME];
 
 export const STUDIO_SPRITES = [
   { id: 'studio:sprite-01', label: 'Спрайт 1', frame: frame('sprite-01.jpg', 95, 510, 210, 502, 'green') },

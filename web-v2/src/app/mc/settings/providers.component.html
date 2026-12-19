@@ -1,0 +1,101 @@
+<div class="mc-settings-surface rounded-xl border border-border bg-card" data-testid="settings-providers">
+  <h3 class="text-sm font-semibold text-foreground mb-1">{{ 'Провайдери конвеєра' | t }}</h3>
+  <p class="text-sm text-muted-foreground mb-4">{{ 'Тут можна обрати бекенд для етапів, які підтримують перемикання. Сервіси й облікові записи налаштовуються окремо.' | t }}</p>
+
+  <app-loading-state *ngIf="loading()" />
+  <app-error-state *ngIf="error()" [message]="error()!" (retry)="load()" />
+
+  @if (!loading() && !error()) {
+    <div class="mc-settings-adaptive-grid grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4" data-testid="providers-matrix">
+      @for (entry of entries(); track entry[0]) {
+        <section class="mc-settings-subcard border border-border rounded-xl p-4" [attr.data-testid]="'provider-slot-' + entry[0]">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+            <h4 class="font-semibold text-foreground text-sm">{{ slotLabel(entry[0]) | t }}</h4>
+            @if (entry[0] !== 'publisher') {
+              <span class="text-xs" [class.text-success]="entry[1]?.['configured']" [class.text-muted-foreground]="!entry[1]?.['configured']">
+                {{ statusLabel(entry[0]) | t }}: {{ (entry[1]?.['configured'] ? 'Так' : 'Ні') | t }}
+              </span>
+            }
+          </div>
+          <div class="break-words text-sm font-medium text-foreground mb-3" [attr.data-testid]="'provider-current-' + entry[0]">
+            {{ entry[1]?.['backend'] || '-' }}
+            @if (entry[1]?.['activation_status']) {
+              <small class="block text-warning">{{ 'Очікує Worker:' | t }} {{ entry[1]?.['selected_backend'] }}</small>
+            }
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            @if (switchable(entry[0], entry[1])) {
+              <select class="min-w-0 grow rounded-md border border-border bg-background px-2 py-1 text-sm text-foreground"
+                      [attr.data-testid]="'provider-select-' + entry[0]"
+                      [ngModel]="choice(entry[0], entry[1])"
+                      (ngModelChange)="selected[entry[0]] = $any($event)"
+                      [disabled]="!canEdit() || switching()">
+                @for (option of entry[1]?.['options'] || []; track option) {
+                  <option [value]="option">{{ option }}</option>
+                }
+              </select>
+              <button type="button"
+                      class="px-3 py-1 bg-primary text-primary-foreground rounded text-sm disabled:opacity-50"
+                      [disabled]="!canEdit() || switching() || !isDirty(entry[0], entry[1])"
+                      (click)="switchBackend(entry[0], choice(entry[0], entry[1]))"
+                      [attr.data-testid]="'provider-switch-' + entry[0]">
+                {{ 'Застосувати' | t }}
+              </button>
+            } @else if (entry[0] !== 'stt' && entry[0] !== 'lipsync' && entry[0] !== 'publisher') {
+              <span class="text-muted-foreground text-sm">{{ 'На цьому екрані лише перегляд' | t }}</span>
+            }
+          </div>
+          @if (entry[0] === 'stt' || entry[0] === 'lipsync') {
+            <p class="text-sm text-muted-foreground mt-2">
+              {{ 'Перемикача тут немає: сервіс запускає адміністратор на вузлі Worker.' | t }}
+              {{ 'Позначка URL у CORE не підтверджує готовність Worker.' | t }}
+            </p>
+            <p class="text-sm text-muted-foreground mt-2">
+              {{ 'Профіль Docker Compose:' | t }}
+              <code class="break-all font-mono">{{ entry[0] === 'stt' ? 'stt' : 'musetalk' }}</code> ·
+              {{ 'Змінна Worker:' | t }}
+              <code class="break-all font-mono">{{ entry[0] === 'stt' ? 'STT_URL' : 'MUSETALK_URL' }}</code>
+              · {{ 'Можливість Worker:' | t }}
+              <code class="break-all font-mono">{{ entry[0] === 'stt' ? 'speech_recognition' : 'avatar_lipsync' }}</code>
+            </p>
+            @if (entry[0] === 'lipsync') {
+              <p class="text-sm text-muted-foreground mt-2">{{ 'MuseTalk потребує NVIDIA CUDA та файлів моделей на вузлі.' | t }}</p>
+            }
+            <a [routerLink]="[routePrefix + '/workers']"
+               class="inline-block mt-3 text-sm text-primary hover:underline"
+               [attr.data-testid]="'providers-worker-link-' + entry[0]">
+              {{ 'Перевірити вузли Worker' | t }}
+            </a>
+          }
+          @if (entry[0] === 'publisher') {
+            <p class="text-sm text-muted-foreground mt-2">
+              {{ 'Бекенд фіксований. Канали й доступи задаються окремо для кожного бренду.' | t }}
+            </p>
+            <a [routerLink]="[routePrefix + '/brands']"
+               class="inline-block mt-3 text-sm text-primary hover:underline"
+               data-testid="providers-publisher-channels-link">
+              {{ 'Бренди → Канали' | t }}
+            </a>
+          }
+          @if (entry[0] === 'llm' && (entry[1]?.['backend'] === 'ollama' || entry[1]?.['selected_backend'] === 'ollama')) {
+            <a [routerLink]="[routePrefix + '/settings']" [queryParams]="{ tab: 'models' }"
+               class="inline-block mt-3 text-sm text-primary hover:underline"
+               data-testid="providers-ollama-models-link">
+              {{ 'Налаштувати моделі Ollama' | t }}
+            </a>
+          }
+          @if (entry[0] === 'image' && (entry[1]?.['backend'] === 'vertep-worker' || entry[1]?.['selected_backend'] === 'vertep-worker')) {
+            <a [routerLink]="[routePrefix + '/settings']" [queryParams]="{ tab: 'models' }" fragment="comfyui-checkpoint"
+               class="inline-block mt-3 text-sm text-primary hover:underline"
+               data-testid="providers-comfyui-models-link">
+              {{ 'Налаштувати модель ComfyUI' | t }}
+            </a>
+          }
+        </section>
+      }
+    </div>
+  }
+  @if (switchError()) {
+    <div class="text-destructive text-sm mt-3" data-testid="provider-switch-error">{{ switchError()! | t }}</div>
+  }
+</div>

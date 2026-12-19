@@ -1,0 +1,19 @@
+<section class="mc-settings-surface min-w-0 rounded-xl border border-border bg-card" data-testid="settings-publishing" [attr.data-part]="part">
+  <h3 class="mb-1 text-sm font-semibold text-foreground">{{ (part === 'address' ? 'Публічна адреса Vertep' : 'Публікація') | t }}</h3>
+  @if (part === 'all') {
+    <p class="mb-4 text-sm text-muted-foreground" data-testid="publishing-brands-hint">
+      {{ 'Куди публікувати, вирішують бренди: канал і його облікові дані задаються в' | t }}
+      <a [routerLink]="[routePrefix + '/brands']" class="text-primary underline">«{{ 'Бренди → Канали' | t }}»</a>.
+    </p>
+  }
+  @if (error(); as message) {
+    <p class="mb-2 break-words text-sm text-destructive" role="alert" data-testid="publishing-error">{{ message | t }}</p>
+  }
+  <label class="mb-1 block text-sm font-medium text-foreground" for="publishing-public-url">{{ 'Публічна адреса Vertep' | t }}</label>
+  <input id="publishing-public-url" data-testid="publishing-public-url" [ngModel]="publicUrl()" (ngModelChange)="publicUrl.set($event)"
+         [disabled]="!canEdit()" inputmode="url" autocomplete="url" aria-describedby="mc-publishing-public-url-hint"
+         placeholder="https://vertep.example.com" class="w-full min-w-0 rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground">
+  <p id="mc-publishing-public-url-hint" class="mb-4 mt-1 text-xs text-muted-foreground">{{ 'Потрібна для Threads: платформа сама завантажує відео за посиланням, тому адреса має відкриватися з інтернету. Внутрішня адреса не підійде.' | t }}</p>
+  <button type="button" class="rounded-lg bg-primary px-3 py-1.5 text-sm text-primary-foreground hover:bg-primary/85 disabled:opacity-50"
+          data-testid="publishing-save" [disabled]="!canEdit() || saving()" (click)="save()">{{ (saving() ? 'Збереження...' : 'Зберегти') | t }}</button>
+</section>
