@@ -81,7 +81,7 @@ def test_gpu_p_never_installs_a_native_driver():
 REMOVE_DROPPED = re.compile(r'mapfile -t kept_services < <\(.*?\ndone < <\("\$\{compose\[@\]\}" ps -a --services 2>/dev/null \|\| true\)\n', re.S)
 
 
-def _remove_dropped(tmp_path, existing, role_services, plan_services=None, vendor="nvidia"):
+def _remove_dropped(tmp_path, existing, selected_services, plan_services=None, vendor="nvidia"):
     import json
     plan = tmp_path / "deployment-plan.json"
     if plan_services is not None:
@@ -92,7 +92,7 @@ def _remove_dropped(tmp_path, existing, role_services, plan_services=None, vendo
         "removed=()\n"
         f'fake(){{ case "$*" in "ps -a --services") printf "%s\\n" {" ".join(existing)};; '
         'rm\\ -sf\\ *) removed+=("${@: -1}");; esac; }\n'
-        f"gpu_vendor={vendor}; compose=(fake); applied_plan={plan}; role_services=({' '.join(role_services)})\n"
+        f"gpu_vendor={vendor}; compose=(fake); applied_plan={plan}; selected_services=({' '.join(selected_services)})\n"
         + match.group(0) + 'printf "%s " "${removed[@]}"\n')
     result = subprocess.run([shutil.which("bash"), "-c", script], capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
@@ -117,7 +117,7 @@ def test_engine_runtime_services_of_the_plan_are_kept(tmp_path):
 
 
 @pytest.mark.skipif(shutil.which("bash") is None or shutil.which("jq") is None, reason="bash and jq are required")
-def test_without_a_plan_only_the_role_services_count(tmp_path):
+def test_without_a_plan_only_the_selected_services_count(tmp_path):
     removed, _ = _remove_dropped(tmp_path, ["proxy", "core", "comfyui"], ["proxy", "core"])
     assert removed == {"comfyui"}
 
@@ -162,11 +162,11 @@ def test_signed_execution_bootstrap_resolves_modules_without_role_catalog(tmp_pa
         "files": {"config/deployment-services.json": {"sha256": "a" * 64}},
     }))
     plan = config / "deployment-plan.json"
-    applied = json.dumps({"schema": 2, "system_components": ["core", "worker"],
-                          "selected_modules": selected})
+    from core.deployment_plan import create_modular_plan
+    applied = json.dumps(create_modular_plan(inventory, "core", "0.0.6.9", selected))
     plan.write_text(applied, encoding="utf-8")
     (tmp_path / ".env").write_text("NODE_ROLE=backup\nADDITIONAL_ROLES=publisher\n", encoding="utf-8")
-    start = BOOTSTRAP.index('applied_plan="$INSTALL_ROOT')
+    start = BOOTSTRAP.index('applied_plan="$INSTALL_ROOT/config/deployment-plan.json"\nNODE_KIND=')
     finish = BOOTSTRAP.index('platform="linux/$arch"', start)
     result = subprocess.run(["bash", "-euc", '''
 INSTALL_ROOT=$1
@@ -175,7 +175,7 @@ gpu_vendor=$3
 fail(){ echo "$*" >&2; exit 1; }
 ''' + BOOTSTRAP[start:finish] + '''
 printf '%s\n' "$node_capabilities"
-printf '%s\n' "${role_services[@]}"
+printf '%s\n' "${selected_services[@]}"
 ''', "bootstrap-test", str(tmp_path), str(manifest), vendor], capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
     capabilities, *configured_services = result.stdout.splitlines()

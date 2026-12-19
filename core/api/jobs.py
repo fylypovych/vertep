@@ -834,7 +834,9 @@ def regenerate_script_endpoint(job_id: str, body: ScriptRevision):
         raise HTTPException(409, "Character knowledge rights were revoked for rerun") from error
     except ValueError as error:
         raise HTTPException(409, str(error)) from error
-    executor.submit(_prepare_and_dispatch, job)
+    # The task is already queued: a second dispatch would queue a duplicate and orphan the first.
+    if job.script_task_id is None:
+        executor.submit(_prepare_and_dispatch, job)
     return job
 
 

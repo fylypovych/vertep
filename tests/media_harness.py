@@ -230,11 +230,19 @@ def worker_headers() -> dict:
     return {"x-vertep-token": token} if token else {}
 
 
-def enroll_fixture_node(node_name: str, *, hardware: dict | None = None) -> dict:
-    """Enroll through the real registry, using only a temporary test identity."""
+def node_csr(node_name: str) -> str:
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import rsa
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    return (x509.CertificateSigningRequestBuilder()
+            .subject_name(x509.Name([x509.NameAttribute(x509.oid.NameOID.COMMON_NAME, node_name)]))
+            .sign(key, hashes.SHA256()).public_bytes(serialization.Encoding.PEM).decode("utf-8"))
+
+
+def enroll_fixture_node(node_name: str, *, hardware: dict | None = None) -> dict:
+    """Enroll through the real registry, using only a temporary test identity."""
     from core.node_registry import _node_record, create_registration_token, enroll_node, issue_node_token
     from core.version import application_version
 
@@ -242,13 +250,9 @@ def enroll_fixture_node(node_name: str, *, hardware: dict | None = None) -> dict
     if existing:
         generation = existing["credential_generation"]
         return {**existing, "worker_id": node_name, "jwt": issue_node_token(node_name, generation=generation)}
-    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    csr = (x509.CertificateSigningRequestBuilder()
-           .subject_name(x509.Name([x509.NameAttribute(x509.oid.NameOID.COMMON_NAME, node_name)]))
-           .sign(key, hashes.SHA256()).public_bytes(serialization.Encoding.PEM).decode("utf-8"))
     return enroll_node(create_registration_token()["token"], node_name, [],
                        hardware or {"cpu_cores": 4, "ram_mb": 8192},
-                       application_version(), csr)
+                       application_version(), node_csr(node_name))
 
 
 def node_worker_headers(node_name: str) -> dict:

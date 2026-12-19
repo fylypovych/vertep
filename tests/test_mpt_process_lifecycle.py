@@ -30,8 +30,10 @@ import httpx
 import pytest
 
 from core.artifacts import register_artifact
+from core.deployment_plan import create_modular_plan, deployment_services
 from core.models import Job, JobStatus, StageStatus, utc_now
 from core.pipeline import JobStore
+from core.version import WORKER_API, application_version
 from tests.test_assembly_worker_route import _real_mp4, _wav
 from tests.test_mpt_media_matrix import PINNED_TOKEN, PINNED_URL, PinnedRuntime
 from tests.test_provider_switch import _ready_report
@@ -272,6 +274,17 @@ def _engine_env(endpoint: dict) -> dict[str, str]:
             MoneyPrinterEngine.env_token: endpoint["token"]}
 
 
+def _registration_token(api) -> str:
+    response = api.post("/api/nodes/registration-tokens", json={"ttl_seconds": 900})
+    assert response.status_code == 200, response.text
+    return response.json()["token"]
+
+
+def _node_token(node_root: Path, name: str) -> str:
+    """The node's own credential, as it stored it after enrolment."""
+    return json.loads((node_root / name / "config" / "node-credentials.json").read_text(encoding="utf-8"))["jwt"]
+
+
 @pytest.fixture
 def lifecycle(tmp_path, runtime_endpoint, request):
     engine = getattr(request, "param", "money-printer")
@@ -297,13 +310,11 @@ def lifecycle(tmp_path, runtime_endpoint, request):
         core_env["TASK_LEASE_SECONDS"] = str(lease.args[0])
     render_timeout = request.node.get_closest_marker("render_timeout_seconds")
     node_env = {**base, "CORE_ADDRESS": f"http://127.0.0.1:{port}", "NODE_NAME": "mpt-node",
-                "NODE_ROLE": "gpu", "SUPPORTED_TASKS": "assembly", "DEMO_MODE": "true",
+                "DEMO_MODE": "true", "MONEY_PRINTER_HEALTH_URL": f"{runtime_endpoint['url']}/health",
                 "WORKER_POLL_INTERVAL_SECONDS": "2",
                 **({"VERTEP_VIDEO_ENGINE_TIMEOUT_SECONDS": str(render_timeout.args[0])}
                    if render_timeout else {}),
-                "JOB_ROOT": str(node_root / "jobs"),
-                "NODE_CONFIG_PATH": str(node_root / "config" / "node-credentials.json"),
-                "CONFIG_ROOT": str(node_root / "config")}
+                "VERTEP_DEPLOYMENT_FILE": str(ROOT / "config" / "deployment-services.json")}
     for name in ("CORE_URL", "CORE_API_URL", "VERTEP_CORE_URL"):
         node_env.pop(name, None)
     logs, processes = [], []
@@ -332,13 +343,23 @@ def lifecycle(tmp_path, runtime_endpoint, request):
         cores[-1].wait(timeout=30)
         return start_core()
 
+    def start_node(name: str = "mpt-node") -> subprocess.Popen:
+        """The stock Worker of a node whose applied plan runs the engine; a restart keeps its identity."""
+        config = node_root / name / "config"
+        env = {**node_env, "NODE_NAME": name, "JOB_ROOT": str(node_root / name / "jobs"),
+               "NODE_CONFIG_PATH": str(config / "node-credentials.json"), "CONFIG_ROOT": str(config)}
+        if not config.exists():
+            config.mkdir(parents=True)
+            (config / "deployment-plan.json").write_text(json.dumps(create_modular_plan(
+                deployment_services(ROOT / "config" / "deployment-services.json"), "core",
+                application_version(), [], ["moneyprinter"])), encoding="utf-8")
+            env["REGISTRATION_TOKEN"] = _registration_token(api)
+        return start(name, NODE_COMMAND, env)
+
     core = start_core()
     try:
         yield {"api": api, "job_id": job_id, "core_jobs": core_jobs, "node_root": node_root,
-               "start_node": lambda name="mpt-node": start(name, NODE_COMMAND, {
-                   **node_env, "NODE_NAME": name, "JOB_ROOT": str(node_root / name / "jobs"),
-                   "NODE_CONFIG_PATH": str(node_root / name / "config" / "node-credentials.json"),
-                   "CONFIG_ROOT": str(node_root / name / "config")}),
+               "start_node": start_node,
                "core": core, "restart_core": restart_core, "runtime": runtime_endpoint,
                "tmp_path": tmp_path, "engine": engine}
     finally:
@@ -707,7 +728,7 @@ def test_a_duplicate_result_of_an_imported_attempt_is_fenced_without_a_second_ve
                   300, "the attempt imported")
     imported = first["video_versions"][0]
     duplicate = httpx.post(f"{str(api.base_url).rstrip('/')}/api/tasks/result", timeout=30,
-                           headers={"x-vertep-token": NODE_TOKEN},
+                           headers={"x-vertep-token": _node_token(lifecycle["node_root"], "mpt-node")},
                            json={"job_id": job_id, "node_name": "mpt-node", "task_id": task_id,
                                  "success": True, "artifacts": []})
     assert duplicate.status_code in {400, 404, 409}, duplicate.text
@@ -805,16 +826,21 @@ def _application_reading(api, job_id) -> dict:
 def _publish_with_a_receipt(api, job_id) -> None:
     """Publish the approved version through a publisher node: CORE dispatches the task
     and accepts the node's correlated publication receipt."""
-    from tests.media_harness import sandbox_receipt
+    from tests.media_harness import node_csr, sandbox_receipt, worker_probe
     from worker.role_executor import _artifact
 
+    enrolled = api.post("/api/nodes/register", json={
+        "registration_token": _registration_token(api), "node_id": "p4-publisher",
+        "version": application_version(), "csr": node_csr("p4-publisher")})
+    assert enrolled.status_code == 200, enrolled.text
     node = httpx.Client(base_url=str(api.base_url), timeout=30,
-                        headers={"x-vertep-token": NODE_TOKEN})
+                        headers={"x-vertep-token": enrolled.json()["jwt"]})
     try:
         heartbeat = node.post("/api/workers/heartbeat", json={
-            "node_name": "p4-publisher", "role": "publisher", "status": "FREE", "vram_mb": 0,
-            "capabilities": ["publishing"], "supported_tasks": ["publish"],
-            "self_test": {"status": "PASSED", "role": "publisher", "checked_at": utc_now()}})
+            "node_name": "p4-publisher", "status": "FREE", "vram_mb": 0, "worker_api": WORKER_API,
+            "version": application_version(), "capabilities": ["publishing"],
+            "detected_capabilities": ["publishing"], "supported_tasks": ["publish"],
+            "self_test": worker_probe({"publisher"})})
         assert heartbeat.status_code == 200, heartbeat.text
         # #502: a channel without credentials blocks publication; the administrator
         # configures the brand's channel and its own token through the real API.

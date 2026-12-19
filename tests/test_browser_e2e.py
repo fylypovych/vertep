@@ -239,6 +239,8 @@ def test_character_create_and_edit_use_localized_form():
         page.route(re.compile(r".*/api/modules/characters/v1/characters/did_samogon(\?.*)?$"), handle_character)
         page.route("**/api/modules/characters/v1/characters", lambda route: route.fulfill(json=[character]))
         page.route("**/api/modules/characters/v1/characters/did_samogon/references", lambda route: route.fulfill(json=[]))
+        # «Пам'ять» of the profile: an unmocked request answers 401 and leads to the login page.
+        page.route(re.compile(r".*/characters/did_samogon/(knowledge|memory)/.*"), lambda route: route.fulfill(json=[]))
         page.goto(f"{BASE_URL}/characters")
         expect(page.locator("[data-testid='characters-page']")).to_be_visible()
 
@@ -934,8 +936,8 @@ def test_dashboard_architecture_shows_core_and_workers():
         page.goto(f"{BASE_URL}/")
         expect(page.locator("[data-testid='architecture']")).to_be_visible()
         expect(page.locator("[data-testid='architecture']")).to_contain_text("CORE")
-        expect(page.locator("[data-testid='architecture']")).to_contain_text("GPU")
-        expect(page.locator("[data-testid='architecture']")).to_contain_text("Текст")
+        for text in ("Універсальний вузол", "image_generation", "llm"):
+            expect(page.locator("[data-testid='architecture']")).to_contain_text(text)
         _assert_no_js_errors(page_errors, console_errors)
         browser.close()
 

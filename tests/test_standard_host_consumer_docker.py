@@ -596,10 +596,13 @@ def _fleet(tmp_path: Path, *, enrolled: bool) -> "Fleet":
 
     # CORE behaviour under test is the code of this tree, not the published image's: the
     # Python packages are mounted over the image for the CORE service only.
+    import python_multipart  # a requirement newer than the published image
+
     override = tmp_path / "core-source.override.yml"
     override.write_text("services:\n  core:\n    volumes:\n" + "".join(
-        f"      - {ROOT / package}:/app/{package}:ro\n"
-        for package in ("core", "adapters", "publishers", "services")), encoding="utf-8")
+        f"      - {source}:/app/{source.name}:ro\n"
+        for source in (*(ROOT / package for package in ("core", "adapters", "publishers", "services")),
+                       Path(python_multipart.__file__).parent)), encoding="utf-8")
     _run("docker", "compose", "--env-file", str(root / ".env"), "-f", str(root / "docker-compose.yml"),
          "-f", str(override), "up", "-d", "core")
     core_url = current.core_url()

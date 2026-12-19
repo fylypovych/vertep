@@ -586,7 +586,7 @@ def _regenerate_script_and_notify(job_id: str, chat_id: str, revision: str | Non
         job = store.jobs.get(job_id)
         if not job:
             return
-        regenerate_script(store, job)
+        regenerate_script(store, job, revision)
     except Exception as error:
         logger.error("Script regeneration failed: %s", error, extra={"job_id": job_id})
         try:

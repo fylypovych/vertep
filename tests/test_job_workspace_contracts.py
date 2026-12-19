@@ -117,6 +117,58 @@ def test_job_list_paused_and_cancelled_dashboard_groups():
         assert all(job["status"] == status for job in items)
 
 
+def test_stopping_a_job_while_its_script_is_being_prepared_is_final(monkeypatch):
+    """The background dispatch used to put a just paused or cancelled Job back into the queue."""
+    from core import pipeline
+    from core.models import JobStatus
+    from core.state import store, task_queue
+
+    monkeypatch.setenv("LOCAL_WORKER_FALLBACK", "false")
+    for status in (JobStatus.PAUSED, JobStatus.CANCELLED):
+        job = store.create("Stopped early", "did_samogon", 5)
+
+        def stopped_meanwhile(current, status=status):
+            store.update(current, status, "OPERATOR")
+            return "", None
+
+        monkeypatch.setattr(pipeline, "_load_character_prompt", stopped_meanwhile)
+        pipeline.generate_script(store, job)
+        assert job.status == status and job.script_task_id is None
+        assert not [task for task in task_queue.ready_tasks() if task["job_id"] == job.job_id]
+
+
+def test_regenerating_a_script_queues_one_task(monkeypatch):
+    from core.api import jobs
+    from core.models import JobStatus
+    from core.state import store, task_queue
+
+    class Immediate:
+        def submit(self, function, *args):
+            function(*args)
+
+    monkeypatch.setenv("LOCAL_WORKER_FALLBACK", "false")
+    monkeypatch.setattr(jobs, "executor", Immediate())
+    job = store.create("Regenerated once", "did_samogon", 5)
+    store.update(job, JobStatus.SCRIPT_REVISION_REQUESTED, "REVISION")
+    response = _client().post(f"/api/jobs/{job.job_id}/script/regenerate", json={"revision": "more", "actor": "test"})
+    assert response.status_code == 200, response.text
+    queued = [task["task_id"] for task in task_queue.ready_tasks() if task["job_id"] == job.job_id]
+    assert queued == [job.script_task_id]
+
+
+def test_a_telegram_script_revision_reaches_the_worker_task(monkeypatch):
+    from core.models import JobStatus
+    from core.state import store, task_queue
+    from core.telegram.job_callbacks import _regenerate_script_and_notify
+
+    monkeypatch.setenv("LOCAL_WORKER_FALLBACK", "false")
+    job = store.create("Revised in Telegram", "did_samogon", 5)
+    store.update(job, JobStatus.SCRIPT_REVISION_REQUESTED, "REVISION")
+    _regenerate_script_and_notify(job.job_id, "1", "більше гумору")
+    [task] = [task for task in task_queue.ready_tasks() if task["job_id"] == job.job_id]
+    assert task["revision"] == job.revision == "більше гумору"
+
+
 def test_job_list_search_filter():
     client = _client()
     jid = client.post("/api/jobs", json={"topic": "SearchableContract Topic"}).json()["job_id"]

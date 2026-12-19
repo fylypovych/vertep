@@ -138,7 +138,7 @@ def test_bootstrap_installs_web_ui_only_when_the_release_signs_it(tmp_path, imag
     snippet = BOOTSTRAP[start:BOOTSTRAP.index("fi\n", start) + 3]
     manifest = tmp_path / "manifest.json"
     manifest.write_text(json.dumps({"images": images}))
-    script = f"set -euo pipefail\nmanifest_tmp='{manifest}'\nrole_services=(proxy web-ui core)\n{snippet}printf '%s\\n' \"${{role_services[@]}}\"\n"
+    script = f"set -euo pipefail\nmanifest_tmp='{manifest}'\nselected_services=(proxy web-ui core)\n{snippet}printf '%s\\n' \"${{selected_services[@]}}\"\n"
     result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
     assert result.stdout.split() == expected

@@ -101,7 +101,6 @@ export class AlertsComponent implements OnInit, OnDestroy {
   constructor(private ops: OperationsApiService, private toast: ToastService) {}
 
   ngOnInit(): void {
-    this.loadAlerts();
     this.pollTimer = timer(0, 10000).subscribe(() => this.loadAlerts());
   }
 

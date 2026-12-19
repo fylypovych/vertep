@@ -43,12 +43,16 @@ def _enqueue_script_task(
         _generate_script_local(job_store, job, system_prompt, character)
         return None
     task = _script_task_for(job, system_prompt, character, revision)
-    queued = task_queue.enqueue(task)
-    job.script_task_id = queued["task_id"]
-    job.active_task_id = queued["task_id"]
-    job_store.repository.record_task(queued, "QUEUED")
-    job_store.event(job, f"SCRIPT TASK {queued['task_id']} QUEUED")
-    job_store.update(job, JobStatus.SCRIPT_QUEUED, "SCRIPT TASK QUEUED")
+    with job_store.lock:
+        # The operator may pause or cancel while the profile and knowledge are being read.
+        if job.status in {JobStatus.PAUSED, JobStatus.CANCELLED}:
+            return None
+        queued = task_queue.enqueue(task)
+        job.script_task_id = queued["task_id"]
+        job.active_task_id = queued["task_id"]
+        job_store.repository.record_task(queued, "QUEUED")
+        job_store.event(job, f"SCRIPT TASK {queued['task_id']} QUEUED")
+        job_store.update(job, JobStatus.SCRIPT_QUEUED, "SCRIPT TASK QUEUED")
     return queued
 
 

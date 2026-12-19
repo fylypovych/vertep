@@ -274,7 +274,8 @@ def test_proxy_drops_forged_identity_on_every_route(stack):
 
 # Every worker route reaches CORE's own node identity check: the session
 # middleware lets the Worker-only routes through to it (audit-1511 В1).
-CORE_ROUTES = GENERAL_ROUTES + MTLS_ROUTES
+# The heartbeat goes first: CORE accepts a self-test only from a node it has just heard.
+CORE_ROUTES = MTLS_ROUTES + GENERAL_ROUTES
 
 
 def _core_calls(client: httpx.Client, name: str) -> dict[str, httpx.Response]:

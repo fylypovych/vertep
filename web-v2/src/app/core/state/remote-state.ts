@@ -35,16 +35,25 @@ export class RemoteState<T> {
   readonly failed  = computed(() => this.phase() === 'error');
   readonly ready   = computed(() => this.phase() === 'success');
 
+  /** Number of the newest run: a late answer of an older one must not replace its result. */
+  private latest = 0;
+
   constructor(defaultData: T) {
     this.data  = signal(defaultData);
     this.error = signal(null);
   }
 
   run(factory: () => Promise<T> | Observable<T>, fallbackMessage = 'Не вдалося завантажити дані'): void {
+    const current = ++this.latest;
     this.phase.set('loading');
     this.error.set(null);
-    const next = (v: T) => { this.data.set(v); this.phase.set('success'); };
+    const next = (v: T) => {
+      if (current !== this.latest) return;
+      this.data.set(v);
+      this.phase.set('success');
+    };
     const fail = (err: unknown) => {
+      if (current !== this.latest) return;
       this.error.set((err as Error)?.message || fallbackMessage);
       this.retries.update(n => n + 1);
       this.phase.set('error');
@@ -63,6 +72,7 @@ export class RemoteState<T> {
   }
 
   reset(): void {
+    this.latest++;
     this.phase.set('idle');
     this.retries.set(0);
     this.error.set(null);
