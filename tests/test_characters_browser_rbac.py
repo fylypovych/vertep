@@ -16,6 +16,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from http.server import ThreadingHTTPServer
+from urllib.parse import urlparse
 
 import httpx
 import pytest
@@ -110,6 +111,8 @@ def test_owner_non_owner_and_admin_through_the_gateway_in_the_browser(module_run
 
             def session(user, password):
                 context = browser.new_context()
+                context.route("**/*", lambda route: route.continue_()
+                              if urlparse(route.request.url).hostname in {"localhost", "127.0.0.1"} else route.abort())
                 auth = "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()
                 assert context.request.post(url + "/api/session", headers={"Authorization": auth}).status == 200
                 csrf = next(cookie["value"] for cookie in context.cookies() if cookie["name"] == "vertep_csrf")
@@ -137,6 +140,11 @@ def test_owner_non_owner_and_admin_through_the_gateway_in_the_browser(module_run
                 listed = mod_a.request.get(url + "/api/modules/characters/v1/characters?brand_id=brand-a").json()
                 assert {item["id"] for item in listed} == {"hero", "admin-made"}  # active foreign + own brand
                 assert next(item for item in listed if item["id"] == "hero")["is_owner"] is False
+                catalog = url + "/api/modules/characters/v1/characters"
+                scoped = mod_b.request.get(catalog)
+                assert scoped.ok and {item["id"] for item in scoped.json()} == {"hero"}
+                assert mod_b.request.get(catalog + "?brand_id=brand-a").status == 403
+                assert {item["id"] for item in admin.request.get(catalog).json()} == {"hero", "admin-made"}
                 for context in (admin, mod_a, mod_b):
                     page = context.new_page()
                     page.goto(url + "/modules/characters")
@@ -168,6 +176,27 @@ def test_owner_non_owner_and_admin_through_the_gateway_in_the_browser(module_run
                     page.get_by_test_id("character-save-btn").click()
                 assert edited.value.ok
                 assert admin.request.get(url + "/api/modules/characters/v1/characters/panel-made?brand_id=brand-a").json()["name"] == "З панелі 2"
+
+                # #635: save and reopen the same MC profile through the real
+                # Characters module, then check Studio reads the stored sprite.
+                page.goto(url + "/mc/characters/panel-made")
+                sprite = page.get_by_test_id("mc-character-studio-sprite")
+                sprite.select_option(label="Спрайт 2")
+                with page.expect_response(lambda r: r.request.method == "PUT" and "/characters/panel-made" in r.url) as saved_sprite:
+                    page.get_by_test_id("character-save-btn").click()
+                assert saved_sprite.value.ok
+                expect(page.get_by_test_id("character-save-btn")).to_be_enabled()
+                page.goto(url + "/mc/characters")
+                page.goto(url + "/mc/characters/panel-made")
+                expect(sprite.locator("option:checked")).to_have_text("Спрайт 2")
+                page.goto(url + "/mc/virtual-studio")
+                actor = page.get_by_test_id("studio-actor-panel-made")
+                expect(actor.locator("image")).to_have_attribute("href", re.compile(r"/sprite-02\.jpg$"))
+                other = mod_b.new_page()
+                other.goto(url + "/mc/virtual-studio")
+                expect(other.get_by_test_id("studio-actor-hero")).to_be_visible(timeout=20000)
+                expect(other.get_by_test_id("studio-actor-panel-made")).to_have_count(0)
+                other.close()
                 page.goto(url + "/characters")
                 page.get_by_test_id("create-character-button").click()
                 page.get_by_test_id("character-id-input").fill("panel-made")

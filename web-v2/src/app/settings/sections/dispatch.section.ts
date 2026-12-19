@@ -1,5 +1,5 @@
-import { MC_SETTINGS_LAYOUT, SettingsSectionLayout } from './mc-settings-layout';
-import { Component, Input, OnInit, computed, inject, signal } from '@angular/core';
+import { MC_SETTINGS_LAYOUT } from './mc-settings-layout';
+import { Component, Directive, Input, OnInit, computed, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { SettingsApiService, DispatchPolicy } from '../../core/api/settings.api';
@@ -18,11 +18,140 @@ const KNOWN_CAPABILITIES = [
   'backup', 'snapshot', 'archive', 'metrics', 'logs', 'alerting',
 ];
 
+@Directive()
+export abstract class DispatchSectionController implements OnInit {
+  @Input() part: 'all' | 'policy' | 'bindings' = 'all';
+  private readonly settingsApi = inject(SettingsApiService);
+  private readonly workersApi = inject(WorkersApiService);
+  private readonly policy = inject(PolicyService);
+  private readonly toast = inject(ToastService);
+
+  readonly knownCapabilities = KNOWN_CAPABILITIES;
+  readonly loading = signal(false);
+  readonly error = signal<string | null>(null);
+  readonly saving = signal(false);
+  readonly nodes = signal<Worker[]>([]);
+  readonly capabilityNodes = signal<Record<string, string[]>>({});
+
+  turnTimeout = 45;
+  requireSelfTest = false;
+  allowCoreExecution = true;
+
+  draftCapability = KNOWN_CAPABILITIES[0];
+  draftSelectedNodes: string[] = [];
+  draftManualNodes = '';
+
+  readonly canEdit = computed(() => this.policy.can('update_settings').allowed);
+
+  readonly bindingEntries = computed(() =>
+    Object.entries(this.capabilityNodes())
+      .filter(([, list]) => list.length > 0)
+      .map(([capability, list]) => ({ capability, nodes: list })),
+  );
+
+  ngOnInit(): void {
+    this.load();
+    this.workersApi.nodes().subscribe({
+      next: (list) => this.nodes.set((list || []).filter(n => !n.revoked_at)),
+      error: () => {},
+    });
+  }
+
+  load(): void {
+    this.loading.set(true);
+    this.error.set(null);
+    this.settingsApi.dispatchSettings().subscribe({
+      next: (cfg: DispatchPolicy) => {
+        this.turnTimeout = cfg.worker_turn_timeout_seconds ?? 45;
+        this.requireSelfTest = !!cfg.require_self_test;
+        this.allowCoreExecution = cfg.allow_core_worker_execution !== false;
+        this.capabilityNodes.set(cfg.capability_nodes || {});
+        this.syncDraftFromCurrent();
+        this.loading.set(false);
+      },
+      error: (err) => {
+        this.error.set(err?.error?.detail || err?.message || 'Не вдалося завантажити політику розподілу');
+        this.loading.set(false);
+      },
+    });
+  }
+
+  private syncDraftFromCurrent(): void {
+    const existing = this.capabilityNodes()[this.draftCapability] || [];
+    const knownIds = new Set(this.nodes().map(n => n.node_id));
+    this.draftSelectedNodes = existing.filter(id => knownIds.has(id));
+    this.draftManualNodes = existing.filter(id => !knownIds.has(id)).join(', ');
+  }
+
+  onDraftCapabilityChange(cap: string): void {
+    this.draftCapability = cap;
+    this.syncDraftFromCurrent();
+  }
+
+  editBinding(capability: string, nodes: string[]): void {
+    this.draftCapability = capability;
+    const knownIds = new Set(this.nodes().map(n => n.node_id));
+    this.draftSelectedNodes = nodes.filter(id => knownIds.has(id));
+    this.draftManualNodes = nodes.filter(id => !knownIds.has(id)).join(', ');
+  }
+
+  removeBinding(capability: string): void {
+    const next = { ...this.capabilityNodes() };
+    delete next[capability];
+    this.capabilityNodes.set(next);
+  }
+
+  toggleDraftNode(nodeId: string, event: Event): void {
+    const checked = (event.target as HTMLInputElement).checked;
+    this.draftSelectedNodes = checked
+      ? [...new Set([...this.draftSelectedNodes, nodeId])]
+      : this.draftSelectedNodes.filter(id => id !== nodeId);
+  }
+
+  private mergedDraftNodes(): string[] {
+    const manual = this.draftManualNodes.split(',').map(s => s.trim()).filter(Boolean);
+    return [...new Set([...this.draftSelectedNodes, ...manual])].sort();
+  }
+
+  draftHasNodes(): boolean {
+    return this.mergedDraftNodes().length > 0;
+  }
+
+  applyBinding(): void {
+    const merged = this.mergedDraftNodes();
+    if (!this.draftCapability || !merged.length) return;
+    this.capabilityNodes.update(current => ({ ...current, [this.draftCapability]: merged }));
+    this.draftManualNodes = '';
+  }
+
+  savePolicy(): void {
+    if (!this.canEdit() || this.saving()) return;
+    this.saving.set(true);
+    this.settingsApi.saveDispatchPolicy({
+      worker_turn_timeout_seconds: Number(this.turnTimeout),
+      require_self_test: this.requireSelfTest,
+      allow_core_worker_execution: this.allowCoreExecution,
+      capability_nodes: this.capabilityNodes(),
+    }).subscribe({
+      next: (saved) => {
+        this.saving.set(false);
+        this.turnTimeout = saved.worker_turn_timeout_seconds;
+        this.requireSelfTest = saved.require_self_test;
+        this.allowCoreExecution = saved.allow_core_worker_execution;
+        this.capabilityNodes.set(saved.capability_nodes || {});
+        this.toast.show('Політику розподілу збережено', 'success');
+      },
+      error: (err) => {
+        this.saving.set(false);
+        this.toast.show(err?.error?.detail || err?.message || 'Помилка збереження політики', 'error');
+      },
+    });
+  }
+}
+
 @Component({
   selector: 'app-settings-dispatch',
   standalone: true,
-  host: { '[attr.data-settings-layout]': 'layout' },
-  styles: [MC_SETTINGS_LAYOUT],
   imports: [CommonModule, FormsModule, TPipe, LoadingStateComponent, ErrorStateComponent],
   template: `
     <div class="mc-settings-surface bg-white rounded-xl border border-slate-200 p-5 space-y-5" data-testid="settings-dispatch">
@@ -156,133 +285,14 @@ const KNOWN_CAPABILITIES = [
     </div>
   `,
 })
-export class DispatchSectionComponent implements OnInit {
-  @Input() layout: SettingsSectionLayout = 'default';
-  @Input() part: 'all' | 'policy' | 'bindings' = 'all';
-  private readonly settingsApi = inject(SettingsApiService);
-  private readonly workersApi = inject(WorkersApiService);
-  private readonly policy = inject(PolicyService);
-  private readonly toast = inject(ToastService);
+export class DispatchSectionComponent extends DispatchSectionController {}
 
-  readonly knownCapabilities = KNOWN_CAPABILITIES;
-  readonly loading = signal(false);
-  readonly error = signal<string | null>(null);
-  readonly saving = signal(false);
-  readonly nodes = signal<Worker[]>([]);
-  readonly capabilityNodes = signal<Record<string, string[]>>({});
-
-  turnTimeout = 45;
-  requireSelfTest = false;
-  allowCoreExecution = true;
-
-  draftCapability = KNOWN_CAPABILITIES[0];
-  draftSelectedNodes: string[] = [];
-  draftManualNodes = '';
-
-  readonly canEdit = computed(() => this.policy.can('update_settings').allowed);
-
-  readonly bindingEntries = computed(() =>
-    Object.entries(this.capabilityNodes())
-      .filter(([, list]) => list.length > 0)
-      .map(([capability, list]) => ({ capability, nodes: list })),
-  );
-
-  ngOnInit(): void {
-    this.load();
-    this.workersApi.nodes().subscribe({
-      next: (list) => this.nodes.set((list || []).filter(n => !n.revoked_at)),
-      error: () => {},
-    });
-  }
-
-  load(): void {
-    this.loading.set(true);
-    this.error.set(null);
-    this.settingsApi.dispatchSettings().subscribe({
-      next: (cfg: DispatchPolicy) => {
-        this.turnTimeout = cfg.worker_turn_timeout_seconds ?? 45;
-        this.requireSelfTest = !!cfg.require_self_test;
-        this.allowCoreExecution = cfg.allow_core_worker_execution !== false;
-        this.capabilityNodes.set(cfg.capability_nodes || {});
-        this.syncDraftFromCurrent();
-        this.loading.set(false);
-      },
-      error: (err) => {
-        this.error.set(err?.error?.detail || err?.message || 'Не вдалося завантажити політику розподілу');
-        this.loading.set(false);
-      },
-    });
-  }
-
-  private syncDraftFromCurrent(): void {
-    const existing = this.capabilityNodes()[this.draftCapability] || [];
-    const knownIds = new Set(this.nodes().map(n => n.node_id));
-    this.draftSelectedNodes = existing.filter(id => knownIds.has(id));
-    this.draftManualNodes = existing.filter(id => !knownIds.has(id)).join(', ');
-  }
-
-  onDraftCapabilityChange(cap: string): void {
-    this.draftCapability = cap;
-    this.syncDraftFromCurrent();
-  }
-
-  editBinding(capability: string, nodes: string[]): void {
-    this.draftCapability = capability;
-    const knownIds = new Set(this.nodes().map(n => n.node_id));
-    this.draftSelectedNodes = nodes.filter(id => knownIds.has(id));
-    this.draftManualNodes = nodes.filter(id => !knownIds.has(id)).join(', ');
-  }
-
-  removeBinding(capability: string): void {
-    const next = { ...this.capabilityNodes() };
-    delete next[capability];
-    this.capabilityNodes.set(next);
-  }
-
-  toggleDraftNode(nodeId: string, event: Event): void {
-    const checked = (event.target as HTMLInputElement).checked;
-    this.draftSelectedNodes = checked
-      ? [...new Set([...this.draftSelectedNodes, nodeId])]
-      : this.draftSelectedNodes.filter(id => id !== nodeId);
-  }
-
-  private mergedDraftNodes(): string[] {
-    const manual = this.draftManualNodes.split(',').map(s => s.trim()).filter(Boolean);
-    return [...new Set([...this.draftSelectedNodes, ...manual])].sort();
-  }
-
-  draftHasNodes(): boolean {
-    return this.mergedDraftNodes().length > 0;
-  }
-
-  applyBinding(): void {
-    const merged = this.mergedDraftNodes();
-    if (!this.draftCapability || !merged.length) return;
-    this.capabilityNodes.update(current => ({ ...current, [this.draftCapability]: merged }));
-    this.draftManualNodes = '';
-  }
-
-  savePolicy(): void {
-    if (!this.canEdit() || this.saving()) return;
-    this.saving.set(true);
-    this.settingsApi.saveDispatchPolicy({
-      worker_turn_timeout_seconds: Number(this.turnTimeout),
-      require_self_test: this.requireSelfTest,
-      allow_core_worker_execution: this.allowCoreExecution,
-      capability_nodes: this.capabilityNodes(),
-    }).subscribe({
-      next: (saved) => {
-        this.saving.set(false);
-        this.turnTimeout = saved.worker_turn_timeout_seconds;
-        this.requireSelfTest = saved.require_self_test;
-        this.allowCoreExecution = saved.allow_core_worker_execution;
-        this.capabilityNodes.set(saved.capability_nodes || {});
-        this.toast.show('Політику розподілу збережено', 'success');
-      },
-      error: (err) => {
-        this.saving.set(false);
-        this.toast.show(err?.error?.detail || err?.message || 'Помилка збереження політики', 'error');
-      },
-    });
-  }
-}
+@Component({
+  selector: 'app-mc-settings-dispatch',
+  standalone: true,
+  host: { 'data-settings-layout': 'mc' },
+  styles: [MC_SETTINGS_LAYOUT],
+  imports: [CommonModule, FormsModule, TPipe, LoadingStateComponent, ErrorStateComponent],
+  templateUrl: '../../mc/settings/dispatch.component.html',
+})
+export class McDispatchSectionComponent extends DispatchSectionController {}

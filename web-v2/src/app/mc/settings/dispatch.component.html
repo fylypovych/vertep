@@ -1,0 +1,129 @@
+<div class="mc-settings-surface rounded-xl border border-border bg-card space-y-5" data-testid="settings-dispatch">
+  <div>
+    <h3 class="text-sm font-semibold text-foreground mb-1">{{ (part === 'bindings' ? 'Прив’язка capabilities до вузлів' : 'Політика розподілу задач') | t }}</h3>
+    <p *ngIf="part === 'all'" class="text-sm text-muted-foreground">{{ 'Черговість вузлів, обов’язкова самодіагностика, виконання на CORE та прив’язка можливостей до конкретних вузлів.' | t }}</p>
+  </div>
+
+  <app-loading-state *ngIf="loading()" />
+  <app-error-state *ngIf="error()" [message]="error()!" (retry)="load()" />
+
+  @if (!loading() && !error()) {
+    @if (part !== 'bindings') {
+    <div class="mc-settings-adaptive-grid grid grid-cols-1 md:grid-cols-2 gap-4">
+      <div class="mc-settings-subcard border border-border rounded-xl p-4" data-testid="turn-timeout">
+        <label class="block text-sm font-semibold mb-1" for="dispatch-turn-timeout">{{ 'Очікування черги між однаковими вузлами, с' | t }}</label>
+        <p class="text-xs text-muted-foreground mb-2">{{ 'Скільки вузол чекає, поки свою задачу візьме сусід. Після цього забирає її сам.' | t }}</p>
+        <input id="dispatch-turn-timeout" type="number" min="0" max="600" step="1"
+               class="w-32 px-3 py-1.5 border border-border rounded-lg text-sm"
+               [(ngModel)]="turnTimeout" [disabled]="!canEdit() || saving()">
+        <p class="text-xs text-muted-foreground mt-1">{{ 'Від 0 до 600 с' | t }}</p>
+      </div>
+
+      <div class="mc-settings-subcard border border-border rounded-xl p-4 space-y-3">
+        <label class="flex items-start gap-2.5 text-sm text-foreground">
+          <input type="checkbox" class="mt-0.5" [(ngModel)]="requireSelfTest"
+                 [disabled]="!canEdit() || saving()" data-testid="dispatch-require-self-test">
+          <span>
+            <span class="block font-semibold">{{ 'Вимагати пройдений self-test вузла' | t }}</span>
+            <span class="block text-xs text-muted-foreground">{{ 'Вузол отримує задачі лише після успішної самоперевірки можливостей.' | t }}</span>
+          </span>
+        </label>
+        <label class="flex items-start gap-2.5 text-sm text-foreground">
+          <input type="checkbox" class="mt-0.5" [(ngModel)]="allowCoreExecution"
+                 [disabled]="!canEdit() || saving()" data-testid="dispatch-allow-core">
+          <span>
+            <span class="block font-semibold">{{ 'Дозволити виконання задач на CORE' | t }}</span>
+            <span class="block text-xs text-muted-foreground">{{ 'Системний worker на основному вузлі CORE може брати сумісні задачі.' | t }}</span>
+          </span>
+        </label>
+      </div>
+    </div>
+    }
+
+    @if (part !== 'policy') {
+    <div class="mc-settings-subcard border border-border rounded-xl p-4 space-y-3" data-testid="dispatch-capability-nodes">
+      <div>
+        <h4 *ngIf="part === 'all'" class="text-sm font-semibold text-foreground">{{ 'Прив’язка capabilities до вузлів' | t }}</h4>
+        <p class="text-xs text-muted-foreground">{{ 'Якщо для можливості задано вузли, задачу візьмуть лише вони. Порожній список означає будь-який сумісний вузол.' | t }}</p>
+      </div>
+
+      @if (bindingEntries().length) {
+        <div class="space-y-2">
+          @for (entry of bindingEntries(); track entry.capability) {
+            <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted px-3 py-2 text-sm"
+                 [attr.data-testid]="'dispatch-binding-' + entry.capability">
+              <div class="min-w-0 break-words">
+                <span class="font-mono font-medium text-foreground">{{ entry.capability }}</span>
+                <span class="mx-2 text-muted-foreground">→</span>
+                <span class="text-foreground">{{ entry.nodes.join(', ') }}</span>
+              </div>
+              <div class="flex items-center gap-2">
+                <button type="button" class="text-xs text-primary hover:underline disabled:opacity-50"
+                        [disabled]="!canEdit() || saving()" (click)="editBinding(entry.capability, entry.nodes)">
+                  {{ 'Редагувати' | t }}
+                </button>
+                <button type="button" class="text-xs text-destructive hover:underline disabled:opacity-50"
+                        [disabled]="!canEdit() || saving()" (click)="removeBinding(entry.capability)">
+                  {{ 'Видалити' | t }}
+                </button>
+              </div>
+            </div>
+          }
+        </div>
+      } @else {
+        <p class="text-sm text-muted-foreground">{{ 'Прив’язок ще немає — усі capabilities розподіляються автоматично.' | t }}</p>
+      }
+
+      <div class="border-t border-border pt-3 space-y-2">
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <label class="block text-xs text-muted-foreground">
+            <span class="block font-medium mb-1">{{ 'Можливість (capability)' | t }}</span>
+            <select [(ngModel)]="draftCapability" (ngModelChange)="onDraftCapabilityChange($event)"
+                    [disabled]="!canEdit() || saving()"
+                    class="w-full border border-border rounded-lg px-3 py-1.5 text-sm" data-testid="dispatch-cap-select">
+              @for (cap of knownCapabilities; track cap) {
+                <option [value]="cap">{{ cap }}</option>
+              }
+            </select>
+          </label>
+          <label class="block text-xs text-muted-foreground">
+            <span class="block font-medium mb-1">{{ 'Вузли (через кому, додатково до вибраних)' | t }}</span>
+            <input type="text" [(ngModel)]="draftManualNodes" [disabled]="!canEdit() || saving()"
+                   placeholder="node-1, node-2"
+                   class="w-full border border-border rounded-lg px-3 py-1.5 text-sm" data-testid="dispatch-cap-manual-nodes">
+          </label>
+        </div>
+        @if (nodes().length) {
+          <div class="flex flex-wrap gap-3 text-sm pt-1">
+            @for (node of nodes(); track node.node_id) {
+              <label class="inline-flex items-center gap-1.5">
+                <input type="checkbox" [checked]="draftSelectedNodes.includes(node.node_id)"
+                       [disabled]="!canEdit() || saving()"
+                       (change)="toggleDraftNode(node.node_id, $event)">
+                <span>{{ node.node_name || node.node_id }}</span>
+              </label>
+            }
+          </div>
+        }
+        <div>
+          <button type="button" (click)="applyBinding()"
+                  [disabled]="!canEdit() || saving() || !draftHasNodes()"
+                  class="px-3 py-1.5 border border-border rounded-lg text-sm hover:bg-muted disabled:opacity-50"
+                  data-testid="dispatch-binding-apply">
+            {{ 'Додати або оновити прив’язку' | t }}
+          </button>
+        </div>
+      </div>
+    </div>
+    }
+
+    <div class="flex items-center gap-3">
+      <button type="button" (click)="savePolicy()"
+              [disabled]="!canEdit() || saving()"
+              class="px-4 py-2 bg-primary text-primary-foreground rounded-lg text-sm hover:bg-primary/85 disabled:opacity-50"
+              data-testid="dispatch-policy-save">
+        {{ (saving() ? 'Збереження...' : 'Зберегти політику розподілу') | t }}
+      </button>
+    </div>
+  }
+</div>

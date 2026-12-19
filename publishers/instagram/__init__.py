@@ -79,13 +79,13 @@ class InstagramPublisher(Publisher):
             "upload": {"mode": "graph-api-reels-resumable", "bytes": len(content)},
         }
 
-    def publish_photo(self, image_url: str, caption: str, *, user_id: str) -> dict:
+    def publish_photo(self, image_url: str, caption: str, *, user_id: str, task_token: str | None = None) -> dict:
         if not isinstance(user_id, str) or not re.fullmatch(r"[0-9]+", user_id):
             raise ValueError("A valid explicit Instagram account ID is required")
         url = urlsplit(image_url)
         if url.scheme != "https" or not url.hostname or url.username or url.password or url.fragment:
             raise ValueError("A scoped HTTPS image URL is required")
-        token = InstagramTokenProvider().access_token()
+        token = InstagramTokenProvider().access_token() if task_token is None else task_token
         if not token:
             raise ValueError("Instagram credentials are unavailable")
         create = self.transport.post(f"{_GRAPH}/{user_id}/media", data={

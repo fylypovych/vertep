@@ -167,6 +167,10 @@ def test_all_method_path_contracts_match_the_before_extraction_snapshot():
         ["POST", "/api/publisher/photo-posts/schedule"],
         ["POST", "/api/publisher/photo-posts/{draft_id}/cancel"],
         ["POST", "/api/publisher/photo-posts/{draft_id}/retry"],
+        ["POST", "/api/tasks/claim/photo-post"],
+        ["POST", "/api/tasks/result/photo-post"],
+        ["GET", "/api/public/photo-post-media/{brand_id}/{draft_id}/{channel_id}/{attempt}/{expires_at}/{signature}.jpg"],
+        ["HEAD", "/api/public/photo-post-media/{brand_id}/{draft_id}/{channel_id}/{attempt}/{expires_at}/{signature}.jpg"],
         ["GET", "/api/system/modules"],
         ["POST", "/api/system/modules"],
     ]

@@ -1,5 +1,13 @@
 <section aria-labelledby="virtual-studio-title" data-testid="virtual-studio">
   <h1 id="virtual-studio-title">Virtual Studio</h1>
+  <label class="studio-theme" for="studio-location">
+    {{ 'Локація студії' | t }}
+    <select id="studio-location" [value]="theme().id" (change)="changeTheme($event)">
+      @for (location of themes; track location.id) {
+        <option [value]="location.id">{{ location.name | t }}</option>
+      }
+    </select>
+  </label>
   <ng-template #spriteFrame let-frame>
     <svg aria-hidden="true" focusable="false" [attr.viewBox]="frame.x + ' ' + frame.y + ' ' + frame.width + ' ' + frame.height">
       <svg [attr.x]="frame.x" [attr.y]="frame.y" [attr.width]="frame.width" [attr.height]="frame.height"
@@ -10,8 +18,8 @@
     </svg>
   </ng-template>
   <div class="studio-stage" role="group" [attr.aria-label]="'Персонажі' | t"
-       [attr.data-theme]="theme.id" data-testid="studio-stage">
-    <img class="studio-background" [src]="theme.background" alt="">
+       [attr.data-theme]="theme().id" data-testid="studio-stage">
+    <img class="studio-background" [src]="theme().background" alt="">
     <svg class="studio-filters" aria-hidden="true" focusable="false">
       <defs>
         <filter id="studio-green-key" color-interpolation-filters="sRGB">
@@ -26,7 +34,7 @@
     </svg>
     @for (actor of characters(); track actor.id; let idx = $index, count = $count) {
       <button type="button" class="studio-actor" [attr.aria-label]="actor.name"
-              [style.left.%]="actorX(idx, count)" [style.top.%]="theme.actorArea.y"
+              [style.left.%]="actorX(idx, count)" [style.top.%]="theme().actorArea.y"
               [attr.aria-pressed]="actor.id === selected()"
               [attr.data-testid]="'studio-actor-' + actor.id"
               (click)="selectActor(actor.id)">
@@ -42,10 +50,22 @@
       <p class="studio-empty">{{ (fresh() ? 'Персонажів не знайдено' : 'Стан невідомий') | t }}</p>
     }
     @for (role of liveRoles(); track role.id) {
-      <button type="button" class="studio-actor" [style.left.%]="role.x" [style.top.%]="role.y"
+      <button type="button" class="studio-actor studio-workplace"
+              [style.left.%]="role.x" [style.top.%]="role.y" [style.z-index]="role.depth"
+              [style.--entry-x.%]="role.entry.x" [style.--entry-y.%]="role.entry.y"
+              [style.--approach-x.%]="role.approach.x" [style.--approach-y.%]="role.approach.y"
+              [style.--workplace-x.%]="role.x" [style.--workplace-y.%]="role.y"
+              [style.--actor-scale]="role.scale ?? 1"
               [attr.aria-label]="role.name | t" [attr.aria-pressed]="role.id === selectedRole()"
               [attr.data-testid]="'studio-role-' + role.id" (click)="selectRole(role.id)">
-        <ng-container [ngTemplateOutlet]="spriteFrame" [ngTemplateOutletContext]="{ $implicit: role.frame }"/>
+        <span class="studio-pose studio-pose-entry" aria-hidden="true">
+          <ng-container [ngTemplateOutlet]="spriteFrame" [ngTemplateOutletContext]="{ $implicit: role.frame }"/>
+        </span>
+        @for (pose of role.working; track $index) {
+          <span class="studio-pose studio-pose-work" [class.studio-pose-alt]="$index === 1" aria-hidden="true">
+            <ng-container [ngTemplateOutlet]="spriteFrame" [ngTemplateOutletContext]="{ $implicit: pose }"/>
+          </span>
+        }
       </button>
     }
   </div>
@@ -74,6 +94,11 @@
         <article [attr.data-job-id]="job.job_id">
           <h3>{{ job.topic || job.job_id }}</h3>
           <p>{{ statusText(job.status) | t }}</p>
+          @if (job.progress; as progress) {
+            @if (progress.ready_scenes != null && progress.total_scenes != null) {
+              <p data-testid="studio-scene-progress">{{ 'Готові сцени' | t }}: {{ progress.ready_scenes }} / {{ progress.total_scenes }}</p>
+            }
+          }
           @if (job.tasks.length) {
             <ul>
               @for (task of job.tasks; track task.task_id) {
@@ -90,7 +115,10 @@
           @if (job.channels.length) {
             <ul>
               @for (item of job.channels; track item.channel) {
-                <li>{{ item.channel }} · {{ statusText(item.status) | t }}</li>
+                <li [attr.data-channel]="item.channel">
+                  {{ item.channel }} · {{ statusText(item.status) | t }}
+                  @if (item.version != null) { · {{ 'Версія' | t }} {{ item.version }} }
+                </li>
               }
             </ul>
           }

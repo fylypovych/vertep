@@ -1,4 +1,5 @@
-import { AfterViewInit, Component, ElementRef, OnInit, inject, signal } from '@angular/core';
+import { MC_SETTINGS_LAYOUT } from './mc-settings-layout';
+import { AfterViewInit, Component, Directive, ElementRef, OnInit, inject, signal } from '@angular/core';
 import { ActivatedRoute } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import { ComfyuiCheckpoints, SettingsApiService } from '../../core/api/settings.api';
@@ -7,48 +8,8 @@ import { PolicyService } from '../../core/services/policy.service';
 
 const CHUNK_BYTES = 8 * 1024 * 1024;
 
-@Component({
-  selector: 'app-comfyui-checkpoint',
-  standalone: true,
-  imports: [TPipe],
-  template: `
-    <div class="mt-3 pt-3 border-t border-slate-200 space-y-2 text-sm" id="comfyui-checkpoint" data-testid="comfyui-checkpoint">
-      <h5 class="font-medium">{{ 'Модель ComfyUI на CORE' | t }}</h5>
-      @if (status(); as model) {
-        @if (model.available) {
-          @if (model.models?.length) {
-            <label class="block" for="comfyui-checkpoint-select">{{ 'Активна модель' | t }}</label>
-            <select id="comfyui-checkpoint-select" class="block w-full border rounded px-2 py-1" data-testid="comfyui-checkpoint-select"
-                    [disabled]="saving() || uploading() || !policy.can('pull_model').allowed"
-                    (change)="select($any($event.target).value)">
-              @if (!model.installed) { <option value="" disabled selected>{{ 'Виберіть модель' | t }}</option> }
-              @for (name of model.models; track name) { <option [value]="name" [selected]="model.installed && name === model.filename">{{ name }}</option> }
-            </select>
-          } @else {
-            <p class="text-slate-500">{{ 'У /vertep_share/models/comfyui/checkpoints ще немає моделей.' | t }}</p>
-          }
-          <label class="block" for="comfyui-checkpoint-file">{{ 'Завантажити з комп’ютера (.safetensors) у /vertep_share/models' | t }}</label>
-          <input type="file" id="comfyui-checkpoint-file" accept=".safetensors" class="block w-full text-xs"
-                 [disabled]="uploading() || !policy.can('pull_model').allowed" (change)="choose($event)">
-          <button type="button" class="px-3 py-1 bg-emerald-600 text-white rounded disabled:opacity-50"
-                  [disabled]="!selected() || uploading() || !policy.can('pull_model').allowed" (click)="upload()">
-            {{ 'Завантажити модель ComfyUI' | t }}
-          </button>
-          @if (uploading()) {
-            <progress class="w-full" [value]="progress()" max="100" [attr.aria-label]="'Завантаження...' | t"></progress>
-            <p aria-live="polite">{{ progress() }}%</p>
-          }
-        } @else {
-          <p class="text-slate-500">{{ 'Завантаження доступне для локального ComfyUI на CORE.' | t }}</p>
-        }
-      }
-      @if (error()) {
-        <p role="alert" class="text-red-700">{{ error() | t }}</p>
-      }
-    </div>
-  `,
-})
-export class ComfyuiCheckpointComponent implements OnInit, AfterViewInit {
+@Directive()
+export abstract class ComfyuiCheckpointController implements OnInit, AfterViewInit {
   private readonly api = inject(SettingsApiService);
   private readonly route = inject(ActivatedRoute);
   private readonly element = inject<ElementRef<HTMLElement>>(ElementRef);
@@ -116,3 +77,56 @@ export class ComfyuiCheckpointComponent implements OnInit, AfterViewInit {
     }
   }
 }
+
+@Component({
+  selector: 'app-comfyui-checkpoint',
+  standalone: true,
+  imports: [TPipe],
+  template: `
+    <div class="mt-3 pt-3 border-t border-slate-200 space-y-2 text-sm" id="comfyui-checkpoint" data-testid="comfyui-checkpoint">
+      <h5 class="font-medium">{{ 'Модель ComfyUI на CORE' | t }}</h5>
+      @if (status(); as model) {
+        @if (model.available) {
+          @if (model.models?.length) {
+            <label class="block" for="comfyui-checkpoint-select">{{ 'Активна модель' | t }}</label>
+            <select id="comfyui-checkpoint-select" class="block w-full border rounded px-2 py-1" data-testid="comfyui-checkpoint-select"
+                    [disabled]="saving() || uploading() || !policy.can('pull_model').allowed"
+                    (change)="select($any($event.target).value)">
+              @if (!model.installed) { <option value="" disabled selected>{{ 'Виберіть модель' | t }}</option> }
+              @for (name of model.models; track name) { <option [value]="name" [selected]="model.installed && name === model.filename">{{ name }}</option> }
+            </select>
+          } @else {
+            <p class="text-slate-500">{{ 'У /vertep_share/models/comfyui/checkpoints ще немає моделей.' | t }}</p>
+          }
+          <label class="block" for="comfyui-checkpoint-file">{{ 'Завантажити з комп’ютера (.safetensors) у /vertep_share/models' | t }}</label>
+          <input type="file" id="comfyui-checkpoint-file" accept=".safetensors" class="block w-full text-xs"
+                 [disabled]="uploading() || !policy.can('pull_model').allowed" (change)="choose($event)">
+          <button type="button" class="px-3 py-1 bg-emerald-600 text-white rounded disabled:opacity-50"
+                  [disabled]="!selected() || uploading() || !policy.can('pull_model').allowed" (click)="upload()">
+            {{ 'Завантажити модель ComfyUI' | t }}
+          </button>
+          @if (uploading()) {
+            <progress class="w-full" [value]="progress()" max="100" [attr.aria-label]="'Завантаження...' | t"></progress>
+            <p aria-live="polite">{{ progress() }}%</p>
+          }
+        } @else {
+          <p class="text-slate-500">{{ 'Завантаження доступне для локального ComfyUI на CORE.' | t }}</p>
+        }
+      }
+      @if (error()) {
+        <p role="alert" class="text-red-700">{{ error() | t }}</p>
+      }
+    </div>
+  `,
+})
+export class ComfyuiCheckpointComponent extends ComfyuiCheckpointController {}
+
+@Component({
+  selector: 'app-mc-comfyui-checkpoint',
+  standalone: true,
+  host: { 'data-settings-layout': 'mc' },
+  styles: [MC_SETTINGS_LAYOUT],
+  imports: [TPipe],
+  templateUrl: '../../mc/settings/comfyui-checkpoint.component.html',
+})
+export class McComfyuiCheckpointComponent extends ComfyuiCheckpointController {}

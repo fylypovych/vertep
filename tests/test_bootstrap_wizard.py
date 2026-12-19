@@ -261,9 +261,10 @@ class TestSetupAPI:
         source = (ROOT / "core" / "api" / "setup.py").read_text(encoding="utf-8")
         assert 'payload.get("ai_backend", "skip")' in source
 
-    def test_health_uses_shared_health_checks_for_redis_ollama_docker(self, monkeypatch):
+    def test_health_uses_shared_health_checks_for_redis_ollama_docker(self, monkeypatch, tmp_path):
         """i.0.0.0.98: setup health must actually probe Redis/Ollama/Docker,
         not infer them from config or a static hardware string."""
+        monkeypatch.setenv("CONFIG_ROOT", str(tmp_path))
         monkeypatch.setenv("REDIS_URL", "redis://probe:6379")
         monkeypatch.setenv("OLLAMA_URL", "http://ollama-probe:11434")
         calls = []
@@ -351,8 +352,9 @@ class TestSetupAPI:
         # Optional Ollama stays OPTIONAL and does not itself block.
         assert result["checks"]["ollama"] == "OK"
 
-    def test_core_ready_when_required_ok_and_optional_absent(self, monkeypatch):
+    def test_core_ready_when_required_ok_and_optional_absent(self, monkeypatch, tmp_path):
         """i.0.0.1.52: external/skip backend means Ollama is optional on core."""
+        monkeypatch.setenv("CONFIG_ROOT", str(tmp_path))
         import core.health_checks as hc
         monkeypatch.setattr(hc, "run_checks", lambda component, **kwargs: {
             "component": component, "required": ["docker", "postgres", "redis", "core_api"], "checked_at": "x",

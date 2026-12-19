@@ -1,5 +1,5 @@
-import { MC_SETTINGS_LAYOUT, SettingsSectionLayout } from './mc-settings-layout';
-import { Component, Input, OnInit, computed, inject, signal } from '@angular/core';
+import { MC_SETTINGS_LAYOUT } from './mc-settings-layout';
+import { Component, Directive, OnInit, computed, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
@@ -22,11 +22,98 @@ const SLOT_LABELS: Record<string, string> = {
   publisher: 'Публікація',
 };
 
+@Directive()
+export abstract class ProvidersSectionController implements OnInit {
+  private readonly settingsApi = inject(SettingsApiService);
+  private readonly policy = inject(PolicyService);
+  private readonly toast = inject(ToastService);
+  private readonly router = inject(Router);
+
+  readonly matrix = signal<Record<string, ProviderMatrixEntry>>({});
+  readonly loading = signal(false);
+  readonly error = signal<string | null>(null);
+  readonly switching = signal(false);
+  readonly switchError = signal<string | null>(null);
+  readonly selected: Record<string, string> = {};
+
+  private readonly switchableSlots = new Set(['llm', 'tts', 'compute', 'image', 'video']);
+
+  readonly canEdit = computed(() => this.policy.can('update_settings').allowed);
+  get routePrefix(): string { return panelRoutePrefix(this.router.url); }
+
+  readonly entries = computed<[string, ProviderMatrixEntry][]>(() =>
+    Object.entries(this.matrix()).filter(([slot]) => slot !== 'video_engine'),
+  );
+
+  ngOnInit(): void {
+    this.load();
+  }
+
+  load(): void {
+    this.loading.set(true);
+    this.error.set(null);
+    this.settingsApi.providers().subscribe({
+      next: (resp) => {
+        this.matrix.set(resp.matrix || {});
+        this.loading.set(false);
+      },
+      error: (err) => {
+        this.error.set(err?.error?.detail || err?.message || 'Не вдалося завантажити провайдери');
+        this.loading.set(false);
+      },
+    });
+  }
+
+  slotLabel(slot: string): string {
+    return SLOT_LABELS[slot] ?? slot;
+  }
+
+  statusLabel(slot: string): string {
+    if (slot === 'stt' || slot === 'lipsync') return 'URL у CORE';
+    return 'Налаштовано';
+  }
+
+  switchable(slot: string, entry: ProviderMatrixEntry | undefined): boolean {
+    return !!entry && this.switchableSlots.has(slot) && Array.isArray(entry.options) && entry.options.length > 1;
+  }
+
+  choice(slot: string, entry: ProviderMatrixEntry | undefined): string {
+    return this.selected[slot] || String(entry?.['selected_backend'] || entry?.backend || '');
+  }
+
+  isDirty(slot: string, entry: ProviderMatrixEntry | undefined): boolean {
+    const picked = this.choice(slot, entry);
+    return picked !== (entry?.['selected_backend'] || entry?.backend);
+  }
+
+  switchBackend(slot: string, backend: string): void {
+    const entry = this.matrix()[slot];
+    if (!this.switchable(slot, entry) || !entry?.options?.includes(backend)
+        || !this.isDirty(slot, entry) || this.switching() || !this.canEdit()) return;
+    this.switching.set(true);
+    this.switchError.set(null);
+    this.settingsApi.switchProvider(slot, backend).subscribe({
+      next: (result) => {
+        this.switching.set(false);
+        this.selected[slot] = result.backend;
+        if (result.matrix) this.matrix.set(result.matrix);
+        if (result.worker_activation?.status === 'AWAITING_WORKER') {
+          this.toast.show('Конфігурацію збережено; очікується підтвердження Worker.', 'info');
+        } else {
+          this.toast.show(`Слот ${slot}: ${result.backend}`, 'success');
+        }
+      },
+      error: (err) => {
+        this.switching.set(false);
+        this.switchError.set(err?.error?.detail || err?.message || 'Не вдалося змінити бекенд');
+      },
+    });
+  }
+}
+
 @Component({
   selector: 'app-settings-providers',
   standalone: true,
-  host: { '[attr.data-settings-layout]': 'layout' },
-  styles: [MC_SETTINGS_LAYOUT],
   imports: [CommonModule, FormsModule, RouterLink, TPipe, LoadingStateComponent, ErrorStateComponent],
   template: `
     <div class="mc-settings-surface bg-white rounded-xl border border-slate-200 p-5" data-testid="settings-providers">
@@ -132,91 +219,14 @@ const SLOT_LABELS: Record<string, string> = {
     </div>
   `,
 })
-export class ProvidersSectionComponent implements OnInit {
-  @Input() layout: SettingsSectionLayout = 'default';
-  private readonly settingsApi = inject(SettingsApiService);
-  private readonly policy = inject(PolicyService);
-  private readonly toast = inject(ToastService);
-  private readonly router = inject(Router);
+export class ProvidersSectionComponent extends ProvidersSectionController {}
 
-  readonly matrix = signal<Record<string, ProviderMatrixEntry>>({});
-  readonly loading = signal(false);
-  readonly error = signal<string | null>(null);
-  readonly switching = signal(false);
-  readonly switchError = signal<string | null>(null);
-  readonly selected: Record<string, string> = {};
-
-  private readonly switchableSlots = new Set(['llm', 'tts', 'compute', 'image', 'video']);
-
-  readonly canEdit = computed(() => this.policy.can('update_settings').allowed);
-  get routePrefix(): string { return panelRoutePrefix(this.router.url); }
-
-  readonly entries = computed<[string, ProviderMatrixEntry][]>(() =>
-    Object.entries(this.matrix()).filter(([slot]) => slot !== 'video_engine'),
-  );
-
-  ngOnInit(): void {
-    this.load();
-  }
-
-  load(): void {
-    this.loading.set(true);
-    this.error.set(null);
-    this.settingsApi.providers().subscribe({
-      next: (resp) => {
-        this.matrix.set(resp.matrix || {});
-        this.loading.set(false);
-      },
-      error: (err) => {
-        this.error.set(err?.error?.detail || err?.message || 'Не вдалося завантажити провайдери');
-        this.loading.set(false);
-      },
-    });
-  }
-
-  slotLabel(slot: string): string {
-    return SLOT_LABELS[slot] ?? slot;
-  }
-
-  statusLabel(slot: string): string {
-    if (slot === 'stt' || slot === 'lipsync') return 'URL у CORE';
-    return 'Налаштовано';
-  }
-
-  switchable(slot: string, entry: ProviderMatrixEntry | undefined): boolean {
-    return !!entry && this.switchableSlots.has(slot) && Array.isArray(entry.options) && entry.options.length > 1;
-  }
-
-  choice(slot: string, entry: ProviderMatrixEntry | undefined): string {
-    return this.selected[slot] || String(entry?.['selected_backend'] || entry?.backend || '');
-  }
-
-  isDirty(slot: string, entry: ProviderMatrixEntry | undefined): boolean {
-    const picked = this.choice(slot, entry);
-    return picked !== (entry?.['selected_backend'] || entry?.backend);
-  }
-
-  switchBackend(slot: string, backend: string): void {
-    const entry = this.matrix()[slot];
-    if (!this.switchable(slot, entry) || !entry?.options?.includes(backend)
-        || !this.isDirty(slot, entry) || this.switching() || !this.canEdit()) return;
-    this.switching.set(true);
-    this.switchError.set(null);
-    this.settingsApi.switchProvider(slot, backend).subscribe({
-      next: (result) => {
-        this.switching.set(false);
-        this.selected[slot] = result.backend;
-        if (result.matrix) this.matrix.set(result.matrix);
-        if (result.worker_activation?.status === 'AWAITING_WORKER') {
-          this.toast.show('Конфігурацію збережено; очікується підтвердження Worker.', 'info');
-        } else {
-          this.toast.show(`Слот ${slot}: ${result.backend}`, 'success');
-        }
-      },
-      error: (err) => {
-        this.switching.set(false);
-        this.switchError.set(err?.error?.detail || err?.message || 'Не вдалося змінити бекенд');
-      },
-    });
-  }
-}
+@Component({
+  selector: 'app-mc-settings-providers',
+  standalone: true,
+  host: { 'data-settings-layout': 'mc' },
+  styles: [MC_SETTINGS_LAYOUT],
+  imports: [CommonModule, FormsModule, RouterLink, TPipe, LoadingStateComponent, ErrorStateComponent],
+  templateUrl: '../../mc/settings/providers.component.html',
+})
+export class McProvidersSectionComponent extends ProvidersSectionController {}

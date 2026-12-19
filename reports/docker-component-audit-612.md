@@ -27,3 +27,11 @@
 ## Підтвердження інших критеріїв
 
 Ізольована зміна Web UI й shared-contract мають окремо показати production release impact і runtime pull/recreate; фіксувати service/container IDs, підписаний bundle digest, health і retention до/після, а не повторювати інсталяційні сценарії #596/#597. Випадки невідповідності manifest і відсутніх метрик залишати FAIL/NOT PROVEN відповідно.
+
+## Повторна звірка #630, 19.12.2026
+
+База: main `743f0e96e0448fa00696f6013b7b6a24f959fdf7` (0.0.6.19). `bash -n scripts/test-oci-incremental.sh` і `bash scripts/test-oci-incremental.sh --plan` пройшли; `pytest -q tests/test_ci_selective_jobs.py tests/test_oci_incremental_protocol.py` — 20 passed. Це перевірки протоколу й відбору, не вимірювання доставки.
+
+- **Частковий доказ для CI-кешу.** Два звичайні релізні jobs Web UI у [0.0.6.6](https://github.com/fylypovych/vertep/actions/runs/50300758116/job/155154772157) та [0.0.6.19](https://github.com/fylypovych/vertep/actions/runs/50528955022/job/155911356524) містять імпорт і експорт `ghcr.io/fylypovych/vertep-web-ui:buildcache-runtime`, рядки `CACHED` і digest опублікованих маніфестів. Обидва jobs також імпортують GHA-кеш. Ці логи не ізолюють внесок GHCR від GHA та не порівнюють cold/warm за однакових inputs; критерій міжранерного A/B лишається відкритим.
+- **Локальний бар’єр.** У середовищі перевірки немає Docker CLI, daemon/socket чи доступного сумісного збирача. Одноразовий Linux із Docker/Buildx, приватною loopback registry і новими незалежними сховищами потрібен для всіх п’яти сценаріїв. Звичайну збірку або знайдені в журналах digest не зараховувати за measured bytes, download, extraction чи runtime pull/recreate.
+- **Окремі виміри.** Для GHCR A/B у тестовому namespace порівнювати два чисті runners з однаковими pins: перший без `cache-from`, другий тільки з registry cache першого запуску (без GHA); зберігати журнали й докази походження кешу. Для runtime окремо звіряти підпис, образи й container ID до/після зміни, результат health і rollback, retention та відсутність стороннього pull/recreate. Жодну з цих зовнішніх перевірок не запускали.

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from core.first_run import configured_user
 from core.first_run import is_configured
+from core.photo_post_media import PHOTO_MEDIA_PREFIX, is_photo_media_request
 from core.security import _authenticate_user
 from core.security import _remember_share_password
 from core.security import _session_token
@@ -300,7 +301,8 @@ class AdminAuthMiddleware(BaseHTTPMiddleware):
             response = await call_next(request)
             return self._secure(response)
         public = ("/api/health", "/api/telegram/webhook", "/api/nodes/register", "/api/public/videos/")
-        if request.url.path.startswith(public) or request.url.path == "/api/nodes/register":
+        if (is_photo_media_request(request.method, request.url.path)
+                or request.url.path.startswith(public) or request.url.path == "/api/nodes/register"):
             response = await call_next(request)
             return self._secure(response)
         if (request.method == "GET"
@@ -386,7 +388,10 @@ class AdminAuthMiddleware(BaseHTTPMiddleware):
         request.state.vertep_brands = brands
         response = await call_next(request)
         if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
-            logger.info("Administrative action", extra={"action": f"{request.method} {request.url.path}",
+            path = request.url.path
+            if path.startswith(PHOTO_MEDIA_PREFIX + "/"):
+                path = PHOTO_MEDIA_PREFIX
+            logger.info("Administrative action", extra={"action": f"{request.method} {path}",
                                                          "actor": actor})
         return self._secure(response)
 
