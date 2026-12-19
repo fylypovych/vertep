@@ -22,12 +22,16 @@ PUBLISHER = "vertep"
 KEY_ID = "vertep-modules-1"
 SQL_PATHS = (ce.SQL, ce.RUNTIME_SQL, ce.SUPPORT_SQL, ce.DISPATCH_SQL, ce.SESSION_SQL,
              ce.BOT_SQL, ce.MODE_SQL, ce.CONDITION_SQL, ce.CYCLE_SQL, ce.GOAL_SQL, ce.REFLECTION_SQL,
-             ce.ENGINE_MODE_SQL)
+             ce.ENGINE_MODE_SQL, ce.CE1_SQL)
 
 
 def unsigned_package(image: str, revision: str) -> dict:
     ce.validate_characters_dependency(
         ce._read(ROOT / "modules/characters/manifest.yaml", ce.MANIFEST_LIMIT), CORE_MIN, CORE_MAX
+    )
+    ce.validate_text_dependency(
+        ce._read(ROOT / "modules/text/manifest.yaml", ce.MANIFEST_LIMIT),
+        (ROOT / "VERSION").read_text(encoding="utf-8").strip(),
     )
     files = {path: ce._read(MODULE_ROOT / path, ce.SQL_LIMIT) for path in SQL_PATHS}
     files[ce.UI] = ce._read(MODULE_ROOT / "extension" / ce.UI, ce.UI_LIMIT)
@@ -41,6 +45,7 @@ def unsigned_package(image: str, revision: str) -> dict:
         unified_memory=True, condition_migration_sha256=hashes[ce.CONDITION_SQL],
         cycle_migration_sha256=hashes[ce.CYCLE_SQL], goal_migration_sha256=hashes[ce.GOAL_SQL],
         reflection_migration_sha256=hashes[ce.REFLECTION_SQL], engine_mode_migration_sha256=hashes[ce.ENGINE_MODE_SQL],
+        ce1_migration_sha256=hashes[ce.CE1_SQL],
     )
     manifest = {
         **{key: [] for key in ce.EMPTY},
@@ -48,10 +53,8 @@ def unsigned_package(image: str, revision: str) -> dict:
         "description": "Character Engine for Vertep", "version": MODULE_VERSION,
         "core_compatibility": {"min": CORE_MIN, "max": CORE_MAX},
         "placement": {"target": "any", "scaling": "single_owner", "requires_gpu": False},
-        "resource_requirements": {"min_vram_mb": 0},
-        "api": {"namespace": ce.MODULE, "version": "1.0", "routes": [
-            "/status", ce.RUNTIME_ROUTE, ce.CHARACTER_ROUTE, ce.MODE_ROUTE,
-        ]},
+        "resource_requirements": ce.CE1_RESOURCES,
+        "api": {"namespace": ce.MODULE, "version": ce.ENGINE_API["version"], "routes": ce.qualified_routes(qualified)},
         "ui": {"entry": ce.UI, "files": {ce.UI: hashes[ce.UI]}, "navigation": [
             {"id": ce.MODULE, "label": "Рушій персонажа", "admin_only": True},
         ]},
@@ -60,6 +63,10 @@ def unsigned_package(image: str, revision: str) -> dict:
         "publisher": PUBLISHER, "provenance": {"repository": ce.REPOSITORY, "revision": revision},
         "container": {"image": image, "port": 8080},
         "permissions": [ce.CHARACTER_PERMISSION, ce.PRIVATE_TEXT_PERMISSION, ce.BOT_PERMISSION, ce.MEMORY_PERMISSION],
+        "dependencies": [ce.CHARACTERS_DEPENDENCY],
+        "provides": [ce.ENGINE_API],
+        # Declaring the generic Characters API in "requires" would also
+        # authorize direct Gateway invocation. Keep the approved brokers only.
         "requires": [ce.TEXT_REQUIREMENT, ce.MEMORY_REQUIREMENT],
     }
     raw = ce.build_unsigned(ce.canonical(manifest), files, qualified)

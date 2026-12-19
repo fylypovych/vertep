@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from typing import Literal
 
@@ -22,7 +22,7 @@ MAX_ITEMS = 12
 MAX_EVIDENCE_PER_ITEM = 8
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
 _NUMBER = re.compile(r"(?:0|1)(?:\.[0-9]{1,6})?")
-_TERMINAL = frozenset({"committed", "cancelled", "timed_out", "failed"})
+_TERMINAL = frozenset({"committed", "cancelled", "timed_out", "failed", "reply_only"})
 
 
 class CognitionError(ValueError):
@@ -95,6 +95,7 @@ class Proposal:
     confidence: Decimal
     evidence_ids: tuple[str, ...]
     rationale: str
+    indirect_from: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,16 +198,28 @@ def decode_output(raw: bytes, snapshot: Snapshot) -> CognitionResult:
                                         _evidence(item["evidence_ids"], snapshot), _unit(item["confidence"])))
     proposals, proposed = [], set()
     for item in _rows(result["proposals"]):
-        item = _keys(item, "target_type target_key direction intensity confidence evidence_ids rationale")
+        required = "target_type target_key direction intensity confidence evidence_ids rationale"
+        indirect_from = None
+        if type(item) is dict and "indirect_from" in item:
+            item = _keys(item, required + " indirect_from")
+            source = item["indirect_from"]
+            if type(source) is not list or len(source) != 2:
+                raise CognitionError("invalid indirect proposal source")
+            indirect_from = (_identifier(source[0]), _identifier(source[1]))
+        else:
+            item = _keys(item, required)
         target = (_identifier(item["target_type"]), _identifier(item["target_key"]))
         direction = item["direction"]
         if target not in snapshot.proposal_targets or target in proposed:
             raise CognitionError("duplicate or unauthorized proposal target")
+        if indirect_from is not None and (indirect_from == target or indirect_from not in snapshot.proposal_targets):
+            raise CognitionError("unauthorized indirect proposal source")
         if direction not in ("increase", "decrease"):
             raise CognitionError("invalid proposal direction")
         proposed.add(target)
         proposals.append(Proposal(*target, direction, _unit(item["intensity"]), _unit(item["confidence"]),
-                                  _evidence(item["evidence_ids"], snapshot), _text(item["rationale"], 512)))
+                                  _evidence(item["evidence_ids"], snapshot), _text(item["rationale"], 512),
+                                  indirect_from))
     intents, suggested = [], set()
     for item in _rows(result["intents"]):
         item = _keys(item, "kind target reason")
@@ -218,9 +231,35 @@ def decode_output(raw: bytes, snapshot: Snapshot) -> CognitionResult:
     return CognitionResult(reply, tuple(observations), tuple(proposals), tuple(intents))
 
 
+
+def recover_reply_text(raw: bytes) -> str | None:
+    """Extract one independently valid reply, never a partial mutation.
+
+    Accept unambiguous JSON reply text (or genuinely plain text), not fragments
+    of a broken structured envelope. No other values are used or returned.
+    """
+    if type(raw) is not bytes or not 0 < len(raw) <= MAX_OUTPUT_BYTES:
+        return None
+    try:
+        text = raw.decode("utf-8").strip()
+        try:
+            value = json.loads(text, object_pairs_hook=_pairs,
+                               parse_int=lambda _: None, parse_float=lambda _: None,
+                               parse_constant=lambda _: None)
+        except json.JSONDecodeError:
+            if text[:1] in {"{", "[", '"', "<", "\x60"}:
+                return None
+            value = text
+        reply = value.get("reply") if type(value) is dict else value
+        checked = _text(reply, 4096)
+        return checked if len(checked.encode("utf-8")) <= 4096 else None
+    except (UnicodeError, RecursionError, CognitionError):
+        return None
+
+
 State = Literal[
     "prepared", "dispatch_pending", "dispatch_unknown", "in_flight", "result_ready",
-    "committed", "cancelled", "timed_out", "failed",
+    "committed", "cancelled", "timed_out", "failed", "reply_only",
 ]
 
 
@@ -236,6 +275,7 @@ class CognitionRun:
     task_ref: str | None = None
     result: CognitionResult | None = None
     failure: str | None = None
+    reply_hint: str | None = field(default=None, repr=False)
 
     @classmethod
     def prepare(
@@ -274,7 +314,9 @@ class CognitionRun:
             return replace(run, state="dispatch_unknown")
         return replace(run, state="in_flight", task_ref=_identifier(task_ref))
 
-    def receive_result(self, task_ref: str, raw: bytes, *, now: int) -> CognitionRun:
+    def receive_result(
+        self, task_ref: str, raw: bytes, *, now: int, capture_reply_hint: bool = False,
+    ) -> CognitionRun:
         run = self._advance("in_flight", now)
         if run.state != "in_flight":
             return run
@@ -283,7 +325,8 @@ class CognitionRun:
         try:
             result = decode_output(raw, run.snapshot)
         except CognitionError:
-            return replace(run, state="failed", failure="invalid_output")
+            return replace(run, state="failed", failure="invalid_output",
+                           reply_hint=recover_reply_text(raw) if capture_reply_hint else None)
         return replace(run, state="result_ready", result=result)
 
     def commit(self, current: Snapshot, *, authorized: bool, now: int) -> CognitionRun:

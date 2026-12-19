@@ -36,6 +36,11 @@ MODE_MIGRATION_ID = "m007_character_modes"
 MODE_SQL = f"migrations/{MODE_MIGRATION_ID}.sql"
 MEMORY_PERMISSION = "character_engine.memory.unified"
 MEMORY_REQUIREMENT = {"type": "api", "name": "characters_conversation_memory", "min_version": "1.0", "max_version": "1.0"}
+CHARACTERS_DEPENDENCY = {"name": "characters", "min_version": "0.0.4.24"}
+CHARACTERS_PROFILE_API = {"type": "api", "name": "characters", "version": "1.0"}
+ENGINE_API = {"type": "api", "name": MODULE, "version": "1.0"}
+CE1_RESOURCES = {"min_vram_mb": 0, "min_cpu_cores": 1, "min_ram_mb": 512}
+
 CONDITION_MIGRATION_ID = "m008_character_condition"
 CONDITION_SQL = f"migrations/{CONDITION_MIGRATION_ID}.sql"
 CYCLE_MIGRATION_ID = "m009_cycle_journal"
@@ -46,6 +51,8 @@ REFLECTION_MIGRATION_ID = "m011_character_reflection"
 REFLECTION_SQL = f"migrations/{REFLECTION_MIGRATION_ID}.sql"
 ENGINE_MODE_MIGRATION_ID = "m012_engine_mode"
 ENGINE_MODE_SQL = f"migrations/{ENGINE_MODE_MIGRATION_ID}.sql"
+CE1_MIGRATION_ID = "m013_ce1_packages"
+CE1_SQL = f"migrations/{CE1_MIGRATION_ID}.sql"
 MODE_ROUTE = "/mode"
 BOT_PERMISSION = "character_engine.telegram.private"
 TEXT_REQUIREMENT = {"type": "capability", "name": "text_generation", "min_version": "1.0"}
@@ -90,6 +97,11 @@ class Qualification:
     reflection_migration_sha256: str | None = None
     core_max: str | None = None  # None: exactly core_version
     engine_mode_migration_sha256: str | None = None
+    ce1_migration_sha256: str | None = None  # Independent release only.
+
+    @property
+    def ce1_contract(self) -> bool:
+        return self.ce1_migration_sha256 is not None
 
     def __post_init__(self):
         checks = (
@@ -142,6 +154,10 @@ class Qualification:
             if self.mode_migration_sha256 is None:
                 raise ValueError("the module-wide mode requires the two-mode candidate")
             checks += ((self.engine_mode_migration_sha256, SHA256, "engine mode migration digest"),)
+        if self.ce1_contract:
+            if not self.unified_memory or not self.engine_mode_migration_sha256:
+                raise ValueError("the CE1 release contract requires the scoped memory provider and engine mode")
+            checks += ((self.ce1_migration_sha256, SHA256, "CE1 API migration digest"),)
         if type(self.unified_memory) is not bool or (self.unified_memory and not self.mode_migration_sha256):
             raise ValueError("unified #506 memory requires the two-mode candidate")
         if type(self.character_profile) is not bool or (self.character_profile and self.runtime_migration_sha256 is None):
@@ -176,6 +192,8 @@ class Qualification:
             expected[REFLECTION_SQL] = self.reflection_migration_sha256
         if self.engine_mode_migration_sha256 is not None:
             expected[ENGINE_MODE_SQL] = self.engine_mode_migration_sha256
+        if self.ce1_migration_sha256 is not None:
+            expected[CE1_SQL] = self.ce1_migration_sha256
         return expected
 
 
@@ -222,6 +240,21 @@ def _fields(value: object, fields: set[str], error: str) -> dict:
     return value
 
 
+def qualified_routes(qualified: Qualification) -> list[str]:
+    routes = ["/status"]
+    if qualified.runtime_migration_sha256:
+        routes.append(RUNTIME_ROUTE)
+    if qualified.character_profile:
+        routes.append(CHARACTER_ROUTE)
+    if qualified.mode_migration_sha256:
+        routes.append(MODE_ROUTE)
+    if qualified.ce1_contract:
+        from modules.character_engine.api_v1 import ROUTES as API_V1_ROUTES
+
+        routes.extend(API_V1_ROUTES)
+    return routes
+
+
 def _verify_manifest(data: dict, qualified: Qualification) -> None:
     _fields(data, MANIFEST_FIELDS, "incomplete manifest or unexpected manifest fields")
     permissions = [CHARACTER_PERMISSION] if qualified.character_profile else []
@@ -238,7 +271,9 @@ def _verify_manifest(data: dict, qualified: Qualification) -> None:
         or data["name"] != MODULE
         or data["module_id"] != MODULE
         or data["kind"] != "application"
-        or any(data[key] != [] for key in EMPTY if key not in {"permissions", "requires"})
+        or any(data[key] != [] for key in EMPTY if key not in {"permissions", "requires", "dependencies", "provides"})
+        or data["dependencies"] != ([CHARACTERS_DEPENDENCY] if qualified.ce1_contract else [])
+        or data["provides"] != ([ENGINE_API] if qualified.ce1_contract else [])
         or data["requires"] != requires
         or data["permissions"] != permissions
     ):
@@ -256,17 +291,13 @@ def _verify_manifest(data: dict, qualified: Qualification) -> None:
     if (type(resources) is not dict or "min_vram_mb" not in resources
             or set(resources) - {"min_vram_mb", "min_cpu_cores", "min_ram_mb"}
             or any(type(v) is not int or v < 0 for v in resources.values())
-            or resources["min_vram_mb"] != 0):
+            or resources["min_vram_mb"] != 0
+            or (qualified.ce1_contract and resources != CE1_RESOURCES)):
         raise ValueError("invalid status candidate resource requirements")
     if data["container"] != {"image": qualified.image, "port": 8080}:
         raise ValueError("container digest/port does not match the candidate")
     runtime = qualified.runtime_migration_sha256 is not None
-    routes = ["/status", RUNTIME_ROUTE] if runtime else ["/status"]
-    if qualified.character_profile:
-        routes.append(CHARACTER_ROUTE)
-    if qualified.mode_migration_sha256:
-        routes.append(MODE_ROUTE)
-    if data["api"] != {"namespace": MODULE, "version": "1.0", "routes": routes}:
+    if data["api"] != {"namespace": MODULE, "version": ENGINE_API["version"], "routes": qualified_routes(qualified)}:
         raise ValueError("API routes do not match the explicitly qualified profile")
     health = _fields(data["health"], {"self_test", "timeout_seconds"}, "missing health contract")
     if health["self_test"] != "health":
@@ -294,6 +325,8 @@ def _verify_manifest(data: dict, qualified: Qualification) -> None:
         migrations.append({"id": REFLECTION_MIGRATION_ID, "version": version})
     if qualified.engine_mode_migration_sha256 is not None:
         migrations.append({"id": ENGINE_MODE_MIGRATION_ID, "version": version})
+    if qualified.ce1_contract:
+        migrations.append({"id": CE1_MIGRATION_ID, "version": version})
     if data["migrations"] != migrations:
         raise ValueError("unexpected migration list for candidate profile")
     if data["provenance"] != {"repository": REPOSITORY, "revision": qualified.source_revision}:
@@ -379,27 +412,51 @@ def _version_tuple(version: str) -> tuple[int, ...]:
     return tuple(int(part) for part in version.split("."))
 
 
-def validate_characters_dependency(raw: bytes, core_version: str, core_max: str | None = None) -> None:
-    """Check the paired source manifest, not its signature or installed state."""
+def _read_dependency(raw: bytes, label: str) -> ModuleManifest:
     import yaml
 
     try:
         data = yaml.safe_load(raw)
         if not isinstance(data, dict):
             raise ValueError("manifest must be a mapping")
-        provider = ModuleManifest.from_dict(data)
+        return ModuleManifest.from_dict(data)
     except (yaml.YAMLError, ValueError, TypeError, UnicodeError) as error:
-        raise ValueError("invalid Characters candidate manifest") from error
+        raise ValueError(f"invalid {label} candidate manifest") from error
+
+
+def validate_characters_dependency(raw: bytes, core_version: str, core_max: str | None = None) -> None:
+    """Check the paired source manifest, not its signature or installed state."""
+    provider = _read_dependency(raw, "Characters")
     if not (
         provider.module_id == "characters"
         and provider.kind == "application"
-        and _version_tuple(provider.version) >= (0, 0, 4, 24)
+        and _version_tuple(provider.version) >= _version_tuple(CHARACTERS_DEPENDENCY["min_version"])
+        and provider.api is not None
+        and (provider.api["namespace"], provider.api["version"]) == ("characters", "1.0")
+        and CHARACTERS_PROFILE_API in provider.provides
         and provider.core_compatible(core_version)
         and provider.core_compatible(core_max or core_version)
         and {"type": "api", "name": MEMORY_REQUIREMENT["name"], "version": "1.0"} in provider.provides
         and {"id": "m004_conversation_memory", "version": "0.0.4.24"} in provider.migrations
     ):
-        raise ValueError("unified memory requires Characters 0.0.4.24+ with API 1.0 and m004 on the tested CORE range")
+        raise ValueError("unified memory requires Characters 0.0.4.24+ with Characters and memory APIs 1.0 "
+                         "and m004 on the tested CORE range")
+
+
+def validate_text_dependency(raw: bytes, release_core_version: str) -> None:
+    """Check the paired bundled Text capability on this release checkout.
+
+    Text advertises Worker capabilities, not a Gateway API. The actual
+    selected Worker/lease is validated by CORE at operation time.
+    """
+    provider = _read_dependency(raw, "Text")
+    if not (
+        provider.module_id == "text"
+        and provider.kind == "execution"
+        and TEXT_REQUIREMENT["name"] in provider.capabilities
+        and provider.core_compatible(release_core_version)
+    ):
+        raise ValueError("Character Engine requires the bundled Text text_generation capability on the release CORE")
 
 
 def main(argv: list[str] | None = None) -> int:

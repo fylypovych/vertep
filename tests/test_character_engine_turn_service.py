@@ -34,7 +34,6 @@ def make_fixture(*, transport=True):
     calls = []
     claimed = {}
     problems = {}
-    ref = str(uuid4())
 
     def read(record):
         calls.append(("read", record.memory_id))
@@ -62,7 +61,8 @@ def make_fixture(*, transport=True):
         if method == "POST":
             if problems.get("ambiguous_submit"):
                 raise TimeoutError("sensitive upstream message")
-            return {"task_id": ref}
+            return {"task_id": str(uuid4())}
+        ref = path.rsplit("/", 1)[-1]
         if problems.get("pending"):
             return {"task_id": ref, "status": "IN_PROGRESS"}
         body = {"schema_version": "1.0", "reply": "do not persist this generated text",
@@ -208,18 +208,18 @@ def test_model_external_intent_rejected_and_cas_conflict_does_not_retry():
     service = factory()
     sent = service.submit(prepare(service))
     problems["external_intent"] = True
-    bad = service.poll(sent)
-    assert bad.status == "failed"
+    repair = service.poll(sent)
+    assert repair.status == "in_flight"
     with pytest.raises(CognitionError):
-        service.commit(bad)
+        service.commit(repair)
     assert kinds(calls, "commit") == []
     problems["external_intent"] = False
-    valid = service.poll(sent)
+    valid = service.poll(repair)
     problems["cas"] = True
     with pytest.raises(Conflict, match="revision_conflict"):
         service.commit(valid)
     assert snapshot[0].revision == 0
-    assert kinds(calls, "POST", "commit") == ["POST", "commit"]
+    assert kinds(calls, "POST", "commit") == ["POST", "POST", "commit"]
 
 
 def test_concurrent_revision_change_before_submit_does_not_make_a_claim_or_post():

@@ -27,6 +27,13 @@ from .modes import Mode
 from .text_gateway import CoreTransport, poll_text, submit_text
 
 MAX_GRANT_AGE = 15
+_INVALID_REPLY = "Не вдалося отримати коректну відповідь персонажа."
+
+@dataclass(frozen=True, slots=True, repr=False)
+class TextOnlyReply:
+    """A safe, non-persistable answer or error for the live delivery caller."""
+
+    text: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,6 +91,8 @@ class TurnAttempt:
     request_digest: str
     _owner: object
     mode: Mode | None = None
+    repair_started: bool = False
+    first_reply_hint: str | None = None
 
     @property
     def status(self) -> str:
@@ -91,12 +100,8 @@ class TurnAttempt:
 
 
 def _topic(prepared: PreparedTurn) -> str:
-    ctx = prepared.context
-    # Exactly the compact envelope counted by pack_context. The three fields
-    # stay separate; the caller sets a safety reserve for provider framing.
-    return json.dumps({"policy": ctx.policy, "current_turn": ctx.current_turn,
-                       "memories": [{"id": hit.memory_id, "text": hit.text} for hit in ctx.memories]},
-                      ensure_ascii=False, separators=(",", ":"))
+    # Use precisely the envelope counted by pack_context; no duplicated framing.
+    return prepared.context.to_prompt()
 
 
 class TurnService:
@@ -143,7 +148,8 @@ class TurnService:
 
     def prepare(self, key: TurnKey, *, dataset: Dataset, policy: str, text: str,
                 deadline: int, context_limit: int, output_reserve: int, safety_reserve: int,
-                count_tokens: Callable[[str], int]) -> TurnAttempt:
+                count_tokens: Callable[[str], int], current_state: tuple[str, ...] = (),
+                recent_dialogue: tuple[str, ...] = ()) -> TurnAttempt:
         if type(key) is not TurnKey or type(dataset) is not Dataset or dataset.scope != key.scope:
             raise CognitionError("invalid turn scope")
         grant, timestamp = self._grant(key)
@@ -164,6 +170,8 @@ class TurnService:
                                 policy=policy, text=text, revoked_sources=grant.revoked_sources,
                                 context_limit=context_limit, output_reserve=output_reserve,
                                 safety_reserve=safety_reserve, count_tokens=count_tokens,
+                                current_state=current_state, recent_dialogue=recent_dialogue,
+                                recall_seed=key.operation_id if mode is not None and mode.name == "advanced" else None,
                                 observation_kinds=frozenset() if simple else grant.observation_kinds,
                                 proposal_targets=frozenset() if simple else grant.proposal_targets)
         digest_fields = [key.scope.instance_id, key.scope.timeline_id, key.scope.principal_id,
@@ -208,12 +216,60 @@ class TurnService:
                           claim_dispatch=claim, now=self._now)
         return replace(attempt, run=run)
 
+
+    def _repair_claim(self, attempt: TurnAttempt, purpose: str) -> bool:
+        """Reserve metadata only, under the same scope and original deadline."""
+        _, checked = self._grant(attempt.key, attempt)
+        if checked >= attempt.run.deadline:
+            return False
+        original = attempt.prepared.operation
+        current = self._ledger_for(attempt.key).snapshot()
+        if (current.revision != original.snapshot.state_revision
+                or current.policy_revision != original.snapshot.policy_revision
+                or _fingerprint(current.state) != attempt.prepared.state_fingerprint):
+            return False
+        # The request digest is server keyed and scoped. The purpose prefix
+        # separates original, repair dispatch, and repair settlement claims.
+        key = replace(attempt.key, operation_id=f"text-{purpose}:{attempt.request_digest}")
+        return self._claim(DispatchClaim(key, attempt.request_digest,
+                                         original.snapshot.state_revision,
+                                         original.snapshot.policy_revision,
+                                         original.deadline, attempt.mode)) is True
+
+    def _submit_repair(self, attempt: TurnAttempt) -> TurnAttempt:
+        failed = attempt.run
+        run = replace(failed, state="prepared", task_ref=None, result=None, failure=None, reply_hint=None)
+        envelope = json.loads(_topic(attempt.prepared))
+        envelope["policy"] += (
+            " Repair attempt: the previous output did not match the authorized response schema. "
+            "Return one valid object; use empty lists for unwarranted observations, proposals or intents."
+        )
+        topic = json.dumps(envelope, ensure_ascii=False, separators=(",", ":"))
+
+        def claim(original: CognitionRun, pending: CognitionRun) -> bool:
+            return (original == run and pending.state == "dispatch_pending"
+                    and self._repair_claim(attempt, "repair"))
+
+        repaired = submit_text(run, topic=topic, transport=self._transport_for(attempt),
+                               claim_dispatch=claim, now=self._now)
+        # A repair must have a separate correlated Text result. Never treat a
+        # reused or uncertain task reference as a corrected response.
+        if repaired.state == "in_flight" and repaired.task_ref == failed.task_ref:
+            repaired = replace(repaired, state="dispatch_unknown", task_ref=None)
+        return replace(attempt, run=repaired, repair_started=True, first_reply_hint=failed.reply_hint)
+
     def poll(self, attempt: TurnAttempt) -> TurnAttempt:
         self._check(attempt, "in_flight")
         transport = self._transport_for(attempt)
         self._grant(attempt.key, attempt)
-        return replace(attempt, run=poll_text(attempt.run, transport=transport,
-                                              authorized=True, now=self._now))
+        run = poll_text(attempt.run, transport=transport, authorized=True, now=self._now,
+                        capture_reply_hint=True)
+        if run.state != "failed" or run.failure != "invalid_output":
+            return replace(attempt, run=run)
+        if not attempt.repair_started:
+            return self._submit_repair(replace(attempt, run=run))
+        return replace(attempt, run=replace(run, state="reply_only", result=None,
+                                            reply_hint=attempt.first_reply_hint or run.reply_hint))
 
     def commit(self, attempt: TurnAttempt) -> Receipt:
         self._check(attempt, "result_ready")
@@ -235,14 +291,22 @@ class TurnService:
         if (latest.event_context != event_context or final_timestamp >= attempt.run.deadline
                 or datetime.fromtimestamp(final_timestamp, timezone.utc).date() != day):
             raise CognitionError("turn commit grant changed")
+        if attempt.repair_started and not self._repair_claim(attempt, "repair-complete"):
+            raise CognitionError("repair completion already claimed or expired")
         # The trusted ledger gets only transition data. Never persist the prompt,
         # model reply, observations, or model-suggested intents.
         return ledger.commit(replace(plan, reply="", observations=(), intents=(), changes=(),
                                      mode=attempt.mode),
                              budget_day=day, request_digest=attempt.request_digest)
 
-    def commit_reply(self, attempt: TurnAttempt) -> str | None:
-        """Only the live authorized caller can receive a first committed reply."""
+    def commit_reply(self, attempt: TurnAttempt) -> str | TextOnlyReply | None:
+        """Return committed text, or a separately fenced non-persistable fallback."""
+        if attempt.status == "reply_only":
+            self._check(attempt, "reply_only")
+            if not attempt.repair_started or not self._repair_claim(attempt, "repair-complete"):
+                return None
+            self._grant(attempt.key, attempt)
+            return TextOnlyReply(attempt.run.reply_hint or _INVALID_REPLY)
         receipt = self.commit(attempt)
         if receipt.replayed or receipt.operation_id != attempt.key.operation_id:
             return None

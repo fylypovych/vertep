@@ -94,6 +94,10 @@ class SupportLedger(TurnLedger):
             raise ValueError("invalid authorized memory text")
         metadata = {field.name: getattr(record, field.name) for field in fields(record)
                     if field.name not in {"scope", "memory_id", "occurred_at"}}
+        # Keep legacy scalar rows byte-equivalent for duplicate-ID idempotency.
+        for name in ("salience_components", "salience_weights"):
+            if metadata.get(name) is None:
+                metadata.pop(name, None)
         metadata["provenance"] = [asdict(item) for item in record.provenance]
         encoded = _serialize(_wire(metadata))
         with self._transaction() as cursor:
@@ -226,70 +230,74 @@ class SupportLedger(TurnLedger):
             return self._simulation_snapshot(cursor, revision, checkpoint, pending)
 
     def commit_simulation(self, command: SimulationCommand) -> SimulationReceipt:
+        with self._transaction() as cursor:
+            return self._commit_simulation(cursor, command)
+
+    def _commit_simulation(self, cursor, command: SimulationCommand) -> SimulationReceipt:
+        """Commit simulation inside an existing module-owned transaction."""
         if not isinstance(command, SimulationCommand):
             raise ValueError("a simulation command is required")
         _revision(command.expected_revision)
-        with self._transaction() as cursor:
-            mode = self._active_mode(cursor)
-            self._read(cursor, lock=True)
-            revision, _, checkpoint, prior_pending = self._simulation(cursor)
-            cursor.execute(f"""SELECT request::text,receipt::text FROM ce5_simulation_receipt
-                            WHERE {_KEYS} AND request_id=%s""", (*self._keys, command.request_id))
-            prior = cursor.fetchone()
-            if prior is not None:
-                if _command(json.loads(prior[0])) != command:
-                    raise SimulationConflict("request ID reused with a different command")
-                return _receipt(self._simulation_scope, json.loads(prior[1]))
-            if command.expected_revision != revision:
-                raise SimulationConflict("simulation revision is stale")
-            scope = self._simulation_scope
-            rebase = False
-            if mode is not None:
-                cursor.execute(f"SELECT mode_epoch FROM ce5_simulation WHERE {_KEYS}", self._keys)
-                epoch, = cursor.fetchone()
-                rebase = epoch != mode.epoch
-                if rebase:
-                    floor = max(checkpoint.cursor, mode.advanced_since)
-                    if command.now < floor:
-                        raise SimulationConflict("simulation command predates mode resume")
-                    checkpoint = replace(checkpoint, cursor=floor, age_anchor_cursor=floor,
-                                         age_anchor_days=checkpoint.age_elapsed_days)
-                    if prior_pending is not None:
-                        prior_pending = replace(prior_pending, effective_at=max(floor, prior_pending.effective_at))
-            change = None if command.aging_enabled is None else PendingAgingChange(
-                command.now, command.aging_enabled,
-                checkpoint.aging_rate if command.aging_rate is None else command.aging_rate, command.policy)
-            if self._mode_aware and prior_pending is not None and change is None:
-                if command.now < prior_pending.effective_at:
-                    raise SimulationConflict("simulation command predates pending aging change")
-                change = prior_pending
-            if prior_pending is not None and change != prior_pending:
-                raise SimulationConflict("continue the pending aging change at its original effective time")
-            plan = (plan_catch_up(scope, checkpoint, command.now, command.policy) if change is None else
-                    plan_aging_toggle(scope, checkpoint, change.effective_at, change.enabled, change.policy,
-                                      rate=change.rate))
-            pending = change if plan.has_more else None
-            if plan.before != checkpoint or plan.after.cursor < checkpoint.cursor:
-                raise SimulationConflict("simulation plan moved backwards")
-            watermark = plan.after.cursor
-            cycles = plan_due_cycles(scope, checkpoint.cursor, watermark,
-                                     change.policy if change else command.policy)
-            changed = int(rebase or plan.after != checkpoint or pending != prior_pending)
-            receipt = SimulationReceipt(scope, command.request_id, revision + changed, checkpoint, plan.after,
-                                        watermark, pending, plan.drafts, cycles, plan.has_more, plan.clock_rollback)
-            cursor.execute(f"""UPDATE ce5_simulation SET revision=%s,checkpoint=%s::jsonb,pending=%s::jsonb
-                WHERE {_KEYS} AND revision=%s""",
-                (receipt.revision, _serialize(_wire(asdict(receipt.after))),
-                 _serialize(_wire(asdict(pending))) if pending else None, *self._keys, revision))
-            if cursor.rowcount != 1:
-                raise SimulationConflict("simulation revision is stale")
+        mode = self._active_mode(cursor)
+        self._read(cursor, lock=True)
+        revision, _, checkpoint, prior_pending = self._simulation(cursor)
+        cursor.execute(f"""SELECT request::text,receipt::text FROM ce5_simulation_receipt
+                        WHERE {_KEYS} AND request_id=%s""", (*self._keys, command.request_id))
+        prior = cursor.fetchone()
+        if prior is not None:
+            if _command(json.loads(prior[0])) != command:
+                raise SimulationConflict("request ID reused with a different command")
+            return _receipt(self._simulation_scope, json.loads(prior[1]))
+        if command.expected_revision != revision:
+            raise SimulationConflict("simulation revision is stale")
+        scope = self._simulation_scope
+        rebase = False
+        if mode is not None:
+            cursor.execute(f"SELECT mode_epoch FROM ce5_simulation WHERE {_KEYS}", self._keys)
+            epoch, = cursor.fetchone()
+            rebase = epoch != mode.epoch
             if rebase:
-                cursor.execute(f"UPDATE ce5_simulation SET mode_epoch=%s WHERE {_KEYS}", (mode.epoch, *self._keys))
-            data = asdict(receipt)
-            del data["scope"]
-            cursor.execute("""INSERT INTO ce5_simulation_receipt
-                (brand_id,character_id,scope_digest,request_id,base_revision,result_revision,request,receipt)
-                VALUES (%s,%s,%s,%s,%s,%s,%s::jsonb,%s::jsonb)""",
-                (*self._keys, command.request_id, revision, receipt.revision,
-                 _serialize(_wire(asdict(command))), _serialize(_wire(data))))
-            return receipt
+                floor = max(checkpoint.cursor, mode.advanced_since)
+                if command.now < floor:
+                    raise SimulationConflict("simulation command predates mode resume")
+                checkpoint = replace(checkpoint, cursor=floor, age_anchor_cursor=floor,
+                                     age_anchor_days=checkpoint.age_elapsed_days)
+                if prior_pending is not None:
+                    prior_pending = replace(prior_pending, effective_at=max(floor, prior_pending.effective_at))
+        change = None if command.aging_enabled is None else PendingAgingChange(
+            command.now, command.aging_enabled,
+            checkpoint.aging_rate if command.aging_rate is None else command.aging_rate, command.policy)
+        if self._mode_aware and prior_pending is not None and change is None:
+            if command.now < prior_pending.effective_at:
+                raise SimulationConflict("simulation command predates pending aging change")
+            change = prior_pending
+        if prior_pending is not None and change != prior_pending:
+            raise SimulationConflict("continue the pending aging change at its original effective time")
+        plan = (plan_catch_up(scope, checkpoint, command.now, command.policy) if change is None else
+                plan_aging_toggle(scope, checkpoint, change.effective_at, change.enabled, change.policy,
+                                  rate=change.rate))
+        pending = change if plan.has_more else None
+        if plan.before != checkpoint or plan.after.cursor < checkpoint.cursor:
+            raise SimulationConflict("simulation plan moved backwards")
+        watermark = plan.after.cursor
+        cycles = plan_due_cycles(scope, checkpoint.cursor, watermark,
+                                 change.policy if change else command.policy)
+        changed = int(rebase or plan.after != checkpoint or pending != prior_pending)
+        receipt = SimulationReceipt(scope, command.request_id, revision + changed, checkpoint, plan.after,
+                                    watermark, pending, plan.drafts, cycles, plan.has_more, plan.clock_rollback)
+        cursor.execute(f"""UPDATE ce5_simulation SET revision=%s,checkpoint=%s::jsonb,pending=%s::jsonb
+            WHERE {_KEYS} AND revision=%s""",
+            (receipt.revision, _serialize(_wire(asdict(receipt.after))),
+             _serialize(_wire(asdict(pending))) if pending else None, *self._keys, revision))
+        if cursor.rowcount != 1:
+            raise SimulationConflict("simulation revision is stale")
+        if rebase:
+            cursor.execute(f"UPDATE ce5_simulation SET mode_epoch=%s WHERE {_KEYS}", (mode.epoch, *self._keys))
+        data = asdict(receipt)
+        del data["scope"]
+        cursor.execute("""INSERT INTO ce5_simulation_receipt
+            (brand_id,character_id,scope_digest,request_id,base_revision,result_revision,request,receipt)
+            VALUES (%s,%s,%s,%s,%s,%s,%s::jsonb,%s::jsonb)""",
+            (*self._keys, command.request_id, revision, receipt.revision,
+             _serialize(_wire(asdict(command))), _serialize(_wire(data))))
+        return receipt

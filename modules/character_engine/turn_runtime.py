@@ -27,7 +27,7 @@ def connect_turn_service(*, connect, resolve_live_grant, digest_key, core_origin
 
 
 def run_private_turn(service, key, *, wait=time.sleep, **turn_inputs):
-    """Run one authorized turn; return a reply only after its first commit."""
+    """Run one authorized turn and deliver only its first terminal response."""
     from .cognition import CognitionError
     from .store import Conflict, NotFound
 
@@ -36,7 +36,7 @@ def run_private_turn(service, key, *, wait=time.sleep, **turn_inputs):
         while attempt.status == "in_flight":
             wait(0.25)
             attempt = service.poll(attempt)
-        if attempt.status != "result_ready":
+        if attempt.status not in {"result_ready", "reply_only"}:
             return None
         return service.commit_reply(attempt)
     except (CognitionError, Conflict, NotFound, ValueError):

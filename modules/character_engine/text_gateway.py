@@ -184,7 +184,7 @@ def submit_text(
 
 
 def poll_text(run: CognitionRun, *, transport: CoreTransport,
-              authorized: bool, now: Callable[[], int]) -> CognitionRun:
+              authorized: bool, now: Callable[[], int], capture_reply_hint: bool = False) -> CognitionRun:
     """Read one known in-flight task, without remote cancellation or resubmit."""
     if authorized is not True or run.state != "in_flight":
         raise CognitionError("Text status is not authorized")
@@ -209,7 +209,8 @@ def poll_text(run: CognitionRun, *, transport: CoreTransport,
     if type(state) is str and state in _PENDING:
         return replace(current, updated_at=timestamp)
     if state == "COMPLETED":
-        return current.receive_result(ref, _output(result.get("output")), now=timestamp)
+        return current.receive_result(ref, _output(result.get("output")), now=timestamp,
+                                      capture_reply_hint=capture_reply_hint)
     if state == "FAILED":
         return replace(current, state="failed", failure="text_task_failed", updated_at=timestamp)
     if state == "CANCELLED":

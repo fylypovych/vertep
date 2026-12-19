@@ -30,12 +30,15 @@ _ID = {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$"}
 _SHORT = {"type": "string", "minLength": 1, "maxLength": 512}
 _UNIT = {"type": "number", "minimum": 0, "maximum": 1}
 _EVIDENCE = _array(_ID, 8, 1)
+_PROPOSAL = _object(target_type=_ID, target_key=_ID, direction={"enum": ["increase", "decrease"]},
+                    intensity=_UNIT, confidence=_UNIT, evidence_ids=_EVIDENCE, rationale=_SHORT)
+# Optional one-hop source target pair; the Engine independently validates it.
+_PROPOSAL["properties"]["indirect_from"] = _array(_ID, 2, 2)
 _OUTPUT_SCHEMA = _object(
     schema_version={"const": "1.0"},
     reply={"type": "string", "minLength": 1, "maxLength": 4096},
     observations=_array(_object(kind=_ID, content=_SHORT, evidence_ids=_EVIDENCE, confidence=_UNIT)),
-    proposals=_array(_object(target_type=_ID, target_key=_ID, direction={"enum": ["increase", "decrease"]},
-                             intensity=_UNIT, confidence=_UNIT, evidence_ids=_EVIDENCE, rationale=_SHORT)),
+    proposals=_array(_PROPOSAL),
     intents=_array(_object(kind=_ID, target=_ID, reason=_SHORT)),
 )
 

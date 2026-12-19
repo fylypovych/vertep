@@ -61,14 +61,18 @@ def prepare_turn(
     count_tokens, observation_kinds: frozenset[str],
     proposal_targets: frozenset[tuple[str, str]],
     intent_targets: frozenset[tuple[str, str]] = frozenset(),
+    current_state: tuple[str, ...] = (), recent_dialogue: tuple[str, ...] = (),
+    recall_seed: str | None = None,
 ) -> PreparedTurn:
     """Read only an authorized snapshot, then pin precisely the memories sent."""
     if authorized is not True:
         raise CognitionError("operation not authorized")
-    hits = retrieve(dataset, scope=scope, query=text, now=now, revoked_sources=revoked_sources)
+    hits = retrieve(dataset, scope=scope, query=text, now=now, revoked_sources=revoked_sources,
+                    recall_seed=recall_seed)
     context = pack_context(hits, policy=policy, current_turn=text, context_limit=context_limit,
                            output_reserve=output_reserve, safety_reserve=safety_reserve,
-                           count_tokens=count_tokens)
+                           count_tokens=count_tokens, current_state=current_state,
+                           recent_dialogue=recent_dialogue)
     snapshot = Snapshot(character_id, scope.actor_id, _scope_key(scope), state_revision,
                         policy_revision, model_id, frozenset(hit.memory_id for hit in context.memories),
                         observation_kinds, proposal_targets, intent_targets)
@@ -101,13 +105,21 @@ def project_turn(
     if committed.state != "committed" or committed.result is None:
         raise CognitionError("turn cannot be committed")
     operation_id = committed.operation_id
-    proposals = [{
-        "event_id": operation_id,
-        "target_type": proposal.target_type, "target_key": proposal.target_key,
-        "direction": 1 if proposal.direction == "increase" else -1,
-        "intensity": proposal.intensity, "confidence": proposal.confidence,
-        "evidence_ids": proposal.evidence_ids, "rationale": proposal.rationale,
-    } for proposal in committed.result.proposals]
+    proposals = []
+    for proposal in committed.result.proposals:
+        direction = {"increase": 1, "decrease": -1}.get(proposal.direction)
+        if direction is None:
+            raise CognitionError("invalid proposal direction")
+        item = {
+            "event_id": operation_id,
+            "target_type": proposal.target_type, "target_key": proposal.target_key,
+            "direction": direction,
+            "intensity": proposal.intensity, "confidence": proposal.confidence,
+            "evidence_ids": proposal.evidence_ids, "rationale": proposal.rationale,
+        }
+        if proposal.indirect_from is not None:
+            item["indirect_from"] = proposal.indirect_from
+        proposals.append(item)
     if proposals and (not isinstance(event_context, dict) or set(event_context) != {operation_id}):
         raise CognitionError("trusted context for the operation is required")
     next_state, changes, next_spent = reduce_proposals(

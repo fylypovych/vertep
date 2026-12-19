@@ -30,9 +30,42 @@ def test_character_engine_release_uses_complete_paired_package():
     assert manifest["core_compatibility"] == {"min": "0.0.5.95", "max": "0.0.9.99"}
     assert set(package["files"]) == {"index.html", *release_input.SQL_PATHS}
     assert [entry["name"] for entry in manifest["requires"]] == ["text_generation", "characters_conversation_memory"]
+    assert manifest["dependencies"] == [{"name": "characters", "min_version": "0.0.4.24"}]
+    assert manifest["provides"] == [{"type": "api", "name": "character_engine", "version": "1.0"}]
+    assert manifest["permissions"] == [
+        "character_engine.characters.read", "character_engine.text.private",
+        "character_engine.telegram.private", "character_engine.memory.unified",
+    ]
+    assert manifest["resource_requirements"] == {"min_vram_mb": 0, "min_cpu_cores": 1, "min_ram_mb": 512}
+    assert manifest["migrations"][-1] == {"id": "m013_ce1_packages", "version": manifest["version"]}
+    assert "migrations/m013_ce1_packages.sql" in package["files"]
+    from modules.character_engine.api_v1 import ROUTES
+    assert set(ROUTES) <= set(manifest["api"]["routes"])
+    assert "/instances/{id}/conversations/{cid}/turns" in manifest["api"]["routes"]
     assert set(package) == {"manifest", "files"}  # Nothing is installable before signing.
     with pytest.raises(ValueError, match="digest"):
         release_input.unsigned_package("fixture.invalid/engine:tag", commit)
+
+
+@pytest.mark.parametrize("provider_case", ["absent", "old-module", "old-memory-api", "compatible"])
+def test_ce1_registry_dependency_rejects_missing_or_incompatible_characters(provider_case):
+    from core.module.manifest import ModuleManifest
+    from core.module.registry import ModuleRegistry
+
+    registry = ModuleRegistry({"core_runtime": release_input.CORE_MIN})
+    manifest = release_input.unsigned_package("fixture.invalid/engine@sha256:" + "1" * 64, "2" * 40)["manifest"]
+    engine = ModuleManifest.from_dict(manifest)
+    if provider_case != "absent":
+        provider = yaml.safe_load((ROOT / "modules/characters/manifest.yaml").read_text())
+        if provider_case == "old-module":
+            provider["version"] = "0.0.4.23"
+        if provider_case == "old-memory-api":
+            memory = next(item for item in provider["provides"] if item["name"] == "characters_conversation_memory")
+            memory["version"] = "0.9"
+        assert registry.register_module(ModuleManifest.from_dict(provider))
+    assert registry.register_module(engine) is (provider_case == "compatible")
+    if provider_case == "compatible":
+        assert not registry.unregister_module("characters")
 
 
 def test_package_signature_binds_ui_and_exact_source(monkeypatch, tmp_path):

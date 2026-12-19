@@ -17,6 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from . import api_v1
 from .ce5_runtime import _scope_key
 from .characters_gateway import CharactersGateway, CharactersUnavailable, GRANT_HEADER, PROFILE_ROUTE
 from .memory import Scope
@@ -90,8 +91,14 @@ def _db_connection(core_url, token):
 
 
 class Runtime:
-    def __init__(self, *, connect, resolve=None, characters=None, bot=None, modes=None):
+    def __init__(self, *, connect, resolve=None, characters=None, bot=None, modes=None,
+                 api_resolver=None, api_operation=None):
         self.connect, self.resolve, self.characters, self.bot, self.modes = connect, resolve, characters, bot, modes
+        self.api = self.api_store = None
+        if api_resolver is not None:
+            from .api_store import Store
+            self.api_store = Store(connect, operation=api_operation)
+            self.api = api_v1.API(api_resolver, self.api_store.execute)
 
     def revision(self, *, instance, actor, brands):
         if self.resolve is None:
@@ -320,6 +327,11 @@ class Handler(BaseHTTPRequestHandler):
     def _respond(self) -> None:
         if self.command == "POST" and self.path == BOT_PATH:
             status, content_type, body = self._bot_response()
+        elif api_v1.handles(self.path):
+            runtime = self.server.runtime
+            status, content_type, body = api_v1.handle(
+                self.command, self.path, self.headers, token=self.server.module_token,
+                reader=self.rfile.read, api=runtime.api if runtime else None)
         elif self.path == MODE_ROUTE:
             status, content_type, body = self._mode_response()
         else:
@@ -332,7 +344,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
-        if status == 405:
+        if status == 405 and not api_v1.handles(self.path):
             self.send_header("Allow", "GET")
         self.end_headers()
         if self.command != "HEAD":

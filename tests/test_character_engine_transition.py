@@ -123,7 +123,7 @@ def _kept(dsn):
     with psycopg.connect(dsn) as db:
         assert db.execute("SELECT body FROM mod_character_engine.ce6_conversation_message").fetchall() == [("kept",)]
         assert db.execute("SELECT mode FROM mod_character_engine.ce6_character_mode").fetchall() == [("simple",)]
-        assert db.execute("SELECT count(*) FROM mod_character_engine._vertep_migrations").fetchone() == (12,)
+        assert db.execute("SELECT count(*) FROM mod_character_engine._vertep_migrations").fetchone() == (13,)
 
 
 def test_staged_bridge_keeps_engine_and_data_eligible_on_core_update_and_rollback(transition):
