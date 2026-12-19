@@ -54,8 +54,17 @@ def heartbeat(payload: WorkerHeartbeat, request: Request):
     if data["status"] in {"ONLINE", "FREE"}:
         data["status"] = "READY"
     from ..dispatcher import current_tested_capabilities, worker_self_test_fresh
-    from ..node_registry import _node_record
+    from ..node_registry import _node_record, grant_module_capabilities
+    from core.workflow.runtime import module_runtime
 
+    platform = module_runtime()
+    placement = platform.modules.placement if platform else None
+    # A nonproduction (LAB) node gets no production work on its own.
+    if placement is None or placement.node_profile(payload.node_name)["environment"] == "production":
+        grant_module_capabilities(
+            payload.node_name, set(data.get("detected_capabilities") or []),
+            {module for module, nodes in (placement.excluded if placement else {}).items() if payload.node_name in nodes},
+            set((data.get("self_test") or {}).get("module_results") or {}))
     record = _node_record(payload.node_name)
     allowed_for_node = set(record.get("capabilities") or []) if record and not record.get("revoked_at") else set()
     detected = set(data.get("detected_capabilities") or [])
@@ -63,7 +72,6 @@ def heartbeat(payload: WorkerHeartbeat, request: Request):
     data["allowed_capabilities"] = sorted(allowed_for_node)
     data["is_core_local"] = _is_core_local(payload.node_name)
     data["system_only"] = not bool(allowed_for_node)
-    # Discovery, the Worker-advertised set and placement do not issue grants.
     data["capabilities"] = sorted(allowed_for_node & detected & set(data.get("capabilities") or []))
     self_test = data.get("self_test") or {}
     data["tested_capabilities"] = sorted(current_tested_capabilities(data))

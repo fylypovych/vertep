@@ -82,7 +82,7 @@ ui:
 4. Placement і dispatch
 ---------------------------------
 - Адміністратор задає placement: `PUT /api/nodes/module-registry/placement/{module_id}` `{"node_ids": [...]}`; профіль вузла — `PUT /api/nodes/module-registry/profile/{node_id}` `{"environment", "isolation"}`. Стан — `GET /api/nodes/module-registry`. Зміни — лише роль адміністратора. Placement зберігається атомарно у `<config_root>/module-placement.json` (`VERTEP_MODULE_PLACEMENT_FILE`).
-- Сумісність: replicated `execution` модуль без заданого placement залишається доступним на вузлах, що його повідомляють (чинна поведінка). `application` та `isolated_lab` модулі без явного placement не READY.
+- Модуль автоматично активний на кожному вузлі, що його повідомляє, зокрема на щойно приєднаному (рішення власника 19.12.2026). Вузол, де адміністратор прибрав модуль, зберігається в `excluded` і лишається вимкненим. Для `single_owner` та `isolated_lab` заданий placement остаточний. `placement_required` лишається, коли автоматичний вибір неможливий: `single_owner` модуль повідомляють кілька вузлів або LAB працює не на окремому nonproduction VM вузлі. Права вузла на capabilities placement не видає.
 - CORE для task із `module` формує цілі лише з READY placed екземплярів; Dispatcher обирає один вузол серед них, перевіряє ресурси конкретного екземпляра та фіксує `module_version` саме цього екземпляра. Перелік цілей Worker не отримує.
 - Один task attempt має одного owner: lease/fencing Dispatcher (`owns_lease`, `accept_result`, `revoke_task`) без змін; повторний `tick` не видає вже зайнятий attempt іншому вузлу.
 

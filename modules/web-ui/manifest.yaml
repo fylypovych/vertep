@@ -11,7 +11,7 @@ module:
   homepage: ""
   repository: ""
   core_compatibility:
-    min: "0.0.6.8"
+    min: "0.0.6.9"
   dependencies: ["characters", "brands", "storyboard", "publisher", "monitoring"]
   provides_capabilities: ["web_ui"]
   requires_capabilities: []

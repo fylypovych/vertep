@@ -149,7 +149,7 @@ def catalog(runtime) -> dict:
             "scaling": manifest.placement["scaling"], "resources": manifest.resource_requirements,
             "dependencies": manifest.dependencies, "permissions": manifest.permissions,
             "approved_permissions": registry.placement.approvals.get(module_id, []),
-            "placement": registry.placement.placement.get(module_id, []),
+            "placement": registry.effective_placement(module_id),
             "nodes": [{"node_id": node["node_id"],
                        "compatible_reasons": compatibility(manifest, node, registry.placement.node_profile(node["node_id"]),
                                                            runtime_module),

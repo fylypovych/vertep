@@ -484,6 +484,15 @@ services:
       - ${VERTEP_FLEET_UPDATE_DIR}:/data/update
 """
 
+# CORE of this tree refuses a Worker API 1 node, and no published image speaks API 2 yet:
+# an enrolled node runs this tree's Worker over the image, as its CORE already does.
+ENROLLED_COMPOSE = FLEET_COMPOSE.replace(
+    "      - ${VERTEP_FLEET_NODE_CONFIG}:/data/node-config\n",
+    "      - ${VERTEP_FLEET_NODE_CONFIG}:/data/node-config\n" + "".join(
+        f"      - {ROOT / path}:/app/{path}:ro\n"
+        for path in ("core", "adapters", "publishers", "services", "modules", "worker",
+                     "config/deployment-services.json")))
+
 
 class Fleet(Installation):
     def core_container(self) -> str:
@@ -550,7 +559,8 @@ def _fleet(tmp_path: Path, *, enrolled: bool) -> "Fleet":
     root = tmp_path / "opt-vertep"
     core_image = _pinned(RELEASE_IMAGES["0.0.0.1"])
     worker_image = _pinned(RELEASE_IMAGES["0.0.0.1"])
-    flat = _payload(tmp_path / "seed", "0.0.0.1", worker_image, FLEET_COMPOSE)
+    flat = _payload(tmp_path / "seed", "0.0.0.1", worker_image,
+                    ENROLLED_COMPOSE if enrolled else FLEET_COMPOSE)
     shutil.copytree(flat, root)
     (root / "storage").mkdir()
     (root / "storage" / "records.json").write_text('{"approved": ["job-1"]}\n', encoding="utf-8")
@@ -577,6 +587,7 @@ def _fleet(tmp_path: Path, *, enrolled: bool) -> "Fleet":
     plan["services"] = ["worker"]
     plan["sha256"] = _plan_digest({key: value for key, value in plan.items() if key != "sha256"})
     (root / "config" / "deployment-plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    (tmp_path / "fleet-node-config" / "deployment-plan.json").write_text(json.dumps(plan), encoding="utf-8")
     current = Fleet(root, project)
     if not enrolled:
         current.compose("up", "-d", "core", "worker")
@@ -1266,7 +1277,7 @@ def test_core_drives_a_canary_rollout_and_holds_it_for_promotion(
     monkeypatch.setenv("SYSTEM_STATE_BACKEND", "file")
     first = fleet.wait_for_worker(version="0.0.0.1", timeout=240)
     signed_update_server.publish("0.0.0.2", _archive(_payload(
-        tmp_path / "release", "0.0.0.2", _pinned(RELEASE_IMAGES["0.0.0.2"]), FLEET_COMPOSE)))
+        tmp_path / "release", "0.0.0.2", _pinned(RELEASE_IMAGES["0.0.0.2"]), ENROLLED_COMPOSE)))
     core_url = fleet.core_url()
     admin = ("admin", ADMIN_PASSWORD)
 
@@ -1309,7 +1320,7 @@ def test_a_rollout_to_an_offline_node_fails_instead_of_hanging(
     fleet = enrolled_fleet
     fleet.wait_for_worker(version="0.0.0.1", timeout=240)
     signed_update_server.publish("0.0.0.2", _archive(_payload(
-        tmp_path / "release", "0.0.0.2", _pinned(RELEASE_IMAGES["0.0.0.2"]), FLEET_COMPOSE)))
+        tmp_path / "release", "0.0.0.2", _pinned(RELEASE_IMAGES["0.0.0.2"]), ENROLLED_COMPOSE)))
     worker = fleet.container()
     _run("docker", "stop", worker)
     core_url, admin = fleet.core_url(), ("admin", ADMIN_PASSWORD)
@@ -1345,7 +1356,7 @@ def test_workers_first_rollout_times_out_on_core_rolls_the_worker_back_and_a_ret
     monkeypatch.setenv("SYSTEM_STATE_BACKEND", "file")
     first = fleet.wait_for_worker(version="0.0.0.1", timeout=240)
     signed_update_server.publish("0.0.0.2", _archive(_payload(
-        tmp_path / "release", "0.0.0.2", _pinned(RELEASE_IMAGES["0.0.0.2"]), FLEET_COMPOSE)))
+        tmp_path / "release", "0.0.0.2", _pinned(RELEASE_IMAGES["0.0.0.2"]), ENROLLED_COMPOSE)))
     core_url, admin = fleet.core_url(), ("admin", ADMIN_PASSWORD)
 
     def rollout() -> dict:

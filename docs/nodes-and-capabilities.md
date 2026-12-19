@@ -3,7 +3,7 @@
 > Статус: чинний | Аудиторія: розробник, оператор | Канон: [AGENTS.md](../AGENTS.md) §3, §14–§15.
 
 
-Універсальний Worker підтверджує готовність через автентифікований heartbeat. Нова реєстрація не надає прав на виконання задач. Worker зберігає останню успішно застосовану конфігурацію провайдерів у `worker-provider-config.json` і підтверджені дозволи capabilities у `synced-node-config.json` (`0600`). Збій зв'язку з CORE не спричиняє перезапуск справного Worker; автономність вузла обмежена останнім підтвердженим станом.
+Універсальний Worker підтверджує готовність через автентифікований heartbeat. Вузол автоматично отримує права на задачі своїх модулів (рішення власника 19.12.2026); набір, збережений адміністратором, автоматика не змінює. Worker зберігає останню успішно застосовану конфігурацію провайдерів у `worker-provider-config.json` і підтверджені дозволи capabilities у `synced-node-config.json` (`0600`). Збій зв'язку з CORE не спричиняє перезапуск справного Worker; автономність вузла обмежена останнім підтвердженим станом.
 
 ## Універсальні вузли та компоненти
 
@@ -17,7 +17,7 @@
 
 ## Capabilities
 
-Приклади каталогу: `image_generation`, `image_upscale`, `controlnet`, `inpainting`, `video_generation`, `video_assembly`, `text_generation`, `speech_synthesis`, `publishing`, `backup`, `metrics`, `logs`, `alerting`. Назви task (`voice`, `publish`) та назви capabilities не тотожні; актуальні профілі виконання задає `config/deployment-services.json`. Worker передає виявлені capabilities (`detected_capabilities`) і підтверджує їх self-test; адміністратор явно дозволяє або обмежує capabilities вузла (`allowed_capabilities`), а диспетчер враховує лише дозволені й перевірені capabilities, VRAM, readiness моделей, свіжість self-test і політики `/api/settings/dispatch` (`require_self_test`, `allow_core_worker_execution`, `capability_nodes`, `worker_turn_timeout_seconds`).
+Приклади каталогу: `image_generation`, `image_upscale`, `controlnet`, `inpainting`, `video_generation`, `video_assembly`, `text_generation`, `speech_synthesis`, `publishing`, `backup`, `metrics`, `logs`, `alerting`. Назви task (`voice`, `publish`) та назви capabilities не тотожні; актуальні профілі виконання задає `config/deployment-services.json`. Worker передає виявлені capabilities (`detected_capabilities`) і підтверджує їх self-test; CORE автоматично дозволяє capabilities його модулів, а адміністратор може обмежити їх (`allowed_capabilities`), а диспетчер враховує лише дозволені й перевірені capabilities, VRAM, readiness моделей, свіжість self-test і політики `/api/settings/dispatch` (`require_self_test`, `allow_core_worker_execution`, `capability_nodes`, `worker_turn_timeout_seconds`).
 
 Вузол, визначення модуля та встановлений на вузлі екземпляр модуля — окремі ідентичності; readiness екземпляра, placement адміністратора, LAB placement і schema manifest описані в [Module Contract](architecture/contracts/module_contract.md).
 
@@ -40,7 +40,8 @@
 ## Стан Worker і модулів
 
 Базовий self-test Worker і результати активних модулів (`module_results`) відображаються окремо.
-Назва модуля або його placement не дає права виконувати задачі. Для кожної
+CORE видає вузлу дозволи за виявленими capabilities його модулів; модуль, вимкнений
+на вузлі, дозволів не дає, nonproduction (LAB) вузол автоматичних дозволів не отримує. Для кожної
 capability авторитетний дозвіл CORE має збігтися з фактичною можливістю Worker
 і свіжою перевіркою потрібного модуля. Після старту Worker синхронізує політику
 з CORE, перш ніж брати задачі; втрата зв’язку не перериває вже прийняте виконання.
@@ -54,9 +55,9 @@ system components і дозволи вузла, без класифікації 
 CORE, Worker і Web UI переходять разом (контракт Worker API 2). Плани schema 2
 зберігають формат. Старі плани schema 1 не мігруються новим runtime. Чинна
 реєстрація, ключі й сертифікати вузла зберігаються; старі невикористані запрошення,
-що не були універсальними, перевидаються. Перед оновленням із непідтвердженими
-старими правами міграція зупиняється, не редагуючи grants. Спершу адміністратор
-явно звіряє права з попереднім станом.
+що не були універсальними, перевидаються. Міграція зберігає
+наявні права: явний вибір адміністратора для універсальних вузлів лишається незмінним,
+а права інших вузлів далі визначаються їхніми модулями.
 
 Це несумісна зміна структури БД. Потрібні maintenance, drain і перевірена
 резервна копія застосунку, БД та конфігурації. Відкат використовує попередній

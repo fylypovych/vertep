@@ -390,7 +390,7 @@ def test_publisher_same_version_application_replaces_bundled_heartbeat(monkeypat
     app = {**app, "origin": "application", "ready": False, "endpoint": "http://vertep-module-publisher:8080"}
     assert role["version"] == app["version"] and ModuleManifest.from_dict(role).kind == "execution"
 
-    registry = ModuleInstanceRegistry({"core_runtime": "0.0.6.8"})
+    registry = ModuleInstanceRegistry({"core_runtime": "0.0.6.9"})
     registry.report_node("vertep", local)
     with pytest.raises(ValueError, match="Duplicate module instance on node: publisher"):
         registry.report_node("vertep", [*local, app])

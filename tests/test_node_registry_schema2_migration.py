@@ -1,8 +1,6 @@
 """Exercise the approved registry migration on disposable PostgreSQL only."""
 from pathlib import Path
 
-import pytest
-
 from tests.module_postgres import module_postgres  # noqa: F401
 
 
@@ -31,31 +29,16 @@ def test_node_registry_migration_preserves_ids_credentials_and_explicit_grants(m
                    ('test-offer-2', 'text', now() + interval '20 minutes')
         """)
 
-        with pytest.raises(psycopg.Error, match="administrator review"):
-            connection.execute(migration)
-        assert connection.execute("""
-            SELECT node_id, role, capabilities, credential_generation, certificate_serial, status
-            FROM registered_nodes ORDER BY node_id
-        """).fetchall() == [
-            ("explicit-worker", "worker", ["image_generation"], 3, "0A", "READY"),
-            ("old-node", "text", ["text_generation"], 4, "0B", "READY"),
-        ]
-        assert connection.execute("""
-            SELECT count(*) FROM node_registration_tokens WHERE expires_at > now()
-        """).fetchone() == (2,)
-
-        # An administrator has resolved the one ambiguous test record.
-        connection.execute("UPDATE registered_nodes SET capabilities='[]' WHERE node_id='old-node'")
         connection.execute(migration)
         connection.execute(migration)  # safe retry after a migration receipt interruption
 
         assert connection.execute("""
-            SELECT node_id, capabilities, credential_generation, certificate_serial, status,
+            SELECT node_id, capabilities, capabilities_managed, credential_generation, certificate_serial, status,
                    secret_hash, runtime_status
             FROM registered_nodes ORDER BY node_id
         """).fetchall() == [
-            ("explicit-worker", ["image_generation"], 3, "0A", "READY", "test-hash-1", "PENDING_SELF_TEST"),
-            ("old-node", [], 4, "0B", "READY", "test-hash-2", "PENDING_SELF_TEST"),
+            ("explicit-worker", ["image_generation"], True, 3, "0A", "READY", "test-hash-1", "PENDING_SELF_TEST"),
+            ("old-node", ["text_generation"], False, 4, "0B", "READY", "test-hash-2", "PENDING_SELF_TEST"),
         ]
         assert connection.execute("""
             SELECT token_hash, expires_at > now()

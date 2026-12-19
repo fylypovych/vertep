@@ -1,7 +1,7 @@
 schema_version: "2.0"
 name: audio
 version: "0.0.2.92"
-min_core_version: "0.0.6.8"
+min_core_version: "0.0.6.9"
 label: Audio Module
 capabilities:
   - speech_synthesis

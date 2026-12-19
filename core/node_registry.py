@@ -60,6 +60,8 @@ def _load() -> dict:
                         value.setdefault("unverified_previous_capabilities", {}).setdefault(
                             node_id, list(node["capabilities"]))
                     node["capabilities"] = []
+                elif node.get("capabilities"):
+                    node["capabilities_managed"] = True
                 node["self_test_capabilities"] = []
                 node["last_self_test_at"] = None
                 if node.get("status") != "REVOKED":
@@ -234,7 +236,6 @@ def enroll_node(token: str, requested_id: str, capabilities: list[str], hardware
             _save(registry)
             write_node_crl()
             return result
-        effective: list[str] = []
         node_secret = secrets.token_urlsafe(48)
         certificate, core_certificate, certificate_serial, certificate_expires_at = _issue_certificate(node_id, csr)
         registry["tokens"].pop(token_key)
@@ -245,8 +246,12 @@ def enroll_node(token: str, requested_id: str, capabilities: list[str], hardware
                 {"serial": previous_node["certificate_serial"],
                  "revoked_at": datetime.now(timezone.utc).isoformat()})
         generation = int(previous_node.get("credential_generation", 0)) + 1
+        # Joining again does not lift a restriction the administrator set.
+        managed = previous_node.get("capabilities_managed") is True
+        effective: list[str] = list(previous_node.get("capabilities") or []) if managed else []
         registry["nodes"][node_id] = {"node_id": node_id,
-             "capabilities": effective, "hardware": hardware, "version": version,
+             "capabilities": effective, "capabilities_managed": managed,
+             "hardware": hardware, "version": version,
              "secret_hash": _token_hash(node_secret),
              "status": "READY", "runtime_status": "PENDING_SELF_TEST",
              "self_test_capabilities": [], "last_self_test_at": None,
@@ -406,7 +411,7 @@ def registered_nodes() -> list[dict]:
         from psycopg.rows import dict_row
         with _connect() as connection:
             with connection.cursor(row_factory=dict_row) as cursor:
-                rows = cursor.execute("""SELECT node_id,capabilities,hardware,version,status,
+                rows = cursor.execute("""SELECT node_id,capabilities,capabilities_managed,hardware,version,status,
                     credential_generation,certificate_serial,certificate_expires_at,
                     runtime_status,self_test_capabilities,last_self_test_at,
                     registered_at,revoked_at FROM registered_nodes ORDER BY registered_at""").fetchall()
@@ -566,7 +571,7 @@ def _node_record(node_id: str) -> dict:
     from psycopg.rows import dict_row
     with _connect() as connection:
         with connection.cursor(row_factory=dict_row) as cursor:
-            row = cursor.execute("""SELECT node_id,capabilities,status,credential_generation,secret_hash,
+            row = cursor.execute("""SELECT node_id,capabilities,capabilities_managed,status,credential_generation,secret_hash,
                 certificate_serial,certificate_expires_at
                 FROM registered_nodes WHERE node_id=%s""", (node_id,)).fetchone()
     return dict(row) if row else {}
@@ -597,7 +602,7 @@ def set_node_capabilities(node_id: str, allowed_capabilities: list[str]) -> dict
         raise ValueError("Unsupported capabilities: " + ", ".join(unknown))
     if _postgres_enabled():
         with _connect() as connection:
-            row = connection.execute("""UPDATE registered_nodes SET capabilities=%s::jsonb
+            row = connection.execute("""UPDATE registered_nodes SET capabilities=%s::jsonb,capabilities_managed=true
                 WHERE node_id=%s AND revoked_at IS NULL AND status<>'REVOKED'
                 RETURNING node_id,capabilities,hardware,version,status,
                     runtime_status,self_test_capabilities,last_self_test_at,
@@ -620,6 +625,40 @@ def set_node_capabilities(node_id: str, allowed_capabilities: list[str]) -> dict
         node["capabilities_managed"] = True
         _save(registry)
         return {key: value for key, value in node.items() if key != "secret_hash"}
+
+
+def grant_module_capabilities(node_id: str, detected: set[str], switched_off: set[str], modules: set[str]) -> None:
+    """Give a node the rights of its modules (owner decision 19.12.2026).
+
+    An administrator's own choice is never overwritten, and a module switched off on this
+    node brings no rights except those another of its modules also provides.
+    """
+    from .deployment_plan import deployment_services
+
+    execution = (deployment_services() or {}).get("execution", {})
+
+    def provided(names: set[str]) -> set[str]:
+        return {capability for name in names for capability in (
+            *(execution.get(name) or {}).get("capabilities", ()), *OPTIONAL_MODULE_CAPABILITIES.get(name, ()))}
+
+    granted = sorted((detected & known_capabilities())
+                     - (provided(switched_off) - provided(modules - switched_off)))
+    record = _node_record(node_id)
+    if (not record or record.get("revoked_at") or record.get("status") == "REVOKED"
+            or record.get("capabilities_managed") or sorted(record.get("capabilities") or []) == granted):
+        return
+    if _postgres_enabled():
+        with _connect() as connection:
+            connection.execute("""UPDATE registered_nodes SET capabilities=%s::jsonb
+                WHERE node_id=%s AND NOT capabilities_managed AND status<>'REVOKED'""",
+                (json.dumps(granted), node_id))
+        return
+    with _lock:
+        registry = _load()
+        node = registry["nodes"].get(node_id)
+        if node and not node.get("capabilities_managed") and node.get("status") != "REVOKED":
+            node["capabilities"] = granted
+            _save(registry)
 
 
 def _enroll_postgres(token: str, node_id: str, hardware: dict,
@@ -679,7 +718,8 @@ def _enroll_postgres(token: str, node_id: str, hardware: dict,
                  enrollment_hash,credential_generation,certificate_serial,certificate_expires_at)
                  VALUES(%s,%s::jsonb,%s::jsonb,%s,%s,'READY','PENDING_SELF_TEST','[]'::jsonb,NULL,
                  %s,1,%s,%s)
-                 ON CONFLICT(node_id) DO UPDATE SET capabilities=excluded.capabilities,
+                 ON CONFLICT(node_id) DO UPDATE SET capabilities=CASE WHEN registered_nodes.capabilities_managed
+                     THEN registered_nodes.capabilities ELSE excluded.capabilities END,
                  hardware=excluded.hardware,version=excluded.version,secret_hash=excluded.secret_hash,status='READY',
                  runtime_status='PENDING_SELF_TEST',self_test_capabilities='[]'::jsonb,
                  last_self_test_at=NULL,enrollment_hash=excluded.enrollment_hash,

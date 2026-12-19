@@ -108,8 +108,31 @@ def test_instances_on_several_nodes_do_not_overwrite_each_other(tmp_path):
     reg = registry(tmp_path)
     reg.report_node("gpu-a", [item("image", "1.0.0")])
     reg.report_node("gpu-b", [item("image", "1.1.0")])
-    assert reg.dispatch_targets("image") == {}
-    reg.set_placement("image", ["gpu-a", "gpu-b"])
+    # Active at once on every node that reports it, without an administrator's choice.
+    assert reg.effective_placement("image") == ["gpu-a", "gpu-b"]
+
+
+def test_a_new_node_is_active_at_once_and_a_switched_off_node_stays_off(tmp_path):
+    reg = registry(tmp_path)
+    reg.report_node("core", [item("text")])
+    reg.set_placement("text", ["core"])  # the first-run wizard pins the central machine
+    reg.report_node("new", [item("text")])
+    assert set(reg.dispatch_targets("text")) == {"core", "new"}
+    reg.set_placement("text", ["core"])  # the administrator switches the new node off
+    assert set(reg.dispatch_targets("text")) == {"core"}
+    reg.set_placement("text", [])  # and then the last one
+    restarted = registry(tmp_path)
+    for node in ("core", "new", "third"):
+        restarted.report_node(node, [item("text")])
+    assert set(restarted.dispatch_targets("text")) == {"third"}
+    restarted.set_placement("text", ["new", "third"])
+    assert set(restarted.dispatch_targets("text")) == {"new", "third"}
+
+
+def test_image_instances_keep_their_own_versions(tmp_path):
+    reg = registry(tmp_path)
+    reg.report_node("gpu-a", [item("image", "1.0.0")])
+    reg.report_node("gpu-b", [item("image", "1.1.0")])
     assert set(reg.dispatch_targets("image")) == {"gpu-a", "gpu-b"}
     assert reg.dispatch_targets("image")["gpu-a"]["version"] == "1.0.0"
     reg.report_node("gpu-b", [])  # node b removed its instance
@@ -125,8 +148,9 @@ def test_single_owner_application_has_explicit_ownership_boundary(tmp_path):
     reg = registry(tmp_path)
     app = dict(kind="application", api={"namespace": "brands", "version": "1.0", "routes": ["/brands"]})
     reg.report_node("a", [v2("brands", **app)])
+    assert set(reg.dispatch_targets("brands")) == {"a"}  # the only candidate is active at once
     reg.report_node("b", [v2("brands", **app)])
-    assert reg.dispatch_targets("brands") == {}  # no implicit placement
+    assert reg.dispatch_targets("brands") == {}  # two candidates for one owner: the administrator picks
     assert "placement_required" in states(reg)[("a", "brands")][1]
     with pytest.raises(ValueError, match="exactly one"):
         reg.set_placement("brands", ["a", "b"])
@@ -147,9 +171,9 @@ def test_single_owner_application_has_explicit_ownership_boundary(tmp_path):
 def test_readiness_requires_self_test_core_compatibility_and_placement(tmp_path):
     reg = registry(tmp_path, core="0.0.3.88")
     reg.report_node("n", [item("untested", ready=False), v2("future", core_compatibility={"min": "0.0.4.0"}), item("ok")])
-    assert "placement_required" in states(reg)[("n", "ok")][1]
-    for module in ("untested", "future", "ok"):
-        reg.set_placement(module, ["n"])
+    reg.set_placement("ok", [])  # switched off by the administrator: stays off
+    assert states(reg)[("n", "ok")] == ("NOT_READY", ("not_placed_on_node",))
+    reg.set_placement("ok", ["n"])
     current = states(reg)
     assert current[("n", "untested")] == ("NOT_READY", ("self_test_not_passed",))
     assert current[("n", "future")] == ("NOT_READY", ("core_incompatible",))
@@ -289,8 +313,6 @@ def test_runtime_dispatches_one_owner_only_to_placed_ready_instances(runtime):
         store.workers[record["node_name"]] = record
     transports = {record["node_name"]: instance.register(record) for record in (a, b)}
     # Registering b did not erase a's instance.
-    assert instance.modules.dispatch_targets("imagemod") == {}
-    instance.modules.set_placement("imagemod", ["node-a", "node-b"])
     assert set(instance.modules.dispatch_targets("imagemod")) == {"node-a", "node-b"}
 
     instance.modules.set_placement("imagemod", ["node-b"])

@@ -63,7 +63,7 @@ def test_route_switch_parity_rollback_and_restart(switch_contour):
     api = switch_contour["api"]
     beat(api)
     assert [i["module_id"] for i in api.get("/api/nodes/module-registry").json()["instances"]] == ["text"]
-    assert api.get("/api/nodes/module-registry").json()["instances"][0]["reasons"] == ["bundled_not_managed", "placement_required"]
+    assert api.get("/api/nodes/module-registry").json()["instances"][0]["reasons"] == ["bundled_not_managed"]
 
     # 1. Not managed: the legacy role path, unchanged.
     create(api)

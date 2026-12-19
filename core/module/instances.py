@@ -51,11 +51,13 @@ class PlacementStore:
         self._lock = RLock()
         self.nodes: dict[str, dict] = {}
         self.placement: dict[str, list[str]] = {}
+        self.excluded: dict[str, list[str]] = {}  # nodes where the administrator switched a module off
         self.approvals: dict[str, list[str]] = {}
         if self.path and self.path.exists():
             data = json.loads(self.path.read_text(encoding="utf-8"))
             self.nodes = {str(k): dict(v) for k, v in data.get("nodes", {}).items()}
             self.placement = {str(k): list(v) for k, v in data.get("placement", {}).items()}
+            self.excluded = {str(k): list(v) for k, v in data.get("excluded", {}).items()}
             self.approvals = {str(k): list(v) for k, v in data.get("approvals", {}).items()}
 
     def _save(self) -> None:
@@ -63,7 +65,8 @@ class PlacementStore:
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         temporary = self.path.with_name(f".{self.path.name}.{os.getpid()}.tmp")
-        temporary.write_text(json.dumps({"nodes": self.nodes, "placement": self.placement, "approvals": self.approvals},
+        temporary.write_text(json.dumps({"nodes": self.nodes, "placement": self.placement,
+                                         "excluded": self.excluded, "approvals": self.approvals},
                                         ensure_ascii=False, sort_keys=True), encoding="utf-8")
         temporary.replace(self.path)
 
@@ -100,17 +103,20 @@ class PlacementStore:
                 self.approvals = previous
                 raise
 
-    def set_placement(self, module_id: str, node_ids: list[str]) -> None:
+    def set_placement(self, module_id: str, node_ids: list[str], reporting: list[str] = ()) -> None:
+        """Store the choice; a node that reports the module but is left out counts as switched off."""
         with self._lock:
-            previous = dict(self.placement)
-            if node_ids:
-                self.placement[module_id] = list(dict.fromkeys(node_ids))
-            else:
-                self.placement.pop(module_id, None)
+            previous = dict(self.placement), dict(self.excluded)
+            excluded = sorted({*self.excluded.get(module_id, []), *reporting} - set(node_ids))
+            for values, store in ((list(dict.fromkeys(node_ids)), self.placement), (excluded, self.excluded)):
+                if values:
+                    store[module_id] = values
+                else:
+                    store.pop(module_id, None)
             try:
                 self._save()
             except OSError:
-                self.placement = previous
+                self.placement, self.excluded = previous
                 raise
 
 
@@ -209,7 +215,7 @@ class ModuleInstanceRegistry:
             for manifest in definitions:
                 self._check_placement(manifest, node_ids)
                 self._check_lab_separation(module_id, manifest, node_ids)
-            current = self.placement.placement.get(module_id, [])
+            current = self.effective_placement(module_id)
             if any(m.placement["scaling"] == "single_owner" for m in definitions):
                 owners = [i for i in self._instances.values()
                           if i.module_id == module_id and i.state == READY and i.node_id not in node_ids]
@@ -217,7 +223,8 @@ class ModuleInstanceRegistry:
                     # A live stateful service is never moved implicitly; it must
                     # first be deactivated through the module lifecycle.
                     raise ValueError("Single-owner module is READY on its current node; deactivate before moving")
-            self.placement.set_placement(module_id, node_ids)
+            self.placement.set_placement(module_id, node_ids, [
+                i.node_id for i in self._instances.values() if i.module_id == module_id])
             self._evaluate(self._instances)
             return {"module_id": module_id, "node_ids": list(self.placement.placement.get(module_id, []))}
 
@@ -229,6 +236,23 @@ class ModuleInstanceRegistry:
                 profile = self.placement.node_profile(node_id)
                 if profile != {"environment": "nonproduction", "isolation": "vm"}:
                     raise ValueError("LAB placement requires a separate nonproduction VM node")
+
+    def _placed(self, manifest: ModuleManifest, instances: dict) -> list[str]:
+        """Owner decision 19.12.2026: a module is active on every node reporting it unless switched off.
+
+        An administrator's choice is final for a single owner and for the LAB.
+        """
+        chosen = self.placement.placement.get(manifest.module_id)
+        if chosen and (manifest.placement["scaling"] == "single_owner" or manifest.placement["target"] == "isolated_lab"):
+            return list(chosen)
+        reporting = {i.node_id for i in instances.values() if i.module_id == manifest.module_id}
+        return sorted({*(chosen or ()), *reporting} - set(self.placement.excluded.get(manifest.module_id, [])))
+
+    def effective_placement(self, module_id: str) -> list[str]:
+        with self._lock:
+            manifest = self.installed_manifest(module_id)
+            return self._placed(manifest, self._instances) if manifest else list(
+                self.placement.placement.get(module_id, []))
 
     def _lab_modules(self) -> set[str]:
         manifests = [*(i.manifest for i in self._instances.values()), *self._installed.values()]
@@ -320,16 +344,18 @@ class ModuleInstanceRegistry:
                 reasons.append("permission_approval_required")
             if manifest.kind == "application" and instance.reported_ready and not instance.endpoint:
                 reasons.append("endpoint_missing")
-            placed = placement.get(manifest.module_id)
-            if placed is None:
-                reasons.append("placement_required")
-            elif instance.node_id not in placed:
+            chosen = instance.node_id in placement.get(manifest.module_id, [])
+            placed = self._placed(manifest, instances)
+            if instance.node_id not in placed:
                 reasons.append("not_placed_on_node")
             else:
                 try:
                     self._check_placement(manifest, placed)
+                    if not chosen:
+                        self._check_lab_separation(manifest.module_id, manifest, [instance.node_id])
                 except ValueError:
-                    reasons.append("placement_invalid")
+                    # Two candidates for one owner or a LAB on an ordinary node need a choice.
+                    reasons.append("placement_invalid" if chosen else "placement_required")
             instance.reasons = reasons
         # Distinct modules claiming one API namespace or provided interface are
         # both withheld (fail closed) instead of picking a winner by arrival order.

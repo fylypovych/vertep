@@ -62,10 +62,10 @@ def test_universal_node_capabilities_admin_control_and_rbac(tmp_path, monkeypatc
     assert incompatible.status_code == 409
     first = admin.post("/api/workers/heartbeat", json=hb_body, headers=hb_headers)
     assert first.status_code == 200, first.text
-    assert first.json()["configuration"]["allowed_capabilities"] == []
+    assert first.json()["configuration"]["allowed_capabilities"] == ["text_generation", "video_assembly"]
     from core.state import store
 
-    assert store.workers["u-node-1"]["system_only"] is True
+    assert store.workers["u-node-1"]["system_only"] is False
     assert store.workers["u-node-1"]["capabilities"] == []
 
     # Moderator cannot modify node capabilities (RBAC).
@@ -166,3 +166,45 @@ def test_dispatch_policies_rbac_and_worker_filtering(tmp_path, monkeypatch):
     assert available_worker([core_worker, node_a, node_b_untested], job) is None
     chosen = available_worker([core_worker, node_a, node_b_ready], job)
     assert chosen is not None and chosen["node_name"] == "node-b"
+
+
+def test_a_new_node_gets_the_rights_of_its_modules_and_keeps_the_administrators_choice(tmp_path, monkeypatch):
+    """Owner decision 19.12.2026: no manual step before a joined node may work."""
+    from core.node_registry import registered_nodes, set_node_capabilities
+    from core.workflow.runtime import module_runtime
+
+    client = _client(tmp_path, monkeypatch, "admin")
+
+    def join():
+        return enroll_node(create_registration_token()["token"], "auto-1", [], {}, "0.0.6.9",
+                           create_node_csr("auto-1", tmp_path / "auto-pki"))
+
+    def beat(jwt, detected, modules):
+        response = client.post("/api/workers/heartbeat", headers={"X-Vertep-Token": jwt}, json={
+            "worker_api": WORKER_API, "node_name": "auto-1", "status": "READY", "capabilities": detected,
+            "detected_capabilities": detected, "self_test": {
+                "status": "PASSED", "checked_at": datetime.now(timezone.utc).isoformat(),
+                "module_results": {module: {"status": "PASSED"} for module in modules}}})
+        assert response.status_code == 200, response.text
+        return response.json()["configuration"]["allowed_capabilities"]
+
+    node = join()
+    assert node["configuration"]["capabilities"] == []
+    text = ["text_generation", "video_assembly"]
+    assert beat(node["jwt"], [*text, "made_up_right"], ["text"]) == text
+    # A module added later brings its rights; a module switched off on this node takes its own away.
+    both = [*text, "speech_synthesis"]
+    assert beat(node["jwt"], both, ["text", "audio"]) == sorted(both)
+    placement = module_runtime().modules.placement
+    monkeypatch.setattr(placement, "excluded", {"audio": ["auto-1"]})
+    assert beat(node["jwt"], both, ["text", "audio"]) == text
+    monkeypatch.setattr(placement, "excluded", {})
+    # A LAB node gets nothing on its own.
+    monkeypatch.setattr(placement, "nodes", {"auto-1": {"environment": "nonproduction", "isolation": "vm"}})
+    assert beat(node["jwt"], both, ["text", "audio"]) == text
+    monkeypatch.setattr(placement, "nodes", {})
+
+    set_node_capabilities("auto-1", [])  # the administrator's choice, even an empty one, is final
+    assert beat(node["jwt"], both, ["text", "audio"]) == []
+    assert beat(join()["jwt"], both, ["text", "audio"]) == []  # joining again does not lift it
+    assert next(n for n in registered_nodes() if n["node_id"] == "auto-1")["capabilities_managed"] is True

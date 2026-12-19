@@ -7,7 +7,7 @@ module_id: publisher
 version: "0.0.4.1"
 kind: application
 label: Публікація
-core_compatibility: {min: "0.0.6.8", max: "0.0.9.99"}
+core_compatibility: {min: "0.0.6.9", max: "0.0.9.99"}
 dependencies: []
 capabilities:
   - publishing

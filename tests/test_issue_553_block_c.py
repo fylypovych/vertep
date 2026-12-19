@@ -392,11 +392,11 @@ def test_c30_component_workflow_draft_check_governance_pagination_webui_compat_a
     assert ("GET", "/issues?state=all&per_page=100&page=2") in calls
     assert ("GET", "/issues/201/comments?per_page=100&page=2") in calls
 
-    # web-ui manifest enforces min core version 0.0.6.8 (Worker API 2).
+    # web-ui manifest enforces min core version 0.0.6.9 (Worker API 2).
     manifest = ModuleManifest.from_dict(bundled_manifest("web-ui"))
-    assert manifest.core_compatibility == {"min": "0.0.6.8"}
-    assert manifest.core_compatible("0.0.6.7") is False
-    assert manifest.core_compatible("0.0.6.8") is True
+    assert manifest.core_compatibility == {"min": "0.0.6.9"}
+    assert manifest.core_compatible("0.0.6.8") is False
+    assert manifest.core_compatible("0.0.6.9") is True
 
     # _safe_extract passes filter="data" without deprecation warning.
     import services.backup_service as bs

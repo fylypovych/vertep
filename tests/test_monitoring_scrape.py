@@ -15,6 +15,8 @@ import yaml
 
 from tests.test_monitoring_browser_e2e import monitoring_core, ROOT, TOKEN, NODE
 from tests.test_media_browser_e2e import _free_port, _wait_until
+from core.version import WORKER_API
+from tests.media_harness import worker_probe
 from tests.acceptance_provenance import acceptance_provenance
 
 
@@ -111,7 +113,7 @@ Server(("0.0.0.0",8080), Handler).serve_forever()
 def test_actual_targets_series_rules_and_dashboard(prometheus, monitoring_core):
     api = monitoring_core["api"]
     response = api.post("/api/workers/heartbeat", json={"node_name": NODE,
-                        "role": "text", "status": "FREE", "capabilities": ["llm"]})
+                        "worker_api": WORKER_API, "status": "FREE", "self_test": worker_probe()})
     assert response.status_code == 200, response.text
     def query(expression):
         response = prometheus.get("/api/v1/query", params={"query": expression})
@@ -134,7 +136,7 @@ def test_actual_targets_series_rules_and_dashboard(prometheus, monitoring_core):
                    "vertep_workers_online", "vertep_workers_expected", "node_cpu_seconds_total",
                    "prometheus_rule_evaluation_failures_total"):
         assert query(metric), f"Actual scraped series is absent: {metric}"
-    worker_query = f'vertep_worker_up{{node="{NODE}",role="text"}}'
+    worker_query = f'vertep_worker_up{{node="{NODE}"}}'
     _wait_until(lambda: bool(query(worker_query)), message="registered worker actual series")
     worker = query(worker_query)
     assert len(worker) == 1

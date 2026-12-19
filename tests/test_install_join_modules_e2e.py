@@ -287,7 +287,7 @@ def test_browser_first_install_module_choice_join_and_placement(module_runtime_e
             expect(admin_page.get_by_test_id("module-state-text")).not_to_have_text("Не встановлено", timeout=20000)
             expect(admin_page.get_by_test_id("incompatible-image-cpu-node").first).to_contain_text("GPU")
             expect(admin_page.get_by_test_id("place-image-cpu-node")).to_be_disabled()
-            admin_page.get_by_test_id("place-text-cpu-node").click()
+            # The node already runs Text: it is placed there without an administrator's click.
             expect(admin_page.get_by_test_id("placed-text-cpu-node")).to_be_visible(timeout=20000)
             assert beat().status_code == 200  # the node reports the placed module
             admin_page.reload()

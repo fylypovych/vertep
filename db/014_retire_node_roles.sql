@@ -7,17 +7,13 @@ BEGIN
         WHERE attrelid = 'registered_nodes'::regclass
             AND attname = 'role' AND NOT attisdropped
     ) THEN
-        -- Universal enrollment starts empty; its grants have known admin provenance.
-        -- Other old records may contain either inherited or manually granted rights.
-        -- Refuse the migration instead of losing or reinterpreting ambiguous permissions.
-        IF EXISTS (
-            SELECT 1 FROM registered_nodes
-            WHERE role <> 'worker' AND capabilities <> '[]'::jsonb
-        ) THEN
-            RAISE EXCEPTION 'Node registry migration requires administrator review of unproven grants; no data was changed';
-        END IF;
+        -- Owner decision 19.12.2026: a node gets the rights of its modules automatically.
+        -- Universal enrollment started empty, so its grants are the administrator's choice and
+        -- stay final; rights of other nodes came from their role: kept, then follow the modules.
+        ALTER TABLE registered_nodes ADD COLUMN IF NOT EXISTS capabilities_managed BOOLEAN NOT NULL DEFAULT false;
         UPDATE registered_nodes
-        SET runtime_status = CASE WHEN status = 'REVOKED' THEN runtime_status ELSE 'PENDING_SELF_TEST' END,
+        SET capabilities_managed = (role = 'worker' AND capabilities <> '[]'::jsonb),
+            runtime_status = CASE WHEN status = 'REVOKED' THEN runtime_status ELSE 'PENDING_SELF_TEST' END,
             self_test_capabilities = '[]'::jsonb,
             last_self_test_at = NULL;
         ALTER TABLE registered_nodes DROP COLUMN role;
