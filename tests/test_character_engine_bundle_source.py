@@ -291,6 +291,9 @@ def test_characters_source_pair_is_compatible_with_578():
     for changes in (
         {"version": "0.0.4.23"},
         {"provides": [{"type": "api", "name": "characters", "version": "1.0"}]},
+        {"provides": [dict(type="api", name="characters", version="2.0"), original["provides"][1]]},
+        {"api": {**original["api"], "version": "2.0"}},
+        {"api": None},
         {"migrations": original["migrations"][:-1]},
         {"core_compatibility": {"min": "0.0.5.79", "max": "0.0.9.99"}},
     ):
@@ -299,6 +302,26 @@ def test_characters_source_pair_is_compatible_with_578():
             bundle.validate_characters_dependency(paired, "0.0.5.78")
     with pytest.raises(ValueError, match="invalid Characters"):
         bundle.validate_characters_dependency(b"null", "0.0.5.78")
+
+
+def test_text_source_pair_checks_the_worker_contract_and_core_without_declaring_a_gateway_api():
+    import yaml
+
+    path = Path(__file__).resolve().parents[1] / "modules/text/manifest.yaml"
+    raw = path.read_bytes()
+    original = yaml.safe_load(raw)
+    bundle.validate_text_dependency(raw, original["min_core_version"])
+    for changes in (
+        {"name": "foreign"},
+        {"capabilities": []},
+        {"min_core_version": "0.0.9.99"},
+    ):
+        with pytest.raises(ValueError, match="requires the bundled Text text_generation capability"):
+            bundle.validate_text_dependency(yaml.safe_dump({**original, **changes}).encode(),
+                                            original["min_core_version"])
+    for missing in (b"", b"null"):
+        with pytest.raises(ValueError, match="invalid Text candidate manifest"):
+            bundle.validate_text_dependency(missing, original["min_core_version"])
 
 
 def test_bundle_cli_requires_paired_characters_manifest(tmp_path, capsys):

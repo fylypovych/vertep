@@ -53,6 +53,7 @@ def test_synthetic_updates_reach_engine_once_and_keep_histories_isolated(module_
         return psycopg.connect(module_postgres, options="-c search_path=mod_character_engine")
 
     requests = {}
+    repairs = set()
     class FixtureCore(BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
@@ -70,12 +71,16 @@ def test_synthetic_updates_reach_engine_once_and_keep_histories_isolated(module_
             topic = json.loads(body["topic"])
             ref = f"00000000-0000-4000-8000-{len(requests)+1:012d}"
             requests[ref] = topic["current_turn"]
+            if "Repair attempt:" in topic["policy"]:
+                repairs.add(ref)
             self.send_json({"task_id": ref})
 
         def do_GET(self):
             ref = self.path.removeprefix(PRIVATE + "/")
             message = {"schema_version": "1.0", "reply": "Тестова відповідь: " + requests[ref],
                        "observations": [], "proposals": [], "intents": []}
+            if requests[ref] == "Відповідь без пам'яті" or (requests[ref] == "Виправна відповідь" and ref not in repairs):
+                message["proposals"] = "invalid structured proposals"
             artifact = {"kind": "text", "filename": "response.txt", "data_base64":
                         base64.b64encode(json.dumps(message).encode()).decode()}
             self.send_json({"task_id": ref, "status": "COMPLETED", "output": {"artifacts": [artifact]}})
@@ -127,6 +132,29 @@ def test_synthetic_updates_reach_engine_once_and_keep_histories_isolated(module_
                 "Перший діалог", "Тестова відповідь: Перший діалог"]
             assert [r.text for r in persisted.history(p2, "one", "chat-a").entries][0] == "Інший співрозмовник"
             assert [r.text for r in persisted.history(p1, "two", "chat-b").entries][0] == "Інший персонаж"
+
+            # The stock bridge, private Text client and real scoped Postgres
+            # claims must agree on a single settlement without storing fallback text.
+            before = persisted.history(p1, "two", "chat-b").entries
+            fallback = telegram(101, 12, "Відповідь без пам'яті")
+            first = bridge.handle(fallback)
+            assert first.text == "Тестова відповідь: Відповідь без пам'яті"
+            assert bridge.handle(fallback) is None
+            assert persisted.history(p1, "two", "chat-b").entries == before
+            corrected = telegram(101, 13, "Виправна відповідь")
+            assert bridge.handle(corrected).text == "Тестова відповідь: Виправна відповідь"
+            assert bridge.handle(corrected) is None
+            assert [entry.text for entry in persisted.history(p1, "two", "chat-b").entries][-2:] == [
+                "Виправна відповідь", "Тестова відповідь: Виправна відповідь",
+            ]
+            assert sorted(requests[ref] for ref in repairs) == sorted(["Відповідь без пам'яті", "Виправна відповідь"])
+            with connect() as connection:
+                rows = connection.execute(
+                    "SELECT operation_id FROM ce5_dispatch_claim WHERE operation_id LIKE 'text-repair:%'"
+                    " OR operation_id LIKE 'text-repair-complete:%'"
+                ).fetchall()
+                assert len(rows) == 4
+                assert len(connection.execute("SELECT operation_id FROM ce5_turn_receipt").fetchall()) == 4
         finally:
             fixture_core.shutdown()
             thread.join()

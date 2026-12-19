@@ -11,6 +11,7 @@ import hashlib
 from typing import Callable
 
 from .sessions import SessionError, SessionHistory, VerifiedInterlocutor, _message
+from .turn_service import TextOnlyReply
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,12 +65,12 @@ class TelegramTextBridge:
     """Deliver one committed answer to the same verified private sender.
 
     `complete` is a trusted internal callback using the Engine's durable
-    dispatch claim. It returns an answer only after committing that turn, or
-    None for unavailable/expired/replayed work. It must not resend a reply
+    dispatch claim. It returns a committed answer, a non-persistable
+    TextOnlyReply, or None for unavailable/expired/replayed work. It must not resend a reply
     on a duplicate operation. This adapter cannot itself send a message.
     """
     def __init__(self, *, bot_scope: str, resolve: Callable[[int], Conversation | None],
-                 history: SessionHistory, bind_inbound: Callable[..., bool], complete: Callable[[Conversation, str, str], str | None]):
+                 history: SessionHistory, bind_inbound: Callable[..., bool], complete: Callable[[Conversation, str, str], str | TextOnlyReply | None]):
         if not isinstance(bot_scope, str) or not bot_scope or len(bot_scope) > 128:
             raise ValueError("stable bot namespace required")
         self._bot_scope, self._resolve = bot_scope, resolve
@@ -92,13 +93,17 @@ class TelegramTextBridge:
             return None
         if not self._bind(route.peer, route.character_id, route.context_id, delivery_digest=digest):
             return None
-        self._history.append_interlocutor(route.peer, route.character_id, route.context_id,
-                                          delivery_id=digest, text=incoming.text)
         if self._resolve(incoming.sender_id) != route:
             return None
         answer = self._complete(route, digest, incoming.text)
         if answer is None or self._resolve(incoming.sender_id) != route:
             return None
+        if type(answer) is TextOnlyReply:
+            return Reply(incoming.sender_id, incoming.message_id, answer.text)
+        # Neither the rejected model output nor its inbound turn becomes
+        # acquired memory when the operation returned a reply-only fallback.
+        self._history.append_interlocutor(route.peer, route.character_id, route.context_id,
+                                          delivery_id=digest, text=incoming.text)
         saved = self._history.append_committed_reply(route.peer, route.character_id, route.context_id,
                                                     operation_id=digest, text=answer)
         if self._resolve(incoming.sender_id) != route:

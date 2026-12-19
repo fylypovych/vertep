@@ -847,6 +847,14 @@ async def _handle_module_api(namespace: str, major: int, path: str, request: Req
             raise HTTPException(403, "Module may call only APIs it declares")
     headers = {key: value for key, value in request.headers.items() if key.lower() in _FORWARD_HEADERS}
     from . import character_engine_access as engine_access
+    engine_ce1 = target.module_id == engine_access.MODULE and (
+        route == "/instances" or route.startswith(("/instances/", "/operations/")))
+    if engine_ce1 and request.method == "PATCH" and re.fullmatch(r"/instances/[^/]+/profile", route):
+        conditions = request.headers.getlist("if-match")
+        if len(conditions) > 1:
+            raise HTTPException(400, "Invalid profile revision")
+        if conditions:
+            headers["if-match"] = conditions[0]
     engine_read = engine_access.PROFILE_ROUTE.fullmatch(route) if target.module_id == engine_access.MODULE else None
     if engine_read:
         if (caller is not None or not actor or request.method != "GET" or request.query_params
@@ -880,7 +888,7 @@ async def _handle_module_api(namespace: str, major: int, path: str, request: Req
     audit("module.api", "allowed", namespace=namespace, path=route, method=request.method, status=upstream.status_code, **who)
     return Response(upstream.content, status_code=upstream.status_code,
                     media_type=upstream.headers.get("content-type", "application/json"),
-                    headers=engine_access._NO_STORE if engine_read else None)
+                    headers=engine_access._NO_STORE if engine_read or engine_ce1 else None)
 
 
 @router.get("/api/modules/{namespace}/v{major}/{path:path}", operation_id="module_api_get")
