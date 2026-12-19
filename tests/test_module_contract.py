@@ -125,6 +125,9 @@ def test_a_new_node_is_active_at_once_and_a_switched_off_node_stays_off(tmp_path
     for node in ("core", "new", "third"):
         restarted.report_node(node, [item("text")])
     assert set(restarted.dispatch_targets("text")) == {"third"}
+    restarted.set_node_profile("lab-vm", "nonproduction", "vm")
+    restarted.report_node("lab-vm", [item("text")])
+    assert set(restarted.dispatch_targets("text")) == {"third"}  # never on its own outside production
     restarted.set_placement("text", ["new", "third"])
     assert set(restarted.dispatch_targets("text")) == {"new", "third"}
 
@@ -148,9 +151,9 @@ def test_single_owner_application_has_explicit_ownership_boundary(tmp_path):
     reg = registry(tmp_path)
     app = dict(kind="application", api={"namespace": "brands", "version": "1.0", "routes": ["/brands"]})
     reg.report_node("a", [v2("brands", **app)])
-    assert set(reg.dispatch_targets("brands")) == {"a"}  # the only candidate is active at once
+    assert reg.dispatch_targets("brands") == {}  # a node cannot make itself the host of an application
     reg.report_node("b", [v2("brands", **app)])
-    assert reg.dispatch_targets("brands") == {}  # two candidates for one owner: the administrator picks
+    assert reg.dispatch_targets("brands") == {}
     assert "placement_required" in states(reg)[("a", "brands")][1]
     with pytest.raises(ValueError, match="exactly one"):
         reg.set_placement("brands", ["a", "b"])

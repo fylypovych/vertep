@@ -157,6 +157,15 @@ def test_all_method_path_contracts_match_the_before_extraction_snapshot():
         ["POST", "/api/characters/{character_id}/knowledge"],
         ["GET", "/api/characters/{character_id}/knowledge/sources"],
         ["POST", "/api/characters/{character_id}/knowledge/upload"],  # #506 K2 file upload + Worker extraction.
+        ["GET", "/api/production/virtual-studio"],  # #635 read-only Virtual Studio projection.
+        ["GET", "/api/publisher/photo-posts"],  # #636 photo post import and scheduling.
+        ["POST", "/api/publisher/photo-posts/import/preview"],
+        ["POST", "/api/publisher/photo-posts/import/commit"],
+        ["GET", "/api/publisher/photo-posts/{draft_id}/photo"],
+        ["POST", "/api/publisher/photo-posts/approve"],
+        ["POST", "/api/publisher/photo-posts/schedule"],
+        ["POST", "/api/publisher/photo-posts/{draft_id}/cancel"],
+        ["POST", "/api/publisher/photo-posts/{draft_id}/retry"],
         ["GET", "/api/system/modules"],
         ["POST", "/api/system/modules"],
     ]

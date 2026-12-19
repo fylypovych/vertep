@@ -238,15 +238,17 @@ class ModuleInstanceRegistry:
                     raise ValueError("LAB placement requires a separate nonproduction VM node")
 
     def _placed(self, manifest: ModuleManifest, instances: dict) -> list[str]:
-        """Owner decision 19.12.2026: a module is active on every node reporting it unless switched off.
-
-        An administrator's choice is final for a single owner and for the LAB.
+        """Owner decision 19.12.2026: an execution module is active on every production node
+        reporting it unless switched off. A node cannot make itself the host of an application
+        (CORE would route its API there) or of the LAB: those need the administrator's choice.
         """
-        chosen = self.placement.placement.get(manifest.module_id)
-        if chosen and (manifest.placement["scaling"] == "single_owner" or manifest.placement["target"] == "isolated_lab"):
+        chosen = self.placement.placement.get(manifest.module_id, [])
+        if (manifest.kind != "execution" or manifest.placement["target"] == "isolated_lab"
+                or (chosen and manifest.placement["scaling"] == "single_owner")):
             return list(chosen)
-        reporting = {i.node_id for i in instances.values() if i.module_id == manifest.module_id}
-        return sorted({*(chosen or ()), *reporting} - set(self.placement.excluded.get(manifest.module_id, [])))
+        reporting = {i.node_id for i in instances.values() if i.module_id == manifest.module_id
+                     and self.placement.node_profile(i.node_id)["environment"] == "production"}
+        return sorted({*chosen, *reporting} - set(self.placement.excluded.get(manifest.module_id, [])))
 
     def effective_placement(self, module_id: str) -> list[str]:
         with self._lock:
@@ -347,14 +349,15 @@ class ModuleInstanceRegistry:
             chosen = instance.node_id in placement.get(manifest.module_id, [])
             placed = self._placed(manifest, instances)
             if instance.node_id not in placed:
-                reasons.append("not_placed_on_node")
+                decided = manifest.module_id in placement or manifest.module_id in self.placement.excluded
+                reasons.append("not_placed_on_node" if decided else "placement_required")
             else:
                 try:
                     self._check_placement(manifest, placed)
                     if not chosen:
                         self._check_lab_separation(manifest.module_id, manifest, [instance.node_id])
                 except ValueError:
-                    # Two candidates for one owner or a LAB on an ordinary node need a choice.
+                    # Two candidates for one owner or a node reserved for the LAB need a choice.
                     reasons.append("placement_invalid" if chosen else "placement_required")
             instance.reasons = reasons
         # Distinct modules claiming one API namespace or provided interface are

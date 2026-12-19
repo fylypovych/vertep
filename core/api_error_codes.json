@@ -279,5 +279,14 @@
  "Knowledge extraction is no longer awaited": "knowledge_extraction_not_awaited",
  "Brand is not available to this user": "brand_not_available_to_user",
  "File is empty or larger than 25 MiB": "knowledge_file_size_invalid",
- "data_base64 is not valid base64": "knowledge_file_base64_invalid"
+ "data_base64 is not valid base64": "knowledge_file_base64_invalid",
+ "Active brand not found": "active_brand_not_found",
+ "Upload exceeds the import limit": "photo_import_upload_too_large",
+ "Send exactly one of a photo archive or a photo folder": "photo_import_one_photo_source",
+ "Too many photos": "photo_import_too_many_photos",
+ "Photo folder exceeds the import limit": "photo_import_folder_too_large",
+ "A photo in the folder has no filename": "photo_import_photo_without_filename",
+ "Photo draft not found": "photo_draft_not_found",
+ "photo_post_delivery_unavailable": "photo_post_delivery_unavailable",
+ "channel_permissions_not_verified": "channel_permissions_not_verified"
 }

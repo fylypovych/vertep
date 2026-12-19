@@ -282,4 +282,13 @@ export const API_ERRORS: Record<string, { uk: string; en: string }> = {
   "job_action_unavailable": { uk: "Дія недоступна для поточного стану завдання", en: "Action is not available in the current Job status" },
   "maximum_retries_reached": { uk: "Вичерпано дозволену кількість повторних спроб", en: "Maximum retries reached" },
   "worker_cannot_execute_workflows": { uk: "Вузол не може виконувати робочі процеси", en: "Worker cannot execute workflows" },
+  "active_brand_not_found": { uk: "Активний бренд не знайдено", en: "Active brand not found" },
+  "photo_import_upload_too_large": { uk: "Файли перевищують дозволений розмір імпорту", en: "Upload exceeds the import limit" },
+  "photo_import_one_photo_source": { uk: "Додайте або ZIP з фото, або папку з фото", en: "Send exactly one of a photo archive or a photo folder" },
+  "photo_import_too_many_photos": { uk: "Забагато фото", en: "Too many photos" },
+  "photo_import_folder_too_large": { uk: "Папка з фото перевищує дозволений розмір імпорту", en: "Photo folder exceeds the import limit" },
+  "photo_import_photo_without_filename": { uk: "Фото в папці не має назви файла", en: "A photo in the folder has no filename" },
+  "photo_draft_not_found": { uk: "Чернетку фотодопису не знайдено", en: "Photo draft not found" },
+  "photo_post_delivery_unavailable": { uk: "Публікація фотодописів ще не підключена", en: "Photo post delivery is not available yet" },
+  "channel_permissions_not_verified": { uk: "Дозволи вибраного каналу не підтверджено", en: "Permissions of the selected channel are not verified" },
 };
