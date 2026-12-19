@@ -220,7 +220,7 @@ def update_readiness():
     # workers are checked below, CORE's own preparation here. A Job whose task
     # waits in the paused queue, or that waits for an operator, cannot move
     # while dispatch is paused, so waiting for it would never end; it simply
-    # continues after the update (AGENTS.md §15.6.3).
+    # continues after the update (AGENTS.md §15).
     from ..runtime import _preparing
     unfinished = [job.job_id for job in persisted_jobs if job.status not in {
         JobStatus.NEW, JobStatus.WAITING_FOR_SYSTEM, JobStatus.READY, JobStatus.PUBLISHED, JobStatus.FAILED,

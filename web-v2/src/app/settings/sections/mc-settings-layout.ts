@@ -6,7 +6,7 @@ export const MC_SETTINGS_LAYOUT = `
     display: block;
     min-inline-size: 0;
   }
-  :host([data-settings-layout="mc"]) > .mc-settings-surface {
+  :host([data-settings-layout="mc"]) .mc-settings-surface {
     padding: clamp(.85rem, 2vw, 1.25rem);
     border: 1px solid hsl(var(--border));
     border-radius: .75rem;

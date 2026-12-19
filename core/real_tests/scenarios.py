@@ -13,7 +13,7 @@ are executed on a real stand, so the runner records not-executed instead of
 borrowing a generic health probe (Issue i.0.0.0.89).  Generation-heavy checks
 are procedure-based (PROCEDURE status when not run on real hardware);
 dispatching a real task is delegated to the worker capability dispatch, never
-to a direct provider call in CORE (see AGENTS.md §4.1).
+to a direct provider call in CORE (see AGENTS.md §3.1).
 """
 
 from __future__ import annotations

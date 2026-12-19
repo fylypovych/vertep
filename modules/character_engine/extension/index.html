@@ -55,7 +55,6 @@
       <div class="status">
         <span class="dot" id="dot" aria-hidden="true"></span>
         <p id="status" role="status" aria-atomic="true">Статус недоступний. Відкрийте розширення в панелі Vertep.</p>
-        <button id="refresh" type="button" disabled>Оновити</button>
       </div>
     </section>
 
@@ -85,7 +84,7 @@
     (() => {
       'use strict';
       const $ = (id) => document.getElementById(id);
-      const status = $('status'), dot = $('dot'), refresh = $('refresh');
+      const status = $('status'), dot = $('dot');
       const modes = $('modes'), current = $('mode-current'), save = $('save'), modeMessage = $('mode-message');
       const LABELS = { simple: 'Простий', advanced: 'Розширений' };
       if (window.parent === window || !/^https?:$/.test(location.protocol)) return;
@@ -110,7 +109,6 @@
       }
 
       async function checkStatus() {
-        refresh.disabled = true;
         dot.dataset.state = '';
         status.textContent = 'Перевіряємо доступність…';
         const reply = await request('GET', api + '/status');
@@ -127,7 +125,6 @@
           status.textContent = 'Рушій недоступний.';
         }
         dot.dataset.state = ok ? 'ok' : 'bad';
-        refresh.disabled = false;
       }
 
       function selected() {
@@ -191,7 +188,6 @@
         modeMessage.textContent = '';
         save.disabled = !state || selected() === state.mode;
       });
-      refresh.addEventListener('click', checkStatus);
       save.addEventListener('click', saveMode);
       checkStatus();
       loadMode();

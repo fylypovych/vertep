@@ -241,7 +241,7 @@ for (const mode of ['unanswered', 'stale'] as const) {
       await expect(page.getByTestId('module-recommendations-error')).toHaveCount(0);
       if (mode === 'unanswered') {
         await expect(page.getByTestId('update-recommendation-monitoring')).toContainText('1.1');
-        await expect(page.getByTestId('update-plan-monitoring')).toBeEnabled();
+        await expect(page.getByTestId('update-module-monitoring')).toBeEnabled();
       } else {
         await expect(page.getByTestId('module-updates')).toContainText('Немає модулів із закріпленим джерелом');
       }
@@ -250,6 +250,92 @@ for (const mode of ['unanswered', 'stale'] as const) {
     }
   });
 }
+
+test('one click updates a module: plan, permissions, start; a refusal starts nothing', async ({ page }) => {
+  await asAdmin(page);
+  const api = '**/api/nodes/module-registry/updates';
+  const step = { kind: 'module', component: 'monitoring', from: '1.0', to: '1.1', status: 'PENDING', new_permissions: ['monitoring.read'] };
+  const plan = { id: 'p1', status: 'PENDING_APPROVAL', steps: [step], stages: [['monitoring']], approved_by: null, events: [{ at: Date.now() / 1000 }] };
+  const calls: string[] = [];
+  let refuse = true;
+  await page.route(api, route => route.fulfill({ json: { plans: calls.length ? [plan] : [] } }));
+  await page.route(api + '/recommendations', route => route.fulfill({ json: { recommendations: [{
+    module_id: 'monitoring', current: '1.0', available: '1.1', recommended: true, reasons: [],
+  }] } }));
+  await page.route(api + '/plan', route => { calls.push('plan'); return route.fulfill({ json: plan }); });
+  await page.route(api + '/p1/approve', route => {
+    calls.push('approve');
+    if (refuse) return route.fulfill({ status: 409, json: { detail: 'Update plan action failed: refused' } });
+    plan.status = 'APPROVED';
+    return route.fulfill({ json: plan });
+  });
+  await page.route(api + '/p1/execute', route => {
+    calls.push('execute');
+    plan.status = 'RUNNING';
+    return route.fulfill({ json: plan });
+  });
+
+  await page.goto('/mc/settings?tab=update');
+  const button = page.getByTestId('update-module-monitoring');
+  await expect(button).toHaveText('Оновити');
+  await button.click();
+  await expect(page.getByTestId('module-updates-error')).toContainText('refused');
+  expect(calls).toEqual(['plan', 'approve']);
+
+  // The unfinished plan continues from its card with the same single action.
+  refuse = false;
+  await page.getByTestId('update-resume').click();
+  await expect(page.getByTestId('update-plan-status')).toHaveText('RUNNING');
+  expect(calls).toEqual(['plan', 'approve', 'approve', 'execute']);
+  await expect(button).toBeDisabled();
+  await expect(page.getByTestId('update-resume')).toHaveCount(0);
+
+  // Interrupted by a CORE restart: no events for a long time, so the update can be started again.
+  plan.events = [{ at: Date.now() / 1000 - 3600 }];
+  await expect(button).toBeEnabled();
+});
+
+test('a finished module update card is green, a failed one red, a running one neutral', async ({ page }) => {
+  await asAdmin(page);
+  const api = '**/api/nodes/module-registry/updates';
+  await page.route(api, route => route.fulfill({ json: { plans: ['DONE', 'FAILED', 'RUNNING'].map(status => ({
+    id: status, status, stages: [], approved_by: 'admin',
+    steps: [{ kind: 'module', component: 'publisher', from: '1.0', to: '1.1', status }],
+  })) } }));
+  await page.route(api + '/recommendations', route => route.fulfill({ json: { recommendations: [] } }));
+  await page.goto('/mc/settings?tab=update');
+  // [red, green] of the card border as the browser really paints it.
+  const border = (id: string) => page.getByTestId('update-plan-card-' + id).evaluate(card =>
+    getComputedStyle(card).borderTopColor.match(/[\d.]+/g)!.slice(0, 2).map(Number));
+  await expect(page.getByTestId('update-plan-card-DONE')).toBeVisible();
+  const [done, failed, running] = [await border('DONE'), await border('FAILED'), await border('RUNNING')];
+  expect(done[1]).toBeGreaterThan(done[0] + 50);
+  expect(failed[0]).toBeGreaterThan(failed[1] + 50);
+  expect(Math.abs(running[0] - running[1])).toBeLessThan(50);
+  if (process.env['CARD_SHOT']) await page.getByTestId('module-updates').screenshot({ path: process.env['CARD_SHOT'] });
+});
+
+const mcSettingsTabs = [...readFileSync('src/app/mc/mc-settings-tabs.ts', 'utf8').matchAll(/\bid: '([a-z-]+)'/g)].map(match => match[1]);
+
+test('every MC settings card keeps its inner padding, also inside a wrapper', async ({ page }) => {
+  test.setTimeout(120_000);  // opens every settings tab
+  await asAdmin(page);
+  const broken: string[] = [];
+  let cards = 0;
+  for (const tab of mcSettingsTabs) {
+    await page.goto('/mc/settings?tab=' + tab);
+    await page.waitForLoadState('networkidle');
+    const paddings = await page.locator('.mc-settings-surface').evaluateAll(items =>
+      items.map(item => parseFloat(getComputedStyle(item).paddingLeft)));
+    cards += paddings.length;
+    if (paddings.some(value => value < 12)) broken.push(`${tab}: ${paddings}`);
+    if (process.env['ARCHIVES_SHOT'] && tab === 'module-archives') {
+      await page.screenshot({ path: process.env['ARCHIVES_SHOT'] });
+    }
+  }
+  expect(cards).toBeGreaterThan(10);
+  expect(broken).toEqual([]);
+});
 
 test('old MC settings links open the new pages', async ({ page }) => {
   await asAdmin(page);
@@ -455,7 +541,7 @@ for (const role of ['admin', 'moderator'] as const) {
     }
     await expect(health.getByText('12', { exact: true })).toHaveCount(0);
     await expect(page.locator('app-mc-health app-health')).toHaveCount(0);
-    await expect(page.locator('app-mc-health app-settings-integrations')).toHaveCount(role === 'admin' ? 1 : 0);
+    await expect(page.locator('app-mc-health app-settings-integrations')).toHaveCount(0);
     await page.goto('/mc/modules');
     const modules = page.locator('app-mc-modules').getByTestId('module-management');
     await expect(modules.getByTestId('module-fixture')).toBeVisible();

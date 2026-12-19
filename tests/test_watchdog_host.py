@@ -63,3 +63,30 @@ def test_modular_plan_takes_precedence_over_a_legacy_watchdog_profile(tmp_path, 
     monkeypatch.setenv("NODE_ROLE_FILE", str(old_profile))
     monkeypatch.setenv("VERTEP_ROOT", str(tmp_path))
     assert watchdog.check_node_kind() == "worker"
+
+
+def test_an_unreadable_gpu_is_reported_and_never_restarts_the_services(tmp_path, monkeypatch):
+    """19.12.2026: PrivateDevices hid the GPU, so the stand restarted every service each 5 minutes."""
+    import importlib.util
+    root = Path(__file__).parents[1]
+    spec = importlib.util.spec_from_file_location("watchdog_gpu", root / "scripts/watchdog.py")
+    watchdog = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(watchdog)
+    (tmp_path / "config").mkdir()
+    (tmp_path / ".env").write_text("GPU_VENDOR=nvidia\n")
+    (tmp_path / "config/deployment-plan.json").write_text(json.dumps(
+        {"schema": 2, "system_components": ["core"], "services": ["core", "comfyui"]}))
+    monkeypatch.setenv("VERTEP_ROOT", str(tmp_path))
+    running = {"core": True, "comfyui": True}
+    restarts = []
+    monkeypatch.setattr(watchdog, "check_containers", lambda *_: dict(running))
+    monkeypatch.setattr(watchdog, "check_gpu", lambda: {"nvidia_smi": False})
+    monkeypatch.setattr(watchdog, "restart_containers", lambda root, services: restarts.append(services) or "")
+    watchdog.main()
+    state = json.loads((tmp_path / "config/watchdog-state.json").read_text())
+    assert restarts == [] and state["restarted"] is False and state["checks"]["nvidia_smi"] is False
+    running["core"] = False
+    watchdog.main()
+    assert len(restarts) == 1, "a stopped container is still healed"
+    unit = (root / "installer/vertep-watchdog.service").read_text()
+    assert "\nPrivateDevices=" not in unit, "the GPU check needs the host devices"

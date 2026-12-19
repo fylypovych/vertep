@@ -47,6 +47,8 @@ class FakeCore:
             if self.claims == 1:
                 return _answer(url, payload={"task": {
                     "job_id": "j", "task_id": "t", "task": "image", "node_name": "n"}})
+            if self.claims == 2:  # CORE is restarting: the proxy answers with an HTML page
+                return httpx.Response(502, text="<html>502</html>", request=httpx.Request("POST", url))
             return _answer(url, payload={"task": None})
         if path == "/api/tasks/renew":
             return _answer(url, self.renew_status)
@@ -100,7 +102,7 @@ def _controlled_nvidia_smi(monkeypatch, tmp_path, present: bool) -> None:
 
 @pytest.mark.parametrize("nvidia_smi", [True, False], ids=["nvidia-smi", "no-nvidia-smi"])
 @pytest.mark.parametrize("renew_status,result_status", [(409, 409), (404, 404), (200, 404), (200, 409)])
-def test_worker_loop_survives_a_disowned_task(monkeypatch, tmp_path, renew_status, result_status, nvidia_smi):
+def test_worker_loop_survives_a_disowned_task(monkeypatch, tmp_path, caplog, renew_status, result_status, nvidia_smi):
     release = threading.Event()
     core = FakeCore(renew_status, result_status, release)
     ticks = []
@@ -138,6 +140,7 @@ def test_worker_loop_survives_a_disowned_task(monkeypatch, tmp_path, renew_statu
     with pytest.raises(_Stop):
         service.main()
     assert core.claims >= 2, "the worker must claim again after the disowned task"
+    assert "Worker loop failed" not in caplog.text, "a CORE restart is a warning, not a traceback"
     first_result = core.calls.index("/api/tasks/result")
     assert "/api/workers/heartbeat" in core.calls[first_result:], "heartbeat must continue"
     assert core.calls.count("/api/tasks/result") == 1, "a disowned result is not retried"

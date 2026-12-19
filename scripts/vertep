@@ -482,7 +482,14 @@ print("\x1f".join(str(s.get(k, "")) for k in ("request_id", "state", "progress",
       if [[ "$node_kind" == core ]]; then services+=(migrate); fi
     fi
     [[ ${#services[@]} -gt 0 ]] || { echo "No Vertep services selected for image prefetch" >&2; exit 1; }
-    compose_with_progress pull --policy missing "${services[@]}"
+    # A registry timeout is usually transient: the same three attempts as bootstrap.sh.
+    pull_attempt=1
+    until compose_with_progress pull --policy missing "${services[@]}"; do
+      [[ $pull_attempt -lt 3 ]] || exit 1
+      printf 'Image pull failed (attempt %s/3); retrying\n' "$pull_attempt" >&2
+      pull_attempt=$((pull_attempt + 1))
+      sleep 10
+    done
     ;;
   verify-update-recovery)
     transaction_id=${2:-}

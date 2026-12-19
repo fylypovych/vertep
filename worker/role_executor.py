@@ -471,7 +471,7 @@ def execute_video(task: dict) -> list[dict]:
         raise RuntimeError("Відео-workflow не налаштовано: задайте workflow або COMFYUI_DEFAULT_VIDEO_WORKFLOW")
     data, filename, kind = migration_external(("compute", workflow, topic, "video"), lambda: adapter.generate_output(workflow, topic, "video"))
     if kind == "image":
-        # AGENTS.md §14.3: ComfyUI returned a frame instead of a video, so the
+        # AGENTS.md §14: ComfyUI returned a frame instead of a video, so the
         # node assembles the video from it with FFmpeg (CORE accepts only video).
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:

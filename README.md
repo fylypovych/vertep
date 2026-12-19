@@ -242,7 +242,7 @@ git diff --check
 
 Повноцінний release містить `vertep-runtime-<VERSION>.tar.gz`, manifest, checksums, SBOM та підпис. Автоматичні GitHub source archives runtime не замінюють.
 
-Канон — [AGENTS.md, розділ 2](AGENTS.md); додатково — [версіювання](docs/versioning.md) і [release contract](docs/release-contract.md).
+Канон — [регламент релізів](docs/agent-rules/release.md); додатково — [версіювання](docs/versioning.md) і [release contract](docs/release-contract.md).
 
 ## Навігація репозиторієм
 

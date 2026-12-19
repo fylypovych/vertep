@@ -2,8 +2,9 @@ import { Component, OnDestroy, OnInit, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { HttpClient, HttpContext } from '@angular/common/http';
 import { BACKGROUND_REQUEST } from '../../core/interceptors/auth.interceptor';
-import { EMPTY, Subscription, TimeoutError } from 'rxjs';
-import { catchError, timeout } from 'rxjs/operators';
+import { EMPTY, Observable, Subscription, TimeoutError, of } from 'rxjs';
+import { catchError, finalize, switchMap, timeout } from 'rxjs/operators';
+import { I18nService } from '../../core/i18n/i18n.service';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { BaseApiService } from '../../core/api/base-api.service';
 import { ToastService } from '../../core/services/toast.service';
@@ -14,13 +15,15 @@ interface Recommendation {
 }
 interface PlanNode { node: string; status: string; checks?: Record<string, boolean>; }
 interface PlanStep { kind: string; component: string; from: string; to: string; status: string; nodes?: PlanNode[]; stage?: number; new_permissions?: string[]; }
-interface Plan { id: string; status: string; steps: PlanStep[]; stages: string[][]; approved_by: string | null; }
+interface Plan { id: string; status: string; steps: PlanStep[]; stages: string[][]; approved_by: string | null; events?: { at: number }[]; }
 interface RollbackPoint { operation: string; version: string; created_at: number; compatible: boolean; package_available: boolean; database: boolean; }
 interface LogEntry { timestamp?: string; message?: string; operation_id?: string; component?: string; error?: string; }
 
 /**
- * #515 Updates panel for modules: recommendations, approval, execution through the Update
- * Manager, progress, suitable rollback points and the linked UPDATE journal entries.
+ * #515 Updates panel for modules: recommendations, execution through the Update Manager,
+ * progress, suitable rollback points and the linked UPDATE journal entries.
+ * Owner decision 19.12.2026: one "Оновити" button. The administrator's click plans the update,
+ * grants the permissions the new version adds and starts it.
  * Every action is a call to the Manager API; nothing is decided in the browser.
  */
 @Component({
@@ -52,8 +55,8 @@ interface LogEntry { timestamp?: string; message?: string; operation_id?: string
               <td [attr.data-testid]="'update-risk-' + item.module_id">{{ (item.risk || '—') | t }}@if (item.urgent) { · {{ 'безпека' | t }} }</td>
               <td class="text-right">
                 @if (item.available && item.recommended) {
-                  <button class="px-3 py-1 text-xs bg-emerald-600 text-white rounded-lg" (click)="plan(item)" [disabled]="checking() || !!recommendationError()"
-                          [attr.data-testid]="'update-plan-' + item.module_id">{{ 'Запланувати' | t }}</button>
+                  <button class="px-3 py-1 text-xs bg-emerald-600 text-white rounded-lg" (click)="update(item)" [disabled]="checking() || !!recommendationError() || starting() || inProgress(item)"
+                          [attr.data-testid]="'update-module-' + item.module_id">{{ updateLabel() }}</button>
                 }
               </td>
             </tr>
@@ -73,7 +76,8 @@ interface LogEntry { timestamp?: string; message?: string; operation_id?: string
       </table>
 
       @for (plan of plans(); track plan.id) {
-        <div class="rounded-lg border border-slate-200 p-3 mb-3" [attr.data-testid]="'update-plan-card-' + plan.id">
+        <div class="rounded-lg border p-3 mb-3" [attr.data-testid]="'update-plan-card-' + plan.id"
+             [ngClass]="plan.status === 'DONE' ? 'border-success bg-success/15' : plan.status === 'FAILED' ? 'border-destructive bg-destructive/15' : 'border-slate-200'">
           <div class="flex justify-between items-center mb-2">
             <span class="text-sm font-medium">{{ 'План' | t }} {{ plan.id.slice(0, 8) }}</span>
             <span class="text-xs" data-testid="update-plan-status">{{ plan.status | t }}</span>
@@ -82,7 +86,7 @@ interface LogEntry { timestamp?: string; message?: string; operation_id?: string
             <div class="text-xs py-1" [attr.data-testid]="'update-step-' + step.component">
               <b>{{ step.component }}</b> {{ step.from }} → {{ step.to }} · {{ (step.status === 'ROLLBACK_FAILED' ? 'Відкат не підтверджено' : step.status) | t }}
               @if (step.new_permissions?.length) {
-                <span class="ml-2 text-amber-700" [attr.data-testid]="'update-new-permissions-' + step.component">{{ 'Нові права (погоджуються разом із планом)' | t }}: {{ step.new_permissions!.join(', ') }}</span>
+                <span class="ml-2 text-amber-700" [attr.data-testid]="'update-new-permissions-' + step.component">{{ 'Нові права (погоджуються кнопкою оновлення)' | t }}: {{ step.new_permissions!.join(', ') }}</span>
               }
               @for (node of step.nodes || []; track node.node) {
                 <span class="ml-2" [attr.data-testid]="'update-node-' + step.component + '-' + node.node">
@@ -97,11 +101,8 @@ interface LogEntry { timestamp?: string; message?: string; operation_id?: string
             </div>
           }
           <div class="mt-2 flex gap-2">
-            @if (plan.status === 'PENDING_APPROVAL') {
-              <button class="px-3 py-1 text-xs border rounded-lg" (click)="approve(plan)" data-testid="update-approve">{{ 'Погодити' | t }}</button>
-            }
-            @if (plan.status === 'APPROVED' || plan.status === 'WAITING_CORE') {
-              <button class="px-3 py-1 text-xs bg-emerald-600 text-white rounded-lg" (click)="execute(plan)" data-testid="update-execute">{{ 'Запустити' | t }}</button>
+            @if (plan.status === 'PENDING_APPROVAL' || plan.status === 'APPROVED' || plan.status === 'WAITING_CORE') {
+              <button class="px-3 py-1 text-xs bg-emerald-600 text-white rounded-lg" (click)="resume(plan)" [disabled]="starting()" data-testid="update-resume">{{ updateLabel() }}</button>
             }
             <button class="px-3 py-1 text-xs border rounded-lg" (click)="showLog(plan)" data-testid="update-show-log">{{ 'Журнал UPDATE' | t }}</button>
           </div>
@@ -162,6 +163,8 @@ export class ModuleUpdatesComponent implements OnInit, OnDestroy {
   rollbackLog = signal<LogEntry[]>([]);
   error = signal<string | null>(null);
   checking = signal(true);
+  /** The plan → approve → execute requests of one click are still running. */
+  starting = signal(false);
   recommendationError = signal<string | null>(null);
   private readonly scanWindowMs = 30_000;
   private readonly requestTimeoutMs = 8_000;
@@ -174,7 +177,10 @@ export class ModuleUpdatesComponent implements OnInit, OnDestroy {
   private destroyed = false;
   private plansLoaded = false;
 
-  constructor(private http: HttpClient, private base: BaseApiService, private toast: ToastService) {}
+  constructor(private http: HttpClient, private base: BaseApiService, private toast: ToastService, private i18n: I18nService) {}
+
+  /** The dictionary's «Оновити» means "Refresh" (reload data); here it installs a version. */
+  updateLabel(): string { return this.i18n.language() === 'en' ? 'Update' : 'Оновити'; }
 
   private get api(): string { return `${this.base.url}/nodes/module-registry`; }
   /** Reads of this embedded panel never navigate away from the Update section on 401/403. */
@@ -269,21 +275,40 @@ export class ModuleUpdatesComponent implements OnInit, OnDestroy {
     if (this.logPlan()) this.loadLog(this.logPlan()!);
   }
 
-  plan(item: Recommendation): void {
+  inProgress(item: Recommendation): boolean {
+    return this.plans().some(plan => (['APPROVED', 'WAITING_CORE'].includes(plan.status) || this.running(plan))
+      && plan.steps.some(step => step.component === item.module_id && step.to === item.available));
+  }
+
+  /** A CORE restart leaves its plan RUNNING forever: without fresh events it must not block a new update. */
+  private running(plan: Plan): boolean {
+    return plan.status === 'RUNNING' && Date.now() - (plan.events?.at(-1)?.at ?? 0) * 1000 < 10 * 60_000;
+  }
+
+  update(item: Recommendation): void {
     if (this.checking() || this.recommendationError()) return;
+    this.start(this.post('plan', { targets: { [item.module_id]: item.available } }));
+  }
+
+  /** Continues a plan whose update never started: an older one or one interrupted between requests. */
+  resume(plan: Plan): void {
+    this.start(of(plan));
+  }
+
+  private post(path: string, body: object = {}): Observable<Plan> {
+    return this.http.post<Plan>(`${this.api}/updates/${path}`, body, { headers: this.base.headers() });
+  }
+
+  private start(source: Observable<Plan>): void {
+    if (this.starting()) return;
+    this.starting.set(true);
     this.error.set(null);
-    this.http.post<Plan>(`${this.api}/updates/plan`, { targets: { [item.module_id]: item.available } }, { headers: this.base.headers() })
-      .pipe(catchError(this.fail)).subscribe(() => this.loadPlans());
-  }
-
-  approve(plan: Plan): void {
-    this.http.post<Plan>(`${this.api}/updates/${plan.id}/approve`, {}, { headers: this.base.headers() })
-      .pipe(catchError(this.fail)).subscribe(() => this.loadPlans());
-  }
-
-  execute(plan: Plan): void {
-    this.http.post<Plan>(`${this.api}/updates/${plan.id}/execute`, {}, { headers: this.base.headers() })
-      .pipe(catchError(this.fail)).subscribe(() => this.loadPlans());
+    source.pipe(
+      switchMap(plan => plan.status === 'PENDING_APPROVAL' ? this.post(`${plan.id}/approve`) : of(plan)),
+      switchMap(plan => this.post(`${plan.id}/execute`)),
+      catchError(this.fail),
+      finalize(() => { this.starting.set(false); this.loadPlans(); }),
+    ).subscribe();
   }
 
   showLog(plan: Plan): void {

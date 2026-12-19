@@ -5,13 +5,12 @@ import { RouterLink } from '@angular/router';
 import { VertepDatePipe } from '../../shared/vertep-date.pipe';
 import { LoadingStateComponent } from '../../shared/loading-state.component';
 import { ErrorStateComponent } from '../../shared/error-state.component';
-import { IntegrationsSectionComponent } from '../../settings/sections/integrations.section';
 import { HealthController } from '../../health/health.controller';
 
 @Component({
   selector: 'app-mc-health',
   standalone: true,
-  imports: [TPipe, CommonModule, RouterLink, VertepDatePipe, LoadingStateComponent, ErrorStateComponent, IntegrationsSectionComponent],
+  imports: [TPipe, CommonModule, RouterLink, VertepDatePipe, LoadingStateComponent, ErrorStateComponent],
   template: `
     <div class="mc-health-grid grid gap-4" data-testid="health-page">
       <div class="flex items-center justify-between">
@@ -122,7 +121,6 @@ import { HealthController } from '../../health/health.controller';
           }
         </div>
       }
-      @if (policy.userRole() === 'admin') { <app-settings-integrations /> }
     </div>
   `,
 })

@@ -306,8 +306,17 @@ def test_rolling_the_panel_back_keeps_the_session_core_work_and_reports_the_old_
         try:
             login = "Basic " + base64.b64encode(f"{ADMIN[0]}:{ADMIN[1]}".encode()).decode()
             assert page.request.post(contour["base"] + "/api/session", headers={"Authorization": login}).status == 200
+            seen: list[str] = []
+            page.on("requestfailed", lambda request: seen.append(f"{request.url}: {request.failure}"))
+            page.on("response", lambda response: seen.append(f"{response.url}: {response.status}")
+                    if response.status >= 400 else None)
+            page.on("pageerror", lambda error: seen.append(str(error)))
             page.goto(contour["base"] + "/jobs")
-            expect(page.get_by_test_id("panel-version")).to_contain_text("1.0.1-test", timeout=20000)
+            try:
+                expect(page.get_by_test_id("panel-version")).to_contain_text("1.0.1-test", timeout=20000)
+            except AssertionError as error:
+                raise AssertionError(f"The panel did not start at {page.url}; problems: {seen}; "
+                                     f"page: {page.locator('body').inner_text()[:1500]}") from error
             # Rollback: the previous panel image replaces the current one.
             run("docker", "rm", "-f", names["web-ui"])
             contour["start_web_ui"](images["web-ui"])

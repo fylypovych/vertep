@@ -137,18 +137,15 @@ def test_recommend_approve_run_progress_journal_and_rollback_in_the_panel(core, 
         expect(row).to_contain_text("0.0.0.2")
         # The new version adds a permission: its access profile changes, so the risk is medium.
         expect(page.get_by_test_id("update-risk-notes")).to_contain_text("medium")
-        page.get_by_test_id("update-plan-notes").click()
-        expect(page.get_by_test_id("update-plan-status").first).to_have_text("PENDING_APPROVAL")
+        # Owner decision 19.12.2026: one click grants the new permission and runs the update.
+        page.get_by_test_id("update-module-notes").click()
         expect(page.get_by_test_id("update-new-permissions-notes")).to_contain_text("notes.read")
-        page.get_by_test_id("update-approve").click()
-        expect(page.get_by_test_id("update-plan-status").first).to_have_text("APPROVED")
-        page.get_by_test_id("update-execute").click()
         expect(page.get_by_test_id("update-plan-status").first).to_have_text("DONE", timeout=60_000)
         expect(page.get_by_test_id(f"update-node-notes-{node_name}")).to_contain_text("DONE")
         # No reload: observe the installed version and disappearance of the offer.
         expect(row.locator("td").nth(1)).to_have_text("0.0.0.2")
         expect(row.locator("td").nth(2)).to_have_text("—")
-        expect(page.get_by_test_id("update-plan-notes")).to_have_count(0)
+        expect(page.get_by_test_id("update-module-notes")).to_have_count(0)
         page.get_by_test_id("update-show-log").first.click()
         journal = page.get_by_test_id("update-log")
         # /api/logs reads the whole journal directory; under a parallel suite it can be slow.

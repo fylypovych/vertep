@@ -1054,18 +1054,20 @@ def main() -> None:
                         # Don't claim tasks in these states
                         pass
                     else:
-                        task = client.post(f"{core}/api/tasks/claim", json={"node_name": payload["node_name"],
-                                                                          "gpu_name": payload["gpu_name"],
-                                                                          "vram_mb": payload["vram_mb"],
-                                                                          "free_vram_mb": payload.get("free_vram_mb"),
-                                                                          "supported_tasks": payload["supported_tasks"],
-                                                                          "publish_channel_id_contract": True,
-                                                                          "supported_workflows": supported_workflows,
-                                                                          "capabilities": payload["capabilities"],
-                                                                          "video_engine": (claim_video_engine_state()
-                                                                                           if "assembly" in payload["supported_tasks"]
-                                                                                           else None),
-                                                                           "voice_catalog": payload.get("voice_catalog")}).json().get("task")
+                        claim_response = client.post(f"{core}/api/tasks/claim", json={"node_name": payload["node_name"],
+                                                                                    "gpu_name": payload["gpu_name"],
+                                                                                    "vram_mb": payload["vram_mb"],
+                                                                                    "free_vram_mb": payload.get("free_vram_mb"),
+                                                                                    "supported_tasks": payload["supported_tasks"],
+                                                                                    "publish_channel_id_contract": True,
+                                                                                    "supported_workflows": supported_workflows,
+                                                                                    "capabilities": payload["capabilities"],
+                                                                                    "video_engine": (claim_video_engine_state()
+                                                                                                     if "assembly" in payload["supported_tasks"]
+                                                                                                     else None),
+                                                                                     "voice_catalog": payload.get("voice_catalog")})
+                        claim_response.raise_for_status()
+                        task = claim_response.json().get("task")
                         if not task and workflow_execution_enabled:
                             workflow_response = client.post(f"{core}/api/tasks/claim/workflow", json={"node_name": payload["node_name"], "protocol_version": "1.0.0"})
                             workflow_response.raise_for_status()

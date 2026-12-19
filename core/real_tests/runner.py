@@ -1,6 +1,6 @@
 """Real Test Runner — executes real-test scenarios on a deployment.
 
-Architecture (AGENTS.md §28): all generation dispatch goes through the
+Architecture (AGENTS.md §3.5): all generation dispatch goes through the
 worker capability layer; CORE only orchestrates.  Health and connectivity
 checks reuse ``core/health_checks.py``; node/service checks reuse
 ``core/node_registry``.  CORE never talks to GitHub: the LAB starts runs

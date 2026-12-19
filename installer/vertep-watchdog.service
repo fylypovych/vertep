@@ -17,7 +17,7 @@ PrivateTmp=true
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
-PrivateDevices=true
+# No PrivateDevices: it hides the GPU (/dev/nvidia*, /dev/dxg, /dev/kfd) from the GPU check.
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true

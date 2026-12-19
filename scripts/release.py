@@ -240,7 +240,7 @@ def prepare_release(root: Path, *, skip_tests: bool) -> str:
         f"# Vertep {version}\n\n" + "\n".join(notes) + "\n",
         encoding="utf-8",
     )
-    # One version is one commit (AGENTS.md §3.5): every file of the release must be
+    # One version is one commit (AGENTS.md §2.5): every file of the release must be
     # in it, including files this release creates. Staging only tracked changes would
     # silently ship a version whose manifest, compose, CI and tests reference files
     # that do not exist in `main`. Everything Git would actually track is therefore

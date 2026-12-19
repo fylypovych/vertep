@@ -186,7 +186,7 @@ def _run_pytest(target: Path, python: str) -> dict:
 
     PASS — лише якщо щонайменше один тест пройшов і жоден не пропущений
     чи не впав: "0 passed, N skipped" та порожні прогони дають NO_TESTS,
-    а наявність skip робить прогін FAIL (skipped ≠ passed, AGENTS.md §21).
+    а наявність skip робить прогін FAIL (skipped ≠ passed, AGENTS.md §4.8.1).
     """
     evidence = {
         "target": str(target),

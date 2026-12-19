@@ -120,6 +120,7 @@ test('Character Engine extension relays status and the module-wide mode and foll
   await expect(root).toHaveAttribute('data-mc-theme', '');
   await expect(root).toHaveCSS('color-scheme', 'dark');
   await expect(body.locator('#status')).toContainText('Рушій працює');
+  await expect(body.getByRole('button', { name: 'Оновити' })).toHaveCount(0);
   const advanced = body.getByRole('radio', { name: /Розширений/ });
   await expect(body.getByRole('radio', { name: /Простий/ })).toBeChecked();
   await advanced.check();

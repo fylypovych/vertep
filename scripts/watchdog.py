@@ -201,7 +201,8 @@ def main() -> None:
     checks.update(check_update_agent())
     checks.update(check_agent_slot(root))
     # A failed update is reported, not healed: restarting cannot fix it and would undo a rollback.
-    report_only = {"update_agent"}
+    # The GPU check runs on the host: restarting containers cannot repair a host driver either.
+    report_only = {"update_agent", "nvidia_smi", "rocminfo"}
     if node_kind == "worker":
         # A network outage cannot be repaired by restarting a healthy Worker.
         report_only.add("core_api")

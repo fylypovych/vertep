@@ -222,7 +222,7 @@ def _get_group_pids(pgid: int) -> list[int]:
     return pids
 
 
-_NETWORK_ERRORS = ("TLS handshake timeout", "i/o timeout", "connection refused", "connection reset",
+_NETWORK_ERRORS = ("TLS handshake timeout", "i/o timeout", "connection refused", "connection reset", "connection timed out",
                    "no such host", "network is unreachable", "Client.Timeout", "context deadline exceeded")
 
 

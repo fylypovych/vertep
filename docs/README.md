@@ -8,6 +8,16 @@
 
 [Огляд](overview.md) → [глосарій](glossary.md) → [архітектура](architecture.md). Оператору: [встановлення](installation.md), [Web UI](web-ui-guide.md), [оновлення](update-system.md). Розробнику: [конвеєр](content-pipeline.md), [providers](providers.md), [тестування](testing.md).
 
+## Правила для агентів
+
+- [AGENTS.md](../AGENTS.md) — головні правила й таблиця «Коли → що прочитати».
+- [agent-rules/issues.md](agent-rules/issues.md) — Робота з GitHub Issues.
+- [agent-rules/release.md](agent-rules/release.md) — Версіонування, push і release.
+- [agent-rules/stand.md](agent-rules/stand.md) — Перевірка `ir` на стенді; відмінності — [AGENTS-GPU.md](../AGENTS-GPU.md), [AGENTS-NOGPU.md](../AGENTS-NOGPU.md).
+- [agent-rules/lab.md](agent-rules/lab.md) — Автономна лабораторія.
+- [agent-rules/delegation.md](agent-rules/delegation.md) — Делегування задач.
+- [agent-rules/history.md](agent-rules/history.md) — Нормалізація історії commit.
+
 ## Чинні настанови
 
 - [removal.md](removal.md) — Видалення інсталяції Vertep.

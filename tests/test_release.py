@@ -345,7 +345,7 @@ def test_push_emits_only_version_subject_and_does_not_run_release_workflow(tmp_p
 
 
 def test_release_commit_contains_files_that_this_release_creates(tmp_path, monkeypatch):
-    """A version commit must be complete (AGENTS.md §3.5).
+    """A version commit must be complete (AGENTS.md §2.5).
 
     Regression: staging only tracked changes published a version whose compose,
     CI and tests referenced files that did not exist in `main`.
