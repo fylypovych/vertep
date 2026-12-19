@@ -46,7 +46,7 @@ Web UI показує current → target, changelog, фази, progress і фі�
 ## UpdateManager і джерела модулів (#511/#512)
 
 - `ModuleSources` (`core/module/sources.py`) розв'язує, кешує та закріплює (pin) підписані пакети модулів із офіційного репозиторію або дозволених джерел із перевіркою довіри за `config/module-trust/publishers.json`.
-- `UpdateManager` (`core/module/update_manager.py`) виконує лише затверджені адміністратором плани оновлення з конкретними версіями та вузлами (`PENDING_APPROVAL → APPROVED → RUNNING / WAITING_CORE → DONE / FAILED`):
+- `UpdateManager` (`core/module/update_manager.py`) виконує лише затверджені адміністратором плани оновлення з конкретними версіями та вузлами (`PENDING_APPROVAL → APPROVED → RUNNING / WAITING_CORE → DONE / FAILED`). План, який не запустили, а версія модуля відтоді змінилася, у списку не показується й не виконується:
   - якщо модуль вимагає новіший CORE, план спершу ініціює крок CORE через Update Agent і продовжується після перезапуску;
   - модулі оновлюються етапами за графом залежностей, а всередині одного модуля вузли отримують новий пакет послідовно через `RolloutGates` із перевірками `container`, `api`, `database` та `dependencies`;
   - при збої відкочується проблемний модуль і вже оновлені компоненти, що залежать від його нової версії.

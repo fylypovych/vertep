@@ -426,7 +426,8 @@ def module_update_recommendations(request: Request, refresh: bool = False, probe
 @router.get("/api/nodes/module-registry/updates")
 def module_update_plans(request: Request):
     _require_admin(request)
-    plans = _update_manager().plans()
+    manager = _update_manager()
+    plans = [plan for plan in manager.plans() if not manager.outdated(plan)]
     # The Web UI reverses this chronological list to display the newest plan first.
     return {"plans": sorted(plans, key=lambda plan: (plan.get("created_at") or 0, plan["id"]))}
 
@@ -436,7 +437,7 @@ def module_update_action(plan_id: str, action: str, request: Request):
     """approve | execute an update plan (administrator only); execute runs in the background."""
     import threading
     from core.module.gateway import audit
-    from core.module.update_manager import PlanError
+    from core.module.update_manager import OUTDATED, PlanError
     actor = _require_admin(request)
     manager = _update_manager()
     try:
@@ -446,6 +447,8 @@ def module_update_action(plan_id: str, action: str, request: Request):
             plan = manager.get(plan_id)
             if plan["status"] not in {"APPROVED", "WAITING_CORE"}:
                 raise PlanError("Only an approved plan is executed")
+            if manager.outdated(plan):
+                raise PlanError(OUTDATED)
             threading.Thread(target=manager.execute, args=(plan_id,), daemon=True).start()
         else:
             raise HTTPException(404, "Unknown update plan action")

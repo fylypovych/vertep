@@ -22,6 +22,7 @@ from adapters.providers import providers
 from adapters.providers.base import ComputeProvider
 from core.gpu_profiles import gpu_profile
 from core.logging_config import configure_logging
+from worker.model_memory import TASK_ENGINES, make_room
 from worker.role_executor import execute_role_task
 from worker.node_role import (  # noqa: F401
     detect_hardware_capabilities,
@@ -98,12 +99,14 @@ def _probe_module(module: str, metrics: dict, adapter: ComputeProvider | None) -
         verify_gpu_runtime_inventory()
         adapter = adapter or providers.compute()
         require_image_model(adapter)
+        make_room("image")
         data, _, kind = adapter.generate_output(os.getenv("SELF_TEST_WORKFLOW", "workflows/image/demo.json"),
                                                  "Vertep worker self-test", "image")
         if kind != "image" or len(data) < 16:
             raise RuntimeError("Image workflow returned no image")
         return {"kind": kind, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
     if module == "text":
+        make_room("text")
         text = providers.llm().complete(
             "Reply OK", purpose="self_test", timeout=60,
             post=lambda url, **kwargs: httpx.post(url, **kwargs),
@@ -722,6 +725,7 @@ def worker_status(metrics: dict, require_gpu: bool, busy: bool = False) -> str:
     return "BUSY" if busy else "READY"
 
 def execute_task(adapter: ComputeProvider, task: dict, node_name: str) -> dict:
+    make_room(TASK_ENGINES.get(task.get("task")))
     if task.get("architecture_workflow") and task.get("private_character_text") is True:
         from worker.private_character_text import execute
         result = {"job_id": task["job_id"], "task_id": task["task_id"], "node_name": node_name}

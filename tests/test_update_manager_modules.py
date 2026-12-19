@@ -365,3 +365,32 @@ def test_update_plan_list_orders_by_creation_time_not_uuid(world, monkeypatch):
     monkeypatch.setattr(nodes, "_require_admin", lambda request: None)
     plans = nodes.module_update_plans(object())["plans"]
     assert [plan["id"] for plan in plans] == ["f8615af5", "a0f2a228", "b0000000"]
+
+
+def test_a_forgotten_plan_is_hidden_and_never_downgrades_the_module(world, monkeypatch):
+    """19.12.2026: plans left from 16.12 offered Publisher 0.0.3.99 over the installed 0.0.4.1."""
+    from fastapi import HTTPException
+    from types import SimpleNamespace
+    from core.api import nodes
+    manager = world["manager"]
+    for version in ("0.0.0.2", "0.0.0.3"):
+        world["publish"]("c", version)
+    pending, approved = manager.plan({"c": "0.0.0.2"}), manager.plan({"c": "0.0.0.2"})
+    manager.approve(approved["id"], "admin")
+    monkeypatch.setattr(nodes, "_update_manager", lambda: manager)
+    monkeypatch.setattr(nodes, "_require_admin", lambda request: "admin")
+
+    def shown():
+        return {plan["id"] for plan in nodes.module_update_plans(SimpleNamespace())["plans"]}
+    assert shown() == {pending["id"], approved["id"]}
+    newest = manager.plan({"c": "0.0.0.3"})
+    manager.approve(newest["id"], "admin")
+    assert manager.execute(newest["id"])["status"] == "DONE"
+    assert shown() == {newest["id"]}
+    for plan, action in ((pending, "approve"), (approved, "execute")):
+        with pytest.raises(HTTPException) as refused:
+            nodes.module_update_action(plan["id"], action, SimpleNamespace())
+        assert refused.value.status_code == 409
+    with pytest.raises(PlanError, match="plan the update again"):
+        manager.execute(approved["id"])
+    assert world["lifecycle"].record("c")["version"] == "0.0.0.3"

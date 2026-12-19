@@ -46,6 +46,7 @@ class PlanError(ValueError):
 _log_lock = threading.Lock()
 
 
+OUTDATED = "Installed module version has changed since the plan was created; plan the update again"
 ROLLBACK_NOT_VERIFIED = "Restored version failed its check; writes stay locked"
 
 _apply_locks: dict[str, threading.Lock] = {}
@@ -249,11 +250,23 @@ class UpdateManager:
         update_log("plan created", plan["id"], targets=targets, core_target=core_target)
         return plan
 
+    def outdated(self, plan: dict) -> bool:
+        """A plan that never started, while its module has since moved on: running it could downgrade."""
+        if plan["status"] not in {PENDING, APPROVED}:
+            return False
+        for step in (s for s in plan["steps"] if s["kind"] == "module"):
+            record = self.lifecycle.record(step["component"])
+            if record is None or record["version"] != step["from"] or _applied(step, record):
+                return True
+        return False
+
     def approve(self, plan_id: str, actor: str) -> dict:
         with self._lock:
             plan = self.get(plan_id)
             if plan["status"] != PENDING:
                 raise PlanError(f"Plan is {plan['status']}, not waiting for approval")
+            if self.outdated(plan):
+                raise PlanError(OUTDATED)
             plan.update(status=APPROVED, approved_by=actor, approved_at=time.time())
             for step in plan["steps"]:
                 if step["kind"] == "module" and step.get("new_permissions"):
@@ -279,6 +292,8 @@ class UpdateManager:
             plan = self.get(plan_id)
             if plan["status"] not in {APPROVED, WAITING_CORE, RUNNING}:
                 raise PlanError("Only an approved plan is executed")
+            if self.outdated(plan):
+                raise PlanError(OUTDATED)
             plan["status"] = RUNNING
             self._save(plan)
         core = next((s for s in plan["steps"] if s["kind"] == "core"), None)
