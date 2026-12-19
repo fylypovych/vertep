@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import random
 import socket
 import subprocess
 import sys
@@ -17,6 +18,18 @@ from tests.acceptance_provenance import acceptance_provenance
 from tests.telegram_patching import patch_telegram
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def reserved_port() -> int:
+    """A port for a process started later: below the ephemeral range, so nobody else is handed it meanwhile."""
+    while True:
+        port = random.randint(20000, 32000)
+        with socket.socket() as probe:
+            try:
+                probe.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+        return port
 
 
 def wait_for(predicate, timeout=30):
@@ -186,9 +199,7 @@ def test_core_caller_fences_writers_and_unhealthy_restore_cannot_enter_normal(ba
     config.mkdir()
     (config / "users.json").write_text("{}", encoding="utf-8")
     (config / "installation.json").write_text('{"completed_at":"2026-01-01"}', encoding="utf-8")
-    with socket.socket() as socket_probe:
-        socket_probe.bind(("127.0.0.1", 0))
-        core_port = socket_probe.getsockname()[1]
+    core_port = reserved_port()
     internal_key = "synthetic-backup-internal-key"
     _, service = backup_process["launch"]({"BACKUP_CORE_URL": f"http://127.0.0.1:{core_port}",
                                           "BACKUP_ADMISSION_CONFIG_ROOT": str(config),
@@ -242,9 +253,7 @@ def test_connected_healthy_restore_returns_normal_after_core_restart(
     config.mkdir()
     (config / "users.json").write_text("{}", encoding="utf-8")
     (config / "installation.json").write_text('{"completed_at":"2026-01-01"}', encoding="utf-8")
-    with socket.socket() as socket_probe:
-        socket_probe.bind(("127.0.0.1", 0))
-        core_port = socket_probe.getsockname()[1]
+    core_port = reserved_port()
     internal_key = "synthetic-healthy-restore-key"
     dependencies = connected_restore_dependencies
     _, service = backup_process["launch"]({"BACKUP_CORE_URL": f"http://127.0.0.1:{core_port}",
@@ -294,9 +303,7 @@ def test_core_caller_surfaces_restore_refusals_without_mutation(backup_process):
     (config / "installation.json").write_text('{"completed_at":"2026-01-01"}', encoding="utf-8")
     from core.security import _hash_secret
     moderator_password = "refusal-moderator-password"
-    with socket.socket() as socket_probe:
-        socket_probe.bind(("127.0.0.1", 0))
-        core_port = socket_probe.getsockname()[1]
+    core_port = reserved_port()
     internal_key = "synthetic-refusal-internal-key"
     _, service = backup_process["launch"]({
         "BACKUP_CORE_URL": f"http://127.0.0.1:{core_port}",
@@ -409,9 +416,7 @@ def _core_caller(backup_process, label: str, backup_overrides: dict | None = Non
     config.mkdir()
     (config / "users.json").write_text("{}", encoding="utf-8")
     (config / "installation.json").write_text('{"completed_at":"2026-01-01"}', encoding="utf-8")
-    with socket.socket() as socket_probe:
-        socket_probe.bind(("127.0.0.1", 0))
-        core_port = socket_probe.getsockname()[1]
+    core_port = reserved_port()
     internal_key = f"synthetic-{label}-internal-key"
     _, service = backup_process["launch"]({
         "BACKUP_CORE_URL": f"http://127.0.0.1:{core_port}",
@@ -638,9 +643,7 @@ def connected_core(backup_process, dependencies, name: str) -> dict:
     config.mkdir()
     (config / "users.json").write_text("{}", encoding="utf-8")
     (config / "installation.json").write_text('{"completed_at":"2026-01-01"}', encoding="utf-8")
-    with socket.socket() as socket_probe:
-        socket_probe.bind(("127.0.0.1", 0))
-        core_port = socket_probe.getsockname()[1]
+    core_port = reserved_port()
     internal_key = f"synthetic-{name}-internal-key"
     _, service = backup_process["launch"]({"BACKUP_CORE_URL": f"http://127.0.0.1:{core_port}",
                                            "BACKUP_ADMISSION_CONFIG_ROOT": str(config),

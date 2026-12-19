@@ -624,7 +624,7 @@ def gpu_info() -> dict:
                          "gpu_load": max(float(row[4]) for row in rows), "driver_version": rows[0][5],
                          "compute_capability": rows[0][6], "gpu_architecture": profile["architecture"],
                          "gpu_profile": profile["profile_id"], "gpu_available": True})
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
         logger.warning("nvidia-smi metrics unavailable")
     return info
 

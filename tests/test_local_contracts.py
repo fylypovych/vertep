@@ -281,6 +281,12 @@ def test_worker_gpu_probe_recovers_after_nvml_failure(monkeypatch):
     assert service.gpu_info()["gpu_available"]
 
 
+def test_a_message_instead_of_the_nvidia_smi_table_means_no_gpu(monkeypatch):
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: subprocess.CompletedProcess(
+        args[0], 0, stdout="No devices were found\n"))
+    assert gpu_info()["gpu_available"] is False
+
+
 def test_multi_gpu_worker_reports_the_largest_single_gpu(monkeypatch):
     """#538 AC5: a task needing 10 GB must not land on a node with two 6 GB cards."""
     class Result:
