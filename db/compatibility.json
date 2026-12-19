@@ -1,1 +1,1 @@
-{"strategy": "contract", "rollback_safe": false}
+{"strategy": "expand", "rollback_safe": false}
