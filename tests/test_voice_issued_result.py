@@ -12,6 +12,7 @@ Criteria covered:
 from __future__ import annotations
 
 import base64
+from tests.character_files import complete_character
 from tests.media_harness import execute_fixture_task, ready_worker
 import hashlib
 import io
@@ -64,7 +65,7 @@ def _make_wav(duration: float = 0.5, rate: int = 22050) -> bytes:
 def _write_character(root, character_id: str, voice: dict | None = None) -> str:
     from pathlib import Path
     d = Path(root) / character_id
-    d.mkdir(parents=True, exist_ok=True)
+    complete_character(d)
     (d / "character.json").write_text(
         json.dumps({"id": character_id, "name": "Voice Char", "language": "uk"}),
         encoding="utf-8",

@@ -76,3 +76,31 @@ def test_uninstalled_modules_do_not_expose_import_files(tmp_path, monkeypatch):
         brand_store.get_brand("demo")
     with pytest.raises(brand_store.BrandStoreError, match="unavailable"):
         brand_store.list_channels()
+
+
+@pytest.mark.strict_module_pages
+@pytest.mark.parametrize("registered", [False, True])
+def test_core_works_without_uninstalled_modules_but_not_past_an_offline_one(tmp_path, monkeypatch, registered):
+    """A module never installed owns no data; an offline one may, so CORE must refuse, not guess."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from core.api import tasks
+    from core.module import gateway
+    from core.workflows import WorkflowRegistry
+
+    monkeypatch.setattr(gateway, "call_module", lambda *args, **kwargs: None)
+    monkeypatch.setattr(gateway, "module_registered", lambda module_id: registered)
+    monkeypatch.setattr(tasks, "_valid_worker_request", lambda node, request: True)
+    registry = WorkflowRegistry(tmp_path)
+    registry.save("image", "probe.json", {"1": {"class_type": "KSampler", "inputs": {"seed": 1}}})
+    app = FastAPI()
+    app.include_router(tasks.router)
+    readiness = TestClient(app).get("/api/tasks/publisher-readiness", headers={"x-vertep-node": "p"})
+    if registered:
+        assert readiness.status_code == 503
+        with pytest.raises(ValueError, match="unavailable"):
+            registry.delete("image", "probe.json")
+    else:
+        assert readiness.status_code == 200 and readiness.json()["targets"] == {"telegram": []}
+        registry.delete("image", "probe.json")
+    assert (tmp_path / "image" / "probe.json").exists() is registered

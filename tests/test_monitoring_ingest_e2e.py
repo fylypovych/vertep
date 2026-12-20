@@ -35,10 +35,10 @@ def monitoring(api, tmp_path, monkeypatch, module_postgres):
     monkeypatch.syspath_prepend(str(MODULE_DIR))
     import monitoring_module
     from monitoring_logic import MonitoringModule
-    registry = ModuleInstanceRegistry({"core_runtime": "0.0.4.12"}, PlacementStore(tmp_path / "placement.json"))
+    registry = ModuleInstanceRegistry({"core_runtime": "0.0.6.20"}, PlacementStore(tmp_path / "placement.json"))
     credentials = {}
     lifecycle = ModuleLifecycle(tmp_path / "lc", lambda package: None, database=ModuleDatabase(module_postgres),
-                                registry=registry, system_versions={"core_runtime": "0.0.4.12"},
+                                registry=registry, system_versions={"core_runtime": "0.0.6.20"},
                                 store_credentials=lambda module_id, value: credentials.__setitem__(module_id, value),
                                 drain_timeout=1.0)
     assert lifecycle.install_bundled("monitoring")["state"] == "INSTALLED"

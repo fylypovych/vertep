@@ -313,7 +313,14 @@ def test_rolling_the_panel_back_keeps_the_session_core_work_and_reports_the_old_
             page.on("pageerror", lambda error: seen.append(str(error)))
             page.goto(contour["base"] + "/jobs")
             try:
-                expect(page.get_by_test_id("panel-version")).to_contain_text("1.0.1-test", timeout=20000)
+                try:
+                    expect(page.get_by_test_id("panel-version")).to_contain_text("1.0.1-test", timeout=20000)
+                except AssertionError:
+                    # Chromium aborts loads while Docker reconfigures the host network; only that is retried.
+                    if not any("ERR_NETWORK_CHANGED" in item for item in seen):
+                        raise
+                    page.reload()
+                    expect(page.get_by_test_id("panel-version")).to_contain_text("1.0.1-test", timeout=20000)
             except AssertionError as error:
                 raise AssertionError(f"The panel did not start at {page.url}; problems: {seen}; "
                                      f"page: {page.locator('body').inner_text()[:1500]}") from error

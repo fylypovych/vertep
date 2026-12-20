@@ -4,7 +4,7 @@ module_id: monitoring
 version: "0.0.4.20"
 kind: application
 label: Моніторинг
-core_compatibility: {min: "0.0.3.95", max: "0.0.9.99"}
+core_compatibility: {min: "0.0.6.20", max: "0.0.9.99"}
 dependencies: []
 capabilities:
   - monitoring

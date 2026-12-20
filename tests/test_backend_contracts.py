@@ -388,6 +388,12 @@ class TestWorkflowRegistry:
 
 
 class TestWorkflowAPI:
+    @pytest.fixture(autouse=True)
+    def _restore_registry(self, monkeypatch):
+        # Other modules hold the original registry object; a replacement must not outlive the test.
+        import core.state
+        monkeypatch.setattr(core.state, "workflow_registry", core.state.workflow_registry)
+
     def _setup_workflow_registry(self, tmp_path):
         from core.state import workflow_registry as global_registry
         from core.workflows import WorkflowRegistry

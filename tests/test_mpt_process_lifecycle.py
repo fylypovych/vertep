@@ -301,6 +301,7 @@ def lifecycle(tmp_path, runtime_endpoint, request):
             "DATABASE_URL": "", "REDIS_URL": "", "SYSTEM_STATE_BACKEND": "file",
             "STATE_BACKEND": "file", "LOCAL_WORKER_FALLBACK": "false"}
     core_env = {**base, "JOB_ROOT": str(core_jobs), "CONFIG_ROOT": str(tmp_path / "core" / "config"),
+                "VERTEP_TEST_PROFILE_MODULES": "1",
                 "UPDATE_STATE_DIR": str(tmp_path / "core" / "update"),
                 "ADMIN_USER": ADMIN[0], "ADMIN_PASSWORD": ADMIN[1], "USERS_JSON": "{}",
                 "WATCHDOG_INTERVAL": "1", "RATE_LIMIT_PER_MINUTE": "10000",

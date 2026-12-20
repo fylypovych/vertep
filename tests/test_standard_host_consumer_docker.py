@@ -601,7 +601,7 @@ def _fleet(tmp_path: Path, *, enrolled: bool) -> "Fleet":
     override = tmp_path / "core-source.override.yml"
     override.write_text("services:\n  core:\n    volumes:\n" + "".join(
         f"      - {source}:/app/{source.name}:ro\n"
-        for source in (*(ROOT / package for package in ("core", "adapters", "publishers", "services")),
+        for source in (*(ROOT / package for package in ("core", "adapters", "modules", "publishers", "services")),
                        Path(python_multipart.__file__).parent)), encoding="utf-8")
     _run("docker", "compose", "--env-file", str(root / ".env"), "-f", str(root / "docker-compose.yml"),
          "-f", str(override), "up", "-d", "core")

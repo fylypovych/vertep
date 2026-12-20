@@ -173,9 +173,15 @@ class WorkflowRegistry:
             if job.workflow == reference
         ]
         ref_workflow = reference_workflow_path()
-        from .module.gateway import call_module
+        import httpx
+        from .module.gateway import call_module, module_registered
         from .configuration import load_character
-        answer = call_module("characters", "GET", "/characters")
+        try:
+            answer = call_module("characters", "GET", "/characters")
+        except httpx.HTTPError as error:
+            raise ValueError("Characters module is unavailable") from error
+        if answer is None and not module_registered("characters"):
+            answer = (200, [])  # never installed: no character can use the workflow
         if not answer or answer[0] != 200 or not isinstance(answer[1], list):
             raise ValueError("Characters module is unavailable")
         dependent_characters = []

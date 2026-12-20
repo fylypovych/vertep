@@ -583,8 +583,15 @@ def publisher_readiness(request: Request):
     node_name = request.headers.get("x-vertep-node", "")
     if not node_name or not _valid_worker_request(node_name, request):
         raise HTTPException(401, "Token is not valid for this worker")
+    from ..brand_store import BrandStoreError
+    from ..module.gateway import module_registered
     from ..publishing_targets import all_targets
-    targets = {"telegram": all_targets("telegram")}
+    try:
+        targets = {"telegram": all_targets("telegram")}
+    except BrandStoreError as error:
+        if module_registered("brands"):
+            raise HTTPException(error.status, error.detail) from error
+        targets = {"telegram": []}  # never installed: no brand channels exist
     publisher = providers.publisher()
     channels = {name: publisher.readiness(name, targets.get(name))
                 for name in publisher.available_channels()}

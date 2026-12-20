@@ -310,7 +310,7 @@ def test_recommendations_share_release_pages_and_download_only_selected_hashes(t
     trust = TrustStore({"vertep": Publisher("vertep", {"vertep-modules-1": pem(key)},
                                             ["github.com/fylypovych/vertep"])})
     lifecycle = ModuleLifecycle(tmp_path / "lc", lambda p: verify_package(p, trust),
-                                system_versions={"core_runtime": "0.0.4.30"})
+                                system_versions={"core_runtime": "0.0.6.20"})
     index = "https://api.github.com/repos/fylypovych/vertep/releases?per_page=100"
     releases = []
     calls = []
@@ -341,7 +341,7 @@ def test_recommendations_share_release_pages_and_download_only_selected_hashes(t
                 expected.extend([checksum_url, package_url])
     files[index] = json.dumps(releases).encode()
 
-    sources = ModuleSources(lifecycle, SourceResolver(fetch), core_version="0.0.4.30")
+    sources = ModuleSources(lifecycle, SourceResolver(fetch), core_version="0.0.6.20")
     result = sources.recommendations()
     assert [offer["module_id"] for offer in result] == ["brands", "monitoring"]
     assert all(offer["recommended"] for offer in result), result

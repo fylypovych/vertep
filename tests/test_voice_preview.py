@@ -227,6 +227,8 @@ def test_core_models_api_imports_beside_an_older_worker_package(monkeypatch):
     for name in ("delete_text_model", "list_text_models", "synthesize_voice", "list_voices"):
         setattr(old, name, lambda *a, **k: None)
     monkeypatch.setitem(sys.modules, "worker.role_executor", old)
+    # The import rebinds the package attribute too; restore it for the next tests.
+    monkeypatch.setattr(sys.modules["core.api"], "models", models_api)
     monkeypatch.delitem(sys.modules, "core.api.models", raising=False)
     module = importlib.import_module("core.api.models")
     assert callable(module.voice_catalog)
