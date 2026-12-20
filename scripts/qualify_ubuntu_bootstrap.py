@@ -461,7 +461,8 @@ def legacy_compose_regression(payload: Path, plan_services: set[str], evidence_d
 
     config = payload / "docker-compose.yml"
     work = payload.parent
-    env = work / "candidate.env"
+    # Compose resolves `env_file: .env` against the project directory.
+    env = payload / ".env"
     env.write_bytes((INSTALL_ROOT / ".env").read_bytes())
     env.chmod(0o600)
     run("python3", str(payload / "scripts/update-runtime-env.py"), str(env), str(payload / "manifest.json"),

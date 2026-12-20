@@ -213,6 +213,12 @@ def worker_rollout_self_test(metrics: dict | None = None) -> dict:
     return receipt
 
 
+def _no_work_running(future: Future | None, photo_claimed: Event | None) -> bool:
+    """A finished photo poll that claimed nothing is not work: it is reaped later in the loop,
+    and the next poll starts before this check comes round again."""
+    return future is None or (photo_claimed is not None and not photo_claimed.is_set() and future.done())
+
+
 def bind_self_test(test: dict, request: dict | None, version: str | None) -> dict:
     """Echo the active bound self-test request into a freshly produced result.
 
@@ -1019,7 +1025,7 @@ def main() -> None:
                 payload["provider_config_revision"] = _PROVIDER_CONFIG_REVISION
                 payload["provider_activation_error"] = _PROVIDER_ACTIVATION_ERROR
                 payload["provider_engine_revision"] = executor_engine_revision()
-                if future is None and time.monotonic() >= next_self_test:
+                if _no_work_running(future, photo_claimed) and time.monotonic() >= next_self_test:
                     payload["self_test"] = bind_self_test(
                         worker_self_test(metrics, adapter),
                         active_self_test_request, payload.get("version"))

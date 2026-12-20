@@ -767,3 +767,21 @@ def test_sync_cancel_fence_returns_ack(monkeypatch, tmp_path):
     assert stored["cancel_fence_token"] == "t" * 32
     assert sync_cancel_fence({"rollout_state": "RUNNING"}) is None
     assert not fence.exists()
+
+
+def test_idle_photo_poll_does_not_block_periodic_self_test():
+    """A publishing node polls photos every loop; the poll must not freeze its self-test."""
+    from concurrent.futures import Future
+    from threading import Event
+    from worker.service import _no_work_running
+
+    finished = Future()
+    finished.set_result(None)
+    running = Future()
+    claimed = Event()
+    claimed.set()
+    assert _no_work_running(None, None)
+    assert _no_work_running(finished, Event())
+    assert not _no_work_running(running, Event())
+    assert not _no_work_running(finished, claimed)
+    assert not _no_work_running(finished, None)

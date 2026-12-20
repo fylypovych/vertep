@@ -90,6 +90,7 @@ def test_negative_compose_probe_never_mutates_signed_candidate(tmp_path, monkeyp
     monkeypatch.setattr(qualifier, "run", stub)
     qualifier.legacy_compose_regression(bundle, {"core", "dispatcher", "scheduler"}, tmp_path)
     assert compose.read_text(encoding="utf-8") == original
+    assert (bundle / ".env").read_text(encoding="utf-8") == "VERTEP_VERSION=0.0.6.19\n"
     assert seen == [
         (True, "dispatcher", True), (True, "scheduler", True),
         (False, "dispatcher", False), (False, "scheduler", False),
@@ -111,3 +112,9 @@ def test_b1_reads_installed_runtime_planner_without_importing_checkout_core(tmp_
     monkeypatch.setattr(qualifier, "INSTALL_ROOT", tmp_path)
     assert qualifier.prepare_upgrade_plan("0.0.6.19") == {"dispatcher", "scheduler"}
     assert json.loads((config / "deployment-plan.json").read_text())["version"] == "0.0.6.19"
+
+
+def test_rollback_never_restores_into_read_only_host_health_mount():
+    script = (Path(__file__).resolve().parents[1] / "scripts" / "vertep").read_text(encoding="utf-8")
+    assert "tar -czf - --exclude=data/config/host-health /data/config" in script
+    assert 'tar -xzf - -C / --exclude=data/config/host-health < "$backup/core-config.tar.gz"' in script
