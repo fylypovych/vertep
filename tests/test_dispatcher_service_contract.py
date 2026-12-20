@@ -59,7 +59,10 @@ def test_local_selection_applies_voice_requirements():
 
 def test_production_core_starts_independently():
     services = yaml.safe_load(Path("deploy/docker-compose.yml").read_text())["services"]
-    assert {"dispatcher", "scheduler"}.isdisjoint(services)
+    for name in ("dispatcher", "scheduler"):  # no-op entries for the updater of older releases
+        assert services[name]["command"] == ["true"] and services[name]["profiles"] == ["retired"]
+        assert "restart" not in services[name] and "ports" not in services[name]
+        assert all(name not in service.get("depends_on", {}) for service in services.values())
     assert "license-manager" in services
     assert "license-manager" not in services["core"]["depends_on"]
     assert services["core"]["environment"]["REQUIRE_WORKER_SELF_TEST"] == "true"

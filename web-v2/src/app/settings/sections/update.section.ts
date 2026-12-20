@@ -1,6 +1,6 @@
 import { MC_SETTINGS_LAYOUT } from './mc-settings-layout';
 import { TPipe } from '../../core/i18n/t.pipe';
-import { Component, Directive, Input, OnDestroy, OnInit, inject, signal } from '@angular/core';
+import { Component, Directive, Input, OnDestroy, OnInit, ViewChild, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { SystemApiService } from '../../core/api/system.api';
@@ -18,6 +18,7 @@ import { ModuleUpdatesComponent } from './module-updates.component';
 @Directive()
 export abstract class UpdateSectionController implements OnInit, OnDestroy {
   @Input() part: 'all' | 'system' | 'rolling' = 'all';
+  @ViewChild(ModuleUpdatesComponent) private moduleUpdates?: ModuleUpdatesComponent;
   private progressTimer?: ReturnType<typeof setInterval>;
   updateStatus = signal<UpdateStatus | null>(null);
   readiness = signal<UpdateReadiness | null>(null);
@@ -85,6 +86,7 @@ export abstract class UpdateSectionController implements OnInit, OnDestroy {
 
   checkUpdate(): void {
     this.checkRequested.set(true);
+    this.moduleUpdates?.retryRecommendations(true);
     this.system.checkUpdate().subscribe({
       next: () => { this.checkRequested.set(false); this.loadAll(); },
       error: (err) => { this.checkRequested.set(false); this.toast.show(err.message, 'error'); },

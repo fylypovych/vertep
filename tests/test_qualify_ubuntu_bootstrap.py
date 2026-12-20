@@ -176,10 +176,6 @@ def test_rollback_probe_triggers_post_activation_failure_without_corrupting_plan
 
 def test_services_retired_by_the_checkout_keep_the_published_image():
     """#637: 0.0.6.19 still runs scheduler/dispatcher, whose code the new core image no longer has."""
-    target = module()
-    current = target.compose_services(
-        (Path(__file__).parents[1] / "deploy" / "docker-compose.yml").read_text(encoding="utf-8"))
+    current = module().current_core_services()
     assert {"core", "certificate-manager"} <= current
     assert not {"scheduler", "dispatcher"} & current
-    assert target.compose_services("name: x\nservices:\n  a:\n    image: i\n  b-c:\n    image: i\nvolumes:\n  v:\n") \
-        == {"a", "b-c"}

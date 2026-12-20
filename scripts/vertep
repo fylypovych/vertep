@@ -836,6 +836,12 @@ print(plan["system_components"][0])
       "${compose[@]}" exec -T postgres \
         psql -X -v ON_ERROR_STOP=1 -U vertep -d vertep \
         -c 'SELECT version FROM public.schema_migrations ORDER BY applied_at DESC LIMIT 1;'
+      # Before CORE starts: it exits when Redis stops during its startup.
+      if [[ -s "$backup/redis.rdb" ]]; then
+        "${compose[@]}" stop redis || true
+        "${compose[@]}" cp "$backup/redis.rdb" redis:/data/dump.rdb
+        "${compose[@]}" start redis
+      fi
       if [[ -s "$backup/storage.tar.gz" ]]; then
         "${compose[@]}" up -d core
         "${compose[@]}" exec -T core tar -xzf - -C / < "$backup/storage.tar.gz"
@@ -843,11 +849,6 @@ print(plan["system_components"][0])
       if [[ -s "$backup/core-config.tar.gz" ]]; then
         "${compose[@]}" up -d core
         "${compose[@]}" exec -T core tar -xzf - -C / < "$backup/core-config.tar.gz"
-      fi
-      if [[ -s "$backup/redis.rdb" ]]; then
-        "${compose[@]}" stop redis || true
-        "${compose[@]}" cp "$backup/redis.rdb" redis:/data/dump.rdb
-        "${compose[@]}" start redis
       fi
     fi
     rollback_services=()

@@ -125,8 +125,6 @@ def test_recommend_approve_run_progress_journal_and_rollback_in_the_panel(core, 
         assert api.put("/api/nodes/module-registry/approval/notes", json={"permissions": []}).status_code == 200
         activated = api.post("/api/nodes/module-registry/lifecycle/activate", json={"module_id": "notes"})
         assert activated.status_code == 200, activated.text
-        publish("0.0.0.1", "0.0.0.2")  # a newer stable release appears in the pinned source
-
         page = browser["page"]
         page.goto(f"{url}/mc/settings?tab=module-updates")
         expect(page).to_have_url(f"{url}/mc/settings?tab=update")
@@ -134,6 +132,13 @@ def test_recommend_approve_run_progress_journal_and_rollback_in_the_panel(core, 
         expect(page.locator('.mc-nav-rail [href$="tab=module-updates"]')).to_have_count(0)
         row = page.get_by_test_id("update-recommendation-notes")
         expect(row).to_contain_text("0.0.0.1")
+        expect(page.get_by_test_id("module-updates")).to_contain_text("Встановлено найновішу стабільну версію")
+        expect(row).not_to_contain_text("0.0.0.2")
+        # A newer release appears while the page is open: «Перевірити оновлення» finds it at once.
+        # The CORE check itself needs the host update agent, which this contour does not run.
+        page.route("**/api/system/update/check", lambda route: route.fulfill(json={}))
+        publish("0.0.0.1", "0.0.0.2")
+        page.get_by_test_id("update-check").click()
         expect(row).to_contain_text("0.0.0.2")
         # The new version adds a permission: its access profile changes, so the risk is medium.
         expect(page.get_by_test_id("update-risk-notes")).to_contain_text("medium")

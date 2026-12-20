@@ -65,3 +65,25 @@ def test_completed_install_and_rollback_invalidate_pending_old_snapshot(tmp_path
     version = "0.0.4.18"  # genuine rollback, despite the plan's prior DONE
     restored = sources.recommendations_snapshot(refresh=True)
     assert restored["recommendations"][0]["available"] == "0.0.4.19"
+
+
+def test_a_cut_download_is_a_source_error_and_not_a_crash_of_the_scan(monkeypatch):
+    import http.client
+
+    import pytest
+
+    from core.module import sources
+
+    class Cut:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self, size):
+            raise http.client.IncompleteRead(b"half")
+
+    monkeypatch.setattr(sources.urllib.request, "urlopen", lambda *args, **kwargs: Cut())
+    with pytest.raises(sources.SourceError, match="closed the connection"):
+        sources.SourceResolver().fetch("https://api.github.com/repos/acme/notes/releases")

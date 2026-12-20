@@ -210,17 +210,18 @@ export class ModuleUpdatesComponent implements OnInit, OnDestroy {
     this.loadPlans();
   }
 
-  retryRecommendations(): void {
+  /** ``force`` asks CORE to query the sources now instead of serving its cached list. */
+  retryRecommendations(force = false): void {
     if (this.destroyed) return;
     if (this.recheck) clearTimeout(this.recheck);
     this.recommendationRequest?.unsubscribe();
     this.recommendationError.set(null);
     this.checking.set(true);
-    this.loadRecommendations(Date.now() + this.scanWindowMs);
+    this.loadRecommendations(Date.now() + this.scanWindowMs, force);
   }
 
   /** #553 AC5: poll the cache without ever blocking indefinitely on a request or a stale scan. */
-  private loadRecommendations(deadline: number): void {
+  private loadRecommendations(deadline: number, force = false): void {
     if (this.destroyed) return;
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
@@ -228,8 +229,8 @@ export class ModuleUpdatesComponent implements OnInit, OnDestroy {
       return;
     }
     this.recommendationRequest = this.http.get<{ recommendations: Recommendation[]; refreshing?: boolean; stale?: boolean }>(
-      `${this.api}/updates/recommendations`, this.background,
-    ).pipe(timeout({ first: Math.min(this.requestTimeoutMs, remaining) })).subscribe({
+      `${this.api}/updates/recommendations${force ? '?refresh=true' : ''}`, this.background,
+    ).pipe(timeout({ first: force ? remaining : Math.min(this.requestTimeoutMs, remaining) })).subscribe({
       next: snapshot => {
         if (!Array.isArray(snapshot?.recommendations)) {
           this.failRecommendations('Не вдалося завантажити оновлення модулів');

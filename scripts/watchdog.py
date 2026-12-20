@@ -57,8 +57,9 @@ def _services(root: Path, plan: dict) -> list[str]:
         lines = []
     vendor = next((line[11:] for line in reversed(lines) if line.startswith("GPU_VENDOR=")),
                   os.getenv("GPU_VENDOR", "none"))
+    from core.deployment_plan import RETIRED_SERVICES
     return [service for service in plan.get("services", ())
-            if isinstance(service, str) and service != "migrate"
+            if isinstance(service, str) and service != "migrate" and service not in RETIRED_SERVICES
             and not (service == "comfyui" and vendor == "none")]
 
 

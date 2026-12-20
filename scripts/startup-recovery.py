@@ -99,10 +99,12 @@ def selected_services(root: Path) -> list[str]:
         vendor = next((line.split("=", 1)[1].strip().strip("\"'") for line in reversed(environment)
                        if line.startswith("GPU_VENDOR=")), "")
         cpu_only = vendor == "none"
+        from core.deployment_plan import RETIRED_SERVICES
         services = sorted({
             str(service).strip()
             for service in plan["services"]
             if isinstance(service, str) and service.strip() and service.strip() != "migrate"
+            and service.strip() not in RETIRED_SERVICES
             and not (cpu_only and service.strip() == "comfyui")
         })
         if services:

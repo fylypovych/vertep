@@ -13,6 +13,9 @@ ENGINE_RUNTIMES = {"moneyprinter": {"services": ("moneyprinter", "worker"),
                                     "capabilities": ("video_assembly",), "tasks": ("assembly",)}}
 #: Services an engine runtime owns exclusively; ``worker`` is shared with modules.
 ENGINE_RUNTIME_SERVICES = frozenset({"moneyprinter"})
+#: Services removed in 0.0.6.20. An installation updated from an older release keeps them in its
+#: saved plan (a rollback needs them), so nothing of this release may wait for or restart them.
+RETIRED_SERVICES = frozenset({"dispatcher", "scheduler"})
 
 def plan_scope(plan: dict) -> tuple[str | None, list[str]]:
     """Return the applied system component and native module selection."""

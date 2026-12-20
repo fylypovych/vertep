@@ -53,6 +53,27 @@ services:
     tmpfs: ["/tmp:rw,noexec,nosuid,size=16m"]
     security_opt: ["no-new-privileges:true"]
     cap_drop: ["ALL"]
+  # Retired in 0.0.6.20, but the updater of 0.0.6.19 and older still pulls and starts every
+  # service of its saved plan by name: without these entries it refuses the whole update.
+  # They do nothing and exit; no current plan or script selects them.
+  dispatcher:
+    image: ${VERTEP_CORE_IMAGE:-${VERTEP_IMAGE_REPOSITORY}/core:${VERTEP_VERSION}}
+    profiles: ["retired"]
+    command: ["true"]
+    healthcheck: {disable: true}
+    network_mode: none
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+  scheduler:
+    image: ${VERTEP_CORE_IMAGE:-${VERTEP_IMAGE_REPOSITORY}/core:${VERTEP_VERSION}}
+    profiles: ["retired"]
+    command: ["true"]
+    healthcheck: {disable: true}
+    network_mode: none
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
   certificate-manager:
     image: ${VERTEP_CERTIFICATE_MANAGER_IMAGE:-${VERTEP_CORE_IMAGE:-${VERTEP_IMAGE_REPOSITORY}/core:${VERTEP_VERSION}}}
     command: ["uvicorn", "services.certificate_service:app", "--host", "0.0.0.0", "--port", "8096"]

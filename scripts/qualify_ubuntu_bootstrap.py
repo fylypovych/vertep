@@ -226,10 +226,9 @@ def checkout_env(env_text: str, published_core: str) -> str:
                    for line in env_text.splitlines())
 
 
-def compose_services(text: str) -> set[str]:
-    """Service names of a compose file; the host Python has no YAML parser."""
-    section = re.search(r"^services:\n(.*?)(?=^\S|\Z)", text, re.M | re.S)
-    return set(re.findall(r"^  ([\w-]+):", section[1], re.M))
+def current_core_services() -> set[str]:
+    """System services of this checkout (its compose also keeps no-op entries of retired ones)."""
+    return set(json.loads((ROOT / "config" / "deployment-services.json").read_text(encoding="utf-8"))["core"])
 
 
 def use_checkout_core_image() -> dict:
@@ -241,7 +240,7 @@ def use_checkout_core_image() -> dict:
     # Only the services bootstrap started on the core image: a plain "up" would also start
     # every service of the role-independent compose file (GPU, worker, ...).
     # A service this checkout retired keeps the published image: its code is not in the new one.
-    supported = compose_services((ROOT / "deploy" / "docker-compose.yml").read_text(encoding="utf-8"))
+    supported = current_core_services()
     services = sorted({row["service"] for row in containers()
                        if row["image"] == values["VERTEP_CORE_IMAGE"] and row["service"] in supported})
     assert {"core", "certificate-manager"} <= set(services), f"core image services not found: {services}"

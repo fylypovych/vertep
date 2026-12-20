@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import http.client
 import json
 import re
 import threading
@@ -82,8 +83,11 @@ def _default_fetch(url: str) -> bytes:
         raise SourceError("Only https sources are allowed")
     request = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json, application/json",
                                                    "User-Agent": "vertep-core"})
-    with urllib.request.urlopen(request, timeout=_source_timeout()) as response:  # noqa: S310 (https enforced)
-        data = response.read(MAX_DOWNLOAD + 1)
+    try:
+        with urllib.request.urlopen(request, timeout=_source_timeout()) as response:  # noqa: S310 (https enforced)
+            data = response.read(MAX_DOWNLOAD + 1)
+    except http.client.HTTPException as error:  # a cut connection is neither OSError nor ValueError
+        raise SourceError("The source closed the connection before the download finished") from error
     if len(data) > MAX_DOWNLOAD:
         raise SourceError("Package is too large")
     return data
