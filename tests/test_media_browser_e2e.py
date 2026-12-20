@@ -109,6 +109,7 @@ def _character_catalog(base, monkeypatch):
             return read_import_profile(self.characters_root, character_id).model_dump()
 
         def check_generation_allowed(self, character_id, brand_id):
+            self.last_owner = brand_id
             for profile in self.list_characters(None):
                 if profile["id"] == character_id and profile["enabled"]:
                     return True, []
@@ -121,7 +122,7 @@ def _character_catalog(base, monkeypatch):
             assert characters_root == FixtureCatalog.characters_root
 
         def query_context(self, character_id, body, *, actor, actor_brand, actor_role):
-            if not any(profile["id"] == character_id for profile in resources.characters()):
+            if not any(profile["id"] == character_id for profile in FixtureCatalog().list_characters(None)):
                 raise characters_module.KnowledgeError("Unknown fixture character", 404)
             return {"items": [], "no_grounded_sources": True,
                     "profile": body["profile"], "timeline_id": body["timeline_id"]}

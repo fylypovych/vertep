@@ -315,7 +315,8 @@ def test_worker_execute_lipsync_with_character_ref_and_audio_contract(monkeypatc
     with pytest.raises(RuntimeError, match="audio_contract/v1 sha256"):
         execute_fixture_task(
             "image",
-            {"task": "lipsync", "character_id": "kozak", "audio_artifact": bad_audio},
+            {"task": "lipsync", "character_id": "kozak", "character_references": [{"filename": "portrait.png", "sha256": hashlib.sha256(png).hexdigest()}],
+             "audio_artifact": bad_audio},
 
         )
 

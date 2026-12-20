@@ -42,7 +42,7 @@ def _brand_name(brand_id: str) -> str:
 def _character_name(character_id: str) -> str:
     try:
         from core.configuration import load_character
-        return load_character(Path(os.getenv("CHARACTERS_ROOT", "characters")), character_id).name
+        return load_character(None, character_id).name
     except Exception:  # noqa: BLE001
         return character_id
 

@@ -191,6 +191,10 @@ class TestVideoCallbackHandlers:
 
 
 class TestRevisionTextHandlers:
+    @pytest.fixture(autouse=True)
+    def allowed_chat(self, monkeypatch):
+        monkeypatch.setenv("TELEGRAM_ALLOWED_CHAT_IDS", "42")
+
     def test_script_revision_clears_flag(self, monkeypatch):
         module = importlib.import_module("core.app")
         adapter = Mock()

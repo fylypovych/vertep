@@ -359,13 +359,26 @@ class ModuleLifecycle:
             self.database.migrate(manifest.module_id, manifest.migrations, migration_sources(record["package"], manifest))
             self.fault("after_migrations")
 
+    def refresh_telegram(self) -> dict | None:
+        """Align only an already active bundled bot with the installed CORE release."""
+        with self._lock("telegram"):
+            record = self.record("telegram")
+            if (record and record["state"] == ACTIVE and record["package"].get("bundled") == "telegram"
+                    and record["version"] != bundled_manifest("telegram")["version"]):
+                self.activate("telegram")
+                return self.record("telegram")
+            return record
+
     def activate(self, module_id: str) -> dict:
         _guard_system_component(module_id)
         with self._lock(module_id):
             record = self.record(module_id)
             if record is None:
                 raise LifecycleError("Module is not installed")
-            if record["state"] == ACTIVE:
+            if record["state"] == ACTIVE and not (
+                module_id == "telegram" and record["package"].get("bundled") == module_id
+                and record["version"] != bundled_manifest(module_id)["version"]
+            ):
                 return {"module_id": module_id, "state": ACTIVE}
             if record.get("blocked"):
                 # #511: a confirmed critical threat blocks the module until a fixed version

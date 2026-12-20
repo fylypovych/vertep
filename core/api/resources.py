@@ -1,15 +1,10 @@
 """Characters, Brands and Channels routes for the Vertep CORE web application."""
-import json
-import os
-import shutil
 import uuid
-from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import Response
 
-from ..configuration import (BrandConfig, CharacterConfig, SAFE_ID, load_character,
-                            read_json, save_character)
+from ..configuration import BrandConfig, SAFE_ID
 from ..module.navigation import require_module
 from ..models import Channel, ChannelCreate, ChannelUpdate, CHANNEL_TYPES
 from ..state import store
@@ -17,126 +12,16 @@ from ..state import store
 router = APIRouter()
 
 
-def create_character(config: CharacterConfig):
-    if config.id and not SAFE_ID.fullmatch(config.id):
-        raise HTTPException(400, "Invalid character ID")
-    root = Path(os.getenv("CHARACTERS_ROOT", "characters"))
-    directory = root / config.id
-    if directory.exists():
-        raise HTTPException(409, "Character already exists")
-    save_character(root, config)
-    return config
-
-
-def characters():
-    root = Path(os.getenv("CHARACTERS_ROOT", "characters"))
-    result = []
-    for path in root.glob("*/character.json"):
-        try:
-            # An incomplete character is not offered as ready (i.0.0.4.76).
-            result.append(load_character(root, path.parent.name, require_complete=True).model_dump())
-        except (OSError, ValueError):
-            continue
-    return result
-
-
-def get_character(character_id: str):
-    if not SAFE_ID.fullmatch(character_id):
-        raise HTTPException(400, "Invalid character ID")
-    try:
-        return load_character(Path(os.getenv("CHARACTERS_ROOT", "characters")), character_id)
-    except Exception as error:
-        raise HTTPException(404, f"Character not found or invalid: {error}") from error
-
-
-def _reference_owner(character_id: str) -> str:
-    if not SAFE_ID.fullmatch(character_id):
-        raise HTTPException(400, "Invalid character ID")
-    if not (Path(os.getenv("CHARACTERS_ROOT", "characters")) / character_id).is_dir():
-        raise HTTPException(404, "Character not found")
-    return character_id
-
-
-def character_references(character_id: str):
-    from ..character_references import list_references
-    return list_references(_reference_owner(character_id))
-
-
-async def upload_character_reference(character_id: str, request: Request):
-    from ..character_references import save_reference
-    owner = _reference_owner(character_id)
-    try:
-        return save_reference(owner, await request.body())
-    except ValueError as error:
-        raise HTTPException(422, str(error)) from error
-
-
 @router.get("/api/characters/{character_id}/references/{filename}", dependencies=[require_module("characters")])
-def character_reference_file(character_id: str, filename: str):
-    from ..character_references import reference_path
-    path = reference_path(_reference_owner(character_id), filename)
-    if path is None:
+def character_reference_file(request: Request, character_id: str, filename: str, brand_id: str | None = None):
+    from .characters import _call, _segment, _brand_params
+    from ..character_references import _safe_reference
+    if not SAFE_ID.fullmatch(character_id) or not _safe_reference(filename):
         raise HTTPException(404, "Reference not found")
-    return FileResponse(path)
-
-
-def delete_character_reference(character_id: str, filename: str):
-    from ..character_references import reference_path
-    path = reference_path(_reference_owner(character_id), filename)
-    if path is None:
-        raise HTTPException(404, "Reference not found")
-    path.unlink()
-    return {"deleted": filename}
-
-
-def put_character(character_id: str, config: CharacterConfig):
-    if character_id != config.id:
-        raise HTTPException(400, "Character ID cannot be changed")
-    save_character(Path(os.getenv("CHARACTERS_ROOT", "characters")), config)
-    return config
-
-
-def delete_character(character_id: str):
-    if not SAFE_ID.fullmatch(character_id):
-        raise HTTPException(400, "Invalid character ID")
-
-    # Collect structured dependencies
-    dependent_jobs = [
-        {"job_id": job.job_id, "topic": job.topic, "status": job.status.value}
-        for job in store.jobs.values()
-        if job.character_id == character_id
-    ]
-
-    dependent_brands = []
-    brand_root = Path(os.getenv("BRANDS_ROOT", "brands"))
-    if brand_root.exists():
-        for brand_dir in brand_root.iterdir():
-            if brand_dir.is_dir():
-                char_ref = brand_dir / "character.json"
-                if char_ref.exists():
-                    try:
-                        data = read_json(char_ref)
-                        if data.get("character_id") == character_id:
-                            dependent_brands.append({"brand_id": brand_dir.name})
-                    except Exception:
-                        pass
-
-    dependencies = {
-        "jobs": dependent_jobs,
-        "brands": dependent_brands,
-    }
-
-    has_dependencies = bool(dependent_jobs or dependent_brands)
-
-    directory = Path(os.getenv("CHARACTERS_ROOT", "characters")) / character_id
-    if not directory.is_dir():
-        raise HTTPException(404, "Character not found")
-
-    if has_dependencies:
-        raise HTTPException(409, "Character is referenced by other resources", headers={"X-Dependencies": json.dumps(dependencies)})
-
-    shutil.rmtree(directory)
-    return {"deleted": character_id}
+    data = _call(request, "GET", f"/characters/{_segment(character_id)}/references/{_segment(filename)}",
+                 params=_brand_params(brand_id), raw=True)
+    return Response(data, media_type="image/png" if data.startswith(b"\x89PNG") else
+                    "image/jpeg" if data.startswith(b"\xff\xd8") else "image/webp")
 
 
 @router.get("/api/characters/{character_id}/usage", dependencies=[require_module("characters")])
@@ -150,19 +35,9 @@ def character_usage(character_id: str):
         if job.character_id == character_id
     ]
 
-    dependent_brands = []
-    brand_root = Path(os.getenv("BRANDS_ROOT", "brands"))
-    if brand_root.exists():
-        for brand_dir in brand_root.iterdir():
-            if brand_dir.is_dir():
-                char_ref = brand_dir / "character.json"
-                if char_ref.exists():
-                    try:
-                        data = read_json(char_ref)
-                        if data.get("character_id") == character_id:
-                            dependent_brands.append({"brand_id": brand_dir.name})
-                    except Exception:
-                        pass
+    from ..brand_store import list_brands
+    dependent_brands = [{"brand_id": item["id"]} for item in _brand_call(list_brands)
+                        if (item.get("metadata") or {}).get("character_id") == character_id]
 
     return {
         "character_id": character_id,
@@ -174,7 +49,7 @@ def character_usage(character_id: str):
 
 
 def _brand_call(operation, *args):
-    """Brands live in the Brands module when it runs, else in the legacy store (#500)."""
+    """Translate module errors into HTTP errors."""
     from ..brand_store import BrandStoreError
     try:
         return operation(*args)

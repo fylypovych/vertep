@@ -872,6 +872,8 @@ def test_storyboard_expired_lease_requeues_within_budget(monkeypatch):
     # the fixture monkeypatches for the duration of this test and re-apply
     # only the env overrides we need.
     monkeypatch.undo()
+    from tests.profile_modules import install
+    install(monkeypatch.setattr)
     monkeypatch.setenv("LOCAL_WORKER_FALLBACK", "false")
     monkeypatch.setenv("OLLAMA_STORYBOARD_MAX_RETRIES", "3")
     monkeypatch.setenv("NODE_API_TOKEN", "worker-token")
@@ -917,6 +919,8 @@ def test_storyboard_expired_lease_exhausts_budget(monkeypatch):
     from core.state import task_queue
     from core.runtime import handle_expired_storyboard_lease
     monkeypatch.undo()
+    from tests.profile_modules import install
+    install(monkeypatch.setattr)
     monkeypatch.setenv("LOCAL_WORKER_FALLBACK", "false")
     monkeypatch.setenv("OLLAMA_STORYBOARD_MAX_RETRIES", "2")
     monkeypatch.setenv("NODE_API_TOKEN", "worker-token")
@@ -2257,3 +2261,13 @@ def test_send_photo_encodes_inline_keyboard_for_multipart(tmp_path, monkeypatch)
     markup = {"inline_keyboard": [[{"text": "ok", "callback_data": "x"}]]}
     assert adapter.send_photo("1", str(photo), caption="c", reply_markup=markup)["ok"]
     assert _json.loads(sent["reply_markup"]) == markup
+
+
+def test_job_rejects_lost_module_during_snapshot(monkeypatch):
+    def unavailable(character_id):
+        raise ValueError("Characters module is unavailable")
+
+    monkeypatch.setattr("core.character_references.capture_references", unavailable)
+    response = TestClient(app).post("/api/jobs", json={"topic": "Interrupted snapshot"})
+    assert response.status_code == 503
+    assert "Characters" in response.json()["detail"]

@@ -896,6 +896,8 @@ def test_recover_stale_script_worker_charges_attempt_budget(monkeypatch, tmp_pat
     monkeypatch.setenv("CHARACTERS_ROOT", str(tmp_path))
     character = tmp_path / "ch"
     character.mkdir(parents=True)
+    for name in ("generation", "voice", "visual", "publishing"):
+        (character / f"{name}.json").write_text("{}")
     (character / "character.json").write_text(
         json.dumps({"id": "ch", "name": "C"}, ensure_ascii=False), encoding="utf-8")
     (character / "system_prompt.txt").write_text("Ти ведучий.", encoding="utf-8")

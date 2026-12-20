@@ -11,10 +11,13 @@ _lock = RLock()
 def enabled(*, migrate=False) -> bool:
     from core.workflow.runtime import module_runtime
     from core.first_run import config_root
+    from .lifecycle import BUNDLED
+    if "telegram" not in BUNDLED:
+        return False
     with _lock:
         try:
             lifecycle = module_runtime().lifecycle
-            record = lifecycle.record("telegram")
+            record = lifecycle.refresh_telegram() if migrate else lifecycle.record("telegram")
             if migrate and not record:
                 marker = Path(config_root()) / "telegram-module-migrated"
                 if marker.exists():

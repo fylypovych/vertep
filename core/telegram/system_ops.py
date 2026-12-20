@@ -152,14 +152,8 @@ def _sys_restart(callback: dict, chat_id: str, action: str, payload: str) -> dic
         return TelegramAdapter().answer_callback(
             callback_id, f"Перезапуск вже в процесі (#{existing['operation_id'][:8]})."
         )
-    keyboard = {"inline_keyboard": [
-        [{"text": "🔁 Core", "callback_data": "sys_restart_core"},
-         {"text": "🔁 Worker", "callback_data": "sys_restart_worker"}],
-        [{"text": "❌ Скасувати", "callback_data": "sys_cancel"}],
-    ]}
-    return TelegramAdapter().send_message(
-        chat_id, "Оберіть що перезапустити:", reply_markup=keyboard
-    )
+    from modules.telegram.dialogs import send_restart_menu
+    return send_restart_menu(TelegramAdapter(), chat_id)
 
 
 def _sys_restart_core(callback: dict, chat_id: str, action: str, payload: str) -> dict:
@@ -480,17 +474,8 @@ def _sys_cancel(callback: dict, chat_id: str, action: str, payload: str) -> dict
 
 
 def _sys_test_menu(callback: dict, chat_id: str, action: str, payload: str) -> dict:
-    keyboard = {
-        "inline_keyboard": [
-            [{"text": "⚡ Швидкий", "callback_data": "sys_test_quick"},
-             {"text": "📋 Повний", "callback_data": "sys_test_full"}],
-            [{"text": "🖥 Тест вузла", "callback_data": "sys_test_node"}],
-            [{"text": "❌ Скасувати", "callback_data": "sys_cancel"}],
-        ]
-    }
-    return TelegramAdapter().send_message(
-        chat_id, "Оберіть тип тесту:", reply_markup=keyboard
-    )
+    from modules.telegram.dialogs import send_test_menu
+    return send_test_menu(TelegramAdapter(), chat_id)
 
 
 def _sys_test_quick(callback: dict, chat_id: str, action: str, payload: str) -> dict:

@@ -27,7 +27,7 @@ def test_rejects_non_images_and_too_many(characters):
         refs.save_reference("hero", PNG_VALID + bytes([index]))
     with pytest.raises(ValueError):
         refs.save_reference("hero", PNG_VALID + b"extra")
-    assert refs.reference_path("hero", "../../secret.png") is None
+    assert refs.reference_bytes("hero", "../../secret.png") is None
 
 
 def test_api_upload_list_preview_delete(characters):
@@ -113,7 +113,7 @@ def test_storyboard_preview_task_carries_the_character_references(characters, mo
     from types import SimpleNamespace
     from core import image_storyboard
     refs.save_reference("hero", PNG_VALID)
-    job = SimpleNamespace(job_id="J", character_id="hero", workflow=None, topic="t", priority=5, min_vram_mb=0)
+    job = SimpleNamespace(job_id="J", created_at="test", brand_id="brand", character_id="hero", workflow=None, topic="t", priority=5, min_vram_mb=0)
     scene = SimpleNamespace(index=1, scene_id="sb-1-1", image_prompt=None, prompt="p")
     task = image_storyboard._image_task_for(job, 1, scene, 1)
     assert task["workflow"] == "workflows/image/ip-adapter.json"

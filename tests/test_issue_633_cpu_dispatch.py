@@ -27,6 +27,10 @@ def test_module_only_character_script_routes_to_a_cpu_worker(
     key = uuid.uuid4().hex
     monkeypatch.setenv("INTERNAL_API_KEY", key)
     monkeypatch.setenv("DISPATCHER_URL", "http://retired.invalid")
+    monkeypatch.setenv("LICENSE_MANAGER_URL", "http://127.0.0.1:1")
+    status = _json(client.get("/api/status"))
+    assert status["core"] == "OK" and status["license_manager"] == "unavailable"
+    assert all(not client.runtime.modules.ready_instances(name) for name in ("telegram", "real_tests", "monitoring"))
     monkeypatch.setenv("REQUIRE_WORKER_SELF_TEST", "true")
     monkeypatch.setenv("LOCAL_WORKER_FALLBACK", "false")
     monkeypatch.setenv("NODE_API_TOKEN", key)

@@ -1,21 +1,7 @@
-"""Telegram callback handlers (Issue #110 Phase D).
-
-Extracted from ``core/app.py``.  ``_handle_system_callback`` uses a dispatch
-table keyed by ``action`` instead of an if/elif chain.  The two
-``for _ in range(30)`` wait loops were moved into ``_wait_for_core_healthy``
-and ``_wait_for_worker_ready`` without changing their timeouts.
-
-This module owns the Telegram entry points (callback and message routing,
-polling).  The handlers live in ``common``, ``status``, ``system_ops`` and
-``job_callbacks`` and are re-exported here, so ``core.telegram.handlers``
-imports keep working.  A test that replaces a dependency must patch the module
-that uses it.
-"""
-
+"""CORE transport bindings and authorized operations for the bundled Telegram Gateway."""
 from __future__ import annotations
 
 import os
-from pathlib import Path
 
 from adapters.telegram import (
     TelegramAdapter,
@@ -28,10 +14,7 @@ from core.api.jobs import (
     retry_job,
 )
 from core.api.workers import workers
-from core.configuration import (
-    BrandConfig,
-    read_json,
-)
+from core.configuration import BrandConfig
 from core.job_status_text import job_status_text, scene_status_text
 from core.models import JobStatus
 from core.operations import get_operation
@@ -145,141 +128,41 @@ telegram_polling_service = None
 
 
 def _handle_telegram_callback(callback: dict) -> dict:
-    """Dispatch a Telegram callback query to the appropriate handler.
+    from core.module.telegram_gateway import callback as dispatch
+    return dispatch(callback)
 
-    System actions are handled in this module; all other actions delegate
-    to the local sub-handlers and their explicit dependencies.
-    """
-    data = str(callback.get("data", ""))
-    action, _, payload = data.partition(":")
+
+def _workflow_operation(callback, chat_id, action, payload):
     callback_id = str(callback.get("id", ""))
-    chat_id = str(callback.get("message", {}).get("chat", {}).get("id", "unknown"))
-    if not (is_admin_chat(chat_id) or is_allowed_chat(chat_id)):
-        return TelegramAdapter().answer_callback(callback_id, "Доступ заборонено.")
+    from .workflows import select_workflow, handle_action
+    try:
+        if action == "select_workflow":
+            pending_data = _telegram_pending_character.get(chat_id)
+            if not pending_data:
+                raise ValueError("Сесію закрито")
+            return select_workflow(callback, chat_id, payload, pending_data)
+        return handle_action(callback, chat_id, payload)
+    except (ValueError, KeyError) as error:
+        return TelegramAdapter().answer_callback(callback_id, str(error))
 
-    system_actions = {
-        "sys_status", "sys_update", "sys_update_check", "sys_update_confirm",
-        "sys_update_cancel",
-        "sys_restart", "sys_restart_core", "sys_restart_core_confirm",
-        "sys_restart_worker", "sys_restart_worker_select", "sys_restart_worker_confirm",
-        "sys_backup", "sys_backup_confirm", "sys_backup_cancel",
-        "sys_restore", "sys_restore_select", "sys_restore_confirm",
-        "sys_restore_execute", "sys_restore_cancel",
-        "sys_test", "sys_test_quick", "sys_test_quick_confirm",
-        "sys_test_full", "sys_test_full_confirm", "sys_test_node",
-        "sys_test_node_select", "sys_test_node_confirm", "sys_cancel",
-    }
-    if action in system_actions:
-        if not is_admin_chat(chat_id):
-            return TelegramAdapter().answer_callback(
-                callback_id, "Доступ заборонено: лише для адміністраторів."
-            )
-        _record, claimed = claim_callback(
-            callback_id, actor=f"telegram:{chat_id}", action=action,
-            target=payload or None,
-        )
-        if not claimed:
-            return TelegramAdapter().answer_callback(
-                callback_id, "Операцію вже оброблено."
-            )
-        try:
-            result = _handle_system_callback(callback, chat_id, action, payload)
-        except Exception:
-            complete_callback(callback_id, status="FAILED")
-            raise
-        _link_callback_to_operation(callback_id, action, payload, chat_id)
-        complete_callback(callback_id)
-        return result
 
-    if action == "select_brand":
-        return _handle_brand_selection(callback, chat_id, payload)
-    elif action == "select_character":
-        return _handle_character_selection(callback, chat_id, payload)
-    elif action in {"select_workflow", "wf"}:
-        if not is_admin_chat(chat_id):
-            return TelegramAdapter().answer_callback(callback_id, "Доступ заборонено: лише для адміністраторів.")
-        from .workflows import select_workflow, handle_action
-        try:
-            if action == "select_workflow":
-                pending_data = _telegram_pending_character.get(chat_id)
-                if not pending_data:
-                    raise ValueError("Сесію закрито")
-                return select_workflow(callback, chat_id, payload, pending_data)
-            return handle_action(callback, chat_id, payload)
-        except (ValueError, KeyError) as error:
-            return TelegramAdapter().answer_callback(callback_id, str(error))
-    elif action in {"approve", "reject"}:
-        if not is_admin_chat(chat_id):
-            return TelegramAdapter().answer_callback(
-                callback_id, "Доступ заборонено: лише для адміністраторів."
-            )
-        _record, claimed = claim_callback(
-            callback_id, actor=f"telegram:{chat_id}", action=action, target=payload or None
-        )
-        if not claimed:
-            return TelegramAdapter().answer_callback(
-                callback_id, "Операцію вже оброблено."
-            )
-        try:
-            result = (_handle_approve_job(callback, chat_id, payload)
-                      if action == "approve"
-                      else _handle_reject_job(callback, chat_id, payload))
-        except Exception:
-            complete_callback(callback_id, status="FAILED")
-            raise
-        complete_callback(callback_id)
-        return result
-    elif action in {"publish_channel", "publish_all"}:
-        if not is_admin_chat(chat_id):
-            return TelegramAdapter().answer_callback(
-                callback_id, "Доступ заборонено: лише для адміністраторів."
-            )
-        _record, claimed = claim_callback(
-            callback_id, actor=f"telegram:{chat_id}", action=action, target=payload or None
-        )
-        if not claimed:
-            return TelegramAdapter().answer_callback(
-                callback_id, "Операцію вже оброблено."
-            )
-        try:
-            result = (_handle_publish_channel(callback, chat_id, payload)
-                      if action == "publish_channel"
-                      else _handle_publish_all(callback, chat_id, payload))
-        except Exception:
-            complete_callback(callback_id, status="FAILED")
-            raise
-        complete_callback(callback_id)
-        return result
-    elif action in {"sb_ok", "sb_regen", "sb_edit", "sb_reject",
-                    "sb_img_ok", "sb_img_regen", "sb_img_edit", "sb_img_scene"}:
-        if not is_admin_chat(chat_id):
-            return TelegramAdapter().answer_callback(
-                callback_id, "Доступ заборонено: лише для адміністраторів."
-            )
-        return _handle_storyboard_callback(callback, chat_id, action, payload)
-    elif action in {"sc_ok", "sc_regen", "sc_edit", "sc_reject"}:
-        if not is_admin_chat(chat_id):
-            return TelegramAdapter().answer_callback(
-                callback_id, "Доступ заборонено: лише для адміністраторів."
-            )
-        return _handle_script_callback(callback, chat_id, action, payload)
-    elif action in {"vid_ok", "vid_regen", "vid_edit", "vid_reject"}:
-        return _handle_video_callback(callback, chat_id, action, payload)
-
-    job_id = payload
+def _job_operation(callback_id, action, job_id, *, owner_chat=None):
     job = store.jobs.get(job_id)
+    if owner_chat is not None and job and not str(job.source).startswith(f"telegram:{owner_chat}:"):
+        job = None
     if job and action == "cancel":
-        if not is_admin_chat(chat_id):
-            return TelegramAdapter().answer_callback(
-                callback_id, "Доступ заборонено: лише для адміністраторів."
-            )
         cancel_job(job_id)
     text = f"{job_id}: {job_status_text(job.status)}" if job else "Завдання не знайдено"
     return TelegramAdapter().answer_callback(callback_id, text)
 
 
 def _handle_telegram_message(chat_id: str, source_id: str, text: str, message: dict) -> dict:
-    """Dispatch an inbound Telegram message to the appropriate handler."""
+    from core.module.telegram_gateway import message as dispatch
+    return dispatch(chat_id, source_id, text, message)
+
+
+def _topic_operation(chat_id, source_id, text, message):
+    from modules.telegram.handlers import brand_menu
     if text and not text.startswith("/") and is_admin_chat(chat_id):
         from .workflows import apply_revision
         try:
@@ -288,57 +171,6 @@ def _handle_telegram_message(chat_id: str, source_id: str, text: str, message: d
             return TelegramAdapter().send_message(chat_id, str(error))
         if revised is not None:
             return revised
-    if text == "/start":
-        return TelegramAdapter().send_message(
-            chat_id, "Vertep Bot підключений.\nНадішліть тему для створення контенту."
-        )
-    if text in {"/system", "/admin"}:
-        if not is_admin_chat(chat_id):
-            return TelegramAdapter().send_message(chat_id, "Доступ заборонено.")
-        return _send_system_menu(chat_id)
-    if text.startswith("/operation "):
-        operation_id = text.split(maxsplit=1)[1].strip()
-        operation = get_operation(operation_id)
-        if not operation:
-            return TelegramAdapter().send_message(chat_id, "Операцію не знайдено.")
-        return TelegramAdapter().send_message(
-            chat_id, _format_operation(operation))
-    if text.startswith("/status"):
-        active = sum(job.status not in {JobStatus.READY, JobStatus.PUBLISHED, JobStatus.FAILED, JobStatus.CANCELLED}
-                     for job in store.jobs.values())
-        return TelegramAdapter().send_message(
-            chat_id, f"Jobs: {len(store.jobs)}\nActive: {active}\nQueue: {task_queue.depth()}")
-    if text.startswith("/jobs"):
-        latest = list(store.jobs.values())[-10:]
-        summary = "\n".join(f"{job.job_id} {job_status_text(job.status)} — {job.topic[:50]}" for job in latest) or "Завдань немає"
-        return TelegramAdapter().send_message(chat_id, summary)
-    if text.startswith("/workers"):
-        summary = "\n".join(f"{worker['node_name']} {worker['status']} {worker.get('gpu_name','')}"
-                             for worker in workers()) or "No workers"
-        return TelegramAdapter().send_message(chat_id, summary)
-    if text.startswith("/job "):
-        job = store.jobs.get(text.split(maxsplit=1)[1].strip())
-        if not job:
-            return TelegramAdapter().send_message(chat_id, "Завдання не знайдено")
-        scenes = "\n".join(f"Сцена {scene.index}: {scene_status_text(scene.status)} (спроб: {len(scene.attempts)})"
-                            for scene in job.scenes) or "Сцени ще не сплановано"
-        return TelegramAdapter().send_message(chat_id, f"{job.job_id}: {job_status_text(job.status)}\n{scenes}")
-    if any(text.startswith(command + " ") for command in ("/retry", "/cancel", "/approve", "/publish")):
-        if not is_admin_chat(chat_id):
-            return TelegramAdapter().send_message(chat_id, "Доступ заборонено.")
-        command, job_id = text.split(maxsplit=1)
-        job = store.jobs.get(job_id.strip())
-        if not job:
-            return TelegramAdapter().send_message(chat_id, "Завдання не знайдено")
-        if command == "/retry":
-            retry_job(job.job_id)
-        elif command == "/cancel":
-            cancel_job(job.job_id)
-        elif command == "/approve":
-            approve_job(job.job_id)
-        else:
-            publish_job(job.job_id)
-        return TelegramAdapter().send_message(chat_id, f"{job.job_id}: {job_status_text(job.status)}")
     revision_job = next((job for job in store.jobs.values()
                          if job.storyboard_revision_chat_id == chat_id), None)
     if revision_job and revision_job.storyboard_revision_version:
@@ -386,19 +218,26 @@ def _handle_telegram_message(chat_id: str, source_id: str, text: str, message: d
         return TelegramAdapter().send_message(chat_id, _modules_off_text())
     attachments = {key: message.get(key) for key in ("photo", "video", "document", "audio") if message.get(key)}
     _telegram_pending_brands[chat_id] = {"text": text, "source_id": source_id, "message": message, "attachments": attachments}
-    from ..brand_store import list_brands
+    from ..brand_store import BrandStoreError, list_brands
+    try:
+        catalog = list_brands()
+    except BrandStoreError:
+        _telegram_pending_brands.pop(chat_id, None)
+        return TelegramAdapter().send_message(chat_id, "Модуль «Бренди» недоступний. Спробуйте пізніше.")
     brands = []
-    for item in list_brands():
+    for item in catalog:
+        if not item.get("enabled", True):
+            continue
         try:
             brands.append(BrandConfig.model_validate({key: item.get(key) for key in BrandConfig.model_fields
                                                       if item.get(key) is not None}))
         except ValueError:
             continue
     if not brands:
-        return _send_character_selection(chat_id, None)
-    keyboard = {"inline_keyboard": [
-        [{"text": f"📁 {brand.name}", "callback_data": f"select_brand:{brand.id}"}] for brand in brands
-    ]}
+        _telegram_pending_brands.pop(chat_id, None)
+        return TelegramAdapter().send_message(chat_id, "Немає доступних брендів.")
+    _telegram_pending_brands[chat_id]["offered_brands"] = [brand.id for brand in brands]
+    keyboard = brand_menu([(brand.id, brand.name) for brand in brands])
     TelegramAdapter().send_message(chat_id, "Оберіть бренд для цього завдання:", keyboard)
     return {"status": "brand_selection", "brands": [b.id for b in brands]}
 
@@ -413,8 +252,8 @@ def _start_telegram_polling() -> None:
     from core.module.telegram import enabled
     if not enabled(migrate=True) or (telegram_polling_service and telegram_polling_service.running):
         return
-    from modules.telegram.polling import TelegramPollingService
-    telegram_polling_service = TelegramPollingService(
+    from core.module.telegram_polling import PollingGateway
+    telegram_polling_service = PollingGateway(
         token=token,
         on_update=_process_telegram_update,
     )
@@ -456,10 +295,4 @@ def _process_telegram_update(update: dict) -> None:
             pass
         return
     source_id = str(message.get("message_id", ""))
-    if text == "/start":
-        try:
-            TelegramAdapter().send_message(chat_id, "Vertep Bot підключений.\nНадішліть тему для створення контенту.")
-        except Exception:
-            pass
-        return
     _handle_telegram_message(chat_id, source_id, text, message)

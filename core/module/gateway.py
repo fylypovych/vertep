@@ -914,3 +914,36 @@ async def module_api_patch(namespace: str, major: int, path: str, request: Reque
 @router.delete("/api/modules/{namespace}/v{major}/{path:path}", operation_id="module_api_delete")
 async def module_api_delete(namespace: str, major: int, path: str, request: Request):
     return await _handle_module_api(namespace, major, path, request)
+
+
+def _telegram_exchange(event: dict, field: str) -> str:
+    """Private, one-shot IPC for the bundled bot. No shared HTTP admin or service credentials.
+
+    Only the command reaches the router. No module-supplied chat, callback ID, target
+    or HTTP path is accepted by the CORE operation handlers.
+    """
+    import json
+    from pathlib import Path
+    import subprocess
+    import sys
+
+    entry = Path(__file__).resolve().parents[2] / "modules" / "telegram" / "handlers.py"
+    if not entry.is_file():
+        raise HTTPException(503, "Telegram module is unavailable")
+    try:
+        result = subprocess.run([sys.executable, "-I", "-S", str(entry)], input=json.dumps(event),
+                                capture_output=True, text=True, timeout=5, check=True, env={})
+        response = json.loads(result.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise HTTPException(503, "Telegram module did not respond") from error
+    if not isinstance(response, dict) or set(response) != {field} or not isinstance(response[field], str):
+        raise HTTPException(403, "Invalid Telegram route")
+    return response[field]
+
+
+def telegram_route(event: dict) -> str:
+    return _telegram_exchange(event, "route")
+
+
+def telegram_reply(route: str, result) -> str:
+    return _telegram_exchange({"route": route, "result": result}, "reply")

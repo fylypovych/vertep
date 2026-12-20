@@ -1,25 +1,20 @@
-"""Characters API routes for CORE (D3/D4, TASK-132).
-
-Brand-scoped operations go through the module Gateway. The existing
-unscoped character routes also serve callers using the legacy file store.
-"""
+"""All Character operations carry the authenticated user context to Characters."""
 
 from __future__ import annotations
 
 import base64
-from typing import Any
+from typing import Annotated, Any
 from urllib.parse import quote
 
 import httpx
-from fastapi import APIRouter, HTTPException, Query, Request, Response
-from fastapi.exceptions import RequestValidationError
-from pydantic import ValidationError
+from fastapi import APIRouter, HTTPException, Path, Query, Request, Response
 from starlette.concurrency import run_in_threadpool
 
-from . import resources
-from ..configuration import CharacterConfig
-from ..module.gateway import call_module, issue_user_context, module_registered
+from ..module.gateway import call_module, issue_user_context
 from ..module.navigation import require_module
+from ..configuration import SAFE_ID
+
+CharacterId = Annotated[str, Path(pattern=SAFE_ID.pattern)]
 
 router = APIRouter()
 
@@ -35,6 +30,7 @@ def _call(
     params: dict[str, Any] | None = None,
     json_body: Any = None,
     extra_headers: dict[str, str] | None = None,
+    raw: bool = False,
 ) -> Any:
     """Forward one request to the Characters module through the Gateway.
 
@@ -62,6 +58,7 @@ def _call(
             params=params,
             json_body=json_body,
             extra_headers=headers,
+            **({"raw": True} if raw else {}),
         )
     except (httpx.HTTPError, ValueError) as error:
         raise HTTPException(503, f"Characters module unavailable: {error}") from error
@@ -72,15 +69,6 @@ def _call(
         detail = body.get("error") if isinstance(body, dict) else None
         raise HTTPException(status, detail or f"Characters module error ({status})")
     return body
-
-
-def _legacy_config(body: dict) -> CharacterConfig:
-    try:
-        return CharacterConfig.model_validate(body)
-    except ValidationError as error:
-        raise RequestValidationError(
-            [{**item, "loc": ("body", *item["loc"])} for item in error.errors()]
-        ) from error
 
 
 def _segment(value: str) -> str:
@@ -95,16 +83,12 @@ def _brand_params(brand_id: str | None) -> dict[str, Any] | None:
 @router.get("/api/characters", dependencies=[require_module("characters")])
 def list_characters(request: Request, brand_id: str | None = Query(None)):
     """List characters visible to the acting brand (owner + active)."""
-    if brand_id is None and not module_registered(_MODULE):
-        return resources.characters()
     return _call(request, "GET", "/characters", params=_brand_params(brand_id))
 
 
 @router.get("/api/characters/{character_id}", dependencies=[require_module("characters")])
-def get_character(request: Request, character_id: str, brand_id: str | None = Query(None)):
+def get_character(request: Request, character_id: CharacterId, brand_id: str | None = Query(None)):
     """Get a single character with its full profile."""
-    if brand_id is None and not module_registered(_MODULE):
-        return resources.get_character(character_id)
     return _call(
         request,
         "GET",
@@ -122,9 +106,8 @@ async def create_character(request: Request, response: Response, brand_id: str |
         body = {}
     if not isinstance(body, dict):
         raise HTTPException(422, "Request body must be a JSON object")
-    if brand_id is None and not module_registered(_MODULE):
+    if brand_id is None:
         response.status_code = 200
-        return await run_in_threadpool(resources.create_character, _legacy_config(body))
     if not body.get("name"):
         raise HTTPException(422, "name is required")
     return await run_in_threadpool(
@@ -134,7 +117,7 @@ async def create_character(request: Request, response: Response, brand_id: str |
 
 @router.put("/api/characters/{character_id}", dependencies=[require_module("characters")])
 async def update_character(
-    character_id: str, request: Request, brand_id: str | None = Query(None)
+    character_id: CharacterId, request: Request, brand_id: str | None = Query(None)
 ):
     """Update a character (owner only; administrator acts for any brand)."""
     try:
@@ -143,8 +126,6 @@ async def update_character(
         body = {}
     if not isinstance(body, dict):
         raise HTTPException(422, "Request body must be a JSON object")
-    if brand_id is None and not module_registered(_MODULE):
-        return await run_in_threadpool(resources.put_character, character_id, _legacy_config(body))
     return await run_in_threadpool(
         _call,
         request,
@@ -156,10 +137,14 @@ async def update_character(
 
 
 @router.delete("/api/characters/{character_id}", dependencies=[require_module("characters")])
-def delete_character(request: Request, character_id: str, brand_id: str | None = Query(None)):
+def delete_character(request: Request, character_id: CharacterId, brand_id: str | None = Query(None)):
     """Delete a character (owner only, no remaining references)."""
-    if brand_id is None and not module_registered(_MODULE):
-        return resources.delete_character(character_id)
+    from .resources import character_usage
+    dependencies = character_usage(character_id)
+    if dependencies["jobs"] or dependencies["brands"]:
+        import json
+        raise HTTPException(409, "Character is referenced by other resources",
+                            headers={"X-Dependencies": json.dumps(dependencies)})
     return _call(
         request,
         "DELETE",
@@ -169,7 +154,7 @@ def delete_character(request: Request, character_id: str, brand_id: str | None =
 
 
 @router.post("/api/characters/{character_id}/activate")
-def activate_character(request: Request, character_id: str, brand_id: str = Query(...)):
+def activate_character(request: Request, character_id: CharacterId, brand_id: str = Query(...)):
     """Activate a character for collaboration (complete profile required)."""
     return _call(
         request,
@@ -180,7 +165,7 @@ def activate_character(request: Request, character_id: str, brand_id: str = Quer
 
 
 @router.post("/api/characters/{character_id}/deactivate")
-def deactivate_character(request: Request, character_id: str, brand_id: str = Query(...)):
+def deactivate_character(request: Request, character_id: CharacterId, brand_id: str = Query(...)):
     """Deactivate a character; existing material is preserved."""
     return _call(
         request,
@@ -191,10 +176,8 @@ def deactivate_character(request: Request, character_id: str, brand_id: str = Qu
 
 
 @router.get("/api/characters/{character_id}/references", dependencies=[require_module("characters")])
-def list_references(request: Request, character_id: str, brand_id: str | None = Query(None)):
+def list_references(request: Request, character_id: CharacterId, brand_id: str | None = Query(None)):
     """List reference images of a character the acting brand may read."""
-    if brand_id is None and not module_registered(_MODULE):
-        return resources.character_references(character_id)
     return _call(
         request,
         "GET",
@@ -205,7 +188,7 @@ def list_references(request: Request, character_id: str, brand_id: str | None = 
 
 @router.post("/api/characters/{character_id}/references", status_code=201, dependencies=[require_module("characters")])
 async def upload_reference(
-    character_id: str, request: Request, response: Response, brand_id: str | None = Query(None)
+    character_id: CharacterId, request: Request, response: Response, brand_id: str | None = Query(None)
 ):
     """Upload a reference image.
 
@@ -213,9 +196,8 @@ async def upload_reference(
     also accepts ``{"data_base64": ...}``. The raw form is re-encoded as
     JSON so the Gateway forwards one uniform content type.
     """
-    if brand_id is None and not module_registered(_MODULE):
+    if brand_id is None:
         response.status_code = 200
-        return await resources.upload_character_reference(character_id, request)
     if request.headers.get("content-type", "").startswith("application/json"):
         try:
             body = await request.json()
@@ -241,10 +223,8 @@ async def upload_reference(
 
 
 @router.delete("/api/characters/{character_id}/references/{filename}", dependencies=[require_module("characters")])
-def delete_reference(request: Request, character_id: str, filename: str, brand_id: str | None = Query(None)):
+def delete_reference(request: Request, character_id: CharacterId, filename: str, brand_id: str | None = Query(None)):
     """Delete one reference image (owner only)."""
-    if brand_id is None and not module_registered(_MODULE):
-        return resources.delete_character_reference(character_id, filename)
     return _call(
         request,
         "DELETE",
@@ -254,7 +234,7 @@ def delete_reference(request: Request, character_id: str, filename: str, brand_i
 
 
 @router.get("/api/characters/{character_id}/can-generate")
-def check_generation_allowed(request: Request, character_id: str, brand_id: str | None = Query(None)):
+def check_generation_allowed(request: Request, character_id: CharacterId, brand_id: str | None = Query(None)):
     """Whether a NEW generation for ``brand_id`` may use the character."""
     return _call(
         request,
@@ -270,7 +250,7 @@ def check_generation_allowed(request: Request, character_id: str, brand_id: str 
 # so the module remains the only writer and brand scope is re-derived there.
 @router.post("/api/characters/{character_id}/knowledge")
 async def character_knowledge_context(
-    character_id: str, request: Request, brand_id: str = Query(...)
+    character_id: CharacterId, request: Request, brand_id: str = Query(...)
 ):
     """Query character knowledge context (and pin a job snapshot in job mode).
 
@@ -295,7 +275,7 @@ async def character_knowledge_context(
 
 @router.get("/api/characters/{character_id}/knowledge/sources")
 def list_character_knowledge_sources(
-    request: Request, character_id: str, brand_id: str | None = Query(None)
+    request: Request, character_id: CharacterId, brand_id: str | None = Query(None)
 ):
     """List knowledge sources of a character visible to the acting brand."""
     return _call(

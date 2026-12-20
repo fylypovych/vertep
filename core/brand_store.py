@@ -1,18 +1,7 @@
-"""Brands and channels for CORE (owner decision 19.11.2026, #500 AC1/AC2, #502).
-
-The Brands Application Module is the single owner of brands, channels and
-publication policies. While it runs (READY), every CORE consumer reads and
-changes them through the module API. An installation that has not installed
-the module yet keeps working from its legacy store (``BRANDS_ROOT`` files and
-the CORE channel repository) until the administrator migrates into the module.
-A READY module that does not answer fails closed instead of silently falling
-back to stale legacy data.
-"""
+"""Brands owns profiles and channels. Legacy data is read only for migration."""
 
 from __future__ import annotations
 
-import os
-import shutil
 from pathlib import Path
 from urllib.parse import quote
 
@@ -30,20 +19,18 @@ class BrandStoreError(RuntimeError):
 
 
 def _root() -> Path:
-    return Path(os.getenv("BRANDS_ROOT", "brands"))
+    from .persistent_data import persistent_brands_root
+    return persistent_brands_root()
 
 
 def _module(method: str, route: str, *, params: dict | None = None, body: object | None = None):
-    """``None`` when the Brands module is not in use; otherwise its JSON answer."""
-    from .module.gateway import call_module, module_registered
+    from .module.gateway import call_module
     try:
         answer = call_module("brands", method, route, params, body)
     except (httpx.HTTPError, ValueError) as error:
         raise BrandStoreError(503, "Brands module is unavailable") from error
     if answer is None:
-        if module_registered("brands"):
-            raise BrandStoreError(503, "Brands module is unavailable")
-        return None
+        raise BrandStoreError(503, "Brands module is unavailable")
     status, data = answer
     if status >= 400:
         detail = data.get("error") if isinstance(data, dict) else None
@@ -61,15 +48,7 @@ def module_active() -> bool:
 # -- brands ----------------------------------------------------------------------------
 def list_brands() -> list[dict]:
     data = _module("GET", "/brands")
-    if data is not None:
-        return list(data)
-    result = []
-    for path in sorted(_root().glob("*/brand.json")):
-        try:
-            result.append(BrandConfig.model_validate(read_json(path)).model_dump())
-        except ValueError:
-            continue
-    return result
+    return list(data)
 
 
 def get_brand(brand_id: str) -> dict | None:
@@ -81,10 +60,7 @@ def get_brand(brand_id: str) -> dict | None:
         if error.status == 404:
             return None
         raise
-    if data is not None:
-        return dict(data)
-    path = _root() / brand_id / "brand.json"
-    return read_json(path) if path.is_file() else None
+    return dict(data)
 
 
 def brand_exists(brand_id: str) -> bool:
@@ -93,33 +69,16 @@ def brand_exists(brand_id: str) -> bool:
 
 def create_brand(config: dict) -> dict:
     data = _module("POST", "/brands", body=config)
-    if data is not None:
-        return dict(data)
-    directory = _root() / config["id"]
-    if directory.exists():
-        raise BrandStoreError(409, "Brand already exists")
-    directory.mkdir(parents=True, exist_ok=True)
-    (directory / "brand.json").write_text(BrandConfig.model_validate(config).model_dump_json(indent=2), encoding="utf-8")
-    return config
+    return dict(data)
 
 
 def update_brand(brand_id: str, config: dict) -> dict:
     data = _module("PUT", f"/brands/{quote(brand_id, safe='')}", body=config)
-    if data is not None:
-        return dict(data)
-    directory = _root() / brand_id
-    directory.mkdir(parents=True, exist_ok=True)
-    (directory / "brand.json").write_text(BrandConfig.model_validate(config).model_dump_json(indent=2), encoding="utf-8")
-    return config
+    return dict(data)
 
 
 def delete_brand(brand_id: str) -> None:
-    if _module("DELETE", f"/brands/{quote(brand_id, safe='')}") is not None:
-        return
-    directory = _root() / brand_id
-    if not directory.is_dir():
-        raise BrandStoreError(404, "Brand not found")
-    shutil.rmtree(directory)
+    _module("DELETE", f"/brands/{quote(brand_id, safe='')}")
 
 
 # -- channels --------------------------------------------------------------------------
@@ -131,10 +90,7 @@ def _channel(item: dict) -> Channel:
 
 def list_channels(brand_id: str | None = None) -> list[Channel]:
     data = _module("GET", "/channels", params={"brand_id": brand_id} if brand_id else None)
-    if data is not None:
-        return [_channel(item) for item in data]
-    from .state import store
-    return store.repository.list_channels(brand_id) if brand_id else store.repository.list_channels()
+    return [_channel(item) for item in data]
 
 
 def get_channel(channel_id: str) -> Channel | None:
@@ -144,38 +100,24 @@ def get_channel(channel_id: str) -> Channel | None:
         if error.status == 404:
             return None
         raise
-    if data is not None:
-        return _channel(data)
-    from .state import store
-    return store.repository.get_channel(channel_id)
+    return _channel(data)
 
 
 def create_channel(channel: Channel) -> Channel:
     body = {"channel_type": channel.channel_type, "target": channel.target, "enabled": channel.enabled,
             "metadata": channel.metadata}
     data = _module("POST", f"/brands/{quote(channel.brand_id, safe='')}/channels", body=body)
-    if data is not None:
-        return _channel(data)
-    from .state import store
-    store.repository.save_channel(channel)
-    return channel
+    return _channel(data)
 
 
 def update_channel(channel: Channel) -> Channel:
     body = {"target": channel.target, "enabled": channel.enabled, "metadata": channel.metadata}
     data = _module("PUT", f"/channels/{quote(channel.channel_id, safe='')}", body=body)
-    if data is not None:
-        return _channel(data)
-    from .state import store
-    store.repository.save_channel(channel)
-    return channel
+    return _channel(data)
 
 
 def delete_channel(channel_id: str) -> None:
-    if _module("DELETE", f"/channels/{quote(channel_id, safe='')}") is not None:
-        return
-    from .state import store
-    store.repository.delete_channel(channel_id)
+    _module("DELETE", f"/channels/{quote(channel_id, safe='')}")
 
 
 # -- migration into the module -----------------------------------------------------------

@@ -143,6 +143,8 @@ class JobStore:
                task_type: str = "image", min_vram_mb: int = 0, brand_id: str = "brand01",
                workflow: str | None = None, aspect_ratio: str = "16:9", output_preset: str = "youtube",
                scheduled_for: str | None = None, required_tags: list[str] | None = None, *, profile=None) -> Job:
+        from .configuration import generation_inputs, save_job_profile
+        inputs = generation_inputs(brand_id, character_id, profile) if profile is not None else None
         with self.lock:
             year = int(utc_now()[:4])
             self.sequence = self.repository.next_job_sequence(year, self.sequence)
@@ -162,9 +164,8 @@ class JobStore:
             directory = self.root / job_id
             for name in ("references", "images", "video", "audio", "subtitles", "final"):
                 (directory / name).mkdir(parents=True, exist_ok=True)
-            if profile is not None:
-                from .configuration import save_job_profile
-                save_job_profile(job, profile)
+            if inputs is not None:
+                save_job_profile(job, inputs)
             self.jobs[job_id] = job
             (directory / "topic.txt").write_text(topic + "\n", encoding="utf-8")
             self._save(job)
@@ -175,7 +176,9 @@ class JobStore:
             if job_id not in self.jobs:
                 return False
             from .configuration import job_profile_path
-            job_profile_path(self.jobs[job_id]).unlink(missing_ok=True)
+            profile_path = job_profile_path(self.jobs[job_id])
+            profile_path.unlink(missing_ok=True)
+            shutil.rmtree(profile_path.with_suffix(".refs"), ignore_errors=True)
             del self.jobs[job_id]
             self._deleted.add(job_id)
             self.repository.delete_job(job_id)

@@ -10,13 +10,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
-import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 
-from core.character_references import list_references, reference_path
+from core.character_references import list_references, reference_bytes
 
 LORA_CONTRACT_FORMAT = "lora_contract/v1"
 SAFE_CHAR_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
@@ -72,7 +70,7 @@ def prepare_character_dataset(
     trigger_word: str | None = None,
     characters_root: Path | None = None,
 ) -> dict:
-    """Prepare a deterministic training dataset from ``characters/<id>/references``."""
+    """Prepare a deterministic training dataset from verified Characters module inputs."""
     cid = str(character_id or "").strip()
     if not SAFE_CHAR_ID_RE.fullmatch(cid):
         raise ValueError(f"Invalid character_id: {character_id!r}")
@@ -80,42 +78,30 @@ def prepare_character_dataset(
     if not SAFE_TRIGGER_RE.fullmatch(trigger):
         raise ValueError(f"Invalid trigger_word: {trigger!r}")
 
-    previous_root = os.environ.get("CHARACTERS_ROOT")
-    if characters_root is not None:
-        os.environ["CHARACTERS_ROOT"] = str(characters_root)
-    try:
-        refs = list_references(cid)
-        if not refs:
-            raise FileNotFoundError(f"Character {cid!r} has no reference images for LoRA training")
-        output_dir = Path(output_dir)
-        output_dir.mkdir(parents=True, exist_ok=True)
-        items: list[dict] = []
-        digest = hashlib.sha256()
-        for entry in refs:
-            src = reference_path(cid, entry["filename"])
-            if src is None or not src.is_file():
-                continue
-            dst = output_dir / src.name
-            shutil.copy2(src, dst)
-            caption_path = dst.with_suffix(".txt")
-            caption_text = f"portrait of {trigger}, consistent character appearance"
-            caption_path.write_text(caption_text + "\n", encoding="utf-8")
-            raw = dst.read_bytes()
-            sha = hashlib.sha256(raw).hexdigest()
-            digest.update(f"{src.name}:{sha}\n".encode("utf-8"))
-            items.append({
-                "filename": src.name,
-                "caption_file": caption_path.name,
-                "sha256": sha,
-                "size": len(raw),
-            })
-    finally:
-        if characters_root is not None:
-            if previous_root is None:
-                os.environ.pop("CHARACTERS_ROOT", None)
-            else:
-                os.environ["CHARACTERS_ROOT"] = previous_root
-
+    refs = list_references(cid)
+    if not refs:
+        raise FileNotFoundError(f"Character {cid!r} has no reference images for LoRA training")
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    items: list[dict] = []
+    digest = hashlib.sha256()
+    for entry in refs:
+        raw = reference_bytes(cid, entry["filename"])
+        if not raw or hashlib.sha256(raw).hexdigest() != entry["sha256"]:
+            raise ValueError("Character reference changed during dataset preparation")
+        dst = output_dir / entry["filename"]
+        dst.write_bytes(raw)
+        caption_path = dst.with_suffix(".txt")
+        caption_text = f"portrait of {trigger}, consistent character appearance"
+        caption_path.write_text(caption_text + "\n", encoding="utf-8")
+        sha = hashlib.sha256(raw).hexdigest()
+        digest.update(f"{dst.name}:{sha}\n".encode("utf-8"))
+        items.append({
+            "filename": dst.name,
+            "caption_file": caption_path.name,
+            "sha256": sha,
+            "size": len(raw),
+        })
     if not items:
         raise FileNotFoundError(f"No readable reference images found for character {cid!r}")
     return {

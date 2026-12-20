@@ -16,8 +16,8 @@ def offer_workflows(chat_id, pending_data, character_id):
     pending_data["workflow_character"] = character_id
     pending_data["workflow_templates"] = list(definitions)
     pending_data.setdefault("workflow_source_key", f"telegram:{chat_id}:{pending_data['pending'].get('source_id') or uuid4()}")
-    keyboard = {"inline_keyboard": [[{"text": definition["name"], "callback_data": f"select_workflow:{index}"}]
-                                     for index, definition in enumerate(definitions.values())]}
+    from modules.telegram.menus import workflow_selection
+    keyboard = workflow_selection(definitions)
     TelegramAdapter().send_message(chat_id, "Оберіть workflow перед початком генерації:", keyboard)
     return {"status": "workflow_selection", "templates": list(definitions)}
 
@@ -48,20 +48,11 @@ def send_status(chat_id, job_id):
         raise ValueError("Workflow не належить цьому чату")
     runtime.tick()
     status = runtime.engine.get_job_status(job_id)
-    keyboard = [[{"text": "Оновити стан", "callback_data": f"wf:s:{job_id}"},
-                 {"text": "Пауза", "callback_data": f"wf:p:{job_id}"}],
-                [{"text": "Продовжити", "callback_data": f"wf:r:{job_id}"},
-                 {"text": "Скасувати", "callback_data": f"wf:c:{job_id}"}]]
-    for index, (task_id, task) in enumerate(job["tasks"].items()):
-        if task["status"] == "COMPLETED" and task["approval"] == "PENDING":
-            keyboard.append([{"text": f"Схвалити {task_id}", "callback_data": f"wf:a:{job_id}:{index}:{task.get('revision', 1)}"},
-                             {"text": f"Відхилити {task_id}", "callback_data": f"wf:n:{job_id}:{index}:{task.get('revision', 1)}"}])
-        definition = next(item for item in job["definition"]["tasks"] if item["id"] == task_id)
-        if definition.get("type") in {"text_generation", "script"} and job["status"] in {"IN_PROGRESS", "PAUSED"}:
-            keyboard.append([{"text": f"Правки {task_id}", "callback_data": f"wf:e:{job_id}:{index}:{task.get('revision', 1)}"}])
+    from modules.telegram.menus import workflow_controls
+    keyboard = workflow_controls(job_id, job)
     from core.logging_config import secret_redact
     errors = "".join(f"\n{key}: {secret_redact(task['error'])[:300]}" for key, task in status["tasks"].items() if task.get("error"))
-    TelegramAdapter().send_message(chat_id, f"Workflow {job_id}\nСтан: {status['status']}\nПрогрес: {status['progress']}%{errors}", {"inline_keyboard": keyboard})
+    TelegramAdapter().send_message(chat_id, f"Workflow {job_id}\nСтан: {status['status']}\nПрогрес: {status['progress']}%{errors}", keyboard)
     return {"job_id": job_id, **status}
 
 

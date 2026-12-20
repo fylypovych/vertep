@@ -173,38 +173,22 @@ class WorkflowRegistry:
             if job.workflow == reference
         ]
         ref_workflow = reference_workflow_path()
-        character_root = Path(os.getenv("CHARACTERS_ROOT", "characters"))
+        from .module.gateway import call_module
+        from .configuration import load_character
+        answer = call_module("characters", "GET", "/characters")
+        if not answer or answer[0] != 200 or not isinstance(answer[1], list):
+            raise ValueError("Characters module is unavailable")
         dependent_characters = []
-        if character_root.exists():
-            for directory in sorted(character_root.iterdir(), key=lambda p: p.name):
-                if not directory.is_dir():
-                    continue
-                configured_workflow: str | None = None
-                matched_explicit = False
-                for fname in ("generation.json", "character.json"):
-                    fpath = directory / fname
-                    if fpath.exists():
-                        try:
-                            data = json.loads(fpath.read_text(encoding="utf-8"))
-                            wf_val = data.get("workflow")
-                            if wf_val and configured_workflow is None:
-                                configured_workflow = wf_val
-                            if wf_val == reference and not matched_explicit:
-                                dependent_characters.append(
-                                    {"character_id": directory.name, "field": fname.replace(".json", "")}
-                                )
-                                matched_explicit = True
-                        except Exception:
-                            pass
-                if (
-                    not matched_explicit
-                    and reference == ref_workflow
-                    and (not configured_workflow or configured_workflow == DEFAULT_IMAGE_WORKFLOW)
-                    and list_references(directory.name)
-                ):
-                    dependent_characters.append(
-                        {"character_id": directory.name, "field": "references", "automatic": True}
-                    )
+        for item in answer[1]:
+            cid = item["id"]
+            profile = load_character(None, cid)
+            workflow = profile.generation.get("workflow")
+            if reference in (workflow, profile.workflow):
+                dependent_characters.append({"character_id": cid,
+                                             "field": "generation" if workflow == reference else "character"})
+            elif (reference == ref_workflow and (workflow or profile.workflow or DEFAULT_IMAGE_WORKFLOW)
+                  == DEFAULT_IMAGE_WORKFLOW and list_references(cid)):
+                dependent_characters.append({"character_id": cid, "field": "references", "automatic": True})
 
         automatic_usage = []
         if reference == ref_workflow:

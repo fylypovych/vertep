@@ -30,6 +30,9 @@ from core.repository import FileRepository
 from tests.telegram_patching import patch_telegram
 
 
+pytestmark = pytest.mark.usefixtures("video_revision_profile")
+
+
 def _write(path: Path, content: bytes = b"image-bytes") -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(content)

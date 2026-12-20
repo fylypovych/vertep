@@ -42,13 +42,6 @@ def test_owner_non_owner_and_admin_through_the_gateway_in_the_browser(module_run
         "setup_action": "install_core", "installation_name": "CORE", "username": "admin", "password": PASSWORD,
         "password_confirmation": PASSWORD, "ai_backend": "skip"})
     assert done.status_code == 200, done.text
-    for brand in ("brand-a", "brand-b"):
-        assert api.post("/api/brands", json={"id": brand, "name": brand}).status_code == 200
-    for user, brand in (("mod-a", "brand-a"), ("mod-b", "brand-b")):
-        created = api.post("/api/settings/users", json={"user": user, "role": "moderator", "brands": [brand],
-                                                        "password": f"{user}-password-123"})
-        assert created.status_code == 200, created.text
-
     # -- the node that runs the module container: enrollment and its own service ----
     from core.node_registry import create_node_csr
     from core.version import WORKER_API
@@ -72,6 +65,15 @@ def test_owner_non_owner_and_admin_through_the_gateway_in_the_browser(module_run
     server = ThreadingHTTPServer(("127.0.0.1", 0), characters_module.Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     inventory = [{**bundled_manifest("characters"), "ready": True, "endpoint": f"http://127.0.0.1:{server.server_address[1]}"}]
+    from pathlib import Path
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "modules" / "brands"))
+    import brands_module
+    monkeypatch.setattr(brands_module, "CORE", url)
+    monkeypatch.setattr(brands_module, "_state", {"connection": None, "store": None})
+    brand_server = ThreadingHTTPServer(("127.0.0.1", 0), brands_module.Handler)
+    threading.Thread(target=brand_server.serve_forever, daemon=True).start()
+    inventory.append({**bundled_manifest("brands"), "ready": True,
+                      "endpoint": f"http://127.0.0.1:{brand_server.server_port}"})
     stop = threading.Event()
 
     def heartbeat():
@@ -105,6 +107,23 @@ def test_owner_non_owner_and_admin_through_the_gateway_in_the_browser(module_run
         for target in (characters_logic, characters_module):
             monkeypatch.setattr(target, "TOKEN", issued.json()["token"])
         characters_logic.CharactersModule()  # provisions its tables in its own schema via CORE credentials
+
+        registry = "/api/nodes/module-registry"
+        assert api.post(registry + "/lifecycle/install", json={"bundled": "brands"}).status_code == 200
+        assert api.put(registry + "/placement/brands", json={"node_ids": ["cpu-node"]}).status_code == 200
+        activated = api.post(registry + "/lifecycle/activate", json={"module_id": "brands"})
+        assert activated.status_code == 200, activated.text
+        issued = httpx.post(url + "/api/modules/token", headers=node_auth, timeout=30,
+                            json={"node_name": "cpu-node", "module_id": "brands"})
+        assert issued.status_code == 200, issued.text
+        monkeypatch.setattr(brands_module, "TOKEN", issued.json()["token"])
+        assert heartbeat().status_code == 200
+        for brand in ("brand-a", "brand-b"):
+            assert api.post("/api/brands", json={"id": brand, "name": brand}).status_code == 200
+        for user, brand in (("mod-a", "brand-a"), ("mod-b", "brand-b")):
+            created = api.post("/api/settings/users", json={"user": user, "role": "moderator", "brands": [brand],
+                                                            "password": f"{user}-password-123"})
+            assert created.status_code == 200, created.text
 
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch()
@@ -218,3 +237,7 @@ def test_owner_non_owner_and_admin_through_the_gateway_in_the_browser(module_run
         reporter.join(timeout=5)
         server.shutdown()
         server.server_close()
+        brand_server.shutdown()
+        brand_server.server_close()
+        if brands_module._state["connection"]:
+            brands_module._state["connection"].close()

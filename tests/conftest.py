@@ -748,6 +748,8 @@ def module_pages_active(request, monkeypatch):
     if not request.node.get_closest_marker("strict_module_pages"):
         from core.module import navigation
         from tests.module_menu import with_official_pages
+        from tests.profile_modules import install
+        install(monkeypatch.setattr)
         real = navigation.navigation
         monkeypatch.setattr(navigation, "module_ready", lambda module_id: True)
         monkeypatch.setattr(navigation, "navigation", lambda: with_official_pages(real()))
@@ -782,3 +784,12 @@ def legacy_channel_allowance(request, monkeypatch):
                         if channel is not None and channel.channel_id.startswith("legacy-")
                         else original_mode(channel, stored))
     yield
+
+
+@pytest.fixture
+def video_revision_profile(tmp_path, monkeypatch):
+    """Provide the profile requested by the video revision suites through their test module."""
+    from core.configuration import CharacterConfig, save_character
+    root = tmp_path / "characters"
+    monkeypatch.setenv("CHARACTERS_ROOT", str(root))
+    save_character(root, CharacterConfig(id="test_char", name="Revision fixture"))

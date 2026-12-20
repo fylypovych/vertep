@@ -24,7 +24,7 @@ def _image_task_for(job: Job, storyboard_version: int, scene, image_version: int
         "prompt": prompt, "topic": prompt, "workflow": workflow,
         "priority": job.priority, "min_vram_mb": job.min_vram_mb, "task_id": None,
         # The preview must show the character: same references as the scene images.
-        **reference_task_fields(job.character_id, workflow, "image"),
+        **reference_task_fields(job.character_id, workflow, "image", job=job),
     }
 
 

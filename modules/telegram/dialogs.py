@@ -76,3 +76,28 @@ def send_nodes_list(adapter, chat_id: str, nodes: list, confirm_prefix: str) -> 
                           "callback_data": f"{confirm_prefix}:{node_id}"}])
     keyboard.append([{"text": "❌ Скасувати", "callback_data": "sys_cancel"}])
     return adapter.send_message(chat_id, "Оберіть вузол:", reply_markup={"inline_keyboard": keyboard})
+
+
+def send_restart_menu(adapter, chat_id):
+    keyboard = {"inline_keyboard": [
+        [{"text": "🔁 Core", "callback_data": "sys_restart_core"},
+         {"text": "🔁 Worker", "callback_data": "sys_restart_worker"}],
+        [{"text": "❌ Скасувати", "callback_data": "sys_cancel"}],
+    ]}
+    return adapter.send_message(
+        chat_id, "Оберіть що перезапустити:", reply_markup=keyboard
+    )
+
+
+def send_test_menu(adapter, chat_id):
+    keyboard = {
+        "inline_keyboard": [
+            [{"text": "⚡ Швидкий", "callback_data": "sys_test_quick"},
+             {"text": "📋 Повний", "callback_data": "sys_test_full"}],
+            [{"text": "🖥 Тест вузла", "callback_data": "sys_test_node"}],
+            [{"text": "❌ Скасувати", "callback_data": "sys_cancel"}],
+        ]
+    }
+    return adapter.send_message(
+        chat_id, "Оберіть тип тесту:", reply_markup=keyboard
+    )

@@ -32,6 +32,9 @@ from core.pipeline import JobStore
 # Helpers
 # ---------------------------------------------------------------------------
 
+pytestmark = pytest.mark.usefixtures("video_revision_profile")
+
+
 def _write_file(path: Path, content: bytes = b"fake video") -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(content)

@@ -1,19 +1,11 @@
 """Reference images attached to a character and used as the default likeness sample."""
 
-import hashlib
-import os
-import re
+import base64
 from urllib.parse import quote
-from pathlib import Path
 
 MAX_REFERENCES = 5
 MAX_BYTES = 10 * 1024 * 1024
 _SIGNATURES = ((b"\x89PNG\r\n\x1a\n", ".png"), (b"\xff\xd8\xff", ".jpg"))
-_SAFE_NAME = re.compile(r"[a-f0-9]{16}\.(png|jpg|webp)")
-
-
-def _directory(character_id: str) -> Path:
-    return Path(os.getenv("CHARACTERS_ROOT", "characters")) / character_id / "references"
 
 
 def _suffix(data: bytes) -> str | None:
@@ -29,15 +21,13 @@ def _module_get(route: str, *, raw: bool = False):
     """A READY Characters module's answer (#499: module characters live in its own volume)."""
     import httpx
 
-    from .module.gateway import call_module, module_registered
+    from .module.gateway import call_module
     try:
         answer = call_module("characters", "GET", route, raw=raw)
     except (httpx.HTTPError, ValueError) as error:
         raise ValueError("Characters module is unavailable") from error
     if answer is None:
-        if module_registered("characters"):
-            raise ValueError("Characters module is unavailable")
-        return None
+        raise ValueError("Characters module is unavailable")
     if answer[0] == 404:
         return b"" if raw else []
     if answer[0] != 200 or answer[1] is None:
@@ -57,12 +47,7 @@ def list_references(character_id: str) -> list[dict]:
                 for item in (listed if isinstance(listed, list) else [])
                 if isinstance(item, dict) and isinstance(item.get("filename"), str)
                 and _safe_reference(item["filename"]) and isinstance(item.get("sha256"), str)]
-    directory = _directory(character_id)
-    if not directory.is_dir():
-        return []
-    return [{"filename": path.name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-             "size": path.stat().st_size}
-            for path in sorted(directory.iterdir()) if _SAFE_NAME.fullmatch(path.name)]
+    return []
 
 
 def save_reference(character_id: str, data: bytes) -> dict:
@@ -71,17 +56,12 @@ def save_reference(character_id: str, data: bytes) -> dict:
         raise ValueError("Підтримуються лише зображення PNG, JPEG або WebP")
     if len(data) > MAX_BYTES:
         raise ValueError("Зображення більше за 10 МБ")
-    digest = hashlib.sha256(data).hexdigest()
-    name = f"{digest[:16]}{suffix}"
-    directory = _directory(character_id)
-    existing = {item["filename"] for item in list_references(character_id)}
-    if name not in existing and len(existing) >= MAX_REFERENCES:
-        raise ValueError(f"Можна прикріпити не більше {MAX_REFERENCES} зображень")
-    directory.mkdir(parents=True, exist_ok=True)
-    temporary = directory / f".{name}.tmp"
-    temporary.write_bytes(data)
-    temporary.replace(directory / name)
-    return {"filename": name, "sha256": digest, "size": len(data)}
+    from .module.gateway import call_module
+    answer = call_module("characters", "POST", f"/characters/{quote(character_id, safe='')}/references",
+                         json_body={"data_base64": base64.b64encode(data).decode("ascii")})
+    if not answer or answer[0] not in {200, 201}:
+        raise ValueError("Characters module could not save the reference")
+    return answer[1]
 
 
 def reference_bytes(character_id: str, filename: str) -> bytes | None:
@@ -89,14 +69,48 @@ def reference_bytes(character_id: str, filename: str) -> bytes | None:
     if not _safe_reference(filename):
         return None
     data = _module_get(f"/characters/{quote(character_id, safe='')}/references/{quote(filename, safe='')}", raw=True)
-    if data is not None:
-        return data if isinstance(data, bytes) and _suffix(data) else None
-    path = reference_path(character_id, filename)
-    return path.read_bytes() if path is not None else None
+    return data or None
 
 
-def reference_path(character_id: str, filename: str) -> Path | None:
-    if not _SAFE_NAME.fullmatch(filename):
-        return None
-    path = _directory(character_id) / filename
-    return path if path.is_file() else None
+def capture_references(character_id: str) -> list[tuple[dict, bytes]]:
+    """Freeze verified generation inputs before admitting a job."""
+    import hashlib
+
+    inputs = []
+    for item in list_references(character_id):
+        data = reference_bytes(character_id, item["filename"])
+        if not data or hashlib.sha256(data).hexdigest() != item["sha256"]:
+            raise ValueError("Character reference changed during job creation")
+        inputs.append((item, data))
+    return inputs
+
+
+def job_references(job) -> list[dict]:
+    from .configuration import job_profile_path
+    import json
+
+    path = job_profile_path(job)
+    if path.is_file():
+        saved = json.loads(path.read_bytes()).get("references")
+        if saved is not None:
+            return saved
+    return list_references(job.character_id)
+
+
+def job_reference_bytes(job, filename: str) -> bytes | None:
+    from .configuration import job_profile_path
+    import hashlib
+    import json
+
+    path = job_profile_path(job)
+    if path.is_file():
+        saved = json.loads(path.read_bytes()).get("references")
+        if saved is not None:
+            for index, item in enumerate(saved):
+                if item["filename"] == filename:
+                    data = (path.with_suffix(".refs") / str(index)).read_bytes()
+                    if hashlib.sha256(data).hexdigest() != item["sha256"]:
+                        raise ValueError("Stored character reference is corrupt")
+                    return data
+            return None
+    return reference_bytes(job.character_id, filename)

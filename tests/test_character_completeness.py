@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 import core.telegram.job_callbacks as callbacks
 from core.app import app
 from core.configuration import (REQUIRED_CHARACTER_FILES, DefaultCharacterError,
-                                IncompleteCharacterError, default_character_id, load_character,
+                                IncompleteCharacterError, default_character_id, load_character, read_import_profile,
                                 missing_character_files)
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -44,14 +44,14 @@ def test_each_required_file_is_detected(tmp_path, absent):
 
 def test_valid_catalog_character_is_complete():
     assert missing_character_files(ROOT / "characters", "did_samogon") == []
-    load_character(ROOT / "characters", "did_samogon", require_complete=True)
+    read_import_profile(ROOT / "characters", "did_samogon", require_complete=True)
 
 
 def test_strict_load_names_the_missing_files(catalog):
     with pytest.raises(IncompleteCharacterError, match="visual.json, generation.json, publishing.json"):
-        load_character(catalog, "partial-char", require_complete=True)
+        read_import_profile(catalog, "partial-char", require_complete=True)
     # An explicit id keeps loading as before: persisted jobs do not regress.
-    assert load_character(catalog, "partial-char").id == "partial-char"
+    assert read_import_profile(catalog, "partial-char", require_complete=False).id == "partial-char"
 
 
 def test_listing_does_not_offer_an_incomplete_character(catalog):
@@ -136,7 +136,7 @@ def test_existing_job_of_an_incomplete_character_is_still_readable(catalog):
         response = TestClient(app).get(f"/api/jobs/{job.job_id}")
         assert response.status_code == 200
         assert response.json()["character_id"] == "partial-char"
-        assert load_character(catalog, "partial-char").id == "partial-char"
+        assert read_import_profile(catalog, "partial-char", require_complete=False).id == "partial-char"
     finally:
         store.delete(job.job_id)
 

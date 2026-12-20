@@ -86,6 +86,7 @@ def test_telegram_offers_no_brand_or_character_choice_without_the_modules(monkey
     adapter = Mock()
     patch_telegram(monkeypatch, "TelegramAdapter", lambda: adapter)
     patch_telegram(monkeypatch, "is_admin_chat", lambda chat_id: False)
+    monkeypatch.setenv("TELEGRAM_ALLOWED_CHAT_IDS", "77")
     message = {"text": "Нова тема", "chat": {"id": "77"}, "message_id": 5}
     handlers._handle_telegram_message("77", "5", "Нова тема", message)
     text = adapter.send_message.call_args[0][1]

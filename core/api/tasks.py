@@ -666,7 +666,7 @@ def save_task_secrets(task_id: str, payload: dict, request: Request):
 @router.get("/api/tasks/{task_id}/character-references/{filename}")
 def task_character_reference(task_id: str, filename: str, request: Request):
     """Serve a character reference to the node currently running that character's task."""
-    from ..character_references import reference_bytes
+    from ..character_references import job_reference_bytes
     node_name = request.headers.get("x-vertep-node", "")
     if not node_name or not _valid_worker_request(node_name, request):
         raise HTTPException(401, "Token is not valid for this worker")
@@ -679,7 +679,7 @@ def task_character_reference(task_id: str, filename: str, request: Request):
             not task_queue.inflight_active(task_id)
             or not any(ref["filename"] == filename for ref in operation["references"])):
         raise HTTPException(403, "Reference is not approved for this attempt")
-    data = reference_bytes(job.character_id, filename)
+    data = job_reference_bytes(job, filename)
     if data is None:
         raise HTTPException(404, "Reference not found")
     return Response(data, media_type="application/octet-stream")

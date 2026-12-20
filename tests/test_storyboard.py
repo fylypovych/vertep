@@ -41,6 +41,8 @@ def job_store(tmp_path, monkeypatch):
         json.dumps({"id": "hero", "name": "Герой"}, ensure_ascii=False), encoding="utf-8"
     )
     (character / "system_prompt.txt").write_text("Говори українською", encoding="utf-8")
+    for name in ("generation", "voice", "visual", "publishing"):
+        (character / f"{name}.json").write_text("{}")
     brand = tmp_path / "brands" / "brand01"
     brand.mkdir(parents=True)
     (brand / "brand.json").write_text(

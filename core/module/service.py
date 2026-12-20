@@ -75,8 +75,10 @@ class ModuleReadiness:
     def __call__(self, manifest) -> bool:
         if manifest.module_id == "telegram":
             from .lifecycle import bundled_manifest
-            from modules.telegram.polling import TelegramPollingService
-            ready = manifest.version == bundled_manifest("telegram")["version"] and callable(TelegramPollingService.start)
+            from .gateway import telegram_route
+            from modules.telegram.bot import run
+            ready = (manifest.version == bundled_manifest("telegram")["version"]
+                     and callable(run) and telegram_route({"text": "/start"}) == "/messages/welcome")
             self._diagnostic.reason = "" if ready else "Telegram polling version mismatch"
             return ready
         if manifest.module_id == "real_tests":

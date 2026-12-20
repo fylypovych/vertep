@@ -85,6 +85,10 @@ def test_ip_adapter_automatic_usage_and_delete_guard(tmp_path, monkeypatch):
     c_plain.mkdir()
     (c_plain / "character.json").write_text(json.dumps({"id": "hero_plain", "workflow": "workflows/image/demo.json"}))
 
+    from core.configuration import CharacterConfig, save_character
+    for folder in (c_ref, c_custom, c_plain):
+        save_character(char_root, CharacterConfig(id=folder.name, name=folder.name,
+                       workflow="workflows/image/custom.json" if folder == c_custom else "workflows/image/demo.json"))
     monkeypatch.setenv("CHARACTERS_ROOT", str(char_root))
     save_reference("hero_ref", _PNG)
     save_reference("hero_custom", _PNG)

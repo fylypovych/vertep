@@ -51,10 +51,10 @@ def _task_for(job, scene=None) -> dict:
         "script": script,
         "task_id": task_id,
         "scene_id": scene_id,
-        **reference_task_fields(job.character_id, workflow, job.task_type)}
+        **reference_task_fields(job.character_id, workflow, job.task_type, job=job)}
 
 
-def reference_task_fields(character_id: str, workflow: str, task_type: str) -> dict:
+def reference_task_fields(character_id: str, workflow: str, task_type: str, *, job=None) -> dict:
     """Attach the character's references to its image tasks by default.
 
     A character with references must not be rendered by the plain default workflow, which
@@ -62,8 +62,8 @@ def reference_task_fields(character_id: str, workflow: str, task_type: str) -> d
     """
     if task_type != "image":
         return {}
-    from ...character_references import list_references
-    references = list_references(character_id)
+    from ...character_references import job_references, list_references
+    references = job_references(job) if job is not None else list_references(character_id)
     if not references:
         return {}
     if workflow == "workflows/image/demo.json":

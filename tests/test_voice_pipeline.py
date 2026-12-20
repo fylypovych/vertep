@@ -85,7 +85,7 @@ def _write_character(root: Path, character_id: str) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
     complete_character(directory)
     (directory / "character.json").write_text(
-        json.dumps({"name": "Voice Char", "language": "uk"}), encoding="utf-8")
+        json.dumps({"id": character_id, "name": "Voice Char", "language": "uk"}), encoding="utf-8")
     (directory / "voice.json").write_text(json.dumps({
         "provider": "mock", "voice": "uk", "language": "uk",
         "model": "uk_male", "speed": 160}), encoding="utf-8")

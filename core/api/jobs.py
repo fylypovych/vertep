@@ -28,8 +28,7 @@ from adapters.providers import providers
 from ..module.gateway import call_module
 from ..module.navigation import require_module
 from ..artifacts import register_artifact, verify_artifact, verify_artifacts, write_manifest
-from ..configuration import (CharacterConfig, DefaultCharacterError, default_character_id, load_character,
-                             missing_character_files)
+from ..configuration import DefaultCharacterError, default_character_id, load_character
 from ..dispatcher import can_retry
 from ..file_validation import validate_signature
 from ..models import (JobCreate, JobStatus, JobUpdate, StageName, StageStatus,
@@ -80,7 +79,7 @@ def public_video(job_id: str, version: int, expires: int, signature: str):
     return FileResponse(path, media_type="video/mp4")
 
 
-def _check_character_module(character_id: str, brand_id: str) -> str | None:
+def _check_character_module(character_id: str, brand_id: str) -> str:
     """#499: with the Characters module READY it is the one library. A new job uses
     a character only if its owner brand runs it or the owner made it active for
     collaboration, with a complete profile. Existing/running jobs and pending
@@ -91,29 +90,29 @@ def _check_character_module(character_id: str, brand_id: str) -> str | None:
     except (httpx.HTTPError, ValueError) as error:
         raise HTTPException(503, "Characters module is unavailable") from error
     if answer is None:
-        return None  # the optional module is not in use: configuration characters only
+        raise HTTPException(503, "Characters module is unavailable")
     status, body = answer
     if status != 200 or not isinstance(body, dict):
         raise HTTPException(503, "Characters module is unavailable")
     if body.get("allowed") is not True:
         reasons = [str(item) for item in body.get("reasons") or []] or ["not allowed"]
+        if reasons == ["Character not found"]:
+            raise HTTPException(400, "Character not found")
         raise HTTPException(422, f"Character {character_id!r} cannot be used by brand {brand_id!r}: {'; '.join(reasons)}")
     owner = body.get("owner_brand_id")
-    return owner if isinstance(owner, str) and owner else None
+    if not isinstance(owner, str) or not owner:
+        raise HTTPException(422, "Персонаж не має бренду-власника. Виберіть його під час імпорту.")
+    return owner
 
 
-def _load_character_for_job(characters_root: Path, character_id: str) -> CharacterConfig:
-    """Load a job profile from CORE storage or the Characters module."""
+def _create_with_profile(*args, profile):
+    from ..brand_store import BrandStoreError
+    from ..configuration import GenerationInputsUnavailable
+
     try:
-        return load_character(characters_root, character_id)
-    except (OSError, ValueError):
-        answer = call_module("characters", "GET", f"/characters/{quote(character_id, safe='')}")
-        if answer is None:
-            raise
-        status, profile = answer
-        if status != 200 or not isinstance(profile, dict) or profile.get("id") != character_id:
-            raise
-        return CharacterConfig.model_validate(profile)
+        return store.create(*args, profile=profile)
+    except (BrandStoreError, GenerationInputsUnavailable) as error:
+        raise HTTPException(503, "Не вдалося отримати дані Characters або Brands. Спробуйте ще раз.") from error
 
 
 @router.post("/api/jobs")
@@ -138,11 +137,6 @@ def create_job_record(request: JobCreate, http_request: Request | None = None, *
         except DefaultCharacterError as error:
             raise HTTPException(422, str(error)) from error
     character_owner = _check_character_module(request.character_id, request.brand_id)
-    # i.0.0.4.85: a new job never starts from an incomplete character (§3.2), also
-    # when it is named explicitly; reading existing jobs stays permissive.
-    missing = [] if character_owner else missing_character_files(Path(os.getenv("CHARACTERS_ROOT", "characters")), request.character_id)
-    if missing and (Path(os.getenv("CHARACTERS_ROOT", "characters")) / request.character_id).is_dir():
-        raise HTTPException(422, f"Character {request.character_id!r} is incomplete: missing {', '.join(missing)}")
     if request.workflow_template:
         from core.workflow.runtime import workflow_runtime
         runtime = workflow_runtime()
@@ -162,7 +156,7 @@ def create_job_record(request: JobCreate, http_request: Request | None = None, *
             raise HTTPException(422, str(error)) from error
         return {"job_id": job_id, "workflow_template": request.workflow_template, **runtime.engine.get_job_status(job_id)}
     try:
-        character = _load_character_for_job(Path(os.getenv("CHARACTERS_ROOT", "characters")), request.character_id)
+        character = load_character(None, request.character_id)
     except Exception as error:
         raise HTTPException(400, f"Invalid character configuration: {error}") from error
     generation = character.generation
@@ -178,10 +172,10 @@ def create_job_record(request: JobCreate, http_request: Request | None = None, *
         raise HTTPException(400, f"Invalid workflow: {error}") from error
     from core.workflows import workflow_min_vram_mb
     request.min_vram_mb = max(request.min_vram_mb, workflow_min_vram_mb(request.workflow))
-    job = store.create(request.topic, request.character_id, request.priority, request.source,
+    job = _create_with_profile(request.topic, request.character_id, request.priority, request.source,
                        request.task_type, request.min_vram_mb, request.brand_id, request.workflow,
                        request.aspect_ratio, request.output_preset, request.scheduled_for,
-                       request.required_tags, profile=character if character_owner else None)
+                       request.required_tags, profile=character)
     if character_owner and character_owner != job.brand_id:
         # Material of another brand's character: publication needs that brand's approval.
         job.character_owner_brand = character_owner
@@ -297,7 +291,6 @@ def create_job_from_scenario_snapshot(
         for cid in (scene.get("characters") or []) if isinstance(scene, dict) else []:
             if isinstance(cid, str) and cid and cid not in scene_characters:
                 scene_characters.append(cid)
-    # The IDs name directories under CHARACTERS_ROOT: the module supplies them, CORE checks them.
     from ..configuration import SAFE_ID
     for cid in [character_id, *scene_characters]:
         if cid is not None and (not isinstance(cid, str) or not SAFE_ID.fullmatch(cid)):
@@ -309,20 +302,13 @@ def create_job_from_scenario_snapshot(
         except DefaultCharacterError as error:
             raise HTTPException(422, str(error)) from error
     all_chars = [primary_char, *[c for c in scene_characters if c != primary_char]]
-    characters_root = Path(os.getenv("CHARACTERS_ROOT", "characters"))
-    primary_owner = None
     foreign_owners: list[str] = []
     for cid in all_chars:
         owner = _check_character_module(cid, brand_id)
-        if cid == primary_char:
-            primary_owner = owner
-        missing = [] if owner else missing_character_files(characters_root, cid)
-        if missing and (characters_root / cid).is_dir():
-            raise HTTPException(422, f"Character {cid!r} is incomplete: missing {', '.join(missing)}")
         if owner and owner != brand_id and owner not in foreign_owners:
             foreign_owners.append(owner)
     try:
-        character = _load_character_for_job(characters_root, primary_char)
+        character = load_character(None, primary_char)
     except Exception as error:
         raise HTTPException(400, f"Invalid character configuration: {error}") from error
     generation = character.generation
@@ -379,10 +365,10 @@ def create_job_from_scenario_snapshot(
                         and src.get("scenario_id") == scenario_id
                         and src.get("version") == int(version)):
                     return existing
-        job = store.create(
+        job = _create_with_profile(
             resolved_topic, primary_char, int(priority), f"scenario:{scenario_id}:v{version}",
             task_type, min_vram_mb, brand_id, workflow, resolved_aspect, resolved_preset,
-            profile=character if primary_owner else None,
+            profile=character,
         )
         sb_version = StoryboardVersion(
             version=1,
@@ -1337,7 +1323,7 @@ class LoraTrainingRequest(BaseModel):
 @router.post("/api/jobs/{job_id}/lora-training", status_code=202)
 def train_job_character_lora(job_id: str, request: LoraTrainingRequest):
     from adapters.lora_training import validate_base_model
-    from ..character_references import list_references
+    from ..character_references import job_references
     from .media_operations import enqueue_operation
 
     job = store.jobs.get(job_id)
@@ -1347,7 +1333,7 @@ def train_job_character_lora(job_id: str, request: LoraTrainingRequest):
         model = validate_base_model(request.base_model)
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
-    refs = list_references(job.character_id)
+    refs = job_references(job)
     if not refs or len(refs) > 32:
         raise HTTPException(422, "LoRA requires between 1 and 32 character references")
     return enqueue_operation(job, "lora_train", {
@@ -1367,7 +1353,7 @@ class LipSyncRequest(BaseModel):
 @router.post("/api/jobs/{job_id}/lip-sync", status_code=202)
 def lipsync_job_audio(job_id: str, request: LipSyncRequest):
     from adapters.providers.lipsync_backends import PORTRAIT_SUFFIXES
-    from ..character_references import list_references
+    from ..character_references import job_references
     from .media_operations import enqueue_operation, input_artifact, verified_voice_contract
 
     job = store.jobs.get(job_id)
@@ -1375,7 +1361,7 @@ def lipsync_job_audio(job_id: str, request: LipSyncRequest):
         raise HTTPException(404, "Job not found")
     audio = input_artifact(job, request.audio_artifact_id, {".wav"})
     contract = verified_voice_contract(job, audio)
-    portrait = next((ref for ref in list_references(job.character_id)
+    portrait = next((ref for ref in job_references(job)
                      if Path(ref["filename"]).suffix.lower() in PORTRAIT_SUFFIXES
                      and request.portrait_filename in {None, ref["filename"]}), None)
     if portrait is None:

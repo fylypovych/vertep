@@ -72,6 +72,8 @@ def _watch_for_restart_ack(node_name: str) -> None:
 
 
 def main() -> None:
+    from tests.profile_modules import install as install_profiles
+    install_profiles(setattr)
     mode = sys.argv[1]
     if mode == "fixtures":
         _install_fixtures()

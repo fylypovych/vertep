@@ -1,10 +1,10 @@
 schema_version: "2.0"
 name: telegram
-version: "0.0.0.1"
+version: "0.0.0.2"
 min_core_version: "0.0.6.9"
 label: Telegram
 capabilities: [telegram]
-entrypoint: modules.telegram.polling:TelegramPollingService
+entrypoint: modules.telegram.bot:run
 depends_on: []
 resources: {min_vram_mb: 0, cpu_cores: 1, ram_mb: 256, gpu_required: false}
 description: Приймання повідомлень і діалоги Telegram.

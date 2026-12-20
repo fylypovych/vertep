@@ -62,10 +62,8 @@ async def lifespan(_app):
         logging.getLogger(__name__).exception("Secret store migration failed; the file was kept")
     # Issue 32: migrate ephemeral characters/brands/workflows to persistent storage on startup.
     try:
-        from .persistent_data import ensure_persistent_user_data, persistent_characters_root, persistent_brands_root, workflows_persistent_root
+        from .persistent_data import ensure_persistent_user_data, workflows_persistent_root
         res = ensure_persistent_user_data()
-        os.environ.setdefault("CHARACTERS_ROOT", str(persistent_characters_root()))
-        os.environ.setdefault("BRANDS_ROOT", str(persistent_brands_root()))
         os.environ.setdefault("WORKFLOWS_ROOT", str(workflows_persistent_root()))
         # Re-point the already-imported registry if it was created with the old fallback.
         try:
