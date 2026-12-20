@@ -26,6 +26,7 @@ jobs:
       base: ${{ github.event.pull_request.base.sha || steps.base.outputs.sha }}
       moneyprinter: ${{ steps.filter.outputs.moneyprinter }}
       bootstrap: ${{ steps.filter.outputs.bootstrap }}
+      deployment-lifecycle: ${{ steps.filter.outputs.deployment-lifecycle }}
       media: ${{ steps.filter.outputs.media }}
       core: ${{ steps.filter.outputs.core }}
       gpu: ${{ steps.filter.outputs.gpu }}
@@ -62,7 +63,8 @@ jobs:
           # The suite covers every component, not only CORE. Unknown/shared changes
           # must keep coverage; docs and separately run browser tests need not run it.
           outputs = dict(impact["ci"])
-          outputs["local-contracts"] = impact["full_suite"] or bool(impact["components"])
+          outputs["local-contracts"] = impact["full_suite"] or bool(impact["components"] or impact["tests"])
+          outputs["deployment-lifecycle"] = impact["deployment_lifecycle"]
           outputs["character-engine"] = impact["full_suite"] or bool({"characters", "character_engine"} & set(impact["components"]))
           for name, enabled in outputs.items():
               print(f"{name}={str(enabled).lower()}")
@@ -326,7 +328,7 @@ jobs:
 
   fleet-persistence-runtime-acceptance:
     needs: changes
-    if: inputs.full || needs.changes.outputs.core == 'true' || needs.changes.outputs.database == 'true' || needs.changes.outputs.infrastructure == 'true' || needs.changes.outputs.bootstrap == 'true' || needs.changes.outputs.web-ui == 'true'
+    if: inputs.full || needs.changes.outputs.core == 'true' || needs.changes.outputs.database == 'true' || needs.changes.outputs.infrastructure == 'true' || needs.changes.outputs.bootstrap == 'true' || needs.changes.outputs.deployment-lifecycle == 'true' || needs.changes.outputs.web-ui == 'true'
     # #378/#379: these two remaining boundaries need a real PostgreSQL epoch,
     # Linux process groups and Docker-backed healthy CORE dependencies.  They
     # are fail-closed rather than local skips.
@@ -418,7 +420,7 @@ jobs:
 
   fleet-rollout-acceptance:
     needs: changes
-    if: inputs.full || needs.changes.outputs.core == 'true' || needs.changes.outputs.database == 'true' || needs.changes.outputs.infrastructure == 'true' || needs.changes.outputs.bootstrap == 'true'
+    if: inputs.full || needs.changes.outputs.core == 'true' || needs.changes.outputs.database == 'true' || needs.changes.outputs.infrastructure == 'true' || needs.changes.outputs.bootstrap == 'true' || needs.changes.outputs.deployment-lifecycle == 'true'
     # Rollout half of the fleet matrix, apart so both halves finish sooner. The same
     # tests and the same fail-closed settings as fleet-persistence-runtime-acceptance.
     # Two parts of near-equal length: the workers-first test alone takes about 5 minutes.
@@ -479,7 +481,7 @@ jobs:
 
   fleet-cancel-path-acceptance:
     needs: changes
-    if: inputs.full || needs.changes.outputs.core == 'true' || needs.changes.outputs.database == 'true' || needs.changes.outputs.infrastructure == 'true' || needs.changes.outputs.bootstrap == 'true'
+    if: inputs.full || needs.changes.outputs.core == 'true' || needs.changes.outputs.database == 'true' || needs.changes.outputs.infrastructure == 'true' || needs.changes.outputs.bootstrap == 'true' || needs.changes.outputs.deployment-lifecycle == 'true'
     # #396: cancelling an active standard apply shut the hosted runner down mid-run.
     # These tests run apart from the fleet job, with every kill/tgkill syscall audited
     # and streamed live, so the log names the sender and target even if the runner dies.
@@ -719,7 +721,7 @@ jobs:
 
   bootstrap-lifecycle-acceptance:
     needs: changes
-    if: inputs.full || needs.changes.outputs.bootstrap == 'true'
+    if: inputs.full || needs.changes.outputs.bootstrap == 'true' || needs.changes.outputs.deployment-lifecycle == 'true'
     # #384/#388 B2: the executor trust matrix runs inside a linux/<arch> container
     # (QEMU for arm64); the Docker apply executor runs on the host daemon.
     # B1 publication and B3 host TLS remain separate gates.
@@ -758,7 +760,7 @@ jobs:
 
   ubuntu-bootstrap-lifecycle:
     needs: changes
-    if: inputs.full || needs.changes.outputs.bootstrap == 'true'
+    if: inputs.full || needs.changes.outputs.bootstrap == 'true' || needs.changes.outputs.deployment-lifecycle == 'true'
     # #388 B3: run the real bootstrap.sh on a disposable Ubuntu 24.04 runner:
     # pinned container runtime, latest published signed release, HTTPS handshake,
     # certificate renewal picked up by the proxy reload, data/credentials kept

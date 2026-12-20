@@ -24,6 +24,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -71,16 +72,36 @@ def _mp4_video(tmp_path, name="video.mp4", size=128) -> bytes:
     return path.read_bytes()
 
 
-def _new_job_with_video(video_bytes: bytes, video_sha: str,
-                        character_id: str = "pubchar") -> Job:
+@pytest.fixture
+def make_job_with_video(tmp_path, reset_in_process_api_state):
+    """Own only this test's persisted jobs, even across a simulated restart."""
+    job_ids = []
+
+    def make(video_bytes: bytes, video_sha: str, character_id: str = "pubchar") -> Job:
+        job_id = f"job-pub-{uuid4().hex}"
+        job_ids.append(job_id)
+        return _new_job_with_video(job_id, tmp_path, video_bytes, video_sha, character_id)
+
+    yield make
+
+    # Conftest clears the in-memory map after this fixture is torn down,
+    # but a fresh JobStore would otherwise re-read the on-disk fixture.
+    for job_id in job_ids:
+        path = store.root / job_id / "job.json"
+        if job_id not in store.jobs and path.is_file():
+            store.jobs[job_id] = Job.model_validate_json(path.read_text(encoding="utf-8"))
+        store.delete(job_id)
+
+
+def _new_job_with_video(job_id: str, tmp_path: Path, video_bytes: bytes,
+                        video_sha: str, character_id: str) -> Job:
     job = Job(
-        job_id="job-pub-001", topic="Publish topic", character_id=character_id,
+        job_id=job_id, topic="Publish topic", character_id=character_id,
         priority=1, status=JobStatus.NEW, created_at=utc_now(),
     )
     job.script = {"title": "Publish", "scenes": [{"prompt": "scene", "duration": 1}]}
     # Write the video to a temp file so the delivery contract can hash it.
-    import tempfile
-    video_path = Path(tempfile.mkdtemp()) / "video.mp4"
+    video_path = tmp_path / f"{job_id}.mp4"
     video_path.write_bytes(video_bytes)
     job.output_path = str(video_path)
     job.active_video_version = 1
@@ -98,12 +119,12 @@ def _new_job_with_video(video_bytes: bytes, video_sha: str,
 # ── #166.1: persisted pre-upload intent before upload ──
 
 
-def test_publish_task_carries_durable_delivery_contract():
+def test_publish_task_carries_durable_delivery_contract(make_job_with_video):
     """Issue #166.1: the publish task carries the durable delivery contract
     (version/sha256/size/path) pinned to the approved video version."""
     video_bytes = b"\x00" * 128
     video_sha = hashlib.sha256(video_bytes).hexdigest()
-    job = _new_job_with_video(video_bytes, video_sha)
+    job = make_job_with_video(video_bytes, video_sha)
     task = _publish_task_for(job, "youtube")
     contract = task["delivery_contract"]
     intent = task["publish_intent"]
@@ -116,12 +137,12 @@ def test_publish_task_carries_durable_delivery_contract():
     assert intent["job_id"] == job.job_id
 
 
-def test_publish_intent_survives_restart_and_reconciles_without_reupload():
+def test_publish_intent_survives_restart_and_reconciles_without_reupload(make_job_with_video):
     """Issue #166.1: after a lost ack/restart, the persisted intent is used
     to reconcile the receipt without re-uploading the same artifact."""
     video_bytes = b"\x00" * 128
     video_sha = hashlib.sha256(video_bytes).hexdigest()
-    job = _new_job_with_video(video_bytes, video_sha)
+    job = make_job_with_video(video_bytes, video_sha)
     task = _publish_task_for(job, "youtube")
     intent = task["publish_intent"]
 
@@ -140,11 +161,11 @@ def test_publish_intent_survives_restart_and_reconciles_without_reupload():
     assert decision == "accept", reason
 
 
-def test_publish_receipt_wrong_version_is_rejected():
+def test_publish_receipt_wrong_version_is_rejected(make_job_with_video):
     """Issue #166.1: a receipt with a mismatched video_version is rejected."""
     video_bytes = b"\x00" * 128
     video_sha = hashlib.sha256(video_bytes).hexdigest()
-    job = _new_job_with_video(video_bytes, video_sha)
+    job = make_job_with_video(video_bytes, video_sha)
     task = _publish_task_for(job, "youtube")
     intent = task["publish_intent"]
     receipt = {
@@ -157,11 +178,11 @@ def test_publish_receipt_wrong_version_is_rejected():
     assert "video_version" in reason
 
 
-def test_publish_receipt_wrong_sha256_is_rejected():
+def test_publish_receipt_wrong_sha256_is_rejected(make_job_with_video):
     """Issue #166.1: a receipt with a mismatched video_sha256 is rejected."""
     video_bytes = b"\x00" * 128
     video_sha = hashlib.sha256(video_bytes).hexdigest()
-    job = _new_job_with_video(video_bytes, video_sha)
+    job = make_job_with_video(video_bytes, video_sha)
     task = _publish_task_for(job, "youtube")
     intent = task["publish_intent"]
     receipt = {
@@ -177,12 +198,12 @@ def test_publish_receipt_wrong_sha256_is_rejected():
 # ── #166.2: owner/task/lease/version/hash/channel validation ──
 
 
-def test_publish_receipt_foreign_channel_is_rejected():
+def test_publish_receipt_foreign_channel_is_rejected(make_job_with_video):
     """Issue #166.2: a receipt for a channel that was not the issued intent
     is rejected (foreign channel)."""
     video_bytes = b"\x00" * 128
     video_sha = hashlib.sha256(video_bytes).hexdigest()
-    job = _new_job_with_video(video_bytes, video_sha)
+    job = make_job_with_video(video_bytes, video_sha)
     task = _publish_task_for(job, "youtube")
     intent = task["publish_intent"]
     receipt = {
@@ -197,12 +218,12 @@ def test_publish_receipt_foreign_channel_is_rejected():
     assert decision == "accept"  # no intent for tiktok, so no conflict
 
 
-def test_publish_receipt_duplicate_version_is_skipped_idempotent():
+def test_publish_receipt_duplicate_version_is_skipped_idempotent(make_job_with_video):
     """Issue #166.2: re-publishing the same version to an already-published
     channel is skipped (idempotent)."""
     video_bytes = b"\x00" * 128
     video_sha = hashlib.sha256(video_bytes).hexdigest()
-    job = _new_job_with_video(video_bytes, video_sha)
+    job = make_job_with_video(video_bytes, video_sha)
     job.published_channels.add("youtube")
     task = _publish_task_for(job, "youtube")
     intent = task["publish_intent"]
@@ -219,7 +240,7 @@ def test_publish_receipt_duplicate_version_is_skipped_idempotent():
 # ── #166.3: queue backoff and exhaustion ──
 
 
-def test_publish_queue_retries_with_backoff(monkeypatch):
+def test_publish_queue_retries_with_backoff(make_job_with_video, monkeypatch):
     """Issue #166.3: transient failures trigger retry with backoff; the claim
     time (not log) is measured."""
     delays = []
@@ -234,18 +255,18 @@ def test_publish_queue_retries_with_backoff(monkeypatch):
 
     video_bytes = b"\x00" * 128
     video_sha = hashlib.sha256(video_bytes).hexdigest()
-    job = _new_job_with_video(video_bytes, video_sha)
+    job = make_job_with_video(video_bytes, video_sha)
     _enqueue_publish_task(store, job, "youtube", delay=5.0)
     assert len(delays) == 1
     assert delays[0] > time.time()
 
 
-def test_publish_exhaustion_after_transient_failures():
+def test_publish_exhaustion_after_transient_failures(make_job_with_video):
     """Issue #166.3: after exhausting the retry budget for transient errors,
     the channel is marked FAILED, not silently retried forever."""
     video_bytes = b"\x00" * 128
     video_sha = hashlib.sha256(video_bytes).hexdigest()
-    job = _new_job_with_video(video_bytes, video_sha)
+    job = make_job_with_video(video_bytes, video_sha)
     # Simulate exhaustion: max retries reached on the job's retry counter.
     job.retries = job.max_retries
     assert job.retries >= job.max_retries
@@ -439,7 +460,7 @@ _PLATFORMS = [
 
 
 @pytest.mark.parametrize("channel,cls,cred_env,meta,responses", _PLATFORMS)
-def test_publish_all_platforms_through_real_orchestration(
+def test_publish_all_platforms_through_real_orchestration(make_job_with_video,
         monkeypatch, tmp_path, channel, cls, cred_env, meta, responses):
     """Issue #166.5: all 5 publishers through CORE→queue→Worker→adapter→CORE
     with controlled external HTTP (FakeTransport), not direct publisher.publish()."""
@@ -448,7 +469,7 @@ def test_publish_all_platforms_through_real_orchestration(
 
     video_bytes = _mp4_video(tmp_path)
     video_sha = hashlib.sha256(video_bytes).hexdigest()
-    job = _new_job_with_video(video_bytes, video_sha)
+    job = make_job_with_video(video_bytes, video_sha)
     job.script = {"title": "Publish", "scenes": [{"prompt": "scene", "duration": 1}], **meta}
     store.jobs[job.job_id] = job
 
@@ -492,7 +513,7 @@ def test_publish_all_platforms_through_real_orchestration(
     assert updated.publication_results[channel]["video_sha256"] == video_sha
 
 
-def test_publish_no_duplicate_after_lost_ack_and_restart(monkeypatch, tmp_path):
+def test_publish_no_duplicate_after_lost_ack_and_restart(make_job_with_video, monkeypatch, tmp_path):
     """Issue #166.1: after a lost ack/restart, the persisted intent is reused
     and the same artifact is not re-uploaded (idempotent skip)."""
     monkeypatch.setenv("PUBLISHER_MOCK", "false")
@@ -500,7 +521,7 @@ def test_publish_no_duplicate_after_lost_ack_and_restart(monkeypatch, tmp_path):
 
     video_bytes = _mp4_video(tmp_path)
     video_sha = hashlib.sha256(video_bytes).hexdigest()
-    job = _new_job_with_video(video_bytes, video_sha)
+    job = make_job_with_video(video_bytes, video_sha)
     store.jobs[job.job_id] = job
     client = _make_client()
     _register_publisher_worker(client)
@@ -540,7 +561,7 @@ def test_publish_no_duplicate_after_lost_ack_and_restart(monkeypatch, tmp_path):
     assert response.status_code == 409, response.text
 
 
-def test_publish_measured_backoff_through_real_flow(monkeypatch, tmp_path):
+def test_publish_measured_backoff_through_real_flow(make_job_with_video, monkeypatch, tmp_path):
     """Issue #166.3: transient failure re-queues with not_before delay
     measured at claim time, not by log lines.
 
@@ -554,7 +575,7 @@ def test_publish_measured_backoff_through_real_flow(monkeypatch, tmp_path):
 
     video_bytes = _mp4_video(tmp_path)
     video_sha = hashlib.sha256(video_bytes).hexdigest()
-    job = _new_job_with_video(video_bytes, video_sha)
+    job = make_job_with_video(video_bytes, video_sha)
     store.jobs[job.job_id] = job
     client = _make_client()
     _register_publisher_worker(client)

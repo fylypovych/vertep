@@ -20,8 +20,11 @@ interface ImportResult {
   ready_count: number;
   duplicate_count: number;
   error_count: number;
-  draft_ids?: string[];
+  committed: boolean;
+  draft_ids: string[];
 }
+type ImportResponse = Omit<ImportResult, 'committed'> & { committed?: boolean };
+
 interface Outcome {
   id: string;
   platform: string;
@@ -140,8 +143,9 @@ export class PhotoPostsComponent implements OnInit {
     const document = this.document();
     const zip = this.zip();
     const folder = this.folder();
+    const preview = this.preview();
     if (!document || (!zip && !folder.length) || !this.brandId ||
-        (commit && !this.preview()?.ready_count)) return;
+        (commit && (!preview?.ready_count || preview.committed))) return;
     void this.run(async () => {
       const body = new FormData();
       body.append('brand_id', this.brandId);
@@ -149,16 +153,19 @@ export class PhotoPostsComponent implements OnInit {
       if (zip) body.append('images', zip);
       else for (const file of folder) body.append('image_files', file);
       const operation = commit ? 'commit' : 'preview';
-      const result = await firstValueFrom(this.http.post<ImportResult>(
+      const response = await firstValueFrom(this.http.post<ImportResponse>(
         this.api + '/import/' + operation, body, {
           headers: this.base.headers().delete('Content-Type'),
         },
       ).pipe(catchError(this.base.handleError)));
+      // Publisher and Web UI can be upgraded independently. Older Publisher
+      // responses lack the flag, but successful calls still identify the operation.
+      const result = { ...response, committed: response.committed ?? commit };
       this.preview.set(result);
-      if (commit) {
+      if (result.committed) {
         this.notice.set('Імпортовано лише чернетки');
         await this.reload();
-        this.selected.set(new Set(result.draft_ids ?? []));
+        this.selected.set(new Set(result.draft_ids));
       }
     });
   }

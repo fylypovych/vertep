@@ -69,6 +69,16 @@ class Store:
     def _scope(g):
         return g.brand_id, g.character_id, g.timeline_id, g.instance_id, g.actor_id
 
+    def resolve_export_instance(self, instance, actor, role):
+        with self._tx() as cur:
+            sql = "SELECT brand_id,character_id,timeline_id,owner_id FROM ce1_instance WHERE instance_id=%s"
+            cur.execute(sql if role == "admin" else sql + " AND owner_id=%s",
+                        (instance,) if role == "admin" else (instance, actor))
+            row = cur.fetchone()
+        if row is None:
+            raise APIError(404, "not_found")
+        return row
+
     @staticmethod
     def _identity(g):
         return {"character_id": g.character_id, "owner_brand_id": g.brand_id, "timeline_id": g.timeline_id}
@@ -187,10 +197,11 @@ class Store:
             private = data.get("include_private", False)
             if type(private) is not bool:
                 raise APIError(422, "invalid_schema")
-            if private and not g.private_export:
+            if private and (not g.private_export or g.export_owner is not None):
                 raise APIError(403, "private_export_forbidden")
+            export_ids = (*ids[:-1], g.export_owner) if g.export_owner is not None else ids
             with self._tx() as cur:
-                row = self._instance(cur, ids)
+                row = self._instance(cur, export_ids)
             if row[2] is None:
                 raise APIError(409, "no_package_available")
             package = load_character_package(bytes(row[2]))

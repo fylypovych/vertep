@@ -101,6 +101,7 @@ def test_all_method_path_contracts_match_the_before_extraction_snapshot():
         ["GET", "/api/modules/self/character-engine/text-tasks/{job}"],
         ["POST", "/api/modules/self/character-engine/characters/{brand_id}/{character_id}/memory"],
         ["GET", "/api/modules/self/character-engine/characters/{brand_id}/{character_id}/profile"],  # #539.
+        ["GET", "/api/modules/self/character-engine/ce1/authorize"],  # #639: scoped create and public package export only.
         ["GET", "/api/nodes/module-registry/lifecycle"],
         ["POST", "/api/nodes/module-registry/lifecycle/{action}"],
         ["GET", "/api/nodes/module-registry/archives"],

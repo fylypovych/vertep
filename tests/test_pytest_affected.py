@@ -111,3 +111,25 @@ def test_local_contracts_has_the_history_for_its_base():
     job = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]["local-contracts"]
     checkout = next(step for step in job["steps"] if "checkout" in step.get("uses", ""))
     assert checkout["with"]["fetch-depth"] == 0
+
+
+def test_exact_deployment_paths_skip_global_collection_only_without_python(monkeypatch):
+    from core import components
+
+    registry = components.load_registry()["deployment_path_tests"]
+    for path, explicit in registry.items():
+        calls = _runs(monkeypatch, changed=[path])
+        assert affected.main(["--base", "abc", "--junitxml=r.xml"]) == 0
+        assert len(calls) == 1
+        assert "--testmon-noselect" in calls[0] and "--junitxml=r.xml" in calls[0]
+        assert calls[0][-len(explicit):] == sorted(explicit)
+        calls = _runs(monkeypatch, changed=[path, "core/api/jobs.py"])
+        assert affected.main(["--base", "abc"]) == 0
+        assert len(calls) == 2 and "--testmon" in calls[0]
+        assert calls[1][-len(explicit):] == sorted(explicit)
+
+
+def test_unknown_non_python_still_forces_full_even_with_deployment_override(monkeypatch):
+    calls = _runs(monkeypatch, changed=["bootstrap.sh", "deploy/unknown.toml"])
+    assert affected.main(["--base", "abc"]) == 0
+    assert len(calls) == 1 and calls[0][-1] == "--testmon-noselect"

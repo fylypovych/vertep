@@ -60,7 +60,7 @@ def test_core_or_unknown_impact_runs_the_full_suite(path):
 
 def test_docs_only_changes_need_no_component_tests():
     result = c.impact(["CHANGELOG.md", "releases/0.0.4.20.md", "README.md"])
-    assert result.to_dict() == {"full_suite": False, "components": [], "tests": [], "reasons": {}}
+    assert result.to_dict() == {"full_suite": False, "components": [], "tests": [], "reasons": {}, "deployment_lifecycle": False}
 
 
 def test_a_component_test_change_runs_that_component():
@@ -498,47 +498,29 @@ def test_bootstrap_lab_verifier_accepts_a_signed_package_and_rejects_a_forged_on
             assert (root / "docker-compose.yml").read_bytes() == (ROOT / "deploy/lab/docker-compose.web.yml").read_bytes()
 
 
-def test_an_empty_impact_fails_the_component_workflow_instead_of_passing(tmp_path):
-    """Run 46066274255: dispatched with base = head, nothing was compared, tested or
-    published, yet the run was green. An empty comparison now fails the impact job,
-    while docs-only (no_test_impact) commits stay a successful «nothing to release»."""
+def test_component_workflow_separates_test_impact_from_published_tag_selection(tmp_path):
     import subprocess
     import sys
-    import types
-    spec = importlib.util.spec_from_file_location("component_release_impact", ROOT / "scripts" / "component-release.py")
-    cli = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(cli)
+
     workflow = yaml.safe_load((ROOT / ".github/workflows/component-release.yml").read_text())
     run = next(step["run"] for step in workflow["jobs"]["impact"]["steps"] if step.get("id") == "impact")
+    assert "Діагностична база збігається" in run
+    assert "ci-green-base.py" in run and "component-release.py select" in run
+    assert "github.event.before" not in repr(workflow)
     snippet = run.split("<<'PY' >> \"$GITHUB_OUTPUT\"\n", 1)[1].rsplit("\nPY", 1)[0]
     script = tmp_path / "classify.py"
-    script.write_text("\n".join(line[10:] if line.startswith(" " * 10) else line for line in snippet.splitlines()))
-
-    def classify(files):
-        # Verify real c.impact() and scripts/component-release.py cmd_impact output end-to-end.
-        real = c.impact(files)
-        payload = cli.cmd_impact(types.SimpleNamespace(files=files, base=None, head="HEAD"))
-        assert payload["reasons"] == real.reasons and payload["ignored"] == real.ignored
-        assert payload["release_components"] == real.release_components
-        (tmp_path / "impact.json").write_text(json.dumps(payload))
-        return subprocess.run([sys.executable, str(script)], cwd=tmp_path, capture_output=True, text=True)
-
-    empty = classify([])
-    assert empty.returncode != 0 and "Немає змін" in empty.stderr
-    # Docs-only (no_test_impact) changes have reasons == {} but non-empty ignored/changed_count.
-    docs = classify(["CHANGELOG.md", "docs/update-system.md"])
-    assert docs.returncode == 0 and "full_suite=false\n" in docs.stdout and "components=\n" in docs.stdout
-    lab = classify(["deploy/lab/Dockerfile"])
-    assert lab.returncode == 0 and "full_suite=false\n" in lab.stdout and "components=lab\n" in lab.stdout
-    assert "release_components=lab\n" in lab.stdout
-    core = classify(["core/pipeline.py"])
-    assert core.returncode == 0 and "full_suite=true\n" in core.stdout and "components=core\n" in core.stdout
-    versioned_module = classify(["VERSION", "modules/brands/brands_module.py"])
-    assert versioned_module.returncode == 0
-    assert "full_suite=false\n" in versioned_module.stdout and "components=brands\n" in versioned_module.stdout
-    browser_test = classify(["VERSION", "tests/test_browser_e2e.py"])
-    assert browser_test.returncode == 0
-    assert "full_suite=false\n" in browser_test.stdout and "components=\n" in browser_test.stdout
+    script.write_text(snippet)
+    # Previous push already passed tests, but Publisher still needs publication.
+    (tmp_path / "impact.json").write_text(json.dumps({
+        "full_suite": False, "components": [], "tests": [], "release_components": [],
+    }))
+    selection = tmp_path / "release-selection.json"
+    selection.write_text(json.dumps({"release_components": ["publisher"], "errors": {}}))
+    run = subprocess.run([sys.executable, str(script)], cwd=tmp_path, capture_output=True, text=True)
+    assert run.returncode == 0 and "components=\n" in run.stdout and "release_components=publisher" in run.stdout
+    selection.write_text(json.dumps({"release_components": ["publisher"], "errors": {"brands": "version error"}}))
+    run = subprocess.run([sys.executable, str(script)], cwd=tmp_path, capture_output=True, text=True)
+    assert run.returncode and "version error" in run.stderr and not run.stdout
 
 
 @pytest.mark.parametrize(("paths", "expected"), [
@@ -602,3 +584,101 @@ def test_component_plan_retries_only_same_sha(tmp_path, monkeypatch, tag_owner, 
     assert entry["publish"] is publish
     assert not entry["backfill"]
     assert ("error" in entry) is error
+
+
+@pytest.mark.parametrize("path", ["deploy/docker-compose.yml", "scripts/vertep", "bootstrap.sh"])
+def test_deployment_paths_select_explicit_tests_and_preserve_lifecycle_ci(path):
+    result = c.impact([path], REGISTRY)
+    assert not result.full_suite and result.deployment_lifecycle
+    assert result.tests == sorted(REGISTRY["deployment_path_tests"][path])
+    assert "tests/test_update_from_0_0_6_19.py" in result.tests
+    assert all((ROOT / test).is_file() for test in result.tests)
+    assert not result.release_components
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
+    for name in ("bootstrap-lifecycle-acceptance", "ubuntu-bootstrap-lifecycle"):
+        assert "inputs.full" in jobs[name]["if"]
+        assert "needs.changes.outputs.deployment-lifecycle" in jobs[name]["if"]
+
+
+def test_deployment_tests_union_with_other_ownership_but_unknown_still_runs_everything():
+    registry = REGISTRY["deployment_path_tests"]
+    paths = sorted(registry)
+    result = c.impact([*paths, "modules/publisher/photo_post_store.py"], REGISTRY)
+    assert set().union(*(set(registry[path]) for path in paths)) <= set(result.tests)
+    assert result.release_components == ["publisher"]
+    unknown = c.impact([*paths, "deploy/unknown.toml"], REGISTRY)
+    assert unknown.full_suite and unknown.deployment_lifecycle
+
+
+def test_component_selection_recovers_skipped_pushes_and_handles_reruns(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import subprocess
+
+    spec = importlib.util.spec_from_file_location("component_selector", ROOT / "scripts/component-release.py")
+    cli = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cli)
+    monkeypatch.setattr(cli, "ROOT", tmp_path)
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
+
+    def commit(message):
+        git("add", ".")
+        git("-c", "user.name=Vertep Test", "-c", "user.email=tests@example.invalid",
+            "commit", "-qm", message)
+        return git("rev-parse", "HEAD")
+
+    def module(name, version, body):
+        folder = tmp_path / "modules" / name
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "manifest.yaml").write_text(f"version: {version}\n")
+        (folder / "service.py").write_text(f"payload = {body!r}\n")
+        return {"kind": "module", "paths": [f"modules/{name}/**"], "version_source": f"modules/{name}/manifest.yaml"}
+
+    def publish(name, version, *, draft=False, prerelease=False, create_tag=True):
+        tag = f"{name}.{version}"
+        if create_tag:
+            git("-c", "user.name=Vertep Test", "-c", "user.email=tests@example.invalid",
+                "tag", "-am", tag, tag)
+        return {"tag": tag, "draft": draft, "prerelease": prerelease, "target": "main", "assets": []}
+
+    def select(releases):
+        path = tmp_path.parent / f"{tmp_path.name}-release-metadata.json"
+        path.write_text(json.dumps(releases))
+        return cli.cmd_select_releases(SimpleNamespace(head="HEAD", releases=path))
+
+    git("init", "-q")
+    registry = {"components": {
+        "publisher": module("publisher", "0.0.0.1", "original"),
+        "brands": module("brands", "0.0.0.1", "original"),
+    }, "shared_contracts": [], "compatibility_tests": []}
+    monkeypatch.setattr(cli.c, "load_registry", lambda: registry)
+    commit("both modules originally published")
+    releases = [publish("publisher", "0.0.0.1"), publish("brands", "0.0.0.1")]
+    module("publisher", "0.0.0.2", "skipped")
+    commit("skipped push [skip ci]")
+    candidates = select(releases + [publish("publisher", "0.0.0.2", draft=True, create_tag=False)])
+    assert candidates["release_components"] == ["publisher"]
+    assert candidates["published_bases"]["publisher"] == "publisher.0.0.0.1"
+
+    module("brands", "0.0.0.2", "failed CI")
+    commit("failed CI")
+    registry["components"]["new_module"] = module("new_module", "0.0.0.1", "initial")
+    (tmp_path / "README.md").write_text("only documentation on the final push")
+    commit("later push")
+    staged = select(releases)
+    assert staged["release_components"] == ["brands", "new_module", "publisher"]
+    assert not staged["errors"]
+    published = releases + [publish("brands", "0.0.0.2"), publish("new_module", "0.0.0.1"),
+                            publish("publisher", "0.0.0.2")]
+    assert select(published)["release_components"] == []
+
+    module("publisher", "0.0.0.2", "version bump missing")
+    commit("module changed without bump")
+    unreadied = select(published)
+    assert unreadied["release_components"] == []
+    assert "modules/publisher/manifest.yaml" in unreadied["errors"]["publisher"]
+    assert "publisher.0.0.0.2" in unreadied["errors"]["publisher"]
+    prerelease = publish("publisher", "0.0.0.3", prerelease=True, create_tag=False)
+    assert select(published + [prerelease])["published_bases"]["publisher"] == "publisher.0.0.0.2"
+    assert "відсутній у Git" in select(published + [{**prerelease, "prerelease": False}])["errors"]["publisher"]

@@ -2,6 +2,7 @@
 """Component releases and change-impact CI (#510).
 
   impact   --base REF --head REF | --files a b c   -> JSON: component impact and CI job groups
+  select   --head REF --releases F                -> JSON: unpublished component changes and errors
   plan     --components a,b --sha SHA [--releases F] -> JSON: tag per component, collision checks,
                                                        image to build, backfill of packageless releases
   history                                           -> JSON: shared release -> first independent version
@@ -83,13 +84,67 @@ def cmd_impact(args) -> dict:
         if error:
             reasons = {"unknown": [error]}
             return {"full_suite": True, "components": [], "tests": [], "reasons": reasons,
-                    "changed_count": 0, "ignored": [], "release_components": [],
+                    "changed_count": 0, "ignored": [], "release_components": [], "deployment_lifecycle": True,
                     "ci": ci_job_groups(True, [], reasons)}
     normalized = sorted({n for p in changed if p.strip() and (n := c.normalize_changed_path(p))})
     result = c.impact(normalized)
     return {**result.to_dict(), "changed_count": len(normalized), "ignored": result.ignored,
             "release_components": result.release_components,
             "ci": ci_job_groups(result.full_suite, result.components, result.reasons)}
+
+
+def cmd_select_releases(args) -> dict:
+    """Compare each official component with its last published stable Git tag."""
+    registry = c.load_registry()
+    tags = _tags()
+    metadata = json.loads(Path(args.releases).read_text(encoding="utf-8"))
+    if not isinstance(metadata, list):
+        raise c.ComponentError("Expected a complete list of GitHub release metadata")
+    published = {
+        row["tag"]: row for row in metadata
+        if row.get("draft") is False and row.get("prerelease") is False
+    }
+    head = _git("rev-parse", "--verify", f"{args.head}^{{commit}}").strip()
+    selected, errors, bases = [], {}, {}
+    changed_by_base: dict[str, set[str]] = {}
+    for component, spec in sorted(registry["components"].items()):
+        if spec["kind"] != "module":
+            continue
+        previous = c.component_versions(component, list(published))
+        baseline = previous[-1] if previous else None
+        version = c.declared_version(component, ROOT, registry)
+        tag = c.tag_name(component, version)
+        if baseline:
+            baseline_tag = c.tag_name(component, baseline)
+            bases[component] = baseline_tag
+            base_sha = tags.get(baseline_tag)
+            if not base_sha:
+                errors[component] = f"Опублікований тег {baseline_tag} відсутній у Git; випуск зупинено."
+                continue
+            if base_sha not in changed_by_base:
+                paths = _git("diff", "--no-renames", "--name-only", base_sha, head).splitlines()
+                changed_by_base[base_sha] = set(c.impact(paths, registry).release_components)
+            if component not in changed_by_base[base_sha]:
+                # A partially published package can be repaired only on its exact tagged SHA.
+                assets = set(published[baseline_tag].get("assets", []))
+                expected = {f"{tag}.manifest.json", "package.json", "package.json.sha256"}
+                if not (spec.get("image") and tag == baseline_tag and base_sha == head and expected - assets):
+                    continue
+            elif c.parse_version(version) <= c.parse_version(baseline):
+                errors[component] = (
+                    f"Файли {component} змінилися від {baseline_tag}, але версія {version} "
+                    f"не новіша за {baseline}. Підніміть версію в {spec['version_source']}."
+                )
+                continue
+        try:
+            # Include every tag in the guard, even if a draft or unpublished tag does
+            # not qualify as a baseline for deciding what changed.
+            c.check_release(component, version, head, tags)
+        except c.ComponentError as error:
+            errors[component] = str(error)
+            continue
+        selected.append(component)
+    return {"release_components": selected, "published_bases": bases, "errors": errors}
 
 
 def cmd_plan(args) -> dict:
@@ -225,6 +280,9 @@ def main() -> None:
     impact.add_argument("--base")
     impact.add_argument("--head", default="HEAD")
     impact.add_argument("--files", nargs="*")
+    select = sub.add_parser("select")
+    select.add_argument("--head", default="HEAD")
+    select.add_argument("--releases", required=True)
     plan = sub.add_parser("plan")
     plan.add_argument("--components", required=True)
     plan.add_argument("--sha", required=True)
@@ -247,7 +305,7 @@ def main() -> None:
     package.add_argument("--revision", help="source commit recorded in a builder-made package")
     package.add_argument("--extra-image", action="append", help="service=ref@sha256:... (LAB lab-web)")
     args = parser.parse_args()
-    handler = {"impact": cmd_impact, "plan": cmd_plan, "history": cmd_history, "manifest": cmd_manifest,
+    handler = {"impact": cmd_impact, "select": cmd_select_releases, "plan": cmd_plan, "history": cmd_history, "manifest": cmd_manifest,
                "package": cmd_package}[args.command]
     result = handler(args)
     print(json.dumps(result, ensure_ascii=False, indent=2))

@@ -62,6 +62,7 @@ class Grant:
     instance_id: str
     operations: frozenset[str]
     private_export: bool = False
+    export_owner: str | None = None  # Public package only; never replaces the actor.
 
 
 @dataclass(frozen=True)
@@ -175,14 +176,6 @@ def handle(method, target, headers, *, token, reader, api):
             raise APIError(403, "operation_grant_unavailable")
         action = methods[method]
         args = match.groupdict()
-        # Raw forwarded headers are never interpreted as an operation grant.
-        grant = api.resolve(actor, action, args)
-        if (type(grant) is not Grant or grant.actor_id != actor or action not in grant.operations
-                or (brands != "*" and grant.brand_id not in brands.split(","))
-                or any(type(x) is not str or re.fullmatch(_ID, x) is None for x in
-                       (grant.brand_id, grant.character_id, grant.timeline_id, grant.instance_id))
-                or (url.path.startswith("/instances/") and args["id"] != grant.instance_id)):
-            raise APIError(403, "forbidden")
         query = parse_qs(url.query, strict_parsing=True, max_num_fields=4) if url.query else {}
         if any(len(x) != 1 for x in query.values()):
             raise APIError(400, "invalid_query")
@@ -205,6 +198,16 @@ def handle(method, target, headers, *, token, reader, api):
                 raise APIError(400, "invalid_revision")
             revision = int(revision[1:-1])
         request = Request(action, args, {k: v[0] for k, v in query.items()}, data, key, revision)
+        # Raw forwarded headers are never interpreted as an operation grant.
+        grant = (api.gateway_resolve(method=method, route=url.path, actor=actor, role=role,
+                                     headers=headers, request=request) if api.gateway_resolve is not None
+                 else api.resolve(actor, action, args))
+        if (type(grant) is not Grant or grant.actor_id != actor or action not in grant.operations
+                or (brands != "*" and grant.brand_id not in brands.split(","))
+                or any(type(x) is not str or re.fullmatch(_ID, x) is None for x in
+                       (grant.brand_id, grant.character_id, grant.timeline_id, grant.instance_id))
+                or (url.path.startswith("/instances/") and args["id"] != grant.instance_id)):
+            raise APIError(403, "forbidden")
         result = api.execute(grant, request)
         status, content = result
         if isinstance(content, bytes):
@@ -222,3 +225,4 @@ def handle(method, target, headers, *, token, reader, api):
 class API:
     resolve: Callable
     execute: Callable
+    gateway_resolve: Callable | None = None

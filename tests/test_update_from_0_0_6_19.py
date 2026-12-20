@@ -37,3 +37,77 @@ def test_after_the_update_nothing_waits_for_the_retired_services(tmp_path):
     (tmp_path / ".env").write_text("GPU_VENDOR=nvidia\n", encoding="utf-8")
     assert set(_script("watchdog")._services(tmp_path, plan)) == expected
     assert set(_script("startup-recovery").selected_services(tmp_path)) == expected
+
+
+def test_release_cannot_publish_or_tag_before_both_upgrade_baselines():
+    jobs = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8"))["jobs"]
+    gate = jobs["upgrade-qualification"]
+    assert gate["strategy"]["matrix"]["baseline"] == ["0.0.6.19", "latest"]
+    assert gate["permissions"]["contents"] == "read"
+    assert "upgrade-qualification" in jobs["publish-release"]["needs"]
+    assert any(step.get("name") == "Tag the prepared commit" for step in jobs["publish-release"]["steps"])
+    assert "RUNTIME_SIGNING_PRIVATE_KEY" not in repr(gate)
+
+
+def test_upgrade_health_requires_every_active_service_and_ignores_only_expected_retired():
+    qualifier = _script("qualify_ubuntu_bootstrap")
+    rows = [
+        {"service": "core", "state": "running", "health": "healthy"},
+        {"service": "migrate", "state": "exited", "health": ""},
+        {"service": "dispatcher", "state": "exited", "health": ""},
+        {"service": "scheduler", "state": "exited", "health": ""},
+    ]
+    assert qualifier.containers_ready(rows, expected={"core", "migrate"})
+    assert not qualifier.containers_ready(rows, expected={"core", "postgres", "migrate"})
+    assert not qualifier.containers_ready(rows, expected={"core", "migrate", "dispatcher", "scheduler"})
+
+
+def test_negative_compose_probe_never_mutates_signed_candidate(tmp_path, monkeypatch):
+    from subprocess import CompletedProcess
+
+    qualifier = _script("qualify_ubuntu_bootstrap")
+    installation = tmp_path / "install"
+    installation.mkdir()
+    (installation / ".env").write_text("VERTEP_VERSION=0.0.6.19\n", encoding="utf-8")
+    bundle = tmp_path / "candidate"
+    bundle.mkdir()
+    (bundle / "VERSION").write_text("0.0.6.30\n", encoding="utf-8")
+    compose = bundle / "docker-compose.yml"
+    original = "services: {core: {}, dispatcher: {}, scheduler: {}}\n"
+    compose.write_text(original, encoding="utf-8")
+    seen = []
+
+    def stub(*command, check=True):
+        if command[0] == "python3":
+            return CompletedProcess(command, 0)
+        config = Path(command[command.index("-f") + 1])
+        service = command[-1]
+        exists = service in yaml.safe_load(config.read_text(encoding="utf-8"))["services"]
+        seen.append((config == compose, service, check))
+        return CompletedProcess(command, 0 if exists else 1, stderr="" if exists else f"no such service: {service}")
+
+    monkeypatch.setattr(qualifier, "INSTALL_ROOT", installation)
+    monkeypatch.setattr(qualifier, "run", stub)
+    qualifier.legacy_compose_regression(bundle, {"core", "dispatcher", "scheduler"}, tmp_path)
+    assert compose.read_text(encoding="utf-8") == original
+    assert seen == [
+        (True, "dispatcher", True), (True, "scheduler", True),
+        (False, "dispatcher", False), (False, "scheduler", False),
+    ]
+
+
+def test_b1_reads_installed_runtime_planner_without_importing_checkout_core(tmp_path, monkeypatch):
+    qualifier = _script("qualify_ubuntu_bootstrap")
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / "deployment-services.json").write_text('{"core": ["dispatcher", "scheduler"]}', encoding="utf-8")
+    (config / "deployment-plan.json").write_text('{"setup_pending": true}', encoding="utf-8")
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    (runtime / "deployment-plan.py").write_text(
+        "def create_modular_plan(inventory, kind, version, modules):\n"
+        "    assert kind == 'core' and not modules\n"
+        "    return {'version': version, 'services': inventory['core']}\n", encoding="utf-8")
+    monkeypatch.setattr(qualifier, "INSTALL_ROOT", tmp_path)
+    assert qualifier.prepare_upgrade_plan("0.0.6.19") == {"dispatcher", "scheduler"}
+    assert json.loads((config / "deployment-plan.json").read_text())["version"] == "0.0.6.19"

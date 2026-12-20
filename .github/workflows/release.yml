@@ -350,11 +350,11 @@ jobs:
           path: image-metadata/*.json
           retention-days: 1
 
-  publish-release:
+  prepare-release-artifacts:
     needs: [prepare, release-gate, build-images]
     permissions:
-      contents: write
-      packages: write
+      contents: read
+      packages: read
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -461,6 +461,91 @@ jobs:
           name: appliance-qualification
           path: qualification.json
           if-no-files-found: warn
+      - uses: actions/upload-artifact@v7
+        with:
+          name: signed-release-candidate
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/vertep-runtime-*.tar.gz
+            ${{ runner.temp }}/manifest-*.json
+            ${{ runner.temp }}/update-manifest-*.json
+            ${{ runner.temp }}/sbom-*.cdx.json
+            ${{ runner.temp }}/SHA256SUMS-*
+
+  upgrade-qualification:
+    needs: [prepare, prepare-release-artifacts]
+    permissions:
+      contents: read
+      packages: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        baseline: ['0.0.6.19', latest]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: signed-release-candidate
+          path: ${{ runner.temp }}/signed-release-candidate
+      - name: Free disk and remove preinstalled Docker
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo systemctl stop docker.socket docker containerd || true
+          sudo apt-get purge -y -qq docker-ce docker-ce-cli docker-ce-rootless-extras \
+            containerd.io docker-buildx-plugin docker-compose-plugin \
+            moby-engine moby-cli moby-buildx moby-compose moby-containerd moby-runc || true
+          sudo rm -f /etc/apt/sources.list.d/docker.list /etc/apt/sources.list.d/docker.sources
+          sudo rm -rf /var/lib/docker /var/lib/containerd
+      - name: Install the candidate verifier and YAML parser
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq python3-cryptography python3-yaml
+      - name: Install published baseline, upgrade with its updater, and roll back
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CANDIDATE_VERSION: ${{ needs.prepare.outputs.version }}
+          UPGRADE_FROM: ${{ matrix.baseline }}
+        run: |
+          install -d -m 0700 "$RUNNER_TEMP/curl"
+          ( umask 077; printf 'header = "Authorization: Bearer %s"\n' "$GITHUB_TOKEN" > "$RUNNER_TEMP/curl/.curlrc" )
+          candidate="$RUNNER_TEMP/signed-release-candidate"
+          sudo --preserve-env=GITHUB_TOKEN \
+            env CURL_HOME="$RUNNER_TEMP/curl" REQUIRE_ROLLING_COMPATIBILITY=true REQUIRE_UPDATE_KEY_LIFECYCLE=true \
+            python3 scripts/qualify_ubuntu_bootstrap.py --upgrade-from "$UPGRADE_FROM" \
+              --package "$candidate/vertep-runtime-$CANDIDATE_VERSION.tar.gz" \
+              --update-manifest "$candidate/update-manifest-$CANDIDATE_VERSION.json" \
+              --output "$RUNNER_TEMP/upgrade-evidence/evidence.json"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: upgrade-qualification-${{ matrix.baseline }}
+          path: ${{ runner.temp }}/upgrade-evidence/
+          if-no-files-found: error
+
+  publish-release:
+    needs: [prepare-release-artifacts, upgrade-qualification]
+    permissions:
+      contents: write
+      packages: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          name: signed-release-candidate
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: image-*
+          path: ${{ runner.temp }}/image-metadata
+          merge-multiple: true
       - name: Tag the prepared commit
         shell: bash
         run: |

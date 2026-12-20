@@ -115,5 +115,6 @@ def process_import(posts: PhotoPostStore, brand_id: str, document: bytes, images
         "ready_count": sum(row["status"] == "ready" for row in public_rows),
         "duplicate_count": sum(row["status"] == "duplicate" for row in public_rows),
         "error_count": sum(row["status"] == "error" for row in public_rows),
+        "committed": save,
         "draft_ids": sorted(added),
     }

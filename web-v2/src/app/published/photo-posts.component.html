@@ -52,7 +52,7 @@
           @if (result.error_count) {
             <p>{{ 'Виправте неоднозначні або відсутні фото у файлах і повторіть перегляд.' | t }}</p>
           }
-          <button type="button" class="rounded border px-3 py-1" [disabled]="!result.ready_count || !!result.draft_ids"
+          <button type="button" class="rounded border px-3 py-1" [disabled]="!result.ready_count || result.committed"
             (click)="importPosts(true)" data-testid="photo-commit">{{ 'Зберегти готові чернетки' | t }}</button>
         </div>
       }

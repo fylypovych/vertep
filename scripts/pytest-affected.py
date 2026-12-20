@@ -65,13 +65,12 @@ def needs_full_suite(paths: list[str]) -> list[str]:
             and not (path.startswith(DOCUMENTATION_DIRS) and path.endswith((".md", ".txt")))]
 
 
-def component_tests(paths: list[str]) -> list[str] | None:
-    """Tests of the components owning *paths*; None when only the full suite covers them."""
+def non_python_impact(paths: list[str]):
+    """Use the same registry used to route the CI jobs."""
     sys.path.insert(0, str(ROOT))
     from core import components
 
-    impact = components.impact(paths)
-    return None if impact.full_suite else impact.tests
+    return components.impact(paths)
 
 
 def main(argv: list[str]) -> int:
@@ -90,19 +89,30 @@ def main(argv: list[str]) -> int:
         print(f"Base {args.base} is not available, running the full suite", flush=True)
         return subprocess.run(pytest + ["--testmon-noselect"] + pytest_args).returncode
     untracked = needs_full_suite(paths)
-    extra = component_tests(untracked) if untracked else []
-    if extra is None:
+    impact = non_python_impact(untracked) if untracked else None
+    if impact and impact.full_suite:
         print("Non-Python changes outside components, running the full suite: " + ", ".join(untracked[:10])
               + (" ..." if len(untracked) > 10 else ""), flush=True)
         return subprocess.run(pytest + ["--testmon-noselect"] + pytest_args).returncode
-    print("Running the affected tests (pytest-testmon)", flush=True)
-    code = subprocess.run(pytest + ["--testmon"] + pytest_args).returncode
-    if code not in (0, NO_TESTS_COLLECTED):
-        return code
+    # For exact deployment paths with no Python changes, collecting the entire
+    # testmon suite first would negate the narrow rule, particularly on a cold runner.
+    extra = impact.tests if impact else []
+    deployment_only = bool(extra and impact and impact.deployment_lifecycle) and (
+        set(untracked) == set(impact.reasons["deployment"])
+    ) and not any(path.endswith(".py") for path in paths)
+    code = 0
+    if not deployment_only:
+        print("Running the affected tests (pytest-testmon)", flush=True)
+        code = subprocess.run(pytest + ["--testmon"] + pytest_args).returncode
+        if code not in (0, NO_TESTS_COLLECTED):
+            return code
     if extra:
-        print("Component tests for non-Python changes: " + " ".join(extra), flush=True)
+        print("Explicit tests for non-Python changes: " + " ".join(extra), flush=True)
         # A second report must not overwrite the first one.
-        args_again = [f"{arg}.components.xml" if arg.startswith("--junitxml=") else arg for arg in pytest_args]
+        args_again = [
+            f"{arg}.components.xml" if not deployment_only and arg.startswith("--junitxml=") else arg
+            for arg in pytest_args
+        ]
         code = subprocess.run(pytest + ["--testmon-noselect"] + args_again + extra).returncode
     return 0 if code == NO_TESTS_COLLECTED else code
 

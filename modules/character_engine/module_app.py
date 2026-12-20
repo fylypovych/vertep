@@ -92,13 +92,18 @@ def _db_connection(core_url, token):
 
 class Runtime:
     def __init__(self, *, connect, resolve=None, characters=None, bot=None, modes=None,
-                 api_resolver=None, api_operation=None):
+                 api_resolver=None, api_operation=None, api_core=None, api_token=None):
         self.connect, self.resolve, self.characters, self.bot, self.modes = connect, resolve, characters, bot, modes
         self.api = self.api_store = None
-        if api_resolver is not None:
+        if api_resolver is not None or api_core is not None:
             from .api_store import Store
             self.api_store = Store(connect, operation=api_operation)
-            self.api = api_v1.API(api_resolver, self.api_store.execute)
+            if api_core is None:
+                self.api = api_v1.API(api_resolver, self.api_store.execute)
+            else:
+                from .api_access import GatewayAccess
+                grant = GatewayAccess(core_url=api_core, token=api_token, store=self.api_store)
+                self.api = api_v1.API(None, self.api_store.execute, gateway_resolve=grant)
 
     def revision(self, *, instance, actor, brands):
         if self.resolve is None:
@@ -389,7 +394,8 @@ def main(argv: list[str] | None = None) -> None:
         digest_key = hmac.new(auth, b"vertep-character-bot-request-digest-v1", hashlib.sha256).digest()
         modes = EngineMode(connect)
         params["runtime"] = Runtime(connect=connect, characters=CharactersGateway(core_url=core, token=auth),
-                                    modes=modes, bot=CharacterTextBot(connect=connect, bot_scope="character-text",
+                                    modes=modes, api_core=core, api_token=auth,
+                                    bot=CharacterTextBot(connect=connect, bot_scope="character-text",
                                                          digest_key=digest_key, core_origin=core,
                                                          module_token=auth, modes=modes,
                                                          memory=UnifiedMemory(origin=core, module_token=auth)))

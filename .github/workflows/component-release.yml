@@ -1,9 +1,9 @@
 name: Component releases
 
 # #510 (VAR #509): independent, signed releases of changed official components.
-# Every push to main is classified by scripts/component-release.py impact: the changed
-# component's tests, compatibility with supported CORE and install/update/rollback run;
-# a shared contract pulls in every dependent component; an unknown impact runs the full
+# Tests use the last green CI base. Publication compares each component with the
+# tag of its own last stable published release, so a skipped push is not lost.
+# A shared contract pulls in every dependent component; an unknown impact runs the full
 # suite. Only after the required tests pass are changed modules published as stable
 # signed releases tagged <component>.<version>. Publication stays off until the owner
 # sets the repository variable COMPONENT_RELEASES_ENABLED=true (AGENTS.md §2.13).
@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       base:
-        description: 'Base commit for the impact (empty: the previous commit)'
+        description: 'Optional impact diagnostic base; component publication always uses published tags'
         type: string
         default: ''
 
@@ -29,6 +29,9 @@ concurrency:
 jobs:
   impact:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
     outputs:
       full_suite: ${{ steps.impact.outputs.full_suite }}
       components: ${{ steps.impact.outputs.components }}
@@ -46,32 +49,41 @@ jobs:
       - name: Classify the change
         id: impact
         env:
-          BASE: ${{ inputs.base || github.event.before }}
+          BASE: ${{ inputs.base }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           base="${BASE:-}"
-          [ -n "$base" ] || base="$(git rev-parse HEAD~1 2>/dev/null || true)"
+          if [ -n "$base" ] && [ "$(git rev-parse "$base^{commit}")" = "$GITHUB_SHA" ]; then
+            echo "::error::Діагностична база збігається з поточним commit"; exit 1
+          fi
+          [ -n "$base" ] || base="$(python scripts/ci-green-base.py)"
+          git fetch --tags origin
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            --jq '[.[] | {tag:.tag_name,draft,prerelease,target:.target_commitish,assets:[.assets[] | select(.state=="uploaded") | .name]}]' | jq -s 'add // []' > releases.json
+          python scripts/component-release.py select --head "$GITHUB_SHA" --releases releases.json > release-selection.json
+          cat release-selection.json
           python scripts/component-release.py impact --base "$base" --head "$GITHUB_SHA" > impact.json
           cat impact.json
           python - <<'PY' >> "$GITHUB_OUTPUT"
           import json, sys
           impact = json.load(open("impact.json"))
-          if not impact["reasons"] and not impact.get("ignored") and not impact.get("changed_count"):
-              # Nothing changed between base and head (e.g. a dispatch with base = the
-              # released commit): nothing was tested or published, so the run must not be green.
-              print("::error::Немає змін між base і head: компоненти не перевірено й не випущено", file=sys.stderr)
+          selection = json.load(open("release-selection.json"))
+          if selection["errors"]:
+              for message in selection["errors"].values():
+                  print(f"::error::{message}", file=sys.stderr)
               sys.exit(1)
-          if not impact["full_suite"] and not impact["components"]:
-              print("::notice::Зміни не потребують випуску компонентних пакетів", file=sys.stderr)
+          if not selection["release_components"]:
+              print("::notice::Немає невипущених змін компонентів", file=sys.stderr)
           print("full_suite=" + ("true" if impact["full_suite"] else "false"))
           print("components=" + ",".join(impact["components"]))
-          print("release_components=" + ",".join(impact["release_components"]))
+          print("release_components=" + ",".join(selection["release_components"]))
           print("tests=" + " ".join(impact["tests"]))
           PY
 
   tests:
     needs: impact
-    if: needs.impact.outputs.full_suite == 'true' || needs.impact.outputs.components != ''
+    if: needs.impact.outputs.full_suite == 'true' || needs.impact.outputs.components != '' || needs.impact.outputs.tests != '' || needs.impact.outputs.release_components != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:

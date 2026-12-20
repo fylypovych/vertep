@@ -11,6 +11,7 @@ import pytest
 
 from core.state import store, task_queue
 from tests import test_publisher_durable_reconciliation as setup
+from tests.test_publisher_durable_reconciliation import make_job_with_video  # noqa: F401
 from tests.acceptance_provenance import acceptance_provenance
 from tests.media_harness import enroll_fixture_node, execute_fixture_task, node_worker_headers
 
@@ -21,12 +22,12 @@ def isolated_worker(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("fault", ["job_id", "task_id", "video_version", "video_sha256", "channel", "missing", "foreign", "lease", "valid"])
-def test_actual_publish_result_preserves_owner_until_valid(monkeypatch, tmp_path, fault):
+def test_actual_publish_result_preserves_owner_until_valid(monkeypatch, tmp_path, make_job_with_video, fault):
     monkeypatch.setenv("NODE_API_TOKEN", setup._WORKER_TOKEN)
     monkeypatch.setenv("PUBLISHER_MOCK", "false")
     monkeypatch.setenv("YOUTUBE_ACCESS_TOKEN", "boundary-test-token")
     data = setup._mp4_video(tmp_path)
-    job = setup._new_job_with_video(data, hashlib.sha256(data).hexdigest())
+    job = make_job_with_video(data, hashlib.sha256(data).hexdigest())
     store.jobs[job.job_id] = job
     client = setup._make_client()
     setup._register_publisher_worker(client)
@@ -65,13 +66,13 @@ def test_actual_publish_result_preserves_owner_until_valid(monkeypatch, tmp_path
 
 
 @pytest.mark.parametrize("outcome", ["transient", "permanent", "not_configured"])
-def test_actual_claim_time_backoff_exhaustion_and_permanent_failure(monkeypatch, tmp_path, outcome):
+def test_actual_claim_time_backoff_exhaustion_and_permanent_failure(monkeypatch, tmp_path, make_job_with_video, outcome):
     monkeypatch.setenv("NODE_API_TOKEN", setup._WORKER_TOKEN)
     monkeypatch.setenv("PUBLISHER_MOCK", "false")
     monkeypatch.setenv("PUBLISH_RETRY_BACKOFF_BASE", "1.5")
     monkeypatch.setenv("YOUTUBE_ACCESS_TOKEN", "boundary-backoff-token" if outcome != "not_configured" else "")
     data = setup._mp4_video(tmp_path)
-    job = setup._new_job_with_video(data, hashlib.sha256(data).hexdigest())
+    job = make_job_with_video(data, hashlib.sha256(data).hexdigest())
     job.max_retries = 1
     store.jobs[job.job_id] = job
     client = setup._make_client()

@@ -310,7 +310,7 @@ def test_c26_release_workflow_hardening_and_comfyui_amd():
     amd = [item for item in matrix if item["name"] == "comfyui-amd"]
     assert amd == [{"name": "comfyui-amd", "file": "docker/comfyui-amd/Dockerfile", "platforms": "linux/amd64"}]
 
-    create_step = next(s for s in wf["jobs"]["publish-release"]["steps"]
+    create_step = next(s for s in wf["jobs"]["prepare-release-artifacts"]["steps"]
                        if s.get("name") == "Create signed runtime release")
     assert 'trap \'rm -f "$signing_key"\' EXIT' in create_step["run"]
 

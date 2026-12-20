@@ -813,6 +813,72 @@ def character_engine_profile_read(brand_id: str, character_id: str, request: Req
                     headers=access._NO_STORE)
 
 
+# CE1 management is distinct from general module-to-module access.
+_CE1_OPERATIONS = {
+    ("POST", "/instances"): "create_instance",
+}
+_CE1_BODY_LIMIT = 24 * 1024 * 1024  # Match Character Engine API v1.
+
+
+def _ce1_action(method: str, route: str) -> str | None:
+    if action := _CE1_OPERATIONS.get((method, route)):
+        return action
+    if method == "POST" and re.fullmatch(r"/instances/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}/export", route):
+        return "export_instance"
+    return None
+
+
+def _ce1_audience(node: str, method: str, route: str, character: str = "", timeline: str = "") -> str:
+    return json.dumps(["character_engine_ce1", node, method, route, character, timeline], separators=(",", ":"))
+
+
+@router.get("/api/modules/self/character-engine/ce1/authorize")
+def character_engine_ce1_authorize(request: Request, method: str, route: str, character: str, timeline: str,
+                                  brand: str = ""):
+    """Resolve current CE1 actor and owned Characters identity; never relay a profile."""
+    from . import character_engine_access as access
+    from core.security import user_brands
+    caller = _caller_module(request, _registry())
+    context = request.headers.getlist("x-vertep-user-context")
+    action = _ce1_action(method, route)
+    if (caller is None or caller.module_id != access.MODULE or len(context) != 1
+            or len(context[0]) > 4096 or action is None or not re.fullmatch(access.ID, character)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", timeline)
+            or (brand and not re.fullmatch(access.ID, brand))):
+        raise HTTPException(403, "Module API is unavailable", headers=access._NO_STORE)
+    create = action == "create_instance"
+    try:
+        user, role = verify_user_context(context[0], _ce1_audience(caller.node_id, method, route,
+                                            character if create else "", timeline if create else ""))
+        if role not in {"admin", "moderator"}:
+            raise PermissionError
+        brands = user_brands(user, role)
+        if brands is not None and (not brands or (brand and brand not in brands)):
+            raise PermissionError
+        # This is the same fixed Characters read used for the narrow profile broker.
+        # An active profile can be visible outside its owning brand, which is not mutation authority.
+        current = call_module("characters", "GET", f"/characters/{character}",
+                              params={"brand_id": brand} if brand else None,
+                              extra_headers={"x-vertep-caller": "user", "x-vertep-user": user,
+                                             "x-vertep-role": role,
+                                             "x-vertep-brands": "*" if brands is None else ",".join(sorted(brands))})
+        if current is None or current[0] >= 500:
+            raise HTTPException(503, "Characters module is unavailable", headers=access._NO_STORE)
+        status, data = current
+        owner = data.get("owner_brand_id") if isinstance(data, dict) else None
+        if (status != 200 or not isinstance(owner, str) or not re.fullmatch(access.ID, owner)
+                or data.get("id") != character or (brand and owner != brand)
+                or access._role_for(user, owner) != role):
+            raise PermissionError
+    except PermissionError:
+        raise HTTPException(403, "Module API is unavailable", headers=access._NO_STORE) from None
+    except (httpx.HTTPError, ValueError):
+        raise HTTPException(503, "Characters module is unavailable", headers=access._NO_STORE) from None
+    audit("module.character_engine.ce1", "allowed", actor=user, brand=owner, character=character, action_name=action)
+    return Response(json.dumps({"actor": user, "role": role, "brand": owner, "action": action}),
+                    media_type="application/json", headers=access._NO_STORE)
+
+
 # -- API gateway -------------------------------------------------------------------
 
 async def _handle_module_api(namespace: str, major: int, path: str, request: Request):
@@ -849,12 +915,29 @@ async def _handle_module_api(namespace: str, major: int, path: str, request: Req
     from . import character_engine_access as engine_access
     engine_ce1 = target.module_id == engine_access.MODULE and (
         route == "/instances" or route.startswith(("/instances/", "/operations/")))
-    if engine_ce1 and request.method == "PATCH" and re.fullmatch(r"/instances/[^/]+/profile", route):
-        conditions = request.headers.getlist("if-match")
-        if len(conditions) > 1:
-            raise HTTPException(400, "Invalid profile revision")
-        if conditions:
-            headers["if-match"] = conditions[0]
+    engine_audience = None
+    engine_body = b""
+    if engine_ce1:
+        action = _ce1_action(request.method, route)
+        if (caller is not None or not actor or actor[1] not in {"admin", "moderator"} or not action):
+            raise HTTPException(403, "Module API is unavailable", headers=engine_access._NO_STORE)
+        body = bytearray()
+        async for part in request.stream():
+            if len(body) + len(part) > _CE1_BODY_LIMIT:
+                raise HTTPException(413, "Upload is too large", headers=engine_access._NO_STORE)
+            body.extend(part)
+        engine_body = bytes(body)
+        character = timeline = ""
+        if action == "create_instance":
+            try:
+                payload = json.loads(engine_body)
+                character, timeline = payload["character_id"], payload["timeline_id"]
+                if (type(character) is not str or not re.fullmatch(engine_access.ID, character)
+                        or type(timeline) is not str or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", timeline)):
+                    raise ValueError
+            except (TypeError, KeyError, ValueError, RecursionError):
+                raise HTTPException(422, "Invalid character ID", headers=engine_access._NO_STORE) from None
+        engine_audience = _ce1_audience(target.node_id, request.method, route, character, timeline)
     engine_read = engine_access.PROFILE_ROUTE.fullmatch(route) if target.module_id == engine_access.MODULE else None
     if engine_read:
         if (caller is not None or not actor or request.method != "GET" or request.query_params
@@ -874,14 +957,15 @@ async def _handle_module_api(namespace: str, major: int, path: str, request: Req
         headers["x-vertep-caller-module"] = caller.module_id
     elif actor:
         headers["x-vertep-user"], headers["x-vertep-role"] = actor
-        headers["x-vertep-user-context"] = issue_user_context(actor[0], actor[1], target.module_id)
+        headers["x-vertep-user-context"] = issue_user_context(actor[0], actor[1], engine_audience or target.module_id)
         brands = getattr(request.state, "vertep_brands", set())
         # "*" = administrator (every brand); otherwise the moderator's own brands.
         headers["x-vertep-brands"] = "*" if brands is None else ",".join(sorted(brands or ()))
     try:
         async with httpx.AsyncClient(timeout=30) as client:
             upstream = await client.request(request.method, f"{target.endpoint}{route}", params=request.query_params,
-                                            content=None if engine_read else await request.body(), headers=headers)
+                                            content=(None if engine_read else engine_body if engine_ce1 else await request.body()),
+                                            headers=headers)
     except httpx.HTTPError:
         audit("module.api", "failed", namespace=namespace, path=route, method=request.method, reason="unreachable", **who)
         raise HTTPException(502, "Module API is unavailable")

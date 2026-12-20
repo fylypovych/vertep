@@ -178,15 +178,21 @@ def test_import_endpoints_no_publication_and_brand_isolation(tmp_path, jpeg, mon
     preview = client.post(base + "/import/preview", data={"brand_id": "alpha"}, files=files)
     assert preview.status_code == 200, preview.text
     assert preview.json()["ready_count"] == 100
+    assert preview.json()["committed"] is False
+    assert preview.json()["draft_ids"] == []
     assert preview.json()["rows"][0]["thumbnail_base64"]
     assert client.get(base, params={"brand_id": "alpha"}).json() == {"items": [], "scheduling_available": False}
 
     saved = client.post(base + "/import/commit", data={"brand_id": "alpha"}, files=files)
     assert saved.status_code == 200, saved.text
+    assert saved.json()["committed"] is True
     assert len(saved.json()["draft_ids"]) == 100
     second = client.post(base + "/import/commit", data={"brand_id": "alpha"}, files=files)
+    assert second.status_code == 200, second.text
+    assert second.json()["committed"] is True
     assert second.json()["duplicate_count"] == 100
     assert second.json()["draft_ids"] == []
+    assert len(client.get(base, params={"brand_id": "alpha"}).json()["items"]) == 100
 
     draft_id = saved.json()["draft_ids"][0]
     assert client.get(base + f"/{draft_id}/photo", params={"brand_id": "alpha"}).content == jpeg

@@ -20,7 +20,9 @@ def test_the_split_fleet_jobs_exist():
 def test_a_fleet_job_may_only_skip_unaffected_changes_and_never_fail_quietly():
     for name in FLEET:
         job = JOBS[name]
-        affected = {"core", "database", "infrastructure", "bootstrap"}
+        # These exact deployment paths bypass the broad CORE test selection,
+        # but their fleet acceptance shards must still run.
+        affected = {"core", "database", "infrastructure", "bootstrap", "deployment-lifecycle"}
         if name == "fleet-persistence-runtime-acceptance":
             affected.add("web-ui")
         assert job["needs"] == "changes"

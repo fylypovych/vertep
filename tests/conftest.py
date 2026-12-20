@@ -720,23 +720,46 @@ def signed_update_server(tmp_path, monkeypatch):
     server.close()
 
 
-# i.0.0.4.13: these modules collide under pytest-xdist (shared working directory, timing
-# of real processes), so `--dist loadgroup` keeps them together on one worker.
-_XDIST_TOGETHER = {"test_backup_process_acceptance", "test_worker_roles",
-                   "test_telegram_durable_acceptance", "test_monitoring_browser_e2e",
-                   "test_provider_process_acceptance",
-                   "test_web_state_browser_e2e", "test_update_operation_lifecycle",
-                   # Its tests flush the one shared Redis database.
-                   "test_queue_redis_contract",
-                   # SMB integration tests use Docker and smbclient
-                   "test_smb_integration"}
+# One loadgroup lane for real browsers and tests that modify Docker networking.
+# Creating or deleting a bridge can cancel unrelated Chromium requests even
+# on loopback. Keep the existing process-state group in the same lane and
+# include hybrid tests that need a browser and Docker within one scenario.
+_XDIST_TOGETHER = frozenset({
+    "test_application_modules_host",
+    "test_backup_process_acceptance",
+    "test_character_engine_worker_gate",
+    "test_demo_module_e2e",
+    "test_gpu_built_inventory",
+    "test_issue_553_ac6_ac7_ac11",
+    "test_issue_633_monitoring",
+    "test_lab_eval_546",
+    "test_lab_web_e2e",
+    "test_module_trust_isolation",
+    "test_monitoring_module_ui_offline",
+    "test_monitoring_scrape",
+    "test_node_process_acceptance",
+    "test_provider_process_acceptance",
+    "test_prune_images",
+    "test_publisher_module_container",
+    "test_queue_redis_contract",  # Flushes the shared Redis test database.
+    "test_redis_compose_hardening",
+    "test_smb_integration",
+    "test_telegram_durable_acceptance",
+    "test_update_operation_lifecycle",
+    "test_web_ui_container",
+    "test_worker_roles",
+})
 
 
-@pytest.hookimpl(tryfirst=True)  # xdist turns the mark into a group in its own hook of this name
+@pytest.hookimpl(tryfirst=True)  # xdist reads the closest group in its own hook.
 def pytest_collection_modifyitems(items):
     for item in items:
-        if item.module.__name__.rsplit(".", 1)[-1] in _XDIST_TOGETHER:
-            item.add_marker(pytest.mark.xdist_group("together"))
+        stem = item.path.stem
+        if (stem in _XDIST_TOGETHER or "_browser" in stem or stem.endswith("_docker")
+                or "module_postgres" in item.fixturenames):
+            # Some modules already have a different module-level group.
+            # The item-level group must win so they cannot run on another worker.
+            item.add_marker(pytest.mark.xdist_group("together"), append=False)
 
 
 

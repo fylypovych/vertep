@@ -460,3 +460,129 @@ def test_browser_video_review_and_publication_are_persisted(core, browser):
     expect(results).to_contain_text("YouTube")
     job = harness.get_job(api, job_id)
     assert job["publication_results"]["youtube"]["status"] == "PUBLISHED"
+
+
+def test_photo_post_import_uses_real_api_and_schedules_hundred(tmp_path, monkeypatch):
+    """Issue #636: browser multipart -> real Publisher import -> durable CORE queue."""
+    from io import BytesIO
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI, Request
+    from fastapi.testclient import TestClient
+    from PIL import Image
+
+    from core import photo_post_policy
+    from core.api import photo_posts
+    from core.models import Channel
+    from core.module import navigation
+    from core.photo_post_queue import Destination
+    from tests.test_photo_post_import import archive, document
+
+    dist = _web_dist()
+    monkeypatch.setattr(photo_posts, "store", SimpleNamespace(root=tmp_path))
+    brand_id = "photo-browser"
+    brand = {"id": brand_id, "enabled": True, "name": "Photo browser",
+             "publication_policy": "approval_required"}
+    monkeypatch.setattr(photo_posts.brand_store, "get_brand", lambda key: brand if key == brand_id else None)
+    monkeypatch.setattr(navigation, "module_ready", lambda module: True)
+    targets = [Destination("fb", "facebook", "123"), Destination("ig", "instagram", "456")]
+    channels = [Channel(channel_id=d.channel_id, channel_type=d.platform, brand_id=brand_id,
+                        target=d.target) for d in targets]
+    monkeypatch.setattr(photo_post_policy.brand_store, "list_channels", lambda key: channels)
+    monkeypatch.setattr(photo_post_policy.brand_store, "module_active", lambda: False)
+    monkeypatch.setattr(photo_post_policy, "ensure_secret_store", lambda: {
+        "channel:fb:facebook_access_token": "fixture-fb", "channel:ig:instagram_access_token": "fixture-ig",
+    })
+    # External delivery readiness only: a future schedule must never contact Meta.
+    monkeypatch.setattr(photo_posts, "_delivery_readiness",
+                        lambda: photo_posts.DeliveryReadiness(frozenset(targets), True))
+
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def fixture_identity(request: Request, call_next):
+        request.state.vertep_identity = ("photo-editor", "admin")
+        request.state.vertep_brands = {brand_id}
+        return await call_next(request)
+
+    app.include_router(photo_posts.router)
+    api = TestClient(app)
+    base = "/api/publisher/photo-posts"
+    rows = [(f"{i}.jpg", f"Browser caption {i}") for i in range(100)]
+    jpeg = BytesIO()
+    Image.new("RGB", (4, 4), "red").save(jpeg, "JPEG")
+    docx = document(rows)
+    photos = archive([(name, jpeg.getvalue()) for name, _ in rows])
+    replies = {}
+
+    def fulfill(route):
+        req = route.request
+        url = httpx.URL(req.url)
+        path = url.path
+        if path.startswith(base):
+            result = api.request(req.method, url.raw_path.decode(), content=req.post_data_buffer,
+                                 headers={k: v for k, v in req.headers.items() if k == "content-type"})
+            replies[path] = result.json()
+            return route.fulfill(status=result.status_code, content_type="application/json", body=result.content)
+        if path.startswith("/api/"):
+            payload = {
+                "/api/session": {"authenticated": True, "username": "admin", "user": "admin", "role": "admin"},
+                "/api/status": {"system": {"state": "NORMAL"}},
+                "/api/brands": [brand],
+                f"/api/brands/{brand_id}/channels": [channel.model_dump(mode="json") for channel in channels],
+                "/api/modules/navigation": {"items": [{
+                    "module_id": "publishing", "id": "publishing", "label": "Опубліковане",
+                    "path": "/published", "group": "content", "admin_only": False,
+                }]},
+                "/api/system/backups/available": {"available": False},
+            }
+            return route.fulfill(json=payload.get(path, []))
+        file = dist / ("index.html" if path == "/published" else path.removeprefix("/"))
+        if file.is_file():
+            return route.fulfill(path=file)
+        return route.fulfill(status=404, body="Not found")
+
+    with sync_playwright() as playwright:
+        launch_options = {}
+        if executable := os.getenv("VERTEP_TEST_CHROMIUM_PATH"):
+            launch_options["executable_path"] = executable
+        with playwright.chromium.launch(**launch_options) as instance:
+            page = instance.new_page(timezone_id="Europe/Warsaw")
+            page.add_init_script("localStorage.setItem('vertep_ui_version', 'v2');")
+            page.route("**/*", fulfill)
+            page.goto("http://vertep.test/published")
+            page.get_by_test_id("open-photo-posts").click()
+            page.get_by_test_id("photo-brand").select_option(brand_id)
+            page.get_by_test_id("photo-document").set_input_files({
+                "name": "posts.docx", "mimeType": "application/octet-stream", "buffer": docx,
+            })
+            page.get_by_test_id("photo-zip").set_input_files({
+                "name": "photos.zip", "mimeType": "application/zip", "buffer": photos,
+            })
+            page.get_by_test_id("photo-preview").click()
+            expect(page.get_by_test_id("photo-preview-row")).to_have_count(100)
+            assert replies[base + "/import/preview"]["ready_count"] == 100
+            assert replies[base + "/import/preview"]["draft_ids"] == []
+            assert photo_posts._posts().list(brand_id) == []
+            expect(page.get_by_test_id("photo-commit")).to_be_enabled()
+            page.get_by_test_id("photo-commit").click()
+            expect(page.get_by_test_id("photo-post")).to_have_count(100)
+            expect(page.get_by_test_id("photo-commit")).to_be_disabled()
+            ids = replies[base + "/import/commit"]["draft_ids"]
+            assert len(ids) == 100
+            assert api.post(base + "/approve", json={"brand_id": brand_id, "ids": ids}).status_code == 200
+            page.get_by_test_id("photo-time").fill("2035-02-01T11:00")
+            page.get_by_label("facebook · 123").check()
+            page.get_by_label("instagram · 456").check()
+            page.get_by_test_id("photo-schedule").click()
+            expect(page.get_by_text("План збережено")).to_be_visible()
+            assert set(replies[base + "/schedule"]["scheduled_ids"]) == set(ids)
+            persisted = photo_posts._posts().list(brand_id)
+            assert len(persisted) == 100
+            assert all(p["scheduled_at"] and len(p["channels"]) == 2 for p in persisted)
+
+            page.get_by_test_id("photo-preview").click()
+            expect(page.get_by_test_id("photo-preview-result")).to_contain_text("Дублікати: 100")
+            expect(page.get_by_test_id("photo-commit")).to_be_disabled()
+            expect(page.get_by_test_id("photo-post")).to_have_count(100)
+            assert len(photo_posts._posts().list(brand_id)) == 100

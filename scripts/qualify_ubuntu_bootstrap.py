@@ -36,10 +36,12 @@ import signal
 import socket
 import ssl
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import urllib.request
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -49,6 +51,7 @@ SECRET_KEY = re.compile(r"(PASSWORD|SECRET|_KEY|TOKEN)")
 MARKER = f"bootstrap-lifecycle-{os.getpid()}"
 # Below the CI job limit (60 min), so the evidence is still written and uploaded.
 BOOTSTRAP_TIMEOUT_SECONDS = 2700
+RETIRED_SERVICES = frozenset({"dispatcher", "scheduler"})
 
 
 def run(*command: str, check: bool = True, timeout: int = 3600, **kwargs) -> subprocess.CompletedProcess:
@@ -92,7 +95,9 @@ def bootstrap(log: Path, overrides: dict[str, str] | None = None, *, expect_fail
     try:
         with log.open("w", encoding="utf-8") as sink:
             for line in process.stdout:
-                stamped = f"{time.strftime('%H:%M:%S')} {line}"
+                safe = re.sub(r"(?<=token=)[^\s&]+", "[redacted]", line)
+                safe = re.sub(r"(Setup code \(if needed\): )\S+", r"\1[redacted]", safe)
+                stamped = f"{time.strftime('%H:%M:%S')} {safe}"
                 sink.write(stamped)
                 sink.flush()
                 if line.startswith("==>"):
@@ -140,7 +145,9 @@ def adopt_release_layout() -> dict:
 
 
 def containers() -> list[dict]:
-    rows = compose("ps", "--all", "--format", "json").stdout.strip()
+    root = INSTALL_ROOT / "current" if (INSTALL_ROOT / "current").is_symlink() else INSTALL_ROOT
+    rows = run("docker", "compose", "--env-file", str(INSTALL_ROOT / ".env"), "-f",
+               str(root / "docker-compose.yml"), "ps", "--all", "--format", "json").stdout.strip()
     parsed = [json.loads(line) for line in rows.splitlines() if line.strip().startswith("{")]
     if not parsed and rows.startswith("["):
         parsed = json.loads(rows)
@@ -148,8 +155,11 @@ def containers() -> list[dict]:
              "image": row.get("Image")} for row in parsed]
 
 
-def containers_ready(rows: list[dict]) -> bool:
-    serving = [row for row in rows if row["service"] != "migrate"]
+def containers_ready(rows: list[dict], *, expected=None) -> bool:
+    serving = [row for row in rows if row["service"] != "migrate"
+               and (expected is None or row["service"] in expected)]
+    if expected is not None and {row["service"] for row in serving} != set(expected) - {"migrate"}:
+        return False
     return bool(serving) and all(row["state"] == "running" and row["health"] in ("", "healthy", None)
                                  for row in serving)
 
@@ -384,10 +394,173 @@ def bootstrap_failure_rollback(evidence_dir: Path) -> dict:
     return result
 
 
+def prepare_upgrade_plan(baseline: str) -> set[str]:
+    """Create the initial applied plan with the installed version's verified inventory."""
+    code = """
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+config = root / "config"
+spec = importlib.util.spec_from_file_location("installed_planner", root / "runtime" / "deployment-plan.py")
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+inventory = json.loads((config / "deployment-services.json").read_text())
+plan_path = config / "deployment-plan.json"
+if plan_path.exists():
+    installed = json.loads(plan_path.read_text())
+    if not installed.get("setup_pending"):
+        raise SystemExit("refusing to replace an already applied deployment plan")
+plan = module.create_modular_plan(inventory, "core", sys.argv[2], [])
+plan_path.write_text(json.dumps(plan) + chr(10), encoding="utf-8")
+print(json.dumps(plan["services"]))
+"""
+    services = set(json.loads(run("python3", "-c", code, str(INSTALL_ROOT), baseline,
+                                  cwd=INSTALL_ROOT).stdout))
+    if baseline == "0.0.6.19" and not RETIRED_SERVICES <= services:
+        raise RuntimeError("legacy plan did not select both retired services")
+    return services
+
+
+def validate_candidate(package: Path, update_manifest: Path, baseline: str, expected_sha: str,
+                       work: Path) -> tuple[str, Path]:
+    """Validate the exact archive from the release job, not an overlay of old files."""
+    sys.path.insert(0, str(ROOT))
+    from core.release_contract import validate_release_contract
+    from core.update_protocol import validate_manifest, version_tuple
+
+    key = ROOT / "installer" / "update-public.pem"
+    manifest = json.loads(update_manifest.read_text(encoding="utf-8"))
+    validate_manifest(manifest, key, current=baseline, expected_channel="stable")
+    version = manifest["version"]
+    if version_tuple(version) <= version_tuple(baseline):
+        raise RuntimeError(f"candidate {version} is not newer than {baseline}")
+    with package.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != manifest["sha256"]:
+            raise RuntimeError("candidate archive does not match signed update manifest")
+    payload = work / "candidate"
+    payload.mkdir()
+    run("python3", str(ROOT / "scripts/safe-extract.py"), str(package), str(payload))
+    contract = json.loads((payload / "manifest.json").read_text(encoding="utf-8"))
+    validate_release_contract(contract, payload, key)
+    if (contract["version"], contract["source_commit_sha"], contract["channel"]) != (
+            version, expected_sha, "stable"):
+        raise RuntimeError("candidate runtime identity does not match the release job")
+    return version, payload
+
+
+def legacy_compose_regression(payload: Path, plan_services: set[str], evidence_dir: Path) -> None:
+    """Prove Compose rejects explicit legacy service selection against a mutated temp copy.
+
+    This negative check is not an update package: do not modify or re-sign the actual
+    candidate. Compose config does not start any containers or alter the saved plan.
+    """
+    import yaml
+
+    config = payload / "docker-compose.yml"
+    work = payload.parent
+    env = work / "candidate.env"
+    env.write_bytes((INSTALL_ROOT / ".env").read_bytes())
+    env.chmod(0o600)
+    run("python3", str(payload / "scripts/update-runtime-env.py"), str(env), str(payload / "manifest.json"),
+        (payload / "VERSION").read_text(encoding="utf-8").strip())
+    # Keep paths relative to the signed Compose tree while testing temp input.
+    base = ("docker", "compose", "--project-directory", str(payload), "--env-file", str(env))
+    for service in sorted(plan_services & RETIRED_SERVICES):
+        run(*base, "-f", str(config), "config", "--quiet", service)
+    modified = yaml.safe_load(config.read_text(encoding="utf-8"))
+    for service in RETIRED_SERVICES:
+        del modified["services"][service]
+    broken = work / "without-retired.yml"
+    broken.write_text(yaml.safe_dump(modified, sort_keys=False), encoding="utf-8")
+    for service in sorted(RETIRED_SERVICES):
+        result = run(*base, "-f", str(broken), "config", "--quiet", service, check=False)
+        (evidence_dir / f"without-{service}.log").write_text(result.stderr, encoding="utf-8")
+        if result.returncode == 0 or f"no such service: {service}" not in result.stderr.lower():
+            raise RuntimeError(f"missing {service} did not cause an unknown-service Compose failure")
+
+
+def check_upgrade_health(services: set[str], *, retired: bool = False) -> dict:
+    wanted = services - RETIRED_SERVICES if retired else services
+    rows = wait(lambda: (result := containers()) and containers_ready(result, expected=wanted) and result,
+                600, "all expected deployment services healthy")
+    if retired:
+        for row in rows:
+            if row["service"] in RETIRED_SERVICES and row["state"] != "exited":
+                raise RuntimeError(f"retired service {row['service']} did not terminate")
+    health = wait(lambda: (value := handshake()) and " 200 " in value["health_status_line"] + " " and value,
+                  300, "HTTPS health")
+    if health["presented_sha256"] != certificate_sha256():
+        raise RuntimeError("proxy presented a different certificate")
+    return {"running_services": sorted(r["service"] for r in rows if r["state"] == "running"),
+            "https": health}
+
+
+def qualify_upgrade(args, report: dict, evidence_dir: Path) -> None:
+    baseline = args.upgrade_from
+    if baseline == "latest":
+        request = urllib.request.Request(f"{RELEASES_API}/latest", headers={
+            "Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}"} if os.getenv("GITHUB_TOKEN") else {})
+        with urllib.request.urlopen(request, timeout=30) as response:
+            release = json.load(response)
+        baseline = release["tag_name"]
+        if not re.fullmatch(r"\d+\.\d+\.\d+\.\d+", baseline) or release["draft"] or release["prerelease"]:
+            raise RuntimeError("latest published release is not a stable CORE release")
+    report["installed_version"] = baseline
+    steps = report["steps"]
+    with tempfile.TemporaryDirectory(prefix="vertep-upgrade-evidence-") as directory:
+        version, payload = validate_candidate(args.package, args.update_manifest, baseline,
+                                              report["sha"], Path(directory))
+        overrides = {"VERTEP_DOWNLOAD_ORIGIN": f"{RELEASES_API}/tags/{baseline}"}
+        steps["bootstrap"] = bootstrap(evidence_dir / "bootstrap-old.log", overrides)
+        if env_values().get("VERTEP_VERSION") != baseline:
+            raise RuntimeError("bootstrap did not install the requested baseline")
+        services = prepare_upgrade_plan(baseline)
+        steps["bootstrap_applied"] = bootstrap(evidence_dir / "bootstrap-old-applied.log", overrides)
+        plan = INSTALL_ROOT / "config" / "deployment-plan.json"
+        saved_plan = plan.read_bytes()
+        steps["baseline_health"] = check_upgrade_health(services)
+        write_markers()
+        if baseline == "0.0.6.19":
+            legacy_compose_regression(payload, services, evidence_dir)
+            steps["regression"] = "Compose rejects each omitted retired service"
+        updater = str(INSTALL_ROOT / "scripts" / "vertep")
+        steps["installed_updater_sha256"] = hashlib.sha256(Path(updater).read_bytes()).hexdigest()
+        # Prevent independently scheduled stable updates from racing the test.
+        run("systemctl", "stop", "vertep-update.timer", "vertep-update.path")
+        for action in ("prefetch-update", "apply-update"):
+            result = run(updater, action, str(args.package), version, check=False, timeout=1500,
+                         env={**os.environ, "VERTEP_UPDATE_TRANSACTION_ID": uuid.uuid4().hex})
+            (evidence_dir / f"{action}.log").write_text(result.stdout + result.stderr, encoding="utf-8")
+            if result.returncode:
+                raise RuntimeError(f"installed {baseline} updater failed {action}; see evidence")
+        if active_release() != version or plan.read_bytes() != saved_plan:
+            raise RuntimeError("upgrade did not activate candidate with the saved deployment plan")
+        steps["upgrade_health"] = check_upgrade_health(services, retired=True)
+        steps["upgrade_markers"] = markers_present()
+        if steps["upgrade_markers"] != {"postgres_rows": 1, "storage_file": True}:
+            raise RuntimeError("persisted data was not retained across the upgrade")
+        result = run(updater, "rollback", check=False, timeout=1500)
+        (evidence_dir / "rollback.log").write_text(result.stdout + result.stderr, encoding="utf-8")
+        if result.returncode or active_release() != baseline:
+            raise RuntimeError("verified snapshot did not restore the signed baseline; see evidence")
+        steps["rollback_health"] = check_upgrade_health(services)
+        steps["rollback_markers"] = markers_present()
+        if steps["rollback_markers"] != {"postgres_rows": 1, "storage_file": True}:
+            raise RuntimeError("persisted data was not retained across rollback")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--upgrade-from", choices=("0.0.6.19", "latest"))
+    parser.add_argument("--package", type=Path)
+    parser.add_argument("--update-manifest", type=Path)
     arguments = parser.parse_args()
+    if bool(arguments.upgrade_from) != bool(arguments.package and arguments.update_manifest):
+        parser.error("--upgrade-from requires --package and --update-manifest")
     evidence_dir = arguments.output.parent
     evidence_dir.mkdir(parents=True, exist_ok=True)
     os_release = dict(line.split("=", 1) for line in
@@ -401,6 +574,18 @@ def main() -> int:
                         "machine": platform.machine(), "kernel": platform.release()},
         "steps": {}, "result": "FAIL",
     }
+    if arguments.upgrade_from:
+        report["criterion"] = "B1 signed legacy upgrade"
+        try:
+            qualify_upgrade(arguments, report, evidence_dir)
+            report["result"] = "PASS"
+        except (AssertionError, RuntimeError, OSError, subprocess.SubprocessError, ValueError) as error:
+            report["error"] = str(error)[-4000:]
+        finally:
+            arguments.output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps({key: report.get(key) for key in ("result", "installed_version", "error")}))
+        return 0 if report["result"] == "PASS" else 1
+
     steps = report["steps"]
     try:
         steps["bootstrap"] = bootstrap(evidence_dir / "bootstrap-first.log")

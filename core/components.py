@@ -154,6 +154,7 @@ def declared_version(component: str, root: Path = ROOT, registry: dict | None = 
 @dataclass
 class Impact:
     full_suite: bool = False
+    deployment_lifecycle: bool = False
     components: list[str] = field(default_factory=list)
     release_components: list[str] = field(default_factory=list)
     tests: list[str] = field(default_factory=list)
@@ -162,7 +163,7 @@ class Impact:
 
     def to_dict(self) -> dict:
         return {"full_suite": self.full_suite, "components": self.components, "tests": self.tests,
-                "reasons": self.reasons}
+                "reasons": self.reasons, "deployment_lifecycle": self.deployment_lifecycle}
 
 
 def normalize_changed_path(path: str) -> str:
@@ -186,6 +187,8 @@ def impact(changed: list[str], registry: dict | None = None) -> Impact:
     result = Impact()
     touched: dict[str, list[str]] = {}
     releases: set[str] = set()
+    deployment_tests: set[str] = set()
+    deployment_paths = registry.get("deployment_path_tests", {})
 
     def note(component: str, path: str) -> None:
         touched.setdefault(component, []).append(path)
@@ -196,6 +199,11 @@ def impact(changed: list[str], registry: dict | None = None) -> Impact:
             continue
         if _matches(path, registry.get("external_test_paths", [])):
             result.reasons.setdefault("external_tests", []).append(path)
+            continue
+        if path in deployment_paths:
+            result.deployment_lifecycle = True
+            result.reasons.setdefault("deployment", []).append(path)
+            deployment_tests.update(deployment_paths[path])
             continue
         if _matches(path, registry["shared_contracts"]):
             for component, spec in components.items():
@@ -239,7 +247,7 @@ def impact(changed: list[str], registry: dict | None = None) -> Impact:
     for component in result.components:
         result.reasons.setdefault(f"component:{component}", []).extend(touched[component])
     if not result.full_suite:
-        tests: set[str] = set()
+        tests = deployment_tests
         for component in result.components:
             tests.update(components[component].get("tests", []))
         if result.components:
