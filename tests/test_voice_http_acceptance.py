@@ -108,9 +108,9 @@ def test_actual_espeak_catalog_parameters_and_measurements(runtime, record_prope
 def test_issued_voice_result_before_mutation(runtime, monkeypatch, tmp_path, fault):
     monkeypatch.setenv("NODE_API_TOKEN", setup._WORKER_TOKEN)
     client = TestClient(app, headers=setup._worker_headers())
-    job_id = setup._new_voice_job(client, monkeypatch, tmp_path / "characters")
-    voice_path = tmp_path / "characters" / store.jobs[job_id].character_id / "voice.json"
-    voice_path.write_text(json.dumps({"provider": "espeak-ng", "model": "espeak-ng", "voice": "uk", "language": "uk", "speed": 160}))
+    # A job keeps the character's voice from its creation (#637), so the voice is set before it.
+    job_id = setup._new_voice_job(client, monkeypatch, tmp_path / "characters", voice={
+        "provider": "espeak-ng", "model": "espeak-ng", "voice": "uk", "language": "uk", "speed": 160})
     setup._heartbeat(client, "voice-worker", vram_mb=0, supported_tasks=["voice"],
                      capabilities=["speech_synthesis"], voice_catalog={"voices": ["uk"], "models": ["espeak-ng"]})
     setup._approve_script(client, job_id)

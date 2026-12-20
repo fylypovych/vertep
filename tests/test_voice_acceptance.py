@@ -151,11 +151,11 @@ def _setup_e2e(monkeypatch):
     get_providers().replace("video_engine", NativeVertepEngine())
 
 
-def _new_voice_job(client, monkeypatch, tmp_path, character_id="voicechar"):
+def _new_voice_job(client, monkeypatch, tmp_path, character_id="voicechar", voice=None):
     monkeypatch.setenv("CHARACTERS_ROOT", str(tmp_path))
     monkeypatch.setenv("LOCAL_WORKER_FALLBACK", "false")
     monkeypatch.setenv("DEMO_MODE", "true")
-    _write_character(tmp_path, character_id)
+    _write_character(tmp_path, character_id, voice)
     monkeypatch.setattr(ScriptAgent, "generate_script", _fake_script)
     monkeypatch.setattr(StoryboardService, "queue", _fake_storyboard_queue)
     _setup_e2e(monkeypatch)
