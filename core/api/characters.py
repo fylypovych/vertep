@@ -106,6 +106,9 @@ async def create_character(request: Request, response: Response, brand_id: str |
         body = {}
     if not isinstance(body, dict):
         raise HTTPException(422, "Request body must be a JSON object")
+    supplied_id = body.get("id")
+    if supplied_id is not None and (not isinstance(supplied_id, str) or not SAFE_ID.fullmatch(supplied_id)):
+        raise HTTPException(422, "Invalid character ID")
     if brand_id is None:
         response.status_code = 200
     if not body.get("name"):
@@ -126,6 +129,8 @@ async def update_character(
         body = {}
     if not isinstance(body, dict):
         raise HTTPException(422, "Request body must be a JSON object")
+    if body.get("id", character_id) != character_id:
+        raise HTTPException(400, "Character ID cannot be changed")
     return await run_in_threadpool(
         _call,
         request,

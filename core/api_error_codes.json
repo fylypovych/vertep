@@ -288,5 +288,18 @@
  "A photo in the folder has no filename": "photo_import_photo_without_filename",
  "Photo draft not found": "photo_draft_not_found",
  "photo_post_delivery_unavailable": "photo_post_delivery_unavailable",
- "channel_permissions_not_verified": "channel_permissions_not_verified"
+ "channel_permissions_not_verified": "channel_permissions_not_verified",
+  "Invalid photo publication receipt": "invalid_photo_publication_receipt",
+  "Photo delivery attempt does not match": "photo_delivery_attempt_mismatch",
+  "Telegram module is inactive": "telegram_module_inactive",
+  "Персонаж не має бренду-власника. Виберіть його під час імпорту.": "character_missing_owner_brand",
+  "Не вдалося отримати дані Characters або Brands. Спробуйте ще раз.": "generation_profile_modules_unavailable",
+  "Real tests module is not active": "real_tests_module_inactive",
+  "Monitoring module required": "monitoring_module_required",
+  "Too many receipts": "too_many_monitoring_receipts",
+  "Telegram module is unavailable": "telegram_module_unavailable",
+  "Invalid Telegram route": "invalid_telegram_route",
+  "Invalid profile revision": "invalid_profile_revision",
+  "Telegram module did not respond": "telegram_module_no_response",
+  "Перевірте тему, бренд, персонажа й пріоритет завдання.": "invalid_telegram_job_details"
 }

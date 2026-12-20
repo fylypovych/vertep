@@ -97,7 +97,7 @@ def contour(tmp_path, monkeypatch, request):
         CHARACTERS_ROOT=str(characters), BRANDS_ROOT=str(tmp_path / "brands"),
         WORKFLOWS_ROOT=str(tmp_path / "workflows"), NODE_API_TOKEN=TOKEN,
         ADMIN_USER="admin", ADMIN_PASSWORD="process-admin-password", USERS_JSON="",
-        LOCAL_WORKER_FALLBACK="false", REQUIRE_WORKER_SELF_TEST="true",
+        LOCAL_WORKER_FALLBACK="false", REQUIRE_WORKER_SELF_TEST="true", VERTEP_TEST_PROFILE_MODULES="1",
         WATCHDOG_INTERVAL="0.2", HEARTBEAT_TIMEOUT="60" if getattr(request, "param", "heartbeat") == "lease" else "15", TASK_LEASE_SECONDS="15",
         OLLAMA_STORYBOARD_MAX_RETRIES="2", OLLAMA_SCRIPT_MAX_RETRIES="2", MAX_RETRIES="1",
         LOG_ROOT=str(tmp_path / "logs"), AUTO_CLEANUP="false",

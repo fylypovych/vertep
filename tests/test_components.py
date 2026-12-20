@@ -130,7 +130,10 @@ def test_every_module_declares_its_transition_version_and_legacy_values_rank_bel
     module_dirs = {path.parent.name for path in (ROOT / "modules").glob("*/manifest.yaml")}
     # Every official module is a registered component; the LAB keeps its manifest beside its deployment,
     # Character Engine generates its manifest with its package (release_input.py).
-    assert module_dirs | LATE == set(MODULES)
+    bundled_with_core = {"real_tests", "telegram"}
+    assert bundled_with_core <= module_dirs
+    assert bundled_with_core.isdisjoint(MODULES)
+    assert (module_dirs - bundled_with_core) | LATE == set(MODULES)
     assert REGISTRY["components"]["lab"]["version_source"] == "deploy/lab/manifest.yaml"
     for module in MODULES:
         spec = REGISTRY["components"][module]

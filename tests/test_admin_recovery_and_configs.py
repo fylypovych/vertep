@@ -34,8 +34,17 @@ def test_workflow_delete_rejects_character_reference(monkeypatch, tmp_path):
     character = character_root / "hero"
     character.mkdir(parents=True)
     (character / "generation.json").write_text(
-        json.dumps({"workflow": "workflows/image/test.json"}), encoding="utf-8")
+        json.dumps({"workflow": "workflows/image/stale.json"}), encoding="utf-8")
     monkeypatch.setenv("CHARACTERS_ROOT", str(character_root))
+
+    def call_characters(module, method, route, **kwargs):
+        assert (module, method) == ("characters", "GET")
+        if route == "/characters":
+            return 200, [{"id": "hero"}]
+        assert route == "/characters/hero"
+        return 200, {"id": "hero", "name": "Hero", "generation": {"workflow": "workflows/image/test.json"}}
+
+    monkeypatch.setattr("core.module.gateway.call_module", call_characters)
     monkeypatch.setattr(_owner_core_state.workflow_registry, "root", workflow_root)
     _owner_core_state.workflow_registry.save(
         "image", "test.json", {"1": {"class_type": "SaveImage", "inputs": {}}})

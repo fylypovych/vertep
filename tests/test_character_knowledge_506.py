@@ -1165,10 +1165,16 @@ def test_did_samohonshchyk_e2e_provenance_clarifications_and_fail_closed(knowled
     assert st_inc_list == 200 and any(i["incident_id"] == inc["incident_id"] for i in inc_list)
 
     # 8. Clarification #5: Fail-closed when Characters verification is unavailable; safe reads stay available
+    from core.configuration import generation_inputs, load_character, save_job_profile
+
+    # Model an accepted job which has its generation inputs pinned but has not
+    # yet asked Characters for the separate, live knowledge grant.
+    fresh_job = store.create("Нова генерація під час збою", "did-samohonshchyk", 5, brand_id="brand-a")
+    profile = load_character(None, fresh_job.character_id)
+    save_job_profile(fresh_job, generation_inputs(fresh_job.brand_id, fresh_job.character_id, profile))
     env["server"].shutdown()  # Characters HTTP server is now unreachable
 
-    # Generation fails closed
-    fresh_job = store.create("Нова генерація під час збою", "did-samohonshchyk", 5, brand_id="brand-a")
+    # Knowledge still fails closed, independently of the profile snapshot.
     with pytest.raises(KnowledgeVerificationUnavailable):
         generate_script(store, fresh_job)
     assert fresh_job.status == JobStatus.SCRIPT_FAILED

@@ -28,7 +28,7 @@ NODE = "monitoring-disposable"
 def monitoring_core(tmp_path):
     _web_dist()
     env = os.environ.copy()
-    for name in ("CONFIG_ROOT", "JOB_ROOT", "STORAGE_ROOT", "UPDATE_STATE_DIR", "LOG_ROOT"):
+    for name in ("CONFIG_ROOT", "JOB_ROOT", "STORAGE_ROOT", "UPDATE_STATE_DIR", "LOG_ROOT", "BRANDS_ROOT", "CHARACTERS_ROOT"):
         directory = tmp_path / name.lower()
         directory.mkdir()
         env[name] = str(directory)
@@ -36,6 +36,7 @@ def monitoring_core(tmp_path):
     (config / "users.json").write_text("{}", encoding="utf-8")
     (config / "installation.json").write_text('{"completed_at":"2026-01-01"}', encoding="utf-8")
     env.update(NODE_API_TOKEN=TOKEN, HEARTBEAT_TIMEOUT="3", LOCAL_WORKER_FALLBACK="false",
+               VERTEP_TEST_PROFILE_MODULES="1",
                SYSTEM_STATE_BACKEND="file", ADMIN_PASSWORD="monitoring-test-password",
                REDIS_URL="", DATABASE_URL="", USERS_JSON="", RATE_LIMIT_PER_MINUTE="10000")
     port = _free_port()

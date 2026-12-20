@@ -103,13 +103,17 @@ def test_keyboard_modal_focus_cancel_has_no_mutation(monitoring_core, monitoring
     core, page = monitoring_core, monitoring_page
     api = core["api"]
     assert api.post("/api/brands", json={"id": "focusbrand", "name": "Focus brand"}).status_code == 200
-    kind = api.get("/api/channels/types").json()[0]
-    response = api.post("/api/brands/focusbrand/channels", json={
-        "brand_id": "focusbrand", "channel_type": kind, "target": "focus-target"})
-    assert response.status_code == 200, response.text
-    before = api.get("/api/brands/focusbrand/channels").json()
     page.goto(core["url"] + "/brands")
-    trigger = page.get_by_test_id("brand-channels-focusbrand").get_by_test_id("channel-delete")
+    channels = page.get_by_test_id("brand-channels-focusbrand")
+    channels.get_by_role("button", name="Додати канал", exact=True).click()
+    channels.locator("select").select_option(index=0)
+    channels.locator("input").fill("focus-target")
+    with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/channels")) as created:
+        channels.get_by_role("button", name="Створити", exact=True).click()
+    assert created.value.ok, created.value.text()
+    before = api.get("/api/brands/focusbrand/channels").json()
+    assert len(before) == 1 and before[0]["target"] == "focus-target"
+    trigger = channels.get_by_test_id("channel-delete")
     expect(trigger).to_be_enabled()
     trigger.focus()
     expect(trigger).to_be_focused()

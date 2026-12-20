@@ -302,7 +302,7 @@ def test_setup_selects_modules_from_the_packaged_inventory(client, monkeypatch):
     assert set(status["deployment_modules"]) == set(inventory["modules"]) | {"brands", "characters", "storyboard"}
     assert status["deployment_module_permissions"]["characters"]
     assert {item["id"]: item["availability"] for item in status["other_official_modules"]} == {
-        "web-ui": "system", "lab": "separate",
+        "web-ui": "system", "lab": "separate", "real_tests": "catalog", "telegram": "catalog",
     }
     payload = {"setup_action": "install_core", "ai_backend": "skip"}
     assert api.post("/api/setup/selection", json={**payload, "selected_modules": ["core"]}).status_code == 422

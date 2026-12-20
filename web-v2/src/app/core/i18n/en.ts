@@ -1902,7 +1902,11 @@ export const EN: Record<string, string> = {
   "На цій сторінці немає карток.": "There are no cards on this page.",
   "Призупинити": "Pause",
   "Перезапустити завдання": "Restart job",
-  "Стан завдання або доступ змінилися. Оновіть дошку й повторіть дію.": "The job status or access changed. Refresh the board and try again."
+  "Стан завдання або доступ змінилися. Оновіть дошку й повторіть дію.": "The job status or access changed. Refresh the board and try again.",
+  "Немає персонажів для перенесення": "No characters to migrate",
+  "Оберіть бренд-власник": "Choose the owner brand",
+  "Перенести": "Migrate",
+  "Персонажів перенесено": "Characters migrated"
 };
 /** Texts built at run time: the values stay as they are. */
 export const EN_PATTERNS: [RegExp, string][] = [

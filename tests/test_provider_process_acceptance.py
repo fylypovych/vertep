@@ -94,6 +94,7 @@ def config_contour(tmp_path, request, record_property):
     core_url = f"http://127.0.0.1:{port()}"
     env = {**os.environ, "CONFIG_ROOT": str(config), "JOB_ROOT": str(tmp_path / "core-jobs"),
         "CHARACTERS_ROOT": str(tmp_path / "characters"), "BRANDS_ROOT": str(tmp_path / "brands"),
+        "VERTEP_TEST_PROFILE_MODULES": "1",
         "WORKFLOWS_ROOT": str(tmp_path / "workflows"), "UPDATE_STATE_DIR": str(tmp_path / "update"),
         "ADMIN_USER": "admin", "ADMIN_PASSWORD": PASSWORD, "USERS_JSON": "{}",
         "NODE_API_TOKEN": "config-node-token", "REDIS_URL": "redis://127.0.0.1:1/15",
