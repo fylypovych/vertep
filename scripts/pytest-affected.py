@@ -96,7 +96,8 @@ def main(argv: list[str]) -> int:
         return subprocess.run(pytest + ["--testmon-noselect"] + pytest_args).returncode
     # For exact deployment paths with no Python changes, collecting the entire
     # testmon suite first would negate the narrow rule, particularly on a cold runner.
-    extra = impact.tests if impact else []
+    # pytest runs an explicitly named file even when --ignore excludes it; CI runs those in their own jobs.
+    extra = [test for test in (impact.tests if impact else []) if f"--ignore={test}" not in pytest_args]
     deployment_only = bool(extra and impact and impact.deployment_lifecycle) and (
         set(untracked) == set(impact.reasons["deployment"])
     ) and not any(path.endswith(".py") for path in paths)

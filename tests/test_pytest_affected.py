@@ -113,6 +113,14 @@ def test_local_contracts_has_the_history_for_its_base():
     assert checkout["with"]["fetch-depth"] == 0
 
 
+def test_ignored_files_are_not_run_as_explicit_tests(monkeypatch):
+    """CI 0.0.6.33: the ignored Docker tests ran anyway and left directories the upload cannot read."""
+    ignored = "tests/test_standard_host_consumer_docker.py"
+    calls = _runs(monkeypatch, changed=["scripts/vertep"])
+    assert affected.main(["--base", "abc", f"--ignore={ignored}"]) == 0
+    assert ignored not in calls[-1] and "tests/test_vertep_update_cli.py" in calls[-1]
+
+
 def test_exact_deployment_paths_skip_global_collection_only_without_python(monkeypatch):
     from core import components
 
