@@ -183,6 +183,16 @@ def restore_resource_roots():
         else:
             os.environ[name] = value
 
+
+@pytest.fixture(autouse=True)
+def clear_worker_pending_logs():
+    """A failed task leaves entries that the next test's Worker loop would send to its CORE."""
+    yield
+    worker = sys.modules.get("worker.service")
+    if worker is not None:
+        worker.pending_logs.clear()
+
+
 @pytest.fixture(autouse=True)
 def reset_in_process_api_state(monkeypatch):
     """Do not leak process-local API state between otherwise isolated tests."""

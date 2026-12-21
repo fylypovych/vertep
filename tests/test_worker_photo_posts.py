@@ -104,7 +104,7 @@ def test_stock_poll_loop_advertises_photo_support_and_keeps_heartbeating(monkeyp
             payload = json.loads(request.content)
             heartbeats.append(payload)
             assert payload["photo_post_delivery_v1"] is True
-            if claim_started.is_set() and not started.is_set():
+            if claim_started.is_set() and not claim_released_by_heartbeat.is_set():
                 assert payload["status"] == "READY"
                 claim_released_by_heartbeat.set()
             if payload["status"] == "BUSY" and started.is_set():
