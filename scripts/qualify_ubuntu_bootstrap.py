@@ -400,6 +400,7 @@ def prepare_upgrade_plan(baseline: str) -> set[str]:
 import importlib.util
 import json
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 root = Path(sys.argv[1])
@@ -415,6 +416,10 @@ if plan_path.exists():
         raise SystemExit("refusing to replace an already applied deployment plan")
 plan = module.create_modular_plan(inventory, "core", sys.argv[2], [])
 plan_path.write_text(json.dumps(plan) + chr(10), encoding="utf-8")
+# A plan with a Worker is applied only when the Wizard completes; before that CORE refuses
+# the enrollment of a recreated Worker and it restarts forever.
+(config / "installation.json").write_text(
+    json.dumps({"completed_at": datetime.now(timezone.utc).isoformat(), "version": sys.argv[2]}) + chr(10), encoding="utf-8")
 print(json.dumps(plan["services"]))
 """
     services = set(json.loads(run("python3", "-c", code, str(INSTALL_ROOT), baseline,
@@ -485,8 +490,11 @@ def legacy_compose_regression(payload: Path, plan_services: set[str], evidence_d
 
 def check_upgrade_health(services: set[str], *, retired: bool = False) -> dict:
     wanted = services - RETIRED_SERVICES if retired else services
-    rows = wait(lambda: (result := containers()) and containers_ready(result, expected=wanted) and result,
-                600, "all expected deployment services healthy")
+    try:
+        rows = wait(lambda: (result := containers()) and containers_ready(result, expected=wanted) and result,
+                    600, "all expected deployment services healthy")
+    except RuntimeError as error:
+        raise RuntimeError(f"{error}; containers: {containers()}") from error
     if retired:
         for row in rows:
             if row["service"] in RETIRED_SERVICES and row["state"] != "exited":
