@@ -1,7 +1,8 @@
 :host { display: block; min-width: 0; }
 .studio-theme { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-block: .5rem 1rem; }
 .studio-theme select { background: hsl(var(--card)); color: inherit; border: 1px solid hsl(var(--border)); padding: .25rem .5rem; border-radius: .35rem; }
-.studio-stage { position: relative; isolation: isolate; max-width: 74rem;
+/* 12rem: page header, title, location picker and bottom padding, so the whole 3:2 scene fits the screen. */
+.studio-stage { position: relative; isolation: isolate; max-width: min(74rem, max(20rem, (100dvh - 12rem) * 1.5));
   aspect-ratio: 3 / 2; overflow: hidden; background: #100e2e; border-radius: .75rem; }
 .studio-background { display: block; width: 100%; height: 100%; object-fit: contain; }
 .studio-filters { position: absolute; width: 0; height: 0; }

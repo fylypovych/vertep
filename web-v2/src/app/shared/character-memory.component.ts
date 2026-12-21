@@ -17,9 +17,9 @@ const CONTENT_LIMIT = 200;
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <section class="space-y-3 rounded-xl border border-border bg-card p-3 md:p-4" data-testid="character-memory">
-      <h3 class="text-sm font-semibold text-foreground">{{ 'Пам\'ять' | t }}</h3>
+      <h3 class="text-sm font-semibold text-foreground">{{ 'Пам\\'ять' | t }}</h3>
       @if (unavailable()) {
-        <p class="text-sm text-muted-foreground" data-testid="memory-unavailable">{{ 'Пам\'ять недоступна: модуль Characters не працює' | t }}</p>
+        <p class="text-sm text-muted-foreground" data-testid="memory-unavailable">{{ 'Пам\\'ять недоступна: модуль Characters не працює' | t }}</p>
       } @else {
         @if (message()) { <p class="text-sm text-destructive" role="status" data-testid="memory-message">{{ message() | t }}</p> }
 
@@ -87,7 +87,7 @@ const CONTENT_LIMIT = 200;
               </div>
             </div>
           } @empty {
-            <p class="text-sm text-muted-foreground">{{ 'Набутої пам\'яті ще немає' | t }}</p>
+            <p class="text-sm text-muted-foreground">{{ 'Набутої пам\\'яті ще немає' | t }}</p>
           }
         </div>
       }

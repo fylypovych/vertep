@@ -138,24 +138,24 @@ import { CharactersController } from '../../characters/characters.controller';
 
     <!-- Character Form Modal -->
     <div *ngIf="showModal()" data-testid="character-modal" class="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-      <div class="rounded-xl border border-border bg-card p-6 w-full max-w-2xl mx-4 max-h-[90vh] overflow-y-auto">
+      <div class="rounded-xl border border-border bg-card p-6 w-full max-w-2xl mx-4 max-h-[90vh] flex flex-col">
         <h3 class="text-lg font-semibold  mb-4">{{ (editingId ? 'Редагувати персонажа' : 'Новий персонаж') | t }}</h3>
-        <div class="space-y-4 max-h-[70vh] overflow-y-auto">
+        <div class="space-y-4 min-h-0 overflow-y-auto">
           <!-- Base metadata -->
           <div class="rounded-xl border border-border bg-card p-3">
             <h4 class="text-xs font-medium opacity-70 mb-2">{{ 'Основна інформація' | t }}</h4>
             <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
               <div>
                 <label class="block text-sm font-medium  mb-1">{{ 'Назва' | t }}</label>
-                <input [(ngModel)]="form.name" data-testid="character-name-input" placeholder="{{ 'Наприклад, Дід Самогонщик' | t }}" class="rounded-md border border-border bg-card px-2 py-1.5 text-sm">
+                <input [(ngModel)]="form.name" data-testid="character-name-input" placeholder="{{ 'Наприклад, Дід Самогонщик' | t }}" class="w-full rounded-md border border-border bg-card px-2 py-1.5 text-sm">
               </div>
               <div>
                 <label class="block text-sm font-medium  mb-1">{{ 'Системний ID' | t }}</label>
-                <input [(ngModel)]="form.id" data-testid="character-id-input" [disabled]="!!editingId" placeholder="{{ 'автоматично згенерований ID' | t }}" class="rounded-md border border-border bg-card px-2 py-1.5 text-sm">
+                <input [(ngModel)]="form.id" data-testid="character-id-input" [disabled]="!!editingId" placeholder="{{ 'автоматично згенерований ID' | t }}" class="w-full rounded-md border border-border bg-card px-2 py-1.5 text-sm">
               </div>
               <div>
                 <label class="block text-sm font-medium  mb-1">{{ 'Мова' | t }}</label>
-                <select [(ngModel)]="form.language" class="rounded-md border border-border bg-card px-2 py-1.5 text-sm">
+                <select [(ngModel)]="form.language" class="w-full rounded-md border border-border bg-card px-2 py-1.5 text-sm">
                   <option value="uk">{{ 'Українська' | t }}</option>
                   <option value="en">{{ 'Англійська' | t }}</option>
                   <option value="pl">{{ 'Польська' | t }}</option>
@@ -165,7 +165,8 @@ import { CharactersController } from '../../characters/characters.controller';
               <div>
                   <label class="block text-sm font-medium  mb-1">{{ 'Власник (бренд)' | t }}</label>
                   @if (brands().length) {
-                    <select [(ngModel)]="form.owner_brand_id" data-testid="character-owner-brand" class="rounded-md border border-border bg-card px-2 py-1.5 text-sm">
+                    <select [(ngModel)]="form.owner_brand_id" data-testid="character-owner-brand" class="w-full rounded-md border border-border bg-card px-2 py-1.5 text-sm">
+                      @if (!form.owner_brand_id) { <option value="">{{ 'Оберіть бренд' | t }}</option> }
                       @if (form.owner_brand_id && !hasBrand(form.owner_brand_id)) {
                         <option [value]="form.owner_brand_id">{{ form.owner_brand_id }}</option>
                       }
@@ -174,7 +175,7 @@ import { CharactersController } from '../../characters/characters.controller';
                       }
                     </select>
                   } @else {
-                    <input [(ngModel)]="form.owner_brand_id" placeholder="vertep" class="rounded-md border border-border bg-card px-2 py-1.5 text-sm">
+                    <input [(ngModel)]="form.owner_brand_id" data-testid="character-owner-brand" [placeholder]="'ID бренду' | t" class="w-full rounded-md border border-border bg-card px-2 py-1.5 text-sm">
                   }
                 </div>
 
@@ -191,17 +192,13 @@ import { CharactersController } from '../../characters/characters.controller';
                   </div>
                 </div>
 
-              <div class="md:col-span-2">
-                <label class="block text-sm font-medium  mb-1">{{ 'Робочий процес' | t }}</label>
-                <input [(ngModel)]="form.workflow" placeholder="workflows/image/demo.json" class="rounded-md border border-border bg-card px-2 py-1.5 text-sm">
-              </div>
             </div>
           </div>
 
           <!-- System prompt -->
           <div class="rounded-xl border border-border bg-card p-3">
             <h4 class="text-xs font-medium opacity-70 mb-2">{{ 'Системний промпт' | t }}</h4>
-            <textarea [(ngModel)]="form.system_prompt" placeholder="{{ 'Опишіть стиль мовлення, характер, знання та обмеження персонажа.' | t }}" rows="6" class="rounded-md border border-border bg-card px-2 py-1.5 text-sm resize-y"></textarea>
+            <textarea [(ngModel)]="form.system_prompt" placeholder="{{ 'Опишіть стиль мовлення, характер, знання та обмеження персонажа.' | t }}" rows="6" class="w-full rounded-md border border-border bg-card px-2 py-1.5 text-sm resize-y"></textarea>
           </div>
 
           <!-- Reference images -->
@@ -234,7 +231,7 @@ import { CharactersController } from '../../characters/characters.controller';
             <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
               <div>
                 <label class="block text-sm font-medium  mb-1">{{ 'Провайдер' | t }}</label>
-                <select [(ngModel)]="form.voice.provider" class="rounded-md border border-border bg-card px-2 py-1.5 text-sm">
+                <select [(ngModel)]="form.voice.provider" class="w-full rounded-md border border-border bg-card px-2 py-1.5 text-sm">
                   <option value="none">{{ 'Немає (тимчасово)' | t }}</option>
                   <option value="mock">{{ 'Mock (тест)' | t }}</option>
                   <option value="piper">Piper (MIT)</option>
@@ -243,7 +240,7 @@ import { CharactersController } from '../../characters/characters.controller';
               </div>
               <div>
                 <label class="block text-sm font-medium  mb-1">{{ 'Мова' | t }}</label>
-                <select [(ngModel)]="form.voice.language" class="rounded-md border border-border bg-card px-2 py-1.5 text-sm">
+                <select [(ngModel)]="form.voice.language" class="w-full rounded-md border border-border bg-card px-2 py-1.5 text-sm">
                   <option value="uk">{{ 'Українська' | t }}</option>
                   <option value="en">English</option>
                   <option value="pl">Polski</option>
@@ -252,7 +249,7 @@ import { CharactersController } from '../../characters/characters.controller';
               </div>
               <div class="md:col-span-2">
                 <label class="block text-sm font-medium  mb-1">{{ 'Голос (voice ID)' | t }}</label>
-                <input [(ngModel)]="form.voice.voice" placeholder="{{ 'наприклад, uk_Kyiv (або залиште порожнім для дефолту)' | t }}" class="rounded-md border border-border bg-card px-2 py-1.5 text-sm">
+                <input [(ngModel)]="form.voice.voice" placeholder="{{ 'наприклад, uk_Kyiv (або залиште порожнім для дефолту)' | t }}" class="w-full rounded-md border border-border bg-card px-2 py-1.5 text-sm">
               </div>
             </div>
           </div>
@@ -263,11 +260,11 @@ import { CharactersController } from '../../characters/characters.controller';
             <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
               <div>
                 <label class="block text-sm font-medium  mb-1">{{ 'Стиль' | t }}</label>
-                <input [(ngModel)]="form.visual.style" placeholder="{{ 'наприклад, warm documentary illustration' | t }}" class="rounded-md border border-border bg-card px-2 py-1.5 text-sm">
+                <input [(ngModel)]="form.visual.style" placeholder="{{ 'наприклад, warm documentary illustration' | t }}" class="w-full rounded-md border border-border bg-card px-2 py-1.5 text-sm">
               </div>
               <div>
                 <label class="block text-sm font-medium  mb-1">{{ 'Співвідношення сторін' | t }}</label>
-                <select [(ngModel)]="form.visual.aspect_ratio" class="rounded-md border border-border bg-card px-2 py-1.5 text-sm">
+                <select [(ngModel)]="form.visual.aspect_ratio" class="w-full rounded-md border border-border bg-card px-2 py-1.5 text-sm">
                   <option value="16:9">{{ '16:9 (YouTube, горизонтальне)' | t }}</option>
                   <option value="9:16">{{ '9:16 (Shorts/Reels/TikTok, вертикальне)' | t }}</option>
                   <option value="1:1">{{ '1:1 (квадратне)' | t }}</option>
@@ -276,7 +273,7 @@ import { CharactersController } from '../../characters/characters.controller';
               </div>
               <div class="md:col-span-2">
                 <label class="block text-sm font-medium  mb-1">{{ 'Пресет виводу' | t }}</label>
-                <select [(ngModel)]="form.visual.output_preset" class="rounded-md border border-border bg-card px-2 py-1.5 text-sm">
+                <select [(ngModel)]="form.visual.output_preset" class="w-full rounded-md border border-border bg-card px-2 py-1.5 text-sm">
                   <option value="youtube">YouTube (1080p/720p)</option>
                   <option value="shorts">YouTube Shorts</option>
                   <option value="tiktok">TikTok</option>
@@ -291,16 +288,24 @@ import { CharactersController } from '../../characters/characters.controller';
             <h4 class="text-xs font-medium opacity-70 mb-2">{{ 'Налаштування генерації' | t }}</h4>
             <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
               <div class="md:col-span-2">
-                <label class="block text-sm font-medium  mb-1">{{ 'Workflow (шлях до JSON)' | t }}</label>
-                <input [(ngModel)]="form.generation.workflow" placeholder="workflows/image/demo.json" class="rounded-md border border-border bg-card px-2 py-1.5 text-sm font-mono">
+                <label class="block text-sm font-medium  mb-1">{{ 'Шаблон генерації зображень' | t }}</label>
+                <select [(ngModel)]="form.generation.workflow" data-testid="character-workflow" class="w-full rounded-md border border-border bg-card px-2 py-1.5 text-sm">
+                  @if (!hasWorkflow(form.generation.workflow)) {
+                    <option [value]="form.generation.workflow">{{ templateLabel(form.generation.workflow) | t }}</option>
+                  }
+                  @for (wf of workflows(); track wf.path) {
+                    <option [value]="wf.path">{{ templateLabel(wf.path) | t }}</option>
+                  }
+                </select>
+                <p class="text-xs opacity-70 mt-1">{{ 'Визначає формат і вигляд кадрів. Стандартний підходить для початку; якщо додано референси, вони врахуються автоматично.' | t }}</p>
               </div>
               <div>
                 <label class="block text-sm font-medium  mb-1">{{ 'Мін. VRAM (МБ)' | t }}</label>
-                <input type="number" [(ngModel)]="form.generation.min_vram_mb" min="0" step="512" placeholder="4096" class="rounded-md border border-border bg-card px-2 py-1.5 text-sm">
+                <input type="number" [(ngModel)]="form.generation.min_vram_mb" min="0" step="512" placeholder="4096" class="w-full rounded-md border border-border bg-card px-2 py-1.5 text-sm">
               </div>
               <div>
                 <label class="block text-sm font-medium  mb-1">{{ 'Макс. спроб' | t }}</label>
-                <input type="number" [(ngModel)]="form.generation.max_retries" min="0" max="10" placeholder="3" class="rounded-md border border-border bg-card px-2 py-1.5 text-sm">
+                <input type="number" [(ngModel)]="form.generation.max_retries" min="0" max="10" placeholder="3" class="w-full rounded-md border border-border bg-card px-2 py-1.5 text-sm">
               </div>
             </div>
           </div>
@@ -314,7 +319,7 @@ import { CharactersController } from '../../characters/characters.controller';
             </div>
             <div>
               <label class="block text-sm font-medium  mb-1">{{ 'Канали (через кому)' | t }}</label>
-              <input [(ngModel)]="form.publishing.channels" placeholder="youtube,tiktok,facebook,instagram,threads,telegram" class="rounded-md border border-border bg-card px-2 py-1.5 text-sm">
+              <input [(ngModel)]="form.publishing.channels" placeholder="youtube,tiktok,facebook,instagram,threads,telegram" class="w-full rounded-md border border-border bg-card px-2 py-1.5 text-sm">
               <p class="text-xs opacity-70 mt-1">{{ 'Доступні: youtube, tiktok, facebook, instagram, threads, telegram' | t }}</p>
             </div>
           </div>

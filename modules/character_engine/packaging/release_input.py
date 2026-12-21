@@ -22,7 +22,7 @@ PUBLISHER = "vertep"
 KEY_ID = "vertep-modules-1"
 SQL_PATHS = (ce.SQL, ce.RUNTIME_SQL, ce.SUPPORT_SQL, ce.DISPATCH_SQL, ce.SESSION_SQL,
              ce.BOT_SQL, ce.MODE_SQL, ce.CONDITION_SQL, ce.CYCLE_SQL, ce.GOAL_SQL, ce.REFLECTION_SQL,
-             ce.ENGINE_MODE_SQL, ce.CE1_SQL)
+             ce.ENGINE_MODE_SQL, ce.CE1_SQL, ce.APPROVAL_SQL)
 
 
 def unsigned_package(image: str, revision: str) -> dict:
@@ -45,7 +45,7 @@ def unsigned_package(image: str, revision: str) -> dict:
         unified_memory=True, condition_migration_sha256=hashes[ce.CONDITION_SQL],
         cycle_migration_sha256=hashes[ce.CYCLE_SQL], goal_migration_sha256=hashes[ce.GOAL_SQL],
         reflection_migration_sha256=hashes[ce.REFLECTION_SQL], engine_mode_migration_sha256=hashes[ce.ENGINE_MODE_SQL],
-        ce1_migration_sha256=hashes[ce.CE1_SQL],
+        ce1_migration_sha256=hashes[ce.CE1_SQL], approval_migration_sha256=hashes[ce.APPROVAL_SQL],
     )
     manifest = {
         **{key: [] for key in ce.EMPTY},

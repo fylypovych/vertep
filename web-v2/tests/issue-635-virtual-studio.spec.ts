@@ -66,6 +66,12 @@ test('профіль зберігає спрайт; у Studio дві робот�
     await response;
   };
   await expect(actor.locator('image')).toHaveAttribute('href', /sprite-02\.jpg$/);
+  for (const size of [{ width: 1920, height: 1080 }, { width: 1533, height: 698 }, { width: 1280, height: 720 }]) {
+    await page.setViewportSize(size);
+    const box = (await stage.boundingBox())!;
+    expect(box.y + box.height).toBeLessThanOrEqual(size.height);
+    expect(box.width / box.height).toBeCloseTo(1.5, 1);
+  }
   await expect(inspector).toHaveCount(0);
   await actor.focus();
   await actor.press('Enter');

@@ -17,6 +17,7 @@ function mockApi(page: any, uploads: string[]) {
     const method = request.method();
     if (path.endsWith('/session')) return route.fulfill({ json: { authenticated: true, username: 'admin', user: 'admin', role: 'admin' } });
     if (path.endsWith('/status')) return route.fulfill({ json: { system: { state: 'NORMAL', reason: null }, version: '0' } });
+    if (/\/brands$/.test(path) && method === 'GET') return route.fulfill({ json: [{ id: 'vertep_brand', name: 'Vertep', enabled: true }] });
     if (path === charactersApi && method === 'GET') return route.fulfill({ json: [{ id: 'old_one', name: 'Старий', language: 'uk' }] });
     if (path === `${charactersApi}/old_one` && method === 'GET') return route.fulfill({ json: { id: 'old_one', name: 'Старий', language: 'uk', enabled: true } });
     if (path === charactersApi && method === 'POST') return route.fulfill({ json: JSON.parse(request.postData() || '{}') });
@@ -57,3 +58,32 @@ test('референс нового персонажа завантажуєть�
   expect(uploads).toHaveLength(1);
   expect(uploads[0]).toMatch(/^\/api\/modules\/characters\/v1\/characters\/character_[0-9a-f]+\/references$/);
 });
+
+for (const root of ['', '/mc']) {
+  test(`форма персонажа має один список шаблонів і поля на всю ширину (${root || '/v3'})`, async ({ page }) => {
+    await mockApi(page, []);
+    await page.route('**/api/workflows', route => route.fulfill({ json: [
+      { type: 'image', name: 'demo.json', path: 'workflows/image/demo.json' },
+      { type: 'image', name: 'sdxl-9x16.json', path: 'workflows/image/sdxl-9x16.json' },
+      { type: 'video', name: 'clip.json', path: 'workflows/video/clip.json' },
+    ] }));
+    await activeModules(page);
+    await page.goto(`${root}/characters`);
+    await page.getByTestId('create-character-button').click();
+    const modal = page.getByTestId('character-modal');
+    const template = modal.getByTestId('character-workflow');
+    await expect(template.locator('option')).toHaveText(['Стандартний', 'Вертикальний 9:16']);
+    // The owner is a real brand, never a built-in ID that exists nowhere.
+    await expect(modal.getByTestId('character-owner-brand').locator('option')).toHaveText(['Vertep (vertep_brand)']);
+    await expect(modal.getByPlaceholder('workflows/image/demo.json')).toHaveCount(0);
+    const prompt = modal.locator('textarea').first();
+    const [inner, outer] = await prompt.evaluate(el => [el.clientWidth, el.parentElement!.clientWidth]);
+    expect(inner).toBeGreaterThan(outer * 0.9);
+    await template.selectOption({ label: 'Вертикальний 9:16' });
+    const saved = page.waitForRequest(req => new URL(req.url()).pathname === charactersApi && req.method() === 'POST');
+    await modal.getByRole('button', { name: 'Зберегти' }).click();
+    const body = (await saved).postDataJSON();
+    expect(body.generation.workflow).toBe('workflows/image/sdxl-9x16.json');
+    expect(body.owner_brand_id).toBe('vertep_brand');
+  });
+}

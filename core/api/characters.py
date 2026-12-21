@@ -10,6 +10,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Path, Query, Request, Response
 from starlette.concurrency import run_in_threadpool
 
+from ..brand_store import BrandStoreError, require_known_brands
 from ..module.gateway import call_module, issue_user_context
 from ..module.navigation import require_module
 from ..configuration import SAFE_ID
@@ -113,6 +114,10 @@ async def create_character(request: Request, response: Response, brand_id: str |
         response.status_code = 200
     if not body.get("name"):
         raise HTTPException(422, "name is required")
+    try:
+        await run_in_threadpool(require_known_brands, [brand_id])
+    except BrandStoreError as error:
+        raise HTTPException(error.status, error.detail) from error
     return await run_in_threadpool(
         _call, request, "POST", "/characters", params=_brand_params(brand_id), json_body=body,
     )

@@ -10,7 +10,8 @@ def _image_task_for(job: Job, storyboard_version: int, scene, image_version: int
     try:
         from .configuration import job_character
         ch = job_character(job)
-        workflow = getattr(ch, "workflow", None) or (getattr(ch, "generation", None) or {}).get("workflow")
+        # Same order as job creation, so frames and scenes use one template.
+        workflow = (getattr(ch, "generation", None) or {}).get("workflow") or getattr(ch, "workflow", None)
     except Exception:
         workflow = None
     workflow = workflow or job.workflow or "workflows/image/demo.json"

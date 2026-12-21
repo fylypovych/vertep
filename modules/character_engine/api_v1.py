@@ -22,6 +22,7 @@ _ROUTE_SPECS = {
     "/instances/{id}/initialize": {"POST": "initialize"},
     "/instances/{id}/state": {"GET": "read_state"},
     "/instances/{id}/profile": {"GET": "read_profile", "PATCH": "update_profile"},
+    "/instances/{id}/approvals": {"GET": "list_approvals", "POST": "propose_profile"},
     "/instances/{id}/approvals/{approval_id}": {"POST": "approve_profile"},
     "/instances/{id}/conversations": {"POST": "create_conversation"},
     "/instances/{id}/conversations/{cid}/messages": {"GET": "list_messages"},
@@ -63,6 +64,7 @@ class Grant:
     operations: frozenset[str]
     private_export: bool = False
     export_owner: str | None = None  # Public package only; never replaces the actor.
+    management_owner: str | None = None  # Exact instance owner for Gateway management, not caller identity.
 
 
 @dataclass(frozen=True)

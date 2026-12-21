@@ -4,7 +4,7 @@ import { activeModules } from './module-menu';
 const CH = '/api/modules/characters/v1/characters/hero';
 const character = { id: 'hero', name: 'Герой', owner_brand_id: 'vertep', enabled: true, is_owner: true, voice: { provider: 'none' }, visual: {}, references: [] };
 
-test('картка персонажа: блок «Пам\'ять» з трьома частинами та діями', async ({ page }) => {
+test('картка персонажа: вкладка «Пам\'ять» з трьома частинами та діями', async ({ page }) => {
   const calls: { m: string; p: string; body: unknown }[] = [];
   let acquired = [{ item_id: 'a1', body: 'Любить персики', occurred_at: '2026-12-01T10:00:00Z' }];
   let canon = [
@@ -35,6 +35,14 @@ test('картка персонажа: блок «Пам\'ять» з трьом
   await activeModules(page);
   await page.goto('/mc/characters/hero?brand=vertep');
   const mem = page.getByTestId('character-memory');
+  const tab = page.getByRole('tab', { name: "Пам'ять", exact: true });
+  await expect(tab).toBeVisible({ timeout: 20000 });
+  await expect(mem).toHaveCount(0);
+  await page.getByTestId('character-name').fill('Незбережене');
+  await tab.click();
+  await expect(page.getByTestId('character-profile')).toBeHidden();
+  await expect(mem.getByRole('heading', { name: "Пам'ять", exact: true })).toBeVisible();
+  await expect(mem).not.toContainText('{{');
   await expect(mem).toBeVisible({ timeout: 20000 });
   await expect(mem.getByTestId('memory-source')).toHaveCount(2);
   await expect(mem.getByTestId('memory-source').first()).toContainText('розібрано');
@@ -59,6 +67,8 @@ test('картка персонажа: блок «Пам\'ять» з трьом
   await page.getByRole('dialog').getByRole('button', { name: 'Забути' }).click();
   await expect.poll(() => calls.some(c => c.p === `${CH}/memory/acquired/a1/forget`)).toBe(true);
   await expect(mem.getByTestId('memory-acquired-item')).toHaveCount(0);
+  await page.getByRole('tab', { name: 'Профіль' }).click();
+  await expect(page.getByTestId('character-name')).toHaveValue('Незбережене');
 });
 
 test('картка персонажа: «Перенести в канон» і недоступний модуль', async ({ page }) => {
@@ -79,6 +89,7 @@ test('картка персонажа: «Перенести в канон» і �
   });
   await activeModules(page);
   await page.goto('/mc/characters/hero?brand=vertep');
+  await page.getByRole('tab', { name: "Пам'ять" }).click();
   await page.getByTestId('memory-to-canon').click();
   await expect.poll(() => calls).toEqual([`${CH}/memory/acquired/a1/canon`]);
   await expect(page.getByTestId('memory-unavailable')).toContainText('модуль Characters не працює');

@@ -3,14 +3,14 @@ import { Directive, Component, OnInit, OnDestroy, inject, signal } from '@angula
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { Router, RouterModule } from '@angular/router';
-import { characterAvatarReference } from '../core/presentation';
+import { characterAvatarReference, imageTemplateLabel } from '../core/presentation';
 import { panelRoutePrefix } from '../core/services/ui-version.service';
 import { catchError, concatMap, from, Observable, of, tap, toArray } from 'rxjs';
 import { CharacterReference, ResourcesApiService, ModuleCharacter, MigrationResult } from '../core/api/resources.api';
 import { ToastService } from '../core/services/toast.service';
 import { ConfirmService } from '../core/services/confirm.service';
 import { PolicyService } from '../core/services/policy.service';
-import { Brand, Character, CharacterForm } from '../core/models';
+import { Brand, Character, CharacterForm, Workflow } from '../core/models';
 import { LoadingStateComponent } from '../shared/loading-state.component';
 import { ErrorStateComponent } from '../shared/error-state.component';
 
@@ -56,6 +56,8 @@ export abstract class CharactersController implements OnInit {
   saving = signal(false);
   references = signal<CharacterReference[]>([]);
   pendingReferences = signal<{ file: File; url: string }[]>([]);
+  workflows = signal<Workflow[]>([]);
+  readonly templateLabel = imageTemplateLabel;
   search = '';
   page = 1;
   pageSize = 10;
@@ -80,12 +82,23 @@ export abstract class CharactersController implements OnInit {
 
   /** Brands for the owner/partner pickers; without the Brands module the fields stay free text. */
   brands = signal<Brand[]>([]);
+  /** A new character gets an owner by itself only when there is exactly one brand to choose. */
+  private onlyBrand(): string { return this.brands().length === 1 ? this.brands()[0].id : ''; }
   hasBrand(id: string): boolean { return this.brands().some(b => b.id === id); }
 
   ngOnInit(): void {
     this.loadCharacters();
-    this.resources.brands().subscribe({ next: (brands) => this.brands.set(brands), error: () => this.brands.set([]) });
+    this.resources.brands().subscribe({
+      next: (brands) => { this.brands.set(brands); this.form.owner_brand_id ||= this.onlyBrand(); },
+      error: () => this.brands.set([]),
+    });
+    this.resources.workflows().subscribe({
+      next: (items) => this.workflows.set(items.filter((w) => w.path && w.valid !== false && w.type === 'image')),
+      error: () => this.workflows.set([]),
+    });
   }
+
+  hasWorkflow(path: unknown): boolean { return this.workflows().some((w) => w.path === path); }
 
   private readonly router = inject(Router);
   /** The list is shared by v2 and MC: profile links stay in the panel it is open in. */
@@ -139,7 +152,7 @@ export abstract class CharactersController implements OnInit {
           ...c,
           voice: c.voice || { provider: 'none', voice: '' },
           visual: c.visual || { style: '', aspect_ratio: '16:9', output_preset: 'youtube' },
-          generation: c.generation || { workflow: 'workflows/image/demo.json', min_vram_mb: 4096, max_retries: 3 },
+          generation: c.generation || { workflow: c.workflow || 'workflows/image/demo.json', min_vram_mb: 4096, max_retries: 3 },
           publishing: c.publishing || { enabled: false, channels: '' },
         }));
         this.loading.set(false);
@@ -155,7 +168,7 @@ export abstract class CharactersController implements OnInit {
       visual: { style: '', aspect_ratio: '16:9', output_preset: 'youtube' },
       generation: { workflow: 'workflows/image/demo.json', min_vram_mb: 4096, max_retries: 3 },
       publishing: { enabled: false, channels: '' },
-      owner_brand_id: 'vertep',
+      owner_brand_id: this.onlyBrand(),
       active: false,
     };
   }
@@ -178,7 +191,7 @@ export abstract class CharactersController implements OnInit {
       ...character,
       voice: { provider: 'none', voice: '', ...(character.voice || {}) },
       visual: { style: '', aspect_ratio: '16:9', output_preset: 'youtube', ...(character.visual || {}) },
-      generation: { workflow: 'workflows/image/demo.json', min_vram_mb: 4096, max_retries: 3, ...(character.generation || {}) },
+      generation: { workflow: character.workflow || 'workflows/image/demo.json', min_vram_mb: 4096, max_retries: 3, ...(character.generation || {}) },
       publishing: { enabled: false, channels: '', ...(character.publishing || {}) },
     };
     this.references.set([]);
@@ -261,6 +274,11 @@ export abstract class CharactersController implements OnInit {
       this.toast.show('Назва є обов\'язковою', 'error');
       return;
     }
+    const owner = this.form.owner_brand_id?.trim();
+    if (!owner) {
+      this.toast.show('Оберіть бренд', 'error');
+      return;
+    }
     this.saving.set(true);
     const payload = {
       id: this.form.id,
@@ -273,7 +291,7 @@ export abstract class CharactersController implements OnInit {
       visual: this.form.visual || { style: '', aspect_ratio: '16:9', output_preset: 'youtube' },
       generation: this.form.generation || { workflow: 'workflows/image/demo.json', min_vram_mb: 4096, max_retries: 3 },
       publishing: this.form.publishing || { enabled: false, channels: '' },
-      owner_brand_id: this.form.owner_brand_id?.trim() || 'vertep',
+      owner_brand_id: owner,
       active: false,
     };
 

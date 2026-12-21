@@ -7,11 +7,12 @@ import hashlib
 import json
 import re
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from dataclasses import asdict, replace
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import uuid4
 
-from .api_v1 import APIError, encode
+from .api_v1 import APIError, Grant, Request, encode
 from .ce5_postgres import TurnLedger
 from .ce5_support_postgres import SupportLedger, _command
 from .ce5_runtime import _scope_key
@@ -31,9 +32,8 @@ _COLS = "brand_id,character_id,timeline_id,instance_id,owner_id"
 _KEYS = "%s,%s,%s,%s,%s"
 _SIMULATOR = {"advance", "configure_aging"}
 _LOCAL_MUTATIONS = {"create_instance", "initialize", "create_conversation", "update_profile",
-                    "cancel_operation"} | _SIMULATOR
-_OPERATIONS = {"create_turn", "reflect", "list_memories",
-               "approve_profile", "delete_instance"}
+                    "cancel_operation", "delete_instance", "approve_profile", "propose_profile"} | _SIMULATOR
+_OPERATIONS = {"create_turn", "reflect", "list_memories"}
 _PAGE = 50
 _MAX_PACKAGE = MAX_CHARACTER_ARCHIVE_BYTES
 
@@ -67,7 +67,29 @@ class Store:
 
     @staticmethod
     def _scope(g):
-        return g.brand_id, g.character_id, g.timeline_id, g.instance_id, g.actor_id
+        return g.brand_id, g.character_id, g.timeline_id, g.instance_id, g.management_owner or g.actor_id
+
+    @staticmethod
+    def _management_key(actor, key):
+        return hashlib.sha256(encode(["ce1-management", actor, key])).hexdigest()
+
+    def resolve_management_instance(self, instance, brands, *, delete_key=None):
+        if not brands:
+            raise APIError(403, "forbidden")
+        with self._tx() as cur:
+            if delete_key is not None and brands == "*":
+                cur.execute("""SELECT brand_id,character_id,timeline_id,owner_id FROM ce1_receipt
+                    WHERE instance_id=%s AND action='delete_instance' AND request_key=%s""",
+                            (instance, self._management_key(*delete_key)))
+                if (prior := cur.fetchone()) is not None:
+                    return prior
+            sql = "SELECT brand_id,character_id,timeline_id,owner_id FROM ce1_instance WHERE instance_id=%s"
+            cur.execute(sql if brands == "*" else sql + " AND brand_id=ANY(%s::text[])",
+                        (instance,) if brands == "*" else (instance, brands.split(",")))
+            row = cur.fetchone()
+        if row is None:
+            raise APIError(404, "not_found")
+        return row
 
     def resolve_export_instance(self, instance, actor, role):
         with self._tx() as cur:
@@ -123,8 +145,9 @@ class Store:
         return row[0]
 
     def _ledger(self, g, cls, **kw):
+        owner = g.management_owner or g.actor_id
         return cls(self.connect, brand_id=g.brand_id, character_id=g.character_id,
-                   scope=Scope(g.instance_id, g.timeline_id, g.actor_id, g.actor_id), **kw)
+                   scope=Scope(g.instance_id, g.timeline_id, owner, owner), **kw)
 
     @staticmethod
     def _page(query):
@@ -168,6 +191,19 @@ class Store:
         ids = self._scope(g)
         if request.query and action not in {"list_messages", "list_memories", "list_relationships", "list_goals", "list_journal"}:
             raise APIError(400, "invalid_query")
+        if action == "list_approvals":
+            if g.management_owner is None:
+                raise APIError(403, "forbidden")
+            self._only(data)
+            with self._tx() as cur:
+                revision, _, _ = self._instance(cur, ids)
+                cur.execute(f"""SELECT approval_id::text,proposed_delta::text,expires_at
+                    FROM ce1_protected_approval WHERE {_SCOPE} AND approved_at IS NULL
+                    AND base_revision=%s AND expires_at>%s ORDER BY expires_at,approval_id LIMIT %s""",
+                            (*ids, revision, self.now(), _PAGE))
+                return 200, {"items": [{"approval_id": ident, **json.loads(proposal), "revision": revision,
+                                         "expires_at": expires.astimezone(timezone.utc).isoformat()}
+                                        for ident, proposal, expires in cur.fetchall()]}
         if action == "read_operation":
             self._only(data)
             with self._tx() as cur:
@@ -265,7 +301,6 @@ class Store:
         A database row is the claim. Calculation and receipt commit in a single
         transaction; another worker or cancellation never re-applies an event.
         """
-        from .api_v1 import Grant
         if type(grant) is not Grant or "run_simulation" not in grant.operations:
             raise APIError(403, "forbidden")
         ids = self._scope(grant)
@@ -294,7 +329,7 @@ class Store:
                         (status, encode(result).decode(), *ids, op_id))
             return {**operation, "status": status, "result": result}
 
-    def _schedule_simulation(self, cursor, grant, action, data):
+    def _schedule_simulation(self, cursor, grant, action, data, *, now=None):
         if action == "advance":
             self._only(data, required=("revision",))
         else:
@@ -307,11 +342,27 @@ class Store:
                 raise APIError(422, "invalid_aging")
             rate = Decimal(rate)
         op_id = str(uuid4())
-        command = SimulationCommand(op_id, data["revision"], self.now(), SimulationPolicy("ce5-v1"),
+        command = SimulationCommand(op_id, data["revision"], now or self.now(), SimulationPolicy("ce5-v1"),
                                     data.get("enabled"), rate)
         cursor.execute(f"""INSERT INTO ce1_simulator_operation ({_COLS},operation_id,action,command)
                            VALUES ({_KEYS},%s::uuid,%s,%s::jsonb)""",
                        (*self._scope(grant), op_id, action, encode(command).decode()))
+        if action == "configure_aging" and grant.management_owner is not None:
+            # Management is bounded and local: execute while the live HTTP grant
+            # is valid, in the same transaction as the idempotency receipt.
+            ledger = self._ledger(grant, SupportLedger, mode_aware=True)
+            receipt = ledger._commit_simulation(cursor, command)
+            # CE5's maximum detailed/coarse window can spill over 220 segments
+            # once. Continue with the same effective time and current revision.
+            if receipt.has_more:
+                receipt = ledger._commit_simulation(cursor, replace(
+                    command, request_id=str(uuid4()), expected_revision=receipt.revision))
+            if receipt.has_more or receipt.clock_rollback:
+                raise SimulationConflict("aging change could not be applied")
+            result = {"revision": receipt.revision, "has_more": False}
+            cursor.execute(f"""UPDATE ce1_simulator_operation SET status='completed',result=%s::jsonb
+                WHERE {_SCOPE} AND operation_id=%s::uuid""", (encode(result).decode(), *self._scope(grant), op_id))
+            return 200, {"operation_id": op_id, "action": action, "status": "completed", "result": result}
         return 202, {"operation_id": op_id, "action": action, "status": "pending", "result": None}
 
     @staticmethod
@@ -342,6 +393,152 @@ class Store:
         reduce_proposals(result, (), spent={}, evidence_ids=frozenset())
         return result
 
+    def _initialize(self, cur, g, raw, now):
+        ids = self._scope(g)
+        state = self._initial_state(raw)
+        scope = Scope(g.instance_id, g.timeline_id, ids[-1], ids[-1])
+        cur.execute("""INSERT INTO ce5_snapshot
+            (brand_id,character_id,scope_digest,instance_id,timeline_id,principal_id,
+             actor_id,policy_revision,state,budget_day_utc)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,0,%s::jsonb,%s)
+            ON CONFLICT (brand_id,character_id,scope_digest) DO NOTHING""",
+                    (g.brand_id, g.character_id, _scope_key(scope), g.instance_id,
+                     g.timeline_id, ids[-1], ids[-1], encode(state).decode(), now.date()))
+        from .ce5_support_postgres import _serialize, _wire
+        checkpoint = _serialize(_wire(asdict(SimulationCheckpoint(now))))
+        cur.execute("""INSERT INTO ce5_simulation
+            (brand_id,character_id,scope_digest,initial_checkpoint,checkpoint)
+            VALUES (%s,%s,%s,%s::jsonb,%s::jsonb)
+            ON CONFLICT (brand_id,character_id,scope_digest) DO NOTHING""",
+                    (g.brand_id, g.character_id, _scope_key(scope), checkpoint, checkpoint))
+        cur.execute(f"""UPDATE ce1_instance SET initialized=TRUE, revision=revision+1
+                        WHERE {_SCOPE}""", ids)
+
+    @staticmethod
+    def _protected_change(package, proposal):
+        Store._only(proposal, required=("trait", "changes"))
+        trait, changes = proposal["trait"], proposal["changes"]
+        if (type(trait) is not str or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", trait) is None
+                or type(changes) is not dict or not changes
+                or set(changes) - {"min", "max", "protected"}):
+            raise APIError(422, "invalid_protected_change")
+        if "protected" in changes and type(changes["protected"]) is not bool:
+            raise APIError(422, "invalid_protected_change")
+        if any(type(changes[k]) is not str or re.fullmatch(r"[0-9]{1,3}\.[0-9]{4}", changes[k]) is None
+               for k in ("min", "max") if k in changes):
+            raise APIError(422, "invalid_protected_change")
+        personality = package.documents["personality.json"]
+        traits = personality.get("traits") or {}
+        current = traits.get(trait)
+        if type(current) is not dict or not (current.get("protected") is True or changes.get("protected") is True):
+            raise APIError(422, "invalid_protected_change")
+        if all(current.get(k) == v for k, v in changes.items()):
+            raise APIError(422, "empty_protected_change")
+        documents = {**package.documents,
+                     "personality.json": {**personality, "traits": {**traits, trait: {**current, **changes}}}}
+        updated = export_character_package(CharacterPackage(package.manifest, documents, package.memory),
+                                           include_private=True)
+        return trait, changes, updated
+
+    def _stage_protected(self, cur, g, proposal, *, revision, raw):
+        if raw is None:
+            raise APIError(409, "no_package_available")
+        self._protected_change(load_character_package(bytes(raw)), proposal)
+        approval_id = str(uuid4())
+        expires = self.now() + timedelta(days=1)
+        cur.execute(f"""INSERT INTO ce1_protected_approval ({_COLS},approval_id,base_revision,
+            proposed_delta,proposed_by,expires_at) VALUES ({_KEYS},%s::uuid,%s,%s::jsonb,%s,%s)""",
+                    (*self._scope(g), approval_id, revision, encode(proposal).decode(), g.actor_id, expires))
+        return 201, {"approval_id": approval_id, "status": "pending", "revision": revision, "expires_at": expires.astimezone(timezone.utc).isoformat()}
+
+    def stage_engine_profile_change(self, grant, proposal, *, base_revision, source_id):
+        """Internal producer only; never infer or persist a proposal from untrusted chat.
+
+        The engine caller must own the verified CE1 scope and supply one
+        validated proposal tied to its source operation and reviewed revision.
+        This port only stages; approving still requires a real administrator.
+        """
+        if (type(grant) is not Grant or grant.management_owner is not None
+                or "propose_protected_from_engine" not in grant.operations):
+            raise APIError(403, "forbidden")
+        if (type(source_id) is not str or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", source_id) is None
+                or type(base_revision) is not int or base_revision < 0 or type(proposal) is not dict):
+            raise APIError(422, "invalid_protected_change")
+        internal = replace(grant, actor_id="@character-engine", management_owner=grant.actor_id)
+        return self._mutation(internal, Request("propose_profile", {"id": grant.instance_id},
+                                                {}, proposal, source_id, base_revision))
+
+    def _approve_protected(self, cur, g, request, *, revision, raw):
+        self._only(request.payload)
+        approval_id = request.args["approval_id"]
+        if re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", approval_id) is None:
+            raise APIError(404, "not_found")
+        ids = self._scope(g)
+        cur.execute(f"""SELECT base_revision,proposed_delta::text,approved_at IS NOT NULL,
+            expires_at<=%s FROM ce1_protected_approval WHERE {_SCOPE} AND approval_id=%s::uuid FOR UPDATE""",
+                    (self.now(), *ids, approval_id))
+        row = cur.fetchone()
+        if row is None:
+            raise APIError(404, "not_found")
+        base_revision, proposal, approved, expired = row
+        if approved or expired or base_revision != revision:
+            raise APIError(409, "approval_not_pending")
+        if raw is None:
+            raise APIError(409, "no_package_available")
+        trait, changes, updated = self._protected_change(load_character_package(bytes(raw)), json.loads(proposal))
+
+        # Apply the approved definition to the package and existing live
+        # snapshots of this instance atomically. Never clamp existing values
+        # silently or mutate another timeline / character.
+        cur.execute("""SELECT scope_digest,state::text FROM ce5_snapshot
+            WHERE (brand_id,character_id,timeline_id,instance_id)=(%s,%s,%s,%s)
+            ORDER BY scope_digest FOR UPDATE""", ids[:-1])
+        for digest, state_json in cur.fetchall():
+            state = json.loads(state_json)
+            if trait not in state["traits"]:
+                continue
+            state["traits"][trait].update(changes)
+            try:
+                reduce_proposals(state, (), spent={}, evidence_ids=frozenset())
+            except ValueError:
+                raise APIError(409, "protected_change_conflicts_with_runtime") from None
+            cur.execute("""UPDATE ce5_snapshot SET state=%s::jsonb,revision=revision+1
+                WHERE brand_id=%s AND character_id=%s AND scope_digest=%s""",
+                        (encode(state).decode(), g.brand_id, g.character_id, digest))
+        cur.execute(f"UPDATE ce1_instance SET package=%s,revision=revision+1 WHERE {_SCOPE}", (updated, *ids))
+        cur.execute(f"""UPDATE ce1_protected_approval SET approved_by=%s,approved_at=%s
+            WHERE {_SCOPE} AND approval_id=%s::uuid""", (g.actor_id, self.now(), *ids, approval_id))
+        return 200, {"approval_id": approval_id, "status": "approved", "revision": revision + 1}
+
+    def _delete_instance(self, cur, g, data):
+        self._only(data, required=("confirm_instance_id",))
+        if data["confirm_instance_id"] != g.instance_id:
+            raise APIError(422, "delete_confirmation_required")
+        ids = self._scope(g)
+        # Telegram bindings and histories are not owned by a CE1 package.
+        # Fail closed if removing this instance would break a live binding.
+        cur.execute("""SELECT 1 FROM ce6_telegram_grant
+            WHERE (brand_id,character_id,instance_id,context_id)=(%s,%s,%s,%s)
+            LIMIT 1 FOR UPDATE""", (g.brand_id, g.character_id, g.instance_id, g.timeline_id))
+        if cur.fetchone() is not None:
+            raise APIError(409, "instance_has_telegram_binding")
+
+        # Legacy history digests have no instance/timeline provenance.
+        # Do not destroy data that could belong to another conversation consumer.
+        cur.execute(f"SELECT channel_context FROM ce1_conversation WHERE {_SCOPE}", ids)
+        for (context,) in cur.fetchall():
+            principal = VerifiedInterlocutor(g.brand_id, ids[-1], frozenset({(g.character_id, context)}))
+            digest = principal.session_id(g.character_id, context)
+            cur.execute("SELECT 1 FROM ce6_conversation_scope WHERE scope_digest=%s FOR UPDATE", (digest,))
+            if cur.fetchone() is not None:
+                raise APIError(409, "instance_has_unattributed_history")
+
+        cur.execute("""DELETE FROM ce5_snapshot
+            WHERE (brand_id,character_id,timeline_id,instance_id)=(%s,%s,%s,%s)""", ids[:-1])
+        cur.execute(f"DELETE FROM ce1_receipt WHERE {_SCOPE} AND action<>'delete_instance'", ids)
+        cur.execute(f"DELETE FROM ce1_instance WHERE {_SCOPE}", ids)
+        return 200, {"id": g.instance_id, "deleted": True}
+
     def _mutation(self, g, request, *, raw=None):
         action, data, ids = request.action, request.payload, self._scope(g)
         wire = json.dumps([request.args, data, request.if_match], ensure_ascii=True,
@@ -353,8 +550,11 @@ class Store:
             # without a lock spanning an inference or external request.
             cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s)::bigint)",
                         (json.dumps(ids, separators=(",", ":")),))
+            # Same instance can be managed by more than one verified actor.
+            request_key = (self._management_key(g.actor_id, request.key)
+                           if g.management_owner is not None else request.key)
             cur.execute(f"SELECT request_digest,response::text FROM ce1_receipt WHERE {_SCOPE} "
-                        "AND action=%s AND request_key=%s", (*ids, action, request.key))
+                        "AND action=%s AND request_key=%s", (*ids, action, request_key))
             previous = cur.fetchone()
             if previous is not None:
                 if previous[0] != digest:
@@ -369,10 +569,28 @@ class Store:
                 code, result = 201, self._details(g, (0, False, raw))
             else:
                 revision, initialized, raw = self._instance(cur, ids, lock=True)
-                if action in _SIMULATOR:
+                if action == "propose_profile":
+                    if g.management_owner is None:
+                        raise APIError(403, "forbidden")
+                    if request.if_match is not None and request.if_match != revision:
+                        raise APIError(412, "revision_mismatch")
+                    code, result = self._stage_protected(cur, g, data, revision=revision, raw=raw)
+                elif action == "approve_profile":
+                    if g.management_owner is None:
+                        raise APIError(403, "forbidden")
+                    code, result = self._approve_protected(cur, g, request, revision=revision, raw=raw)
+                elif action == "delete_instance":
+                    # There is no generic trusted-resolver deletion capability.
+                    if g.management_owner is None:
+                        raise APIError(403, "forbidden")
+                    code, result = self._delete_instance(cur, g, data)
+                elif action in _SIMULATOR:
+                    now = self.now()
                     if not initialized:
-                        raise APIError(409, "simulation_not_initialized")
-                    code, result = self._schedule_simulation(cur, g, action, data)
+                        if action != "configure_aging" or g.management_owner is None:
+                            raise APIError(409, "simulation_not_initialized")
+                        self._initialize(cur, g, raw, now)
+                    code, result = self._schedule_simulation(cur, g, action, data, now=now)
                 elif action == "cancel_operation":
                     self._only(data)
                     op_id = request.args["id"]
@@ -385,25 +603,7 @@ class Store:
                 elif action == "initialize":
                     self._only(data)
                     if not initialized:
-                        state = self._initial_state(raw)
-                        scope = Scope(g.instance_id, g.timeline_id, g.actor_id, g.actor_id)
-                        cur.execute("""INSERT INTO ce5_snapshot
-                            (brand_id,character_id,scope_digest,instance_id,timeline_id,principal_id,
-                             actor_id,policy_revision,state,budget_day_utc)
-                            VALUES (%s,%s,%s,%s,%s,%s,%s,0,%s::jsonb,%s)
-                            ON CONFLICT (brand_id,character_id,scope_digest) DO NOTHING""",
-                                    (g.brand_id, g.character_id, _scope_key(scope), g.instance_id,
-                                     g.timeline_id, g.actor_id, g.actor_id, encode(state).decode(), self.now().date()))
-                        from .ce5_support_postgres import _serialize, _wire
-                        from dataclasses import asdict
-                        checkpoint = _serialize(_wire(asdict(SimulationCheckpoint(self.now()))))
-                        cur.execute("""INSERT INTO ce5_simulation
-                            (brand_id,character_id,scope_digest,initial_checkpoint,checkpoint)
-                            VALUES (%s,%s,%s,%s::jsonb,%s::jsonb)
-                            ON CONFLICT (brand_id,character_id,scope_digest) DO NOTHING""",
-                                    (g.brand_id, g.character_id, _scope_key(scope), checkpoint, checkpoint))
-                        cur.execute(f"""UPDATE ce1_instance SET initialized=TRUE, revision=revision+1
-                                        WHERE {_SCOPE}""", ids)
+                        self._initialize(cur, g, raw, self.now())
                     code, result = 202, self._details(g, (revision + (not initialized), True, raw))
                 elif action == "create_conversation":
                     self._only(data, required=("channel_context",))
@@ -434,5 +634,5 @@ class Store:
                     code, result = 200, self._details(g, (revision + 1, initialized, raw))
             cur.execute(f"""INSERT INTO ce1_receipt ({_COLS},action,request_key,request_digest,response)
                             VALUES ({_KEYS},%s,%s,%s,%s::jsonb)""",
-                        (*ids, action, request.key, digest, encode([code, result]).decode()))
+                        (*ids, action, request_key, digest, encode([code, result]).decode()))
             return code, result

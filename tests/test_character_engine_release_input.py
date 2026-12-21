@@ -37,8 +37,12 @@ def test_character_engine_release_uses_complete_paired_package():
         "character_engine.telegram.private", "character_engine.memory.unified",
     ]
     assert manifest["resource_requirements"] == {"min_vram_mb": 0, "min_cpu_cores": 1, "min_ram_mb": 512}
-    assert manifest["migrations"][-1] == {"id": "m013_ce1_packages", "version": manifest["version"]}
+    assert manifest["migrations"][-2:] == [
+        {"id": "m013_ce1_packages", "version": manifest["version"]},
+        {"id": "m014_ce1_protected_approvals", "version": manifest["version"]},
+    ]
     assert "migrations/m013_ce1_packages.sql" in package["files"]
+    assert "migrations/m014_ce1_protected_approvals.sql" in package["files"]
     from modules.character_engine.api_v1 import ROUTES
     assert set(ROUTES) <= set(manifest["api"]["routes"])
     assert "/instances/{id}/conversations/{cid}/turns" in manifest["api"]["routes"]

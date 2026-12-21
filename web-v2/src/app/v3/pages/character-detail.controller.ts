@@ -2,7 +2,7 @@ import { Directive, OnInit, computed, signal } from '@angular/core';
 import { ActivatedRoute, Router } from '@angular/router';
 import { forkJoin, Observable, of } from 'rxjs';
 import { catchError } from 'rxjs/operators';
-import { characterAvatarReference } from '../../core/presentation';
+import { characterAvatarReference, imageTemplateLabel } from '../../core/presentation';
 import { brandRosterIds, CharacterReference, ResourcesApiService } from '../../core/api/resources.api';
 import { ToastService } from '../../core/services/toast.service';
 import { ConfirmService } from '../../core/services/confirm.service';
@@ -23,6 +23,8 @@ import type { ProfileBadge, ProfileStat } from '../ui/entity-profile-layout.comp
 @Directive()
 export abstract class CharacterDetailController implements OnInit, CanComponentDeactivate {
   loading = signal(true);
+  tab = signal<'profile' | 'memory'>('profile');
+  readonly tabs = [{ id: 'profile', label: 'Профіль' }, { id: 'memory', label: 'Пам\'ять' }] as const;
   error = signal<string | null>(null);
   saving = signal(false);
   isEdit = signal(false);
@@ -34,6 +36,7 @@ export abstract class CharacterDetailController implements OnInit, CanComponentD
   brands = signal<Brand[]>([]);
   workflows = signal<Workflow[]>([]);
   hasBrand(id: string): boolean { return this.brands().some(b => b.id === id); }
+  readonly templateLabel = imageTemplateLabel;
   hasWorkflow(path: string): boolean { return this.workflows().some(w => w.path === path); }
 
   formId = '';
@@ -119,9 +122,19 @@ export abstract class CharacterDetailController implements OnInit, CanComponentD
   get deleteReason(): string | null { return this.policy.disabledReason('delete_character'); }
 
   ngOnInit(): void {
-    this.resources.brands().subscribe({ next: brands => this.brands.set(brands), error: () => this.brands.set([]) });
+    this.resources.brands().subscribe({
+      next: brands => {
+        this.brands.set(brands);
+        if (!this.isEdit() && !this.ownerBrandId && brands.length === 1) {
+          const clean = !this.hasUnsavedChanges();
+          this.ownerBrandId = brands[0].id;
+          if (clean) this.originalSnapshot = this.snapshot();
+        }
+      },
+      error: () => this.brands.set([]),
+    });
     this.resources.workflows().subscribe({
-      next: items => this.workflows.set(items.filter(w => w.path && w.valid !== false && ['image', 'character'].includes(w.type || ''))),
+      next: items => this.workflows.set(items.filter(w => w.path && w.valid !== false && w.type === 'image')),
       error: () => this.workflows.set([]),
     });
     this.reload();
@@ -170,7 +183,7 @@ export abstract class CharacterDetailController implements OnInit, CanComponentD
         this.visual = { style: '', aspect_ratio: '16:9', output_preset: 'youtube', ...(c.visual || {}) };
         const primary = c.visual?.primary_reference;
         this.primaryReference.set(typeof primary === 'string' ? primary : undefined);
-        this.generation = { workflow: 'workflows/image/demo.json', min_vram_mb: 4096, max_retries: 3, ...(c.generation || {}) };
+        this.generation = { workflow: c.workflow || 'workflows/image/demo.json', min_vram_mb: 4096, max_retries: 3, ...(c.generation || {}) };
         this.publishing = { enabled: false, channels: '', ...(c.publishing || {}) };
         if ('references' in c && Array.isArray(c.references)) {
           this.references.set(c.references);
@@ -240,6 +253,10 @@ export abstract class CharacterDetailController implements OnInit, CanComponentD
       this.toast.show('ID та назва обов\'язкові', 'error');
       return;
     }
+    if (!this.isEdit() && !this.ownerBrandId.trim()) {
+      this.toast.show('Оберіть бренд', 'error');
+      return;
+    }
     this.saving.set(true);
     const payload: Character = {
       id: this.formId,
@@ -259,7 +276,7 @@ export abstract class CharacterDetailController implements OnInit, CanComponentD
       ? (this.useModuleApi()
           ? this.resources.moduleUpdateCharacter(this.formId, payload, this.ownerBrandId || undefined)
           : this.resources.updateCharacter(this.formId, payload))
-      : this.resources.moduleCreateCharacter(payload, this.ownerBrandId || 'vertep').pipe(
+      : this.resources.moduleCreateCharacter(payload, this.ownerBrandId).pipe(
           catchError(() => this.resources.createCharacter(payload)),
         );
 
@@ -286,7 +303,7 @@ export abstract class CharacterDetailController implements OnInit, CanComponentD
   }
 
   private uploadPendingReferences(): Observable<unknown> {
-    const owner = this.ownerBrandId || 'vertep';
+    const owner = this.ownerBrandId;
     const uploads = this.pendingReferences().map(file =>
       this.resources.moduleUploadCharacterReference(this.formId, file, owner).pipe(catchError(err => {
         this.toast.show(err?.error?.detail || err?.message || 'Не вдалося завантажити зображення', 'error');

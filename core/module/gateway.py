@@ -30,6 +30,7 @@ from pathlib import Path
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request, Response
+from starlette.concurrency import run_in_threadpool
 
 router = APIRouter()
 _audit_lock = threading.Lock()
@@ -817,14 +818,24 @@ def character_engine_profile_read(brand_id: str, character_id: str, request: Req
 _CE1_OPERATIONS = {
     ("POST", "/instances"): "create_instance",
 }
+_CE1_ADMIN_ONLY = {"delete_instance", "approve_profile", "propose_profile", "list_approvals"}
 _CE1_BODY_LIMIT = 24 * 1024 * 1024  # Match Character Engine API v1.
 
 
 def _ce1_action(method: str, route: str) -> str | None:
     if action := _CE1_OPERATIONS.get((method, route)):
         return action
-    if method == "POST" and re.fullmatch(r"/instances/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}/export", route):
-        return "export_instance"
+    if method == "POST" and (match := re.fullmatch(
+            r"/instances/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}/(export|aging)", route)):
+        return {"export": "export_instance", "aging": "configure_aging"}[match[1]]
+    if method in {"GET", "POST"} and re.fullmatch(
+            r"/instances/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}/approvals", route):
+        return "list_approvals" if method == "GET" else "propose_profile"
+    if method == "POST" and re.fullmatch(
+            r"/instances/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}/approvals/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", route):
+        return "approve_profile"
+    if method == "DELETE" and re.fullmatch(r"/instances/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", route):
+        return "delete_instance"
     return None
 
 
@@ -850,7 +861,7 @@ def character_engine_ce1_authorize(request: Request, method: str, route: str, ch
     try:
         user, role = verify_user_context(context[0], _ce1_audience(caller.node_id, method, route,
                                             character if create else "", timeline if create else ""))
-        if role not in {"admin", "moderator"}:
+        if role not in {"admin", "moderator"} or (action in _CE1_ADMIN_ONLY and role != "admin"):
             raise PermissionError
         brands = user_brands(user, role)
         if brands is not None and (not brands or (brand and brand not in brands)):
@@ -880,6 +891,28 @@ def character_engine_ce1_authorize(request: Request, method: str, route: str, ch
 
 
 # -- API gateway -------------------------------------------------------------------
+
+async def _check_character_owner(route: str, request: Request) -> None:
+    """Creating or migrating characters for a brand that does not exist would orphan them."""
+    from ..brand_store import BrandStoreError, require_known_brands
+    if request.method != "POST" or route not in {"/characters", "/migrate"}:
+        return
+    if route == "/characters":
+        owners = request.query_params.getlist("brand_id")
+    else:
+        try:
+            body = json.loads(await request.body())
+        except (ValueError, RecursionError):
+            return  # the module answers for a malformed body
+        if not isinstance(body, dict):
+            return
+        named = body.get("owners")
+        owners = [*(named.values() if isinstance(named, dict) else ()), body.get("default_owner_brand")]
+    try:
+        await run_in_threadpool(require_known_brands, owners)
+    except BrandStoreError as error:
+        raise HTTPException(error.status, error.detail) from error
+
 
 async def _handle_module_api(namespace: str, major: int, path: str, request: Request):
     registry = _registry()
@@ -911,6 +944,14 @@ async def _handle_module_api(namespace: str, major: int, path: str, request: Req
         if not allowed or caller.module_id == target.module_id:
             audit("module.api", "denied", namespace=namespace, path=route, method=request.method, reason="undeclared_dependency", **who)
             raise HTTPException(403, "Module may call only APIs it declares")
+    if target.module_id == "characters":
+        await _check_character_owner(route, request)
+    if target.module_id == "brands" and request.method == "DELETE" and (owner := re.fullmatch(r"/brands/([^/]+)", route)):
+        from ..brand_store import BrandStoreError, require_no_characters
+        try:
+            await run_in_threadpool(require_no_characters, owner[1])
+        except BrandStoreError as error:
+            raise HTTPException(error.status, error.detail) from error
     headers = {key: value for key, value in request.headers.items() if key.lower() in _FORWARD_HEADERS}
     from . import character_engine_access as engine_access
     engine_ce1 = target.module_id == engine_access.MODULE and (
@@ -919,7 +960,8 @@ async def _handle_module_api(namespace: str, major: int, path: str, request: Req
     engine_body = b""
     if engine_ce1:
         action = _ce1_action(request.method, route)
-        if (caller is not None or not actor or actor[1] not in {"admin", "moderator"} or not action):
+        if (caller is not None or not actor or actor[1] not in {"admin", "moderator"} or not action
+                or (action in _CE1_ADMIN_ONLY and actor[1] != "admin")):
             raise HTTPException(403, "Module API is unavailable", headers=engine_access._NO_STORE)
         body = bytearray()
         async for part in request.stream():

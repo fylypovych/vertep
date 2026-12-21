@@ -29,7 +29,11 @@ class GatewayAccess:
     def __call__(self, *, method, route, actor, role, headers, request):
         action = request.action
         context = one(headers, "x-vertep-user-context")
-        if not context or len(context) > 4096 or action not in {"create_instance", "export_instance"}:
+        admin_only = {"delete_instance", "approve_profile", "propose_profile", "list_approvals"}
+        allowed = {"create_instance", "export_instance", "configure_aging"} | admin_only
+        if not context or len(context) > 4096 or action not in allowed:
+            raise APIError(403, "forbidden")
+        if action in admin_only and role != "admin":
             raise APIError(403, "forbidden")
         if action == "export_instance" and request.payload.get("include_private") is True:
             raise APIError(403, "private_export_forbidden")
@@ -42,7 +46,12 @@ class GatewayAccess:
             instance = str(uuid5(NAMESPACE_URL, f"vertep:ce1:{character}/{timeline}"))
         else:
             instance = request.args["id"]
-            brand, character, timeline, owner = self.store.resolve_export_instance(instance, actor, role)
+            if action == "export_instance":
+                brand, character, timeline, owner = self.store.resolve_export_instance(instance, actor, role)
+            else:
+                brand, character, timeline, owner = self.store.resolve_management_instance(
+                    instance, one(headers, "x-vertep-brands"),
+                    delete_key=(actor, request.key) if action == "delete_instance" else None)
         query = urlencode({"method": method, "route": route, "character": character, "timeline": timeline, "brand": brand})
         query_request = urllib.request.Request(f"{self.base}{_PATH}?{query}",
                                              headers={"x-vertep-module-token": self.token,
@@ -63,4 +72,6 @@ class GatewayAccess:
                 or (result["actor"], result["role"], result["action"]) != (actor, role, action)
                 or (brand and result["brand"] != brand)):
             raise APIError(403, "forbidden")
-        return Grant(actor, result["brand"], character, timeline, instance, frozenset({action}), export_owner=owner)
+        return Grant(actor, result["brand"], character, timeline, instance, frozenset({action}),
+                     export_owner=owner if action == "export_instance" else None,
+                     management_owner=owner if action != "export_instance" and action != "create_instance" else None)

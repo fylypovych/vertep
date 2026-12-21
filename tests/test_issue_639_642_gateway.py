@@ -15,7 +15,7 @@ import uvicorn
 from core import security
 from core.app import app
 from core.module import gateway
-from modules.character_engine import api_v1, module_app
+from modules.character_engine import api_store, api_v1, module_app
 from modules.character_engine.package import load_character_package
 from tests.test_issue_639_ce1_api import OWNER, database, sample  # shared disposable schema
 
@@ -117,10 +117,11 @@ def test_639_create_ownership_and_disabled_operations(live_gateway):
     assert call("POST", "/instances", actor="admin",
                 body={"character_id": "another", "timeline_id": "main"}).status_code == 201
     for actor in ("alice", "admin"):
-        for method, suffix in (("GET", "conversations/synthetic/messages"), ("GET", "memories"),
-                               ("POST", "aging"), ("POST", "approvals/synthetic"), ("DELETE", "")):
-            route = f"/instances/{ident}" + (f"/{suffix}" if suffix else "")
-            assert call(method, route, actor=actor).status_code == 403
+        for suffix in ("conversations/synthetic/messages", "memories"):
+            assert call("GET", f"/instances/{ident}/{suffix}", actor=actor).status_code == 403
+    route = f"/instances/{ident}/approvals/synthetic"
+    assert call("POST", route, actor="alice").status_code == 403
+    assert call("POST", route, actor="admin").status_code == 404
     assert call("POST", f"/instances/{ident}/export", actor="charlie", body={}).status_code == 404
     records["empty"] = "other"
     assert call("POST", f"/instances/{ident}/export", body={}).status_code == 403
@@ -157,3 +158,161 @@ def test_642_gateway_import_and_public_round_trip(live_gateway, actor, character
         **data, "package": base64.b64encode(result.content).decode(), "dry_run": True,
     })
     assert valid_again.status_code == 200 and valid_again.json()["conflict"] is True
+
+
+def test_639_aging_through_gateway_uses_instance_owner(live_gateway, database):
+    from modules.character_engine.modes import EngineMode
+
+    call, records = live_gateway
+    data = {"character_id": "character", "timeline_id": "main"}
+    created = call("POST", "/instances", body=data)
+    assert created.status_code == 201, created.text
+    ident = created.json()["id"]
+    route = f"/instances/{ident}/aging"
+    config = {"enabled": True, "rate": "1.25", "revision": 0}
+    assert call("POST", route, actor="bob", body=config).status_code == 404
+    assert call("POST", route, actor="alice", body=config).status_code == 409  # simple mode
+    modes = EngineMode(database)
+    modes.set("advanced", expected_epoch=modes.current().epoch)
+    # A same-brand moderator may manage an instance owned by another user.
+    applied = call("POST", route, actor="charlie", body=config)
+    assert applied.status_code == 200, applied.text
+    assert applied.json()["status"] == "completed"
+    assert call("POST", route, actor="charlie", body=config).json() == applied.json()
+    assert call("POST", route, actor="charlie", body={**config, "rate": 2}).status_code == 409
+    assert call("POST", route, actor="admin", body=config).status_code == 409  # stale revision
+    off = call("POST", route, actor="admin",
+               body={"enabled": False, "revision": applied.json()["result"]["revision"]})
+    assert off.status_code == 200, off.text
+    with api_store.Store(database)._tx() as cur:
+        cur.execute("""SELECT s.principal_id, sim.checkpoint::text FROM ce5_snapshot s
+            JOIN ce5_simulation sim USING (brand_id,character_id,scope_digest)""")
+        (owner, checkpoint), = cur.fetchall()
+        assert owner == "alice"
+        assert json.loads(checkpoint)["aging_enabled"] is False
+        assert json.loads(checkpoint)["aging_rate"] == "1.25"
+    records["character"] = "other"
+    assert call("POST", route, actor="admin", body=config).status_code == 403
+
+
+def test_639_delete_through_gateway_requires_admin_and_confirmation(live_gateway, database):
+    from modules.character_engine.modes import EngineMode
+
+    call, records = live_gateway
+    data = {"character_id": "character", "timeline_id": "main"}
+    created = call("POST", "/instances", body=data)
+    assert created.status_code == 201, created.text
+    ident = created.json()["id"]
+    keep = call("POST", "/instances", body={**data, "timeline_id": "keep"}, key="keep").json()["id"]
+    route = f"/instances/{ident}"
+    confirmed = {"confirm_instance_id": ident}
+    for actor in ("alice", "bob"):
+        assert call("DELETE", route, actor=actor, body=confirmed).status_code == 403
+    assert call("DELETE", route, actor="admin", body={}).status_code == 422
+    modes = EngineMode(database)
+    modes.set("advanced", expected_epoch=modes.current().epoch)
+    for target in (ident, keep):
+        assert call("POST", f"/instances/{target}/aging",
+                    body={"enabled": True, "revision": 0}).status_code == 200
+    with api_store.Store(database)._tx() as cur:
+        cur.execute("""INSERT INTO ce5_memory(brand_id,character_id,scope_digest,memory_id,occurred_at,metadata,body)
+            SELECT brand_id,character_id,scope_digest,'synthetic',clock_timestamp(),
+                   '{"provenance":[{}]}'::jsonb,'fictional' FROM ce5_snapshot""")
+    removed = call("DELETE", route, actor="admin", body=confirmed, key="remove")
+    assert removed.status_code == 200 and removed.json() == {"id": ident, "deleted": True}, removed.text
+    assert call("DELETE", route, actor="admin", body=confirmed, key="remove").json() == removed.json()
+    assert call("DELETE", route, actor="admin", body=confirmed, key="new-remove").status_code == 404
+    assert call("POST", route + "/export", actor="admin", body={}).status_code == 404
+    assert records["character"] == "brand"
+    with api_store.Store(database)._tx() as cur:
+        for table in ("ce1_instance", "ce1_simulator_operation", "ce5_snapshot"):
+            cur.execute(f"SELECT instance_id FROM {table}")
+            assert list(map(tuple, cur.fetchall())) == [(keep,)]
+        cur.execute("SELECT COUNT(*) FROM ce5_memory")
+        assert tuple(cur.fetchone()) == (1,)
+    assert call("POST", "/instances", body=data, key="recreate").status_code == 201
+    assert call("DELETE", route, actor="admin", body=confirmed, key="remove").json() == removed.json()
+    assert call("POST", route + "/export", actor="admin", body={}).status_code == 409
+
+
+
+def test_639_protected_profile_proposal_and_approval_through_gateway(live_gateway, database):
+    from dataclasses import replace
+    from modules.character_engine.modes import EngineMode
+
+    call, records = live_gateway
+    raw = sample()
+    result = call("POST", "/instances", body={
+        "character_id": "character", "timeline_id": "timeline", "package": base64.b64encode(raw).decode()})
+    assert result.status_code == 201, result.text
+    ident = result.json()["id"]
+    root = f"/instances/{ident}"
+    proposal_route = root + "/approvals"
+    proposal = {"trait": "trust", "changes": {"min": "10.0000", "protected": True}}
+    assert call("POST", proposal_route, body=proposal).status_code == 403
+    assert call("GET", proposal_route).status_code == 403
+    assert call("POST", proposal_route, actor="admin", key="wrong",
+                body={"trait": "trust", "changes": {"value": "20.0000"}}).status_code == 422
+    modes = EngineMode(database)
+    modes.set("advanced", expected_epoch=modes.current().epoch)
+    assert call("POST", root + "/aging", body={"enabled": True, "revision": 0}).status_code == 200
+    pending = call("POST", proposal_route, actor="admin", body=proposal, key="stage")
+    assert pending.status_code == 201, pending.text
+    approval = pending.json()
+    assert approval["status"] == "pending"
+    assert call("POST", proposal_route, actor="admin", body=proposal, key="stage").json() == approval
+    store = api_store.Store(database)
+
+    def saved_trait():
+        with store._tx() as cur:
+            cur.execute("SELECT package FROM ce1_instance WHERE instance_id=%s", (ident,))
+            return load_character_package(bytes(cur.fetchone()[0])).documents["personality.json"]["traits"]["trust"]
+
+    assert saved_trait()["protected"] is False
+    stale = call("POST", proposal_route, actor="admin", key="stale-stage",
+                 body={"trait": "trust", "changes": {"protected": True, "min": "5.0000"}})
+    assert stale.status_code == 201
+    route = f"{proposal_route}/{approval['approval_id']}"
+    assert call("POST", route, actor="alice", body={}).status_code == 403
+    assert call("POST", route, actor="admin", body=proposal).status_code == 422
+    changed = call("POST", route, actor="admin", body={}, key="approve")
+    assert changed.status_code == 200 and changed.json()["status"] == "approved", changed.text
+    assert call("POST", route, actor="admin", body={}, key="approve").json() == changed.json()
+    assert call("POST", route, actor="admin", body={}, key="second").status_code == 409
+    stale_route = f"{proposal_route}/{stale.json()['approval_id']}"
+    assert call("POST", stale_route, actor="admin", body={}, key="stale-approve").status_code == 409
+    record = saved_trait()
+    assert record["protected"] is True and record["min"] == "10.0000" and record["value"] is None
+    with store._tx() as cur:
+        cur.execute("SELECT state::text FROM ce5_snapshot")
+        runtime = json.loads(cur.fetchone()[0])["traits"]["trust"]
+        assert runtime["protected"] is True and runtime["min"] == "10.0000"
+
+    scope = replace(OWNER, instance_id=ident)
+    next_revision = changed.json()["revision"]
+    next_change = {"trait": "trust", "changes": {"max": "90.0000"}}
+    with pytest.raises(api_v1.APIError) as denied:
+        store.stage_engine_profile_change(scope, next_change, base_revision=next_revision, source_id="runtime-1")
+    assert denied.value.status == 403
+    scope = replace(scope, operations=frozenset({"propose_protected_from_engine"}))
+    status, engine = store.stage_engine_profile_change(scope, next_change, base_revision=next_revision,
+                                                        source_id="runtime-1")
+    assert status == 201 and engine["status"] == "pending"
+    assert store.stage_engine_profile_change(scope, next_change, base_revision=next_revision,
+                                             source_id="runtime-1") == (201, engine)
+    review = call("GET", proposal_route, actor="admin").json()["items"]
+    assert review == [{"approval_id": engine["approval_id"], **next_change,
+                       "revision": next_revision, "expires_at": engine["expires_at"]}]
+    target = f"{proposal_route}/{engine['approval_id']}"
+    records["character"] = "other"
+    assert call("POST", target, actor="admin", body={}, key="owner-changed").status_code == 403
+    records["character"] = "brand"
+    assert call("POST", target, actor="admin", body={}, key="engine-approval").status_code == 200
+    assert call("GET", proposal_route, actor="admin").json() == {"items": []}
+    expired = call("POST", proposal_route, actor="admin", body={
+        "trait": "trust", "changes": {"max": "95.0000"}}, key="expiry").json()["approval_id"]
+    with store._tx() as cur:
+        cur.execute("""UPDATE ce1_protected_approval SET expires_at=clock_timestamp()-interval '1 minute'
+            WHERE approval_id=%s::uuid""", (expired,))
+    assert call("POST", proposal_route + "/" + expired, actor="admin", body={}).status_code == 409
+    assert saved_trait()["max"] == "90.0000"

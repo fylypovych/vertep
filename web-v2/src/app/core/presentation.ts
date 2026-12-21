@@ -140,6 +140,19 @@ export const CHANNEL_LABELS: Record<string, string> = {
 
 export function channelLabel(value?: string): string { return CHANNEL_LABELS[value || ''] || value || '—'; }
 
+const IMAGE_TEMPLATE_LABELS: Record<string, string> = {
+  'workflows/image/demo.json': 'Стандартний',
+  'workflows/image/sdxl-9x16.json': 'Вертикальний 9:16',
+  'workflows/image/sdxl-16x9.json': 'Горизонтальний 16:9',
+  'workflows/image/hires-16x9.json': 'Горизонтальний 16:9, збільшений',
+  'workflows/image/ip-adapter.json': 'За референсами персонажа',
+  'workflows/image/ip-adapter-9x16.json': 'За референсами, вертикальний 9:16',
+};
+
+export function imageTemplateLabel(path?: string): string {
+  return IMAGE_TEMPLATE_LABELS[path || ''] || path?.split('/').pop()?.replace(/\.json$/, '') || '—';
+}
+
 /** Why a module is not ready: failed checks, missing or stopped services, silent nodes (label is translated). */
 export function runtimeProblems(evidence?: {
   nodes?: { live?: boolean }[];

@@ -156,6 +156,20 @@ def test_owner_non_owner_and_admin_through_the_gateway_in_the_browser(module_run
                 assert module_api(mod_b, headers_b, "POST", "/characters/hero/activate?brand_id=brand-b") == 200
                 assert module_api(admin, headers_admin, "POST", "/characters?brand_id=brand-a", {"id": "admin-made", **PROFILE}) == 201
                 assert module_api(admin, headers_admin, "PUT", "/characters/hero?brand_id=brand-b", {"name": "Герой 2"}) == 200
+                # A character cannot be given to a brand that does not exist, whichever way it is created.
+                ghost = {"id": "ghost", **PROFILE}
+                assert module_api(admin, headers_admin, "POST", "/characters?brand_id=vertep", ghost) == 422
+                assert module_api(admin, headers_admin, "POST", "/characters?brand_id=vertep&brand_id=brand-a", ghost) == 422
+                assert module_api(admin, headers_admin, "POST", "/migrate", {"owners": {"ghost": "vertep"}}) == 422
+                assert module_api(admin, headers_admin, "POST", "/migrate", {"default_owner_brand": "vertep"}) == 422
+                refused = admin.request.post(url + "/api/characters?brand_id=vertep", headers=headers_admin, data=json.dumps(ghost))
+                assert refused.status == 422 and "не існує" in refused.json()["detail"]
+                # A brand keeps existing while it owns characters, on both delete routes; an empty one can go.
+                assert api.post("/api/brands", json={"id": "empty-brand", "name": "Empty"}).status_code == 200
+                for route in ("/api/brands/", "/api/modules/brands/v1/brands/"):
+                    refused = admin.request.delete(url + route + "brand-b", headers=headers_admin)
+                    assert refused.status == 409 and "має персонажів" in refused.json()["detail"], refused.text()
+                assert admin.request.delete(url + "/api/brands/empty-brand", headers=headers_admin).status == 200
                 listed = mod_a.request.get(url + "/api/modules/characters/v1/characters?brand_id=brand-a").json()
                 assert {item["id"] for item in listed} == {"hero", "admin-made"}  # active foreign + own brand
                 assert next(item for item in listed if item["id"] == "hero")["is_owner"] is False

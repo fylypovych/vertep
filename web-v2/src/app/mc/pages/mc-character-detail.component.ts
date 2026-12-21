@@ -53,9 +53,15 @@ import { CharacterDetailController } from '../../v3/pages/character-detail.contr
         <app-error-state [message]="error()!" (retry)="reload()" />
       } @else {
         @if (isEdit() && formId) {
-          <app-character-memory [characterId]="formId" [brandId]="ownerBrandId" />
+          <div class="flex gap-2 border-b border-border" role="tablist">
+            @for (item of tabs; track item.id) {
+              <button type="button" role="tab" [attr.aria-selected]="tab() === item.id" (click)="tab.set(item.id)"
+                      [attr.data-testid]="tid('character-tab-' + item.id)" [class]="tab() === item.id ? 'border-b-2 border-primary px-3 py-2 text-sm font-medium text-foreground' : 'border-b-2 border-transparent px-3 py-2 text-sm text-muted-foreground hover:text-foreground'">{{ item.label | t }}</button>
+            }
+          </div>
+          @if (tab() === 'memory') { <app-character-memory [characterId]="formId" [brandId]="ownerBrandId" /> }
         }
-        <div class="grid min-w-0 items-start gap-3 lg:grid-cols-12" [attr.data-testid]="tid('character-profile')">
+        <div class="grid min-w-0 items-start gap-3 lg:grid-cols-12" [hidden]="tab() === 'memory'" [attr.data-testid]="tid('character-profile')">
           <aside class="min-w-0 space-y-3 lg:col-span-4">
             <section class="rounded-xl border border-border bg-card p-3 md:p-4" data-testid="v3-profile-identity-card">
               <div class="flex flex-wrap items-center gap-3">
@@ -216,6 +222,7 @@ import { CharacterDetailController } from '../../v3/pages/character-detail.contr
                 @if (brands().length) {
                   <!-- The Characters module never moves a character to another brand: the owner is set once. -->
                   <select [(ngModel)]="ownerBrandId" [disabled]="isEdit()" [attr.data-testid]="tid('character-brand')" class="w-full rounded-md border border-border bg-card px-2.5 py-1.5 text-sm text-foreground disabled:opacity-60">
+                    @if (!ownerBrandId) { <option value="">{{ 'Оберіть бренд' | t }}</option> }
                     @if (ownerBrandId && !hasBrand(ownerBrandId)) {
                       <option [value]="ownerBrandId">{{ ownerBrandId }}</option>
                     }
@@ -224,7 +231,7 @@ import { CharacterDetailController } from '../../v3/pages/character-detail.contr
                     }
                   </select>
                 } @else {
-                  <input [(ngModel)]="ownerBrandId" [disabled]="isEdit()" [attr.data-testid]="tid('character-brand')" class="w-full rounded-md border border-border bg-card px-2.5 py-1.5 text-sm text-foreground disabled:opacity-60 font-mono" placeholder="vertep">
+                  <input [(ngModel)]="ownerBrandId" [disabled]="isEdit()" [attr.data-testid]="tid('character-brand')" class="w-full rounded-md border border-border bg-card px-2.5 py-1.5 text-sm text-foreground disabled:opacity-60 font-mono" [placeholder]="'ID бренду' | t">
                 }
                 @if (isEdit()) {
                   <div class="mt-3 space-y-2" [attr.data-testid]="tid('character-brand-roster')">
@@ -344,10 +351,10 @@ import { CharacterDetailController } from '../../v3/pages/character-detail.contr
                 @if (workflows().length) {
                   <select [(ngModel)]="generation.workflow" [attr.data-testid]="tid('character-workflow')" class="w-full rounded-md border border-border bg-card px-2.5 py-1.5 text-sm text-foreground disabled:opacity-60">
                     @if (generation.workflow && !hasWorkflow(generation.workflow)) {
-                      <option [value]="generation.workflow">{{ generation.workflow }}</option>
+                      <option [value]="generation.workflow">{{ templateLabel(generation.workflow) | t }}</option>
                     }
                     @for (wf of workflows(); track wf.path) {
-                      <option [value]="wf.path">{{ wf.type }} / {{ wf.name }}</option>
+                      <option [value]="wf.path">{{ templateLabel(wf.path) | t }}</option>
                     }
                   </select>
                 } @else {

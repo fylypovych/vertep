@@ -57,9 +57,15 @@ import { CharacterDetailController } from './character-detail.controller';
         <app-error-state [message]="error()!" (retry)="reload()" />
       } @else {
         @if (isEdit() && formId) {
-          <app-character-memory [characterId]="formId" [brandId]="ownerBrandId" />
+          <div class="v3-paper-card flex gap-1.5 px-3 py-2" role="tablist">
+            @for (item of tabs; track item.id) {
+              <button type="button" role="tab" [attr.aria-selected]="tab() === item.id" (click)="tab.set(item.id)"
+                      [attr.data-testid]="tid('character-tab-' + item.id)" [class]="tab() === item.id ? 'v3-btn-primary' : 'v3-btn-secondary'">{{ item.label | t }}</button>
+            }
+          </div>
+          @if (tab() === 'memory') { <app-character-memory [characterId]="formId" [brandId]="ownerBrandId" /> }
         }
-        <app-v3-entity-profile
+        <app-v3-entity-profile [hidden]="tab() === 'memory'"
           [displayName]="name || 'Новий персонаж'"
           [subtitle]="formId ? '@' + formId : 'Новий запис'"
           [avatarUrl]="primaryAvatarUrl()"
@@ -157,6 +163,7 @@ import { CharacterDetailController } from './character-detail.controller';
                 @if (brands().length) {
                   <!-- The Characters module never moves a character to another brand: the owner is set once. -->
                   <select [(ngModel)]="ownerBrandId" [disabled]="isEdit()" [attr.data-testid]="tid('character-brand')" class="v3-input">
+                    @if (!ownerBrandId) { <option value="">{{ 'Оберіть бренд' | t }}</option> }
                     @if (ownerBrandId && !hasBrand(ownerBrandId)) {
                       <option [value]="ownerBrandId">{{ ownerBrandId }}</option>
                     }
@@ -165,7 +172,7 @@ import { CharacterDetailController } from './character-detail.controller';
                     }
                   </select>
                 } @else {
-                  <input [(ngModel)]="ownerBrandId" [disabled]="isEdit()" [attr.data-testid]="tid('character-brand')" class="v3-input font-mono" placeholder="vertep">
+                  <input [(ngModel)]="ownerBrandId" [disabled]="isEdit()" [attr.data-testid]="tid('character-brand')" class="v3-input font-mono" [placeholder]="'ID бренду' | t">
                 }
                 @if (isEdit()) {
                   <div class="mt-3 space-y-2" [attr.data-testid]="tid('character-brand-roster')">
@@ -273,10 +280,10 @@ import { CharacterDetailController } from './character-detail.controller';
                 @if (workflows().length) {
                   <select [(ngModel)]="generation.workflow" [attr.data-testid]="tid('character-workflow')" class="v3-input">
                     @if (generation.workflow && !hasWorkflow(generation.workflow)) {
-                      <option [value]="generation.workflow">{{ generation.workflow }}</option>
+                      <option [value]="generation.workflow">{{ templateLabel(generation.workflow) | t }}</option>
                     }
                     @for (wf of workflows(); track wf.path) {
-                      <option [value]="wf.path">{{ wf.type }} / {{ wf.name }}</option>
+                      <option [value]="wf.path">{{ templateLabel(wf.path) | t }}</option>
                     }
                   </select>
                 } @else {

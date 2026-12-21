@@ -90,11 +90,12 @@ def put_brand(brand_id: str, config: BrandConfig):
 
 @router.delete("/api/brands/{brand_id}", dependencies=[require_module("brands")])
 def delete_brand(brand_id: str):
-    from ..brand_store import delete_brand as store_delete
+    from ..brand_store import delete_brand as store_delete, require_no_characters
     if any(job.brand_id == brand_id for job in store.jobs.values()):
         raise HTTPException(409, "Бренд використовується у завданнях")
     if not SAFE_ID.fullmatch(brand_id):
         raise HTTPException(400, "Invalid brand ID")
+    _brand_call(require_no_characters, brand_id)
     _brand_call(store_delete, brand_id)
     return {"deleted": brand_id}
 

@@ -53,6 +53,8 @@ ENGINE_MODE_MIGRATION_ID = "m012_engine_mode"
 ENGINE_MODE_SQL = f"migrations/{ENGINE_MODE_MIGRATION_ID}.sql"
 CE1_MIGRATION_ID = "m013_ce1_packages"
 CE1_SQL = f"migrations/{CE1_MIGRATION_ID}.sql"
+APPROVAL_MIGRATION_ID = "m014_ce1_protected_approvals"
+APPROVAL_SQL = f"migrations/{APPROVAL_MIGRATION_ID}.sql"
 MODE_ROUTE = "/mode"
 BOT_PERMISSION = "character_engine.telegram.private"
 TEXT_REQUIREMENT = {"type": "capability", "name": "text_generation", "min_version": "1.0"}
@@ -98,6 +100,7 @@ class Qualification:
     core_max: str | None = None  # None: exactly core_version
     engine_mode_migration_sha256: str | None = None
     ce1_migration_sha256: str | None = None  # Independent release only.
+    approval_migration_sha256: str | None = None
 
     @property
     def ce1_contract(self) -> bool:
@@ -158,6 +161,10 @@ class Qualification:
             if not self.unified_memory or not self.engine_mode_migration_sha256:
                 raise ValueError("the CE1 release contract requires the scoped memory provider and engine mode")
             checks += ((self.ce1_migration_sha256, SHA256, "CE1 API migration digest"),)
+        if self.approval_migration_sha256 is not None:
+            if not self.ce1_contract:
+                raise ValueError("protected approvals require CE1")
+            checks += ((self.approval_migration_sha256, SHA256, "protected approvals migration digest"),)
         if type(self.unified_memory) is not bool or (self.unified_memory and not self.mode_migration_sha256):
             raise ValueError("unified #506 memory requires the two-mode candidate")
         if type(self.character_profile) is not bool or (self.character_profile and self.runtime_migration_sha256 is None):
@@ -194,6 +201,8 @@ class Qualification:
             expected[ENGINE_MODE_SQL] = self.engine_mode_migration_sha256
         if self.ce1_migration_sha256 is not None:
             expected[CE1_SQL] = self.ce1_migration_sha256
+        if self.approval_migration_sha256 is not None:
+            expected[APPROVAL_SQL] = self.approval_migration_sha256
         return expected
 
 
@@ -327,6 +336,8 @@ def _verify_manifest(data: dict, qualified: Qualification) -> None:
         migrations.append({"id": ENGINE_MODE_MIGRATION_ID, "version": version})
     if qualified.ce1_contract:
         migrations.append({"id": CE1_MIGRATION_ID, "version": version})
+    if qualified.approval_migration_sha256 is not None:
+        migrations.append({"id": APPROVAL_MIGRATION_ID, "version": version})
     if data["migrations"] != migrations:
         raise ValueError("unexpected migration list for candidate profile")
     if data["provenance"] != {"repository": REPOSITORY, "revision": qualified.source_revision}:

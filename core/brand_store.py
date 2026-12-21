@@ -67,6 +67,33 @@ def brand_exists(brand_id: str) -> bool:
     return get_brand(brand_id) is not None
 
 
+def require_known_brands(brand_ids) -> None:
+    """A character's owner must be a real brand; without the Brands module there is nothing to check against."""
+    from .module.gateway import module_registered
+    wanted = {str(item).strip() for item in brand_ids if item} - {""}
+    if not wanted or not module_registered("brands"):
+        return
+    for brand_id in sorted(wanted):
+        if not brand_exists(brand_id):
+            raise BrandStoreError(422, f"Бренд «{brand_id}» не існує")
+
+
+def require_no_characters(brand_id: str) -> None:
+    """Deleting a brand must not leave its characters without a real owner."""
+    from .module.gateway import call_module, module_registered
+    if not module_registered("characters"):
+        return
+    try:
+        answer = call_module("characters", "GET", "/characters", {"brand_id": brand_id})
+    except (httpx.HTTPError, ValueError) as error:
+        raise BrandStoreError(503, "Characters module is unavailable") from error
+    if answer is None or answer[0] != 200 or not isinstance(answer[1], list):
+        raise BrandStoreError(503, "Characters module is unavailable")
+    owned = [str(item.get("name") or item.get("id")) for item in answer[1] if item.get("owner_brand_id") == brand_id]
+    if owned:
+        raise BrandStoreError(409, f"Бренд має персонажів: {', '.join(owned)}. Спершу видаліть їх")
+
+
 def create_brand(config: dict) -> dict:
     data = _module("POST", "/brands", body=config)
     return dict(data)

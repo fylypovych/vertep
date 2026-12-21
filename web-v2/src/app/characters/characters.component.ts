@@ -174,6 +174,7 @@ import { CharactersController } from './characters.controller';
                   <label class="block text-sm font-medium  mb-1">{{ 'Власник (бренд)' | t }}</label>
                   @if (brands().length) {
                     <select [(ngModel)]="form.owner_brand_id" data-testid="character-owner-brand" class="v3-input">
+                      @if (!form.owner_brand_id) { <option value="">{{ 'Оберіть бренд' | t }}</option> }
                       @if (form.owner_brand_id && !hasBrand(form.owner_brand_id)) {
                         <option [value]="form.owner_brand_id">{{ form.owner_brand_id }}</option>
                       }
@@ -182,7 +183,7 @@ import { CharactersController } from './characters.controller';
                       }
                     </select>
                   } @else {
-                    <input [(ngModel)]="form.owner_brand_id" placeholder="vertep" class="v3-input">
+                    <input [(ngModel)]="form.owner_brand_id" data-testid="character-owner-brand" [placeholder]="'ID бренду' | t" class="v3-input">
                   }
                 </div>
 
@@ -199,10 +200,6 @@ import { CharactersController } from './characters.controller';
                   </div>
                 </div>
 
-              <div class="md:col-span-2">
-                <label class="block text-sm font-medium  mb-1">Workflow</label>
-                <input [(ngModel)]="form.workflow" placeholder="workflows/image/demo.json" class="v3-input">
-              </div>
             </div>
           </div>
 
@@ -299,8 +296,16 @@ import { CharactersController } from './characters.controller';
             <h4 class="text-xs font-medium opacity-70 mb-2">{{ 'Налаштування генерації' | t }}</h4>
             <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
               <div class="md:col-span-2">
-                <label class="block text-sm font-medium  mb-1">{{ 'Workflow (шлях до JSON)' | t }}</label>
-                <input [(ngModel)]="form.generation.workflow" placeholder="workflows/image/demo.json" class="v3-input font-mono">
+                <label class="block text-sm font-medium  mb-1">{{ 'Шаблон генерації зображень' | t }}</label>
+                <select [(ngModel)]="form.generation.workflow" data-testid="character-workflow" class="v3-input">
+                  @if (!hasWorkflow(form.generation.workflow)) {
+                    <option [value]="form.generation.workflow">{{ templateLabel(form.generation.workflow) | t }}</option>
+                  }
+                  @for (wf of workflows(); track wf.path) {
+                    <option [value]="wf.path">{{ templateLabel(wf.path) | t }}</option>
+                  }
+                </select>
+                <p class="text-xs opacity-70 mt-1">{{ 'Визначає формат і вигляд кадрів. Стандартний підходить для початку; якщо додано референси, вони врахуються автоматично.' | t }}</p>
               </div>
               <div>
                 <label class="block text-sm font-medium  mb-1">{{ 'Мін. VRAM (МБ)' | t }}</label>
