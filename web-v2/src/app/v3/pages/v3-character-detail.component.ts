@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, Component } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { CharacterMemoryComponent } from '../../shared/character-memory.component';
+import { CharacterHistoryComponent } from '../../shared/character-history.component';
 import { FormsModule } from '@angular/forms';
 import { RouterModule } from '@angular/router';
 import { TPipe } from '../../core/i18n/t.pipe';
@@ -16,6 +17,7 @@ import { CharacterDetailController } from './character-detail.controller';
   imports: [
     CommonModule,
     CharacterMemoryComponent,
+    CharacterHistoryComponent,
     FormsModule,
     RouterModule,
     TPipe,
@@ -58,14 +60,15 @@ import { CharacterDetailController } from './character-detail.controller';
       } @else {
         @if (isEdit() && formId) {
           <div class="v3-paper-card flex gap-1.5 px-3 py-2" role="tablist">
-            @for (item of tabs; track item.id) {
+            @for (item of visibleTabs(); track item.id) {
               <button type="button" role="tab" [attr.aria-selected]="tab() === item.id" (click)="tab.set(item.id)"
                       [attr.data-testid]="tid('character-tab-' + item.id)" [class]="tab() === item.id ? 'v3-btn-primary' : 'v3-btn-secondary'">{{ item.label | t }}</button>
             }
           </div>
           @if (tab() === 'memory') { <app-character-memory [characterId]="formId" [brandId]="ownerBrandId" /> }
+          @if (tab() === 'history' && canReadHistory) { <app-character-history [characterId]="formId" /> }
         }
-        <app-v3-entity-profile [hidden]="tab() === 'memory'"
+        <app-v3-entity-profile [hidden]="tab() !== 'profile'"
           [displayName]="name || 'Новий персонаж'"
           [subtitle]="formId ? '@' + formId : 'Новий запис'"
           [avatarUrl]="primaryAvatarUrl()"

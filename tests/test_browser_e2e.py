@@ -1884,9 +1884,12 @@ def test_script_approval_happy_path():
 
         job = _script_job()
         approved_job = {**job, "status": "SCRIPT_APPROVED", "approved": True, "approval_status": "approved"}
+        approvals = []
 
         def handle_detail(route):
             if route.request.method == "POST":
+                if route.request.url.endswith("/script/approve"):
+                    approvals.append(route.request.post_data_json)
                 route.fulfill(json=approved_job)
             else:
                 route.fulfill(json=job)
@@ -1912,6 +1915,7 @@ def test_script_approval_happy_path():
         page.locator("[data-testid='approve-script-button']").click()
         expect(page.locator("[data-testid='approve-script-button']")).not_to_be_visible()
         expect(page.locator("[data-testid='job-detail-page']")).to_contain_text("Сценарій затверджено")
+        assert approvals == [{"actor": "web-v2", "expected_version": job["version"]}]
         assert page_errors == [], f"pageerror: {page_errors}"
         _assert_no_js_errors(page_errors, console_errors)
         browser.close()
@@ -2291,10 +2295,15 @@ def test_final_video_approval_of_ready_job():
         page.route("**/api/**", lambda route: route.fulfill(json={}))
         _mock_session(page)
         _mock_status(page)
-        job = _ready_job("job-final-01")
+        job = {**_ready_job("job-final-01"), "version": 2}
         approved_job = {**job, "status": "PUBLISHING", "approved": True, "approval_status": "approved"}
+        approvals = []
 
-        page.route("**/api/jobs/job-final-01/approve", lambda route: route.fulfill(json=approved_job))
+        def approve(route):
+            approvals.append(route.request.post_data_json)
+            route.fulfill(json=approved_job)
+
+        page.route("**/api/jobs/job-final-01/approve", approve)
         page.route("**/api/jobs/job-final-01", lambda route: route.fulfill(json=job))
         page.route("**/api/channels/types", lambda route: route.fulfill(json=["youtube", "tiktok"]))
         page.route("**/api/brands/**/channels", lambda route: route.fulfill(json=[]))
@@ -2305,6 +2314,7 @@ def test_final_video_approval_of_ready_job():
         page.locator("[data-testid='approve-final-button']").click()
         expect(page.locator("[data-testid='approve-final-button']")).not_to_be_visible()
         expect(page.locator("[data-testid='job-detail-page']")).to_contain_text("Публікація")
+        assert approvals == [{"expected_version": 2}]
         assert page_errors == [], f"pageerror: {page_errors}"
         assert console_errors == [], f"console.error: {console_errors}"
         _assert_no_js_errors(page_errors, console_errors)

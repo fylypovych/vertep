@@ -24,20 +24,27 @@ def character_reference_file(request: Request, character_id: str, filename: str,
                     "image/jpeg" if data.startswith(b"\xff\xd8") else "image/webp")
 
 
-@router.get("/api/characters/{character_id}/usage", dependencies=[require_module("characters")])
-def character_usage(character_id: str):
+def _character_dependencies(character_id: str, brands: set[str] | None = None) -> dict:
+    """CORE owns the Job associations; Brands owns roster membership."""
     if not SAFE_ID.fullmatch(character_id):
         raise HTTPException(400, "Invalid character ID")
 
     dependent_jobs = [
         {"job_id": job.job_id, "topic": job.topic, "status": job.status.value, "created_at": job.created_at}
         for job in store.jobs.values()
-        if job.character_id == character_id
+        if job.character_id == character_id and (brands is None or job.brand_id in brands)
     ]
 
     from ..brand_store import list_brands
-    dependent_brands = [{"brand_id": item["id"]} for item in _brand_call(list_brands)
-                        if (item.get("metadata") or {}).get("character_id") == character_id]
+    dependent_brands = []
+    for item in _brand_call(list_brands):
+        if brands is not None and item["id"] not in brands:
+            continue
+        metadata = item.get("metadata") or {}
+        roster = metadata.get("character_roster_ids")
+        if (metadata.get("character_id") == character_id
+                or (isinstance(roster, list) and character_id in roster)):
+            dependent_brands.append({"brand_id": item["id"]})
 
     return {
         "character_id": character_id,
@@ -46,6 +53,42 @@ def character_usage(character_id: str):
         "total_jobs": len(dependent_jobs),
         "total_brands": len(dependent_brands),
     }
+
+
+@router.get("/api/characters/{character_id}/usage", dependencies=[require_module("characters")])
+def character_usage(character_id: str, request: Request):
+    """Legacy user route; never disclose other brands' Job or roster metadata."""
+    from .characters import _call, _segment
+    if not SAFE_ID.fullmatch(character_id):
+        raise HTTPException(400, "Invalid character ID")
+    identity = getattr(request.state, "vertep_identity", None)
+    if not identity:
+        raise HTTPException(401, "Authentication required")
+    if identity[1] == "admin":
+        return _character_dependencies(character_id)
+    brands = getattr(request.state, "vertep_brands", set()) or set()
+    profile = _call(request, "GET", f"/characters/{_segment(character_id)}")
+    if not isinstance(profile, dict) or profile.get("owner_brand_id") not in brands:
+        raise HTTPException(403, "Character owner access required")
+    return _character_dependencies(character_id, brands)
+
+
+@router.get("/api/modules/self/characters/{character_id}/usage")
+def module_character_usage(character_id: str, request: Request):
+    """Narrow token-verified callback for Characters, not a user-auth bypass.
+
+    A delete must account for *all* references including foreign brands, while
+    the module and its UI need only the totals, not other brands' Job data.
+    """
+    from ..module import gateway
+    caller = gateway._caller_module(request, gateway._registry())
+    if (caller is None or caller.module_id != "characters"
+            or "characters.read" not in caller.manifest.permissions):
+        gateway.audit("module.characters.usage", "denied", module=getattr(caller, "module_id", None))
+        raise HTTPException(403, "Characters usage permission required")
+    usage = _character_dependencies(character_id)
+    gateway.audit("module.characters.usage", "allowed", module=caller.module_id, character=character_id)
+    return {key: usage[key] for key in ("character_id", "total_jobs", "total_brands")}
 
 
 def _brand_call(operation, *args):

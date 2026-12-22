@@ -2,6 +2,7 @@ import { STUDIO_SPRITES } from './virtual-studio-theme';
 import { ChangeDetectionStrategy, Component, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { CharacterMemoryComponent } from '../../shared/character-memory.component';
+import { CharacterHistoryComponent } from '../../shared/character-history.component';
 import { FormsModule } from '@angular/forms';
 import { RouterModule } from '@angular/router';
 import { TPipe } from '../../core/i18n/t.pipe';
@@ -15,6 +16,7 @@ import { CharacterDetailController } from '../../v3/pages/character-detail.contr
   imports: [
     CommonModule,
     CharacterMemoryComponent,
+    CharacterHistoryComponent,
     FormsModule,
     RouterModule,
     TPipe,
@@ -54,14 +56,15 @@ import { CharacterDetailController } from '../../v3/pages/character-detail.contr
       } @else {
         @if (isEdit() && formId) {
           <div class="flex gap-2 border-b border-border" role="tablist">
-            @for (item of tabs; track item.id) {
+            @for (item of visibleTabs(); track item.id) {
               <button type="button" role="tab" [attr.aria-selected]="tab() === item.id" (click)="tab.set(item.id)"
                       [attr.data-testid]="tid('character-tab-' + item.id)" [class]="tab() === item.id ? 'border-b-2 border-primary px-3 py-2 text-sm font-medium text-foreground' : 'border-b-2 border-transparent px-3 py-2 text-sm text-muted-foreground hover:text-foreground'">{{ item.label | t }}</button>
             }
           </div>
           @if (tab() === 'memory') { <app-character-memory [characterId]="formId" [brandId]="ownerBrandId" /> }
+          @if (tab() === 'history' && canReadHistory) { <app-character-history [characterId]="formId" /> }
         }
-        <div class="grid min-w-0 items-start gap-3 lg:grid-cols-12" [hidden]="tab() === 'memory'" [attr.data-testid]="tid('character-profile')">
+        <div class="grid min-w-0 items-start gap-3 lg:grid-cols-12" [hidden]="tab() !== 'profile'" [attr.data-testid]="tid('character-profile')">
           <aside class="min-w-0 space-y-3 lg:col-span-4">
             <section class="rounded-xl border border-border bg-card p-3 md:p-4" data-testid="v3-profile-identity-card">
               <div class="flex flex-wrap items-center gap-3">

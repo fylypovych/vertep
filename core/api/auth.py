@@ -416,7 +416,7 @@ _MODERATOR_PATHS = ("/api/session", "/api/modules/")
 # Job actions a moderator may take on jobs of its own brands (#500 AC2).
 _MODERATOR_JOB_ACTIONS = re.compile(
     r"/api/jobs/(?P<job>[^/]+)/(approve|publish|pause|resume|cancel|retry|regenerate"
-    r"|script/(approve|revision|regenerate)|video/(approve|revision|regenerate))")
+    r"|script/(approve|revision|regenerate)|video/(approve|revision|regenerate)|artifacts/verify)")
 
 
 def _moderator_may_change(request, brands) -> bool:

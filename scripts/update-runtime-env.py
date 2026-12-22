@@ -2,10 +2,13 @@
 """Atomically switch managed image references while preserving appliance secrets."""
 
 import argparse
+import hashlib
 import json
 import os
+import re
 import stat
 import sys
+import tarfile
 import tempfile
 from pathlib import Path
 
@@ -76,6 +79,165 @@ def sync_host_worker(root: Path, release: Path) -> None:
                 temporary.unlink(missing_ok=True)
 
 
+
+# Older release-layout.py discarded all packaged config/ files in favor of a
+# shared symlink. The immutable duplicate shipped by new bundles survives it.
+CATALOG = "config/deployment-services.json"
+IMMUTABLE_CATALOG = "runtime/deployment-services.json"
+
+
+def _catalog_manifest(release: Path) -> tuple[dict, dict | None]:
+    manifest_path = release / "manifest.json"
+    if not manifest_path.is_file():
+        if (release / "SHA256SUMS").is_file():
+            raise ValueError("signed release manifest is missing")
+        return {}, None   # historical flat rollback without a native contract
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    metadata = manifest.get("files", {}).get(CATALOG)
+    if metadata is None and manifest.get("schema") != 2:
+        return manifest, None  # pre-native release descriptor
+    if (not isinstance(metadata, dict)
+            or not isinstance(metadata.get("sha256"), str)
+            or not re.fullmatch(r"[a-f0-9]{64}", metadata["sha256"])
+            or type(metadata.get("size")) is not int or metadata["size"] < 1):
+        raise ValueError("signed deployment catalog metadata is missing or invalid")
+    version_file = release / "VERSION"
+    if not version_file.is_file() or version_file.read_text(encoding="utf-8").strip() != manifest.get("version"):
+        raise ValueError("deployment catalog manifest version mismatch")
+    return manifest, metadata
+
+
+def _catalog_valid(data: bytes, metadata: dict, manifest: dict) -> bool:
+    if len(data) != metadata["size"] or hashlib.sha256(data).hexdigest() != metadata["sha256"]:
+        return False
+    try:
+        return json.loads(data) == manifest["deployment"]
+    except (ValueError, KeyError):
+        return False
+
+
+def _legacy_format(data, level=0) -> str:
+    """The literal indentation used by pre-0.0.6.40 deployment inventories.
+
+    This is only a way to recover the original bytes from the signed manifest;
+    never use the reconstruction unless its exact signed SHA256 matches.
+    """
+    if isinstance(data, dict) and level < 2:
+        indent = "  " * level
+        return "{\n" + ",\n".join(
+            indent + "  " + json.dumps(key, ensure_ascii=False) + ": " + _legacy_format(value, level + 1)
+            for key, value in data.items()
+        ) + "\n" + indent + "}"
+    return json.dumps(data, ensure_ascii=False)
+
+
+def _cached_catalog(root: Path, version: str) -> Path:
+    return root / "config/update/deployment-catalogs" / f"{version}.json"
+
+
+def _recover_catalog(root: Path, release: Path, manifest: dict, metadata: dict) -> bytes:
+    version = manifest.get("version")
+    if not isinstance(version, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}", version):
+        raise ValueError("invalid deployment catalog version")
+    immutable = release / IMMUTABLE_CATALOG
+    if IMMUTABLE_CATALOG in manifest["files"]:
+        if (manifest["files"][IMMUTABLE_CATALOG] != metadata or immutable.is_symlink()
+                or not immutable.is_file()):
+            raise ValueError("signed immutable deployment catalog is missing or invalid")
+        data = immutable.read_bytes()
+        if not _catalog_valid(data, metadata, manifest):
+            raise ValueError("immutable deployment catalog checksum mismatch")
+        return data
+
+    # Legacy installation: a correct shared file or a copy preserved before
+    # switching is sufficient. Neither a stale file nor an arbitrary cache is
+    # accepted: each candidate must match this release's signed byte hash.
+    for path in (release / CATALOG, _cached_catalog(root, version)):
+        if path.is_file() and not path.is_symlink():
+            data = path.read_bytes()
+            if _catalog_valid(data, metadata, manifest):
+                return data
+    package = root / "config/update/packages" / f"vertep-{version}.tar.gz"
+    if package.is_file() and not package.is_symlink():
+        try:
+            with tarfile.open(package, "r:gz") as archive:
+                for member in archive:
+                    if not member.isfile() or member.size != metadata["size"]:
+                        continue
+                    if Path(member.name).parts[-2:] != tuple(Path(CATALOG).parts):
+                        continue
+                    source = archive.extractfile(member)
+                    if source is not None:
+                        with source:
+                            data = source.read()
+                        if _catalog_valid(data, metadata, manifest):
+                            return data
+        except (OSError, EOFError, tarfile.TarError):
+            # A corrupt package cannot be the source; an independently
+            # matching manifest reconstruction is still safe if available.
+            pass
+    # The original package is not retained on some bootstrap installs.
+    data = (_legacy_format(manifest.get("deployment")) + "\n").encode("utf-8")
+    if _catalog_valid(data, metadata, manifest):
+        return data
+    raise ValueError(f"cannot recover the signed deployment catalog for {version}")
+
+
+def _write_host_file(target: Path, data: bytes, mode: int = 0o640) -> None:
+    if target.is_symlink() or (target.exists() and not target.is_file()):
+        raise ValueError(f"invalid deployment catalog destination: {target}")
+    if (target.is_file() and target.read_bytes() == data
+            and stat.S_IMODE(target.stat().st_mode) == mode):
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".deployment-sync-", delete=False) as output:
+        temporary = Path(output.name)
+        try:
+            output.write(data)
+            output.flush()
+            os.fchmod(output.fileno(), mode)
+            if target.exists():
+                existing = target.stat()
+                if (existing.st_uid, existing.st_gid) != (os.geteuid(), os.getegid()):
+                    os.fchown(output.fileno(), existing.st_uid, existing.st_gid)
+            os.fsync(output.fileno())
+            os.replace(temporary, target)
+            fd = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def preserve_deployment_catalog(root: Path, release: Path) -> None:
+    """Keep the original bytes needed for rollback of a pre-fix release."""
+    manifest, metadata = _catalog_manifest(release)
+    if metadata is None:
+        return
+    data = _recover_catalog(root, release, manifest, metadata)
+    if IMMUTABLE_CATALOG in manifest["files"]:
+        return  # already verified an independent rollback source
+    cached = _cached_catalog(root, manifest["version"])
+    if any(path.is_symlink() for path in (root / "config", root / "config/update", cached.parent)):
+        raise ValueError("deployment catalog cache directories must not be symlinks")
+    _write_host_file(cached, data)
+
+
+def sync_deployment_catalog(root: Path, release: Path) -> None:
+    """Materialize only the selected release's signed catalog, not local config."""
+    manifest, metadata = _catalog_manifest(release)
+    if metadata is None:
+        return
+    data = _recover_catalog(root, release, manifest, metadata)
+    config = root / "config"
+    if config.is_symlink():
+        raise ValueError("host config directory must not be a symlink")
+    _write_host_file(root / CATALOG, data)
+    if not _catalog_valid((release / CATALOG).read_bytes(), metadata, manifest):
+        raise ValueError("effective deployment catalog differs from the signed release")
+
 def sync_active_host_worker(root_env: Path, manifest_path: Path, version: str) -> None:
     """Bridge from older launchers, which run the incoming updater but don't sync Worker."""
     root = root_env.absolute().parent
@@ -87,7 +249,37 @@ def sync_active_host_worker(root_env: Path, manifest_path: Path, version: str) -
     release = active.resolve(strict=True)
     if release.parent != root.resolve() / "releases" or release.name != version:
         raise ValueError("active release directory does not match the verified update")
+    # Verify the incoming catalog and compatibility updater before touching
+    # the appliance's shared state (the package signature was verified upstream).
+    manifest, metadata = _catalog_manifest(release)
+    updater = None
+    if metadata is not None:
+        _recover_catalog(root, release, manifest, metadata)
+        if IMMUTABLE_CATALOG in manifest["files"]:
+            source = release / "scripts/update-runtime-env.py"
+            entry = manifest["files"].get("scripts/update-runtime-env.py") or {}
+            updater = source.read_bytes()
+            if (source.is_symlink() or entry.get("size") != len(updater)
+                    or entry.get("sha256") != hashlib.sha256(updater).hexdigest()
+                    or (root / "scripts").is_symlink()):
+                raise ValueError("incoming catalog updater does not match the signed release")
+    # The old launcher already activated current but has not restarted services.
+    # Preserve the rollback catalog before replacing the shared copy.
+    activation = root / ".activation.json"
+    if activation.is_file():
+        previous = json.loads(activation.read_text(encoding="utf-8")).get("previous")
+        if isinstance(previous, str):
+            prior = (root / previous).resolve(strict=True)
+            if prior.parent != root.resolve() / "releases" or prior == release:
+                raise ValueError("invalid previous release for deployment catalog")
+            preserve_deployment_catalog(root, prior)
     sync_host_worker(root, release)
+    # The .39 launcher installs the incoming host scripts only AFTER containers
+    # restart. Make its rollback entry point catalog-aware before replacing
+    # shared data, including if this apply fails before host runtime sync.
+    if updater is not None:
+        _write_host_file(root / "scripts/update-runtime-env.py", updater, mode=0o750)
+    sync_deployment_catalog(root, release)
 
 
 def update(root_env: Path, manifest_path: Path, version: str) -> None:
@@ -144,7 +336,17 @@ def main() -> None:
         parser.add_argument("--sync-host-worker", nargs=2, required=True, type=Path,
                             metavar=("ROOT", "RELEASE"))
         args = parser.parse_args()
+        # Also invoked by the installed launcher during rollback, before it
+        # reinstalls the old updater from the selected release.
+        sync_deployment_catalog(*args.sync_host_worker)
         sync_host_worker(*args.sync_host_worker)
+        return
+    if sys.argv[1:2] == ["--preserve-deployment-catalog"]:
+        parser = argparse.ArgumentParser()
+        parser.add_argument("--preserve-deployment-catalog", nargs=2, required=True, type=Path,
+                            metavar=("ROOT", "RELEASE"))
+        args = parser.parse_args()
+        preserve_deployment_catalog(*args.preserve_deployment_catalog)
         return
     parser = argparse.ArgumentParser()
     parser.add_argument("env", type=Path)

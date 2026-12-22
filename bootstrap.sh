@@ -515,6 +515,14 @@ snapshot_installed_system(){
   printf '%s\n' "$backup" > "$INSTALL_ROOT/.vertep-last-good"
   snapshot_taken=true
 }
+preserve_installed_deployment_catalog(){
+  local payload=$1
+  # The incoming signed installer can preserve a legacy catalog before cp
+  # replaces the shared configuration. Older signed packages lack this bridge.
+  [[ -L "$INSTALL_ROOT/current" && -f "$payload/runtime/deployment-services.json" ]] || return 0
+  python3 "$payload/scripts/update-runtime-env.py" --preserve-deployment-catalog \
+    "$INSTALL_ROOT" "$INSTALL_ROOT/current"
+}
 activate_installed_release(){
   local payload=$1 target=$2 active
   [[ -L "$INSTALL_ROOT/current" ]] || return 0
@@ -597,6 +605,7 @@ PY
     || fail "runtime manifest does not contain a native deployment inventory"
   chmod -R u+rX,g+rX,o-rwx "$bundle_root"
   snapshot_installed_system "$version"
+  preserve_installed_deployment_catalog "$bundle_root"
   cp -a "$bundle_root"/. "$INSTALL_ROOT/"
   activate_installed_release "$bundle_root" "$version"
 else
@@ -676,6 +685,7 @@ PYTHON
     done
     install -m 0640 "$manifest_tmp" "$mirror_root/manifest.json"
     snapshot_installed_system "$version"
+    preserve_installed_deployment_catalog "$mirror_root"
     cp -a "$mirror_root"/. "$INSTALL_ROOT/"
     activate_installed_release "$mirror_root" "$version"
   else

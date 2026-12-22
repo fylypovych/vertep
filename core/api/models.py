@@ -77,8 +77,13 @@ def delete_text_model_endpoint(model: str):
     try:
         delete_text_model(model)
         return {"deleted": model}
+    except httpx.HTTPStatusError as error:
+        status = error.response.status_code
+        if status == 404:
+            raise HTTPException(404, f"Model '{model}' not found") from error
+        raise HTTPException(502, f"Ollama delete failed (HTTP {status})") from error
     except httpx.HTTPError as error:
-        raise HTTPException(502, f"Ollama delete failed: {error}") from error
+        raise HTTPException(502, "Ollama is unreachable") from error
 
 
 @router.get("/api/models/voices")

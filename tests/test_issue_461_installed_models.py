@@ -12,7 +12,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from core.api import system
+from core.api import models, system
 from core.deployment_plan import create_modular_plan, deployment_services, deployment_request_fields
 
 
@@ -63,6 +63,7 @@ def api(tmp_path, monkeypatch):
                                                              "ai_backend": {"type": "skip"}}))
     app = FastAPI()
     app.include_router(system.router)
+    app.include_router(models.router)
     ollama = FakeOllama()
     yield TestClient(app), tmp_path, ollama
     ollama.close()
@@ -138,6 +139,54 @@ def test_local_delete_404_on_missing_model(api, monkeypatch):
     assert "Model 'nonexistent-model' not found" in response.json()["detail"]
     assert ollama.requests[-1][:2] == ("DELETE", "/api/delete")
     assert json.loads(ollama.requests[-1][2]) == {"name": "nonexistent-model"}
+
+
+# #658: exercise the actual /api/models/text route, Worker helper, and httpx
+# DELETE wire format. No monkeypatch of the HTTP client or Worker executor.
+
+def test_text_delete_reaches_ollama(api, monkeypatch):
+    client, _root, ollama = api
+    monkeypatch.setenv("OLLAMA_URL", ollama.url)
+    ollama.body = ""  # Ollama need not return JSON on successful deletion.
+    name = "namespace/llama3.2:3b"
+    response = client.delete(f"/api/models/text/{name}")
+    assert response.status_code == 200
+    assert response.json() == {"deleted": name}
+    assert ollama.requests[-1][:2] == ("DELETE", "/api/delete")
+    assert json.loads(ollama.requests[-1][2]) == {"name": name}
+
+
+def test_text_delete_404_on_missing_model(api, monkeypatch):
+    client, _root, ollama = api
+    monkeypatch.setenv("OLLAMA_URL", ollama.url)
+    ollama.status = 404
+    ollama.body = json.dumps({"error": "model 'nonexistent-model' not found"})
+    response = client.delete("/api/models/text/nonexistent-model")
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Model 'nonexistent-model' not found"}
+    assert ollama.requests[-1][:2] == ("DELETE", "/api/delete")
+    assert json.loads(ollama.requests[-1][2]) == {"name": "nonexistent-model"}
+
+
+@pytest.mark.parametrize("fault", ["unreachable", "http_500"])
+def test_text_delete_preserves_distinct_upstream_failures(api, monkeypatch, fault):
+    client, _root, ollama = api
+    if fault == "unreachable":
+        monkeypatch.setenv("OLLAMA_URL", _closed_port_url())
+    else:
+        monkeypatch.setenv("OLLAMA_URL", ollama.url)
+        ollama.status = 500
+        ollama.body = '{"error":"private internal diagnostics"}'
+    response = client.delete("/api/models/text/nonexistent-model")
+    assert response.status_code == 502
+    detail = response.json()["detail"]
+    assert "127.0.0.1" not in detail and "private internal diagnostics" not in detail
+    if fault == "unreachable":
+        assert detail == "Ollama is unreachable"
+        assert not ollama.requests
+    else:
+        assert detail == "Ollama delete failed (HTTP 500)"
+        assert ollama.requests[-1][:2] == ("DELETE", "/api/delete")
 
 
 def test_active_model_is_shown_and_selection_persists(api, monkeypatch):

@@ -45,10 +45,12 @@ def _module_connection(dsn, credentials):
 def installed(api, tmp_path, monkeypatch, module_postgres, character_database_pool):
     from modules.characters import characters_logic, characters_module
     from core.module.gateway import issue_token
-    registry = ModuleInstanceRegistry({"core_runtime": "0.0.6.38"}, PlacementStore(tmp_path / "placement.json"))
+    # Exercise the oldest CORE supported by the current bundled Characters package.
+    supported_core = bundled_manifest("characters")["core_compatibility"]["min"]
+    registry = ModuleInstanceRegistry({"core_runtime": supported_core}, PlacementStore(tmp_path / "placement.json"))
     credentials = {}
     lifecycle = ModuleLifecycle(tmp_path / "lc", lambda package: None, database=ModuleDatabase(module_postgres),
-                                registry=registry, system_versions={"core_runtime": "0.0.6.38"},
+                                registry=registry, system_versions={"core_runtime": supported_core},
                                 store_credentials=lambda module_id, value: credentials.__setitem__(module_id, value),
                                 drain_timeout=1.0)
     assert lifecycle.install_bundled("characters")["state"] == "INSTALLED"

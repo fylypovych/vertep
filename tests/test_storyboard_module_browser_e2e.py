@@ -102,3 +102,71 @@ def test_a_revision_made_in_the_job_page_is_read_in_the_storyboard_module(core, 
         browser["console_errors"][:] = [m for m in browser["console_errors"] if "Content Security Policy" not in m]
     finally:
         server.shutdown()
+
+
+# #662: use actual PostgreSQL instead of bypassing credentials or the DB layer.
+from tests.module_postgres import module_postgres  # noqa: E402,F401
+
+
+def test_scenario_list_recovers_after_database_session_is_terminated(core, browser, monkeypatch,
+                                                             tmp_path, module_postgres):  # noqa: F811
+    """The signed application can stay running while PostgreSQL is replaced by a CORE update."""
+    import psycopg
+    from urllib.parse import urlparse
+    from core.module.data import ModuleDatabase
+    from core.module.gateway import issue_token
+    from core.module.instances import ModuleInstanceRegistry, PlacementStore
+    from core.module.lifecycle import ModuleLifecycle, bundled_manifest
+    from core.module.manifest import ModuleManifest
+    from core.module.service import store_credentials
+
+    monkeypatch.syspath_prepend(str(MODULE_DIR))
+    import storyboard_module
+    db = ModuleDatabase(module_postgres)
+    registry = ModuleInstanceRegistry({"core_runtime": "0.0.6.39"}, PlacementStore(tmp_path / "storyboard-placement.json"))
+    lifecycle = ModuleLifecycle(tmp_path / "lc", lambda package: None, database=db,
+                                system_versions={"core_runtime": "0.0.6.39"}, store_credentials=store_credentials)
+    lifecycle.install_bundled("storyboard")
+    lifecycle.activate("storyboard")
+    assert db.applied("storyboard") == [{"id": "m001_initial", "version": "1.0.0"}]
+    parsed = urlparse(module_postgres)
+    monkeypatch.setenv("VERTEP_MODULE_DATABASE_URL", module_postgres)
+    monkeypatch.setenv("VERTEP_MODULE_DATABASE_HOST", parsed.hostname)
+    monkeypatch.setenv("VERTEP_MODULE_DATABASE_PORT", str(parsed.port))
+    monkeypatch.setattr("core.module.gateway._modules_or_none", lambda: registry)
+    monkeypatch.setattr(storyboard_module, "CORE", core["url"])
+    monkeypatch.setattr(storyboard_module, "TOKEN", issue_token("storyboard", "app-node"))
+    monkeypatch.setattr(storyboard_module, "_state", {"connection": None, "store": None})
+    server = ThreadingHTTPServer(("127.0.0.1", 0), storyboard_module.Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    manifest = ModuleManifest.from_dict(bundled_manifest("storyboard"))
+    registry.report_node("app-node", [{**manifest.to_dict(), "ready": True,
+                                     "endpoint": f"http://127.0.0.1:{server.server_address[1]}"}])
+    registry.set_placement("storyboard", ["app-node"])
+    registry.approve_permissions("storyboard", list(manifest.permissions))
+    try:
+        api = core["api"]
+        path = "/api/modules/storyboard/v1/scenarios?archived=false"
+        first = api.get(path)
+        assert first.status_code == 200 and first.json() == []
+        # Prove the old pg8000 connection is actually terminated outside the module.
+        previous = storyboard_module._state["connection"]
+        cursor = previous.cursor()
+        cursor.execute("SELECT pg_backend_pid()")
+        pid = cursor.fetchone()[0]
+        cursor.close()
+        with psycopg.connect(module_postgres, autocommit=True) as admin:
+            assert admin.execute("SELECT pg_terminate_backend(%s)", (pid,)).fetchone()[0]
+        page = browser["page"]
+        with page.expect_response(lambda response: response.url.endswith(path)) as listed:
+            page.goto(f"{core['url']}/mc/modules/storyboard")
+        assert listed.value.status == 200, listed.value.text()
+        assert listed.value.json() == []
+        frame = page.frame_locator("[data-testid=module-extension-frame]")
+        expect(frame.get_by_test_id("scenario-list")).to_contain_text("Сценаріїв у бібліотеці не знайдено.")
+        assert storyboard_module._state["connection"] is not previous
+    finally:
+        server.shutdown()
+        connection = storyboard_module._state["connection"]
+        if connection is not None:
+            connection.close()

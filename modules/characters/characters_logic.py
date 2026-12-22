@@ -39,6 +39,23 @@ _SCHEMA_LOCK = threading.Lock()
 class InvalidCharacterId(ValueError):
     """A request error (422), not a conflict with an existing character (409)."""
 
+
+class InvalidCharacterProfile(ValueError):
+    """Invalid generation configuration; must fail before any write."""
+
+
+def _validate_profile(data: dict) -> None:
+    if "generation" not in data:
+        return
+    generation = data["generation"]
+    if not isinstance(generation, dict):
+        raise InvalidCharacterProfile("generation must be an object")
+    if "max_retries" in generation:
+        retries = generation["max_retries"]
+        if type(retries) is not int or retries < 0:
+            raise InvalidCharacterProfile("generation.max_retries must be a non-negative integer")
+
+
 # D1: Connection pool with exponential backoff for PostgreSQL reconnection
 _DB_POOL: dict[str, Any] = {
     "connections": [],
@@ -383,16 +400,22 @@ class CharactersModule:
             })
         return result
 
-    def get_character(self, character_id: str, brand_id: str | None = None) -> dict | None:
+    def get_character(self, character_id: str, brand_id: str | None = None, *,
+                      allowed_brands: tuple[str, ...] | None = None) -> dict | None:
         """Get single character with full profile.
 
         Per AC3: Active characters are visible to all brands.
         Inactive characters are visible only to owner.
         """
-        row = query("""
-            SELECT id, name, language, enabled, workflow, owner_brand_id, active, created_at, updated_at
-            FROM characters WHERE id = %s
-        """, (character_id,))
+        if allowed_brands is not None and (not allowed_brands or brand_id and brand_id not in allowed_brands):
+            return None
+        sql = """SELECT id, name, language, enabled, workflow, owner_brand_id, active, created_at, updated_at
+                 FROM characters WHERE id = %s"""
+        args: tuple = (character_id,)
+        if allowed_brands is not None:
+            sql += " AND (owner_brand_id = ANY(%s) OR active = TRUE)"
+            args += (list(allowed_brands),)
+        row = query(sql, args)
         if not row:
             return None
         row = row[0]
@@ -421,8 +444,42 @@ class CharactersModule:
             "is_owner": brand_id is not None and row[5] == brand_id,
         }
 
+    def character_versions(self, character_id: str) -> list[dict]:
+        """Recorded profile revisions, including legacy audit entries.
+
+        Keep history across process restarts, but never mix previous owners'
+        revisions when a deleted character ID has been reused. Legacy create
+        entries only contain the name; expose recorded change fields, not a
+        guessed full historical profile. Exclude private knowledge audit data.
+        """
+        rows = query("""
+            SELECT id, action, actor_brand_id, at, details
+            FROM character_audit
+            WHERE character_id = %s AND action IN ('create', 'migrate', 'update', 'activate', 'deactivate',
+                                                    'reference_upload', 'reference_delete')
+              AND id > COALESCE((SELECT MAX(id) FROM character_audit
+                                WHERE character_id = %s AND action = 'delete'), 0)
+            ORDER BY id
+        """, (character_id, character_id))
+        return [
+            {"version": version, "revision_id": row[0], "action": row[1], "actor_brand_id": row[2],
+             "at": row[3].isoformat() if row[3] else None,
+             "changed_fields": sorted((row[4] or {}).keys()) if isinstance(row[4], dict) else []}
+            for version, row in reversed(list(enumerate(rows, 1)))
+        ]
+
+    def character_usage(self, character_id: str) -> dict:
+        """Query only aggregate dependencies through CORE's token-authenticated broker."""
+        result = _core("GET", f"/api/modules/self/characters/{character_id}/usage")
+        for key in ("total_jobs", "total_brands"):
+            if type(result.get(key)) is not int or result[key] < 0:
+                raise RuntimeError("Character usage response is invalid")
+        return {"character_id": character_id, "total_jobs": result["total_jobs"],
+                "total_brands": result["total_brands"]}
+
     def create_character(self, brand_id: str, data: dict) -> dict:
         """Create a new character owned by brand_id."""
+        _validate_profile(data)
         character_id = data.get("id") or f"character_{hashlib.sha256(str(time.time()).encode()).hexdigest()[:12]}"
         if not isinstance(character_id, str) or not CHARACTER_ID.fullmatch(character_id):
             raise InvalidCharacterId("Invalid character ID")
@@ -442,7 +499,7 @@ class CharactersModule:
               json.dumps(data.get("visual", {})), json.dumps(data.get("generation", {})),
               json.dumps(data.get("publishing", {}))))
         self._write_character_files(character_id, data, creating=True)
-        self._audit(character_id, "create", brand_id, {"name": data["name"]})
+        self._audit(character_id, "create", brand_id, data)
         return self.get_character(character_id, brand_id) or {"id": character_id}
 
     def _write_character_files(self, character_id: str, data: dict, *, creating: bool = False) -> None:
@@ -477,6 +534,7 @@ class CharactersModule:
         char = self.get_character(character_id, brand_id)
         if not char or char["owner_brand_id"] != brand_id:
             raise ValueError("Not owner or character not found")
+        _validate_profile(data)
         execute("""
             UPDATE characters SET name = %s, language = %s, enabled = %s, workflow = %s, updated_at = NOW()
             WHERE id = %s
@@ -499,9 +557,19 @@ class CharactersModule:
         if not char or char["owner_brand_id"] != brand_id:
             raise ValueError("Not owner or character not found")
         # Check for active jobs using this character
-        jobs = _core("GET", f"/api/characters/{character_id}/usage")
-        if jobs.get("total_jobs", 0) > 0 or jobs.get("total_brands", 0) > 0:
-            raise ValueError("Character is referenced by other resources")
+        usage = self.character_usage(character_id)
+        if usage["total_jobs"] or usage["total_brands"]:
+            raise ValueError(f"Character is referenced by other resources "
+                             f"(jobs: {usage['total_jobs']}, brands: {usage['total_brands']})")
+        # Validate all knowledge paths before removing any file. A shared file
+        # must not be deleted as a side effect of deleting either character.
+        knowledge = query("SELECT file_path FROM character_knowledge_sources "
+                          "WHERE character_id = %s AND shared_file AND file_path IS NOT NULL", (character_id,))
+        for (path,) in knowledge:
+            if (not path.startswith(f"knowledge/{character_id}/")
+                    or query("SELECT 1 FROM character_knowledge_sources WHERE file_path = %s "
+                             "AND character_id <> %s LIMIT 1", (path, character_id))):
+                raise ValueError("Knowledge file is linked to another character")
         # CORE resolves the folder through the character, so its shared files go before the row.
         # Old volume files stay: they are the rollback copy.
         stored = query("SELECT DISTINCT 'references', storage_filename FROM character_references "

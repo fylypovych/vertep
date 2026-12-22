@@ -96,7 +96,12 @@ def _handle_approve_job(callback: dict, chat_id: str, job_id: str) -> dict:
     from core.api.jobs import approve_job
     if job.status != JobStatus.PENDING_APPROVAL:
         return TelegramAdapter().answer_callback(callback_id, "Завдання не очікує погодження")
-    approve_job(job_id)
+    try:
+        approve_job(job_id)
+    except HTTPException as error:
+        if error.status_code != 409:
+            raise
+        return TelegramAdapter().answer_callback(callback_id, "Завдання змінилося. Перегляньте й схваліть актуальну версію у вебпанелі.")
     channels = brand_store.list_channels(job.brand_id)
     from modules.telegram.job_callbacks import approved
     answer, text, keyboard = approved(job_id, job.brand_id,

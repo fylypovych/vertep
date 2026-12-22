@@ -152,6 +152,10 @@ def validate_release_contract(contract: dict, artifact_root: Path | None = None,
     deployment_file = "config/deployment-services.json"
     if deployment_file not in normalized_files:
         raise ValueError("Deployment inventory is not bound to the file inventory")
+    immutable_deployment_file = "runtime/deployment-services.json"
+    if (immutable_deployment_file in normalized_files
+            and normalized_files[immutable_deployment_file] != normalized_files[deployment_file]):
+        raise ValueError("Immutable deployment inventory must match the signed config inventory")
     if artifact_root is not None:
         packaged = json.loads((artifact_root / deployment_file).read_text(encoding="utf-8"))
         if packaged != deployment:

@@ -445,12 +445,12 @@ export abstract class JobDetailController implements OnInit, OnDestroy {
   approveJob(): void {
     const j = this.job()!;
     if (this.canReviewScript()) {
-      this.runAction('approve', () => this.jobsApi.approveScript(j.job_id));
+      this.runAction('approve', () => this.jobsApi.approveScript(j.job_id, j.version));
       return;
     }
     this.runAction('approve', () => this.canReviewStoryboard()
       ? this.jobsApi.approveStoryboard(j.job_id, j.active_storyboard_version!, j.active_image_version)
-      : this.jobsApi.approve(j.job_id));
+      : this.jobsApi.approve(j.job_id, j.version));
   }
 
   requestScriptRevision(): void {

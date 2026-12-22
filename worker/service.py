@@ -1026,6 +1026,27 @@ def _sync_node_config(control: dict, synced_path: Path, payload: dict, detected:
     return bool(payload["capabilities"])
 
 
+def _renew_running_task(client, core: str, node_name: str, adapter, task: dict) -> None:
+    if task.get("lease_lost"):
+        return
+    cancellations = renew_active_task(client, core, node_name, task)
+    if any(item["task_id"] == task["task_id"] for item in cancellations):
+        # The running executor sees this on its own task dict and
+        # starts no further request (i.0.0.4.74).
+        task["cancelled"] = True
+        if task.get("private_character_text") is not True:
+            from worker.gpu_routing import cancel as cancel_gpu_inference
+            cancel_gpu_inference(task["task_id"])
+            if task.get("task") == "assembly":
+                # Issue #122 P6: the assembly attempt talks to an
+                # external engine, so cancellation is forwarded to that
+                # runtime instead of the local compute adapter.
+                cancel_video_engine(task.get("submit_key"),
+                                    task_id=task["task_id"])
+            else:
+                adapter.cancel()
+
+
 def main() -> None:
     core = os.getenv("CORE_ADDRESS", "http://localhost:8080")
     from worker.enrollment import local_core_connection
@@ -1198,64 +1219,12 @@ def main() -> None:
                     future = None
                     active_task = None
                     photo_claimed = None
-                if (claim_control_seen and workload_enabled and future is None and self_test_future is None
-                        and desired_state not in {"DRAINING", "QUARANTINED", "UPDATING", "ROLLBACK", "DISABLED", "RESTARTING", "REVOKED"}):
-                    # Also check node status to prevent claims on DISABLED/RESTARTING/REVOKED
-                    if payload.get("status") in {"DISABLED", "RESTARTING", "REVOKED", "OFFLINE", "ERROR", "SELF_TESTING", "QUARANTINED"}:
-                        # Don't claim tasks in these states
-                        pass
-                    else:
-                        claim_response = client.post(f"{core}/api/tasks/claim", json={"node_name": payload["node_name"],
-                                                                                    "gpu_name": payload["gpu_name"],
-                                                                                    "vram_mb": payload["vram_mb"],
-                                                                                    "free_vram_mb": payload.get("free_vram_mb"),
-                                                                                    "supported_tasks": payload["supported_tasks"],
-                                                                                    "publish_channel_id_contract": True,
-                                                                                    "supported_workflows": supported_workflows,
-                                                                                    "capabilities": payload["capabilities"],
-                                                                                    "video_engine": (claim_video_engine_state()
-                                                                                                     if "assembly" in payload["supported_tasks"]
-                                                                                                     else None),
-                                                                                     "voice_catalog": payload.get("voice_catalog")})
-                        claim_response.raise_for_status()
-                        task = claim_response.json().get("task")
-                        if not task and workflow_execution_enabled:
-                            workflow_response = client.post(f"{core}/api/tasks/claim/workflow", json={"node_name": payload["node_name"], "protocol_version": "1.0.0"})
-                            workflow_response.raise_for_status()
-                            task = workflow_response.json().get("task")
-                        if task:
-                            logger.info("Task claimed", extra={"job_id": task["job_id"], "node_name": payload["node_name"]})
-                            payload.update({"current_job": task["job_id"], "current_task": task["task_id"], "status": "BUSY"})
-                            active_task = task
-                            if _authorized_task(task, set(payload["capabilities"]), payload["module_inventory"]):
-                                future = pool.submit(execute_task, adapter, task, payload["node_name"])
-                            else:
-                                future = Future()
-                                future.set_result({"job_id": task["job_id"], "task_id": task["task_id"],
-                                                   "node_name": payload["node_name"], "success": False,
-                                                   "error": "Task requires a current Worker capability grant"})
-                        elif "publishing" in payload["capabilities"] and "publish" in payload["supported_tasks"]:
-                            photo_claimed = Event()
-                            future = pool.submit(poll_photo_batch, client, core, payload["node_name"], photo_claimed)
                 if photo_claimed is not None and photo_claimed.is_set():
                     payload.update({"current_job": None, "current_task": None, "status": "BUSY"})
-                if future is not None and active_task and not active_task.get("lease_lost"):
-                    cancellations = renew_active_task(client, core, payload["node_name"], active_task)
-                    if any(item["task_id"] == active_task["task_id"] for item in cancellations):
-                        # The running executor sees this on its own task dict and
-                        # starts no further request (i.0.0.4.74).
-                        active_task["cancelled"] = True
-                        if active_task.get("private_character_text") is not True:
-                            from worker.gpu_routing import cancel as cancel_gpu_inference
-                            cancel_gpu_inference(active_task["task_id"])
-                            if active_task.get("task") == "assembly":
-                                # Issue #122 P6: the assembly attempt talks to an
-                                # external engine, so cancellation is forwarded to that
-                                # runtime instead of the local compute adapter.
-                                cancel_video_engine(active_task.get("submit_key"),
-                                                    task_id=active_task["task_id"])
-                            else:
-                                adapter.cancel()
+                # Keep renewal independent of heartbeat acceptance for the
+                # already-running attempt; only new admissions move below it.
+                if future is not None and active_task:
+                    _renew_running_task(client, core, payload["node_name"], adapter, active_task)
                 heartbeat_response = client.post(f"{core}/api/workers/heartbeat", json=payload)
                 if heartbeat_response.status_code == 409:
                     detail = None
@@ -1294,6 +1263,7 @@ def main() -> None:
                 update_target = control.get("update_target_version")
                 rollback_target = control.get("rollback_target_version")
                 restart_operation_id = control.get("restart_operation_id")
+                provider_config_pending = False
                 if future is None and self_test_future is None and isinstance(control.get("provider_config"), dict):
                     # Issue i.0.0.1.17: the persisted switch reaches the executor
                     # that actually runs the task through the stock heartbeat
@@ -1302,6 +1272,13 @@ def main() -> None:
                     _refresh_piper_audio_receipt(payload["self_test"], control)
                     adapter = providers.compute()
                     payload["provider_config"] = executor_provider_config()
+                    # An updated selection is acknowledged by the *next*
+                    # heartbeat before taking more work; otherwise a long
+                    # task can consume the whole activation deadline.
+                    provider_config_pending = (
+                        _PROVIDER_CONFIG_REVISION != payload["provider_config_revision"]
+                        or _PROVIDER_ACTIVATION_ERROR != payload["provider_activation_error"]
+                    )
                 if control.get("model_command"):
                     handle_model_command(control.get("model_command"), core,
                                          payload["node_name"], client_options)
@@ -1323,6 +1300,51 @@ def main() -> None:
                                                                             "entries": pending_logs[:]})
                     response.raise_for_status()
                     pending_logs.clear()
+                # Heartbeat and its authenticated control must precede every new
+                # claim: stale dynamic claims can return 409 after a switch to
+                # static, and an empty photo poll must not occupy the executor
+                # slot before a pending provider revision has been applied.
+                if (claim_control_seen and workload_enabled and future is None and self_test_future is None
+                        and not provider_config_pending
+                        and desired_state not in {"DRAINING", "QUARANTINED", "UPDATING", "ROLLBACK", "DISABLED", "RESTARTING", "REVOKED", "SELF_TESTING"}):
+                    # Also check node status to prevent claims on DISABLED/RESTARTING/REVOKED
+                    if payload.get("status") in {"DISABLED", "RESTARTING", "REVOKED", "OFFLINE", "ERROR", "SELF_TESTING", "QUARANTINED"}:
+                        # Don't claim tasks in these states
+                        pass
+                    else:
+                        claim_response = client.post(f"{core}/api/tasks/claim", json={"node_name": payload["node_name"],
+                                                                                    "gpu_name": payload["gpu_name"],
+                                                                                    "vram_mb": payload["vram_mb"],
+                                                                                    "free_vram_mb": payload.get("free_vram_mb"),
+                                                                                    "supported_tasks": payload["supported_tasks"],
+                                                                                    "publish_channel_id_contract": True,
+                                                                                    "supported_workflows": supported_workflows,
+                                                                                    "capabilities": payload["capabilities"],
+                                                                                    "video_engine": (claim_video_engine_state()
+                                                                                                     if "assembly" in payload["supported_tasks"]
+                                                                                                     else None),
+                                                                                     "voice_catalog": payload.get("voice_catalog")})
+                        claim_response.raise_for_status()
+                        task = claim_response.json().get("task")
+                        if not task and workflow_execution_enabled:
+                            workflow_response = client.post(f"{core}/api/tasks/claim/workflow", json={"node_name": payload["node_name"], "protocol_version": "1.0.0"})
+                            workflow_response.raise_for_status()
+                            task = workflow_response.json().get("task")
+                        if task:
+                            logger.info("Task claimed", extra={"job_id": task["job_id"], "node_name": payload["node_name"]})
+                            payload.update({"current_job": task["job_id"], "current_task": task["task_id"], "status": "BUSY"})
+                            active_task = task
+                            if _authorized_task(task, set(payload["capabilities"]), payload["module_inventory"]):
+                                future = pool.submit(execute_task, adapter, task, payload["node_name"])
+                            else:
+                                future = Future()
+                                future.set_result({"job_id": task["job_id"], "task_id": task["task_id"],
+                                                   "node_name": payload["node_name"], "success": False,
+                                                   "error": "Task requires a current Worker capability grant"})
+                            _renew_running_task(client, core, payload["node_name"], adapter, active_task)
+                        elif "publishing" in payload["capabilities"] and "publish" in payload["supported_tasks"]:
+                            photo_claimed = Event()
+                            future = pool.submit(poll_photo_batch, client, core, payload["node_name"], photo_claimed)
             except httpx.HTTPError as error:
                 response = getattr(error, "response", None)
                 try:

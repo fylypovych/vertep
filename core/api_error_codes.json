@@ -321,5 +321,9 @@
   "Shared storage file already differs": "shared_storage_file_differs",
   "Shared storage write failed": "shared_storage_write_failed",
   "Shared storage read failed": "shared_storage_read_failed",
-  "Shared storage deletion failed": "shared_storage_delete_failed"
+  "Shared storage deletion failed": "shared_storage_delete_failed",
+  "Ollama is unreachable": "ollama_is_unreachable",
+  "Job changed; refresh and approve its current version": "job_changed_approve_current_version",
+  "Character owner access required": "character_owner_access_required",
+  "Characters usage permission required": "characters_usage_permission_required"
 }

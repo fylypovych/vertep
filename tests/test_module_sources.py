@@ -15,6 +15,7 @@ from core.module.sources import (ModuleSources, SourceError, SourceResolver, acc
                                  sign_advisories, verify_advisories)
 from core.module.trust import Publisher, TrustStore
 from tests.test_module_trust_isolation import CONTAINER, pem, sign
+from tests.module_postgres import module_postgres  # noqa: F401  (fixture)
 
 REGISTRY = "https://registry.example/vertep/index.json"
 GITHUB = "https://github.com/acme/notes"
@@ -345,7 +346,13 @@ def test_recommendations_share_release_pages_and_download_only_selected_hashes(t
     result = sources.recommendations()
     assert [offer["module_id"] for offer in result] == ["brands", "monitoring"]
     assert all(offer["recommended"] for offer in result), result
-    assert calls == expected
+    # Per-module downloads can interleave; the shared release page is fetched
+    # only once, and each package checksum must precede that package download.
+    assert calls[0] == index
+    assert sorted(calls) == sorted(expected)
+    for module_id in ("brands", "monitoring"):
+        package_url = f"https://github.com/fylypovych/vertep/releases/download/{module_id}.0.0.9.1/package.json"
+        assert calls.index(package_url + ".sha256") < calls.index(package_url)
     assert all({"hash", "signature"} <= {check["name"] for check in offer["checks"] if check["ok"]}
                for offer in result)
 
@@ -383,3 +390,48 @@ def test_character_engine_direct_install_only_infers_verified_official_pin(tmp_p
     unsigned["manifest"]["provenance"]["repository"] = other
     record["package"] = c.sign_package(unsigned, private, "vertep-modules-1")
     assert sources.pin("character_engine") is None
+
+
+def test_newest_compatible_signed_storyboard_offer_updates_independently(tmp_path, module_postgres):
+    """#661: still install the latest compatible signed release if a newer one requires a future CORE."""
+    from core import components
+    from core.module.data import ModuleDatabase
+
+    key = Ed25519PrivateKey.generate()
+    private = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                serialization.NoEncryption())
+    trust = TrustStore({"vertep": Publisher("vertep", {"vertep-modules-1": pem(key)},
+                                            ["github.com/fylypovych/vertep"])})
+    lifecycle = ModuleLifecycle(tmp_path / "lc", lambda p: verify_package(p, trust),
+                                database=ModuleDatabase(module_postgres),
+                                system_versions={"core_runtime": "0.0.6.39"})
+    lifecycle.install_bundled("storyboard")
+    # Model the independently installed previous release (not the bundled version).
+    record = lifecycle.record("storyboard")
+    record["version"] = record["package"]["manifest"]["version"] = "0.0.4.20"
+    lifecycle._save(record)
+    index = "https://api.github.com/repos/fylypovych/vertep/releases?per_page=100"
+    release_entries = []
+    network = Network()
+    digest = "4" * 64
+    for version, compatibility in (("0.0.4.21", "0.0.6.39"), ("0.0.4.22", "0.0.6.50")):
+        tag = f"storyboard.{version}"
+        asset = f"https://github.com/fylypovych/vertep/releases/download/{tag}/package.json"
+        unsigned = components.build_package("storyboard", image=f"ghcr.io/fylypovych/vertep-module-storyboard@sha256:{digest}")
+        unsigned["manifest"].update(version=version, core_compatibility={"min": compatibility, "max": "0.0.9.99"})
+        data = json.dumps(components.sign_package(unsigned, private, "vertep-modules-1")).encode()
+        network.files[asset] = data
+        network.files[asset + ".sha256"] = f"{hashlib.sha256(data).hexdigest()}  package.json\n".encode()
+        release_entries.append({"tag_name": tag, "assets": [{"name": "package.json", "browser_download_url": asset},
+                                                            {"name": "package.json.sha256", "browser_download_url": asset + ".sha256"}]})
+    network.files[index] = json.dumps(release_entries).encode()
+    sources = ModuleSources(lifecycle, SourceResolver(network), core_version="0.0.6.39")
+    [offer] = sources.recommendations()
+    assert offer["current"] == "0.0.4.20" and offer["available"] == "0.0.4.21"
+    assert offer["recommended"] and "0.0.4.22" in offer["reasons"][0]
+    assert {c["name"] for c in offer["checks"] if c["ok"]} >= {"hash", "signature", "compatibility"}
+    assert lifecycle.record("storyboard")["version"] == "0.0.4.20"  # recommendations never install automatically
+    # Verify an ordinary approved independent update (no migration applies until activated).
+    result = sources.update("storyboard", offer["available"], approved_profile=offer["profile"])
+    assert result["version"] == "0.0.4.21"
+    assert lifecycle.record("storyboard")["package"]["manifest"]["container"]["image"].endswith(digest)

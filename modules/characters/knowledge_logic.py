@@ -455,6 +455,7 @@ class CharacterKnowledgeStore:
 
     # -- K2: Ingest Worker-extracted chunks --------------------------------------
 
+    @file_storage.serialized
     def ingest_chunks(
         self,
         character_id: str,
@@ -467,6 +468,9 @@ class CharacterKnowledgeStore:
     ) -> dict[str, Any]:
         self._require_owner_or_admin(character_id, actor_brand, actor_role)
         source = self.get_source(character_id, source_id, actor_brand=actor_brand, actor_role=actor_role)
+        if (source["rights_status"] == "revoked" and not source.get("file_path")
+                and (source.get("quarantine_reason") or "").startswith("deleted:")):
+            raise KnowledgeError("Deleted source cannot receive new chunks", 409)
         chunks = extraction.get("chunks")
         if not isinstance(chunks, list):
             raise KnowledgeError("extraction.chunks must be a list", 422)
@@ -973,7 +977,15 @@ class CharacterKnowledgeStore:
                         raise KnowledgeError("Invalid knowledge file metadata", 409)
                     shared = cl.query("SELECT shared_file FROM character_knowledge_sources WHERE character_id = %s AND source_id = %s",
                                       (character_id, target_id))
-                    if shared and shared[0][0] and path_parts[1] == character_id:
+                    if shared and shared[0][0]:
+                        # #651: a single physical file can have multiple source rows.
+                        # Check by canonical storage identity, not by checksum (independent copies are valid).
+                        if cl.query("SELECT 1 FROM character_knowledge_sources "
+                                    "WHERE file_path = %s AND source_id <> %s LIMIT 1",
+                                    (source["file_path"], target_id)):
+                            raise KnowledgeError("Knowledge file is linked to another source or character", 409)
+                        if path_parts[1] != character_id:
+                            raise KnowledgeError("Knowledge file belongs to another character", 409)
                         file_storage.delete(character_id, "knowledge", path_parts[2])
                     elif shared and not shared[0][0] and path_parts[1] == "sources" and Path(path_parts[2]).name == path_parts[2]:
                         raw_path = self.characters_root / character_id / source["file_path"]

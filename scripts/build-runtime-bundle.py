@@ -104,6 +104,10 @@ def build(root: Path, output: Path, version: str, sequence: int,
     output.mkdir(parents=True)
     for source, destination in FILES.items():
         _copy(root / source, output / destination)
+    # The release layout links config/ to persistent, mutable host data. Keep an
+    # independent signed copy outside that link so even an older updater cannot
+    # discard the incoming deployment inventory before applying it.
+    _copy(output / "config/deployment-services.json", output / "runtime/deployment-services.json")
     for name in SCRIPTS:
         _copy(root / "scripts" / name, output / "scripts" / name)
     for name in UNITS:

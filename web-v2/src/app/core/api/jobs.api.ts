@@ -55,8 +55,8 @@ export class JobsApiService {
     const headers = revision ? this.h().set('If-Match', revision) : this.h();
     return this.http.post<Job>(`${this.base.url}/jobs/${this.base.enc(jobId)}/cancel`, {}, { headers }).pipe(catchError(this.base.handleError));
   }
-  approve(jobId: string): Observable<Job> {
-    return this.http.post<Job>(`${this.base.url}/jobs/${this.base.enc(jobId)}/approve`, {}, { headers: this.h() }).pipe(catchError(this.base.handleError));
+  approve(jobId: string, version: number): Observable<Job> {
+    return this.http.post<Job>(`${this.base.url}/jobs/${this.base.enc(jobId)}/approve`, { expected_version: version }, { headers: this.h() }).pipe(catchError(this.base.handleError));
   }
   publish(jobId: string, channels?: string[]): Observable<Job> {
     return this.http.post<Job>(`${this.base.url}/jobs/${this.base.enc(jobId)}/publish`,
@@ -109,8 +109,8 @@ export class JobsApiService {
   regenerateImageStoryboard(jobId: string, version: number, revision?: string, imageVersion?: number): Observable<Job> {
     return this.http.post<Job>(`${this.base.url}/jobs/${this.base.enc(jobId)}/storyboards/images/regenerate`, { version, image_version: imageVersion, actor: 'web-v2', revision }, { headers: this.h() }).pipe(catchError(this.base.handleError));
   }
-  approveScript(jobId: string, actor = 'web-v2'): Observable<Job> {
-    return this.http.post<Job>(`${this.base.url}/jobs/${this.base.enc(jobId)}/script/approve`, { actor }, { headers: this.h() }).pipe(catchError(this.base.handleError));
+  approveScript(jobId: string, version: number, actor = 'web-v2'): Observable<Job> {
+    return this.http.post<Job>(`${this.base.url}/jobs/${this.base.enc(jobId)}/script/approve`, { actor, expected_version: version }, { headers: this.h() }).pipe(catchError(this.base.handleError));
   }
   requestScriptRevision(jobId: string, revision: string, actor = 'web-v2'): Observable<Job> {
     return this.http.post<Job>(`${this.base.url}/jobs/${this.base.enc(jobId)}/script/revision`, { actor, revision }, { headers: this.h() }).pipe(catchError(this.base.handleError));

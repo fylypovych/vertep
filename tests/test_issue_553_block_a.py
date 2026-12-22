@@ -114,6 +114,34 @@ def test_a2_legacy_job_files_require_auth_and_enforce_brand_scope(monkeypatch, t
     assert mod_a.get(f"/jobs/{job_a.job_id}/files/images/a.png").status_code == 200
     assert mod_a.get(f"/jobs/{job_b.job_id}/files/images/b.png").status_code == 403
 
+    # #654: the artifact metadata, integrity scan and download all obey the
+    # same strict owning-brand rule; being involved in a shared character is
+    # not a grant to list the originating Job's artifacts.
+    def check(client, job, expected):
+        path = f"/api/jobs/{job.job_id}/artifacts"
+        listed = client.get(path)
+        verified = client.post(path + "/verify")
+        downloaded = client.get(path + f"/art-{job.job_id}/download")
+        assert (listed.status_code, verified.status_code, downloaded.status_code) == (expected,) * 3
+        if expected == 200:
+            assert listed.json()["artifacts"][0]["artifact_id"] == f"art-{job.job_id}"
+            assert verified.json()["valid"] is True
+            assert downloaded.content == payload
+        else:
+            assert job.artifacts[0].sha256 not in listed.text
+            assert job.artifacts[0].filename not in verified.text
+
+    job_b.character_owner_brand = "brand-a"
+    check(mod_a, job_a, 200)
+    check(mod_a, job_b, 403)
+    mod_b = _client_as(monkeypatch, "mod-b", "moderator", ["brand-b"])
+    check(mod_b, job_b, 200)
+    check(mod_b, job_a, 403)
+    admin = _client_as(monkeypatch, "admin", "admin")
+    check(admin, job_a, 200)
+    check(admin, job_b, 200)
+    check(anon, job_a, 401)
+
 
 # ── A7: Обмежений перевипуск enrollment_id та очищення після self-test/rotate ─────────────────
 

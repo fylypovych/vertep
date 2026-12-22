@@ -440,11 +440,11 @@ def module_update_recommendations(request: Request, refresh: bool = False, probe
     """#515 / #553 AC5: newer stable releases found in pinned sources, with compatibility and risk.
 
     Ordinary GET returns cached recommendations immediately without blocking
-    network I/O; pass ``?refresh=true`` (or ``?probe=true``) to query remote
-    sources with a bounded timeout and update the cache.
+    network I/O; pass ``?refresh=true`` (or ``?probe=true``) to start a
+    bounded background scan and poll the cache on subsequent GETs.
     """
     _require_admin(request)
-    return _module_sources().recommendations_snapshot(refresh=bool(refresh or probe))
+    return _module_sources().recommendations_snapshot(refresh=bool(refresh or probe), background=True)
 
 
 @router.get("/api/nodes/module-registry/updates")

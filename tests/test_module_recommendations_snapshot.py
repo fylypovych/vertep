@@ -87,3 +87,85 @@ def test_a_cut_download_is_a_source_error_and_not_a_crash_of_the_scan(monkeypatc
     monkeypatch.setattr(sources.urllib.request, "urlopen", lambda *args, **kwargs: Cut())
     with pytest.raises(sources.SourceError, match="closed the connection"):
         sources.SourceResolver().fetch("https://api.github.com/repos/acme/notes/releases")
+
+
+def test_stalled_scan_finishes_with_reason_and_discards_late_offer(tmp_path, monkeypatch):
+    from core.module import sources as source_module
+
+    lifecycle = SimpleNamespace(root=tmp_path, records=lambda: {"storyboard": {"version": "0.0.4.20", "state": "ACTIVE"}})
+    sources = ModuleSources(lifecycle)
+    monkeypatch.setattr(ModuleSources, "pin", lambda self, module_id: {"source": {"type": "github", "location": "fylypovych/vertep"}})
+    started, finish, done = threading.Event(), threading.Event(), threading.Event()
+
+    def blocked_scan(self, records=None):
+        started.set()
+        assert finish.wait(5)
+        done.set()
+        return [{"module_id": "storyboard", "available": "0.0.4.21"}]
+
+    monkeypatch.setattr(ModuleSources, "recommendations", blocked_scan)
+    try:
+        initial = sources.recommendations_snapshot(refresh=True, background=True)
+        assert initial["refreshing"] and started.wait(5)
+        sources._snapshot_state()["started_at"] -= source_module.RECOMMENDATION_SCAN_SECONDS + 3
+        expired = sources.recommendations_snapshot()
+        assert not expired["refreshing"] and not expired["stale"]
+        item, = expired["recommendations"]
+        assert item["module_id"] == "storyboard" and not item["recommended"]
+        assert "ліміт часу" in item["reasons"][0]
+    finally:
+        finish.set()
+        assert done.wait(5)
+    assert sources.recommendations_snapshot()["recommendations"] == expired["recommendations"]
+
+
+def test_shared_source_failure_is_not_repeated_for_every_installed_module(tmp_path, monkeypatch):
+    from core.module.sources import SourceResolver
+
+    ids = ("character_engine", "storyboard")
+    records = {module_id: {"version": "0.0.0.1", "state": "ACTIVE"} for module_id in ids}
+    lifecycle = SimpleNamespace(root=tmp_path, records=lambda: records)
+    monkeypatch.setattr(ModuleSources, "pin", lambda self, module_id: {"source": {"type": "github", "location": "fylypovych/vertep"}})
+    calls = []
+
+    def fetch(url):
+        calls.append(url)
+        raise TimeoutError("simulated unreachable source")
+
+    snapshot = ModuleSources(lifecycle, SourceResolver(fetch)).recommendations_snapshot(refresh=True)
+    assert calls == ["https://api.github.com/repos/fylypovych/vertep/releases?per_page=100"]
+    assert not snapshot["refreshing"] and not snapshot["stale"]
+    assert [row["module_id"] for row in snapshot["recommendations"]] == list(ids)
+    assert all(row["risk"] == "unknown" and "unreachable source" in row["reasons"][0]
+               for row in snapshot["recommendations"])
+
+
+def test_slow_package_does_not_hide_other_verified_offers(tmp_path, monkeypatch):
+    from core.module import sources as source_module
+
+    records = {name: {"version": "0.0.0.1", "state": "ACTIVE", "package": {}}
+               for name in ("early", "storyboard")}
+    lifecycle = SimpleNamespace(root=tmp_path, records=lambda: records,
+                                _manifest=lambda record: SimpleNamespace(kind="app"),
+                                verify=lambda package: None)
+    sources = ModuleSources(lifecycle)
+    monkeypatch.setattr(sources, "pin", lambda module_id: {"source": {"type": "github", "location": "acme/notes"}})
+    monkeypatch.setattr(source_module, "RECOMMENDATION_SCAN_SECONDS", 0.1)
+    monkeypatch.setattr(source_module, "access_profile", lambda manifest: "minimal")
+    monkeypatch.setattr(sources.resolver, "releases", lambda *args, **kwargs: [{"version": "0.0.0.2", "stable": True}])
+    finish = threading.Event()
+
+    def fetch(module_id, target, **kwargs):
+        if module_id == "early":
+            assert finish.wait(5)
+        return target, b"{}", {"module_id": module_id}
+
+    monkeypatch.setattr(sources, "_fetch_release", fetch)
+    monkeypatch.setattr(source_module, "assess", lambda package, *args, **kwargs: {
+        "module_id": package["module_id"], "checks": [], "ok": True, "profile": "minimal", "warnings": []})
+    try:
+        by_module = {item["module_id"]: item for item in sources.recommendations()}
+        assert not by_module["early"]["recommended"]
+        assert by_module["storyboard"]["recommended"] and by_module["storyboard"]["available"] == "0.0.0.2"
+    finally:
+        finish.set()

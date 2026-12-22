@@ -178,6 +178,43 @@ def test_unqualified_moderator_catalog_includes_owned_inactive_and_shared_active
     assert len(characters_db.list_characters()) == 4
 
 
+def test_character_private_detail_scoped_and_invalid_retries_are_not_saved(characters_db):
+    from modules.characters.characters_logic import InvalidCharacterProfile
+    module = characters_db
+    owned = module.create_character("brand-a", complete_profile("private-a"))
+    module.create_character("brand-b", complete_profile("private-b"))
+    assert module.get_character("private-a", allowed_brands=("brand-a",))["id"] == "private-a"
+    assert module.get_character("private-b", allowed_brands=("brand-a",)) is None
+    assert module.get_character("private-a", allowed_brands=("brand-b",)) is None
+    assert module.get_character("private-b", allowed_brands=("brand-b",))["id"] == "private-b"
+    assert module.get_character("private-b", "brand-b", allowed_brands=("brand-a",)) is None
+    assert module.get_character("private-b", allowed_brands=()) is None
+    module.activate_character("private-b", "brand-b")
+    assert module.get_character("private-b", allowed_brands=("brand-a",))["active"]
+    for invalid in (-5, True, 0.1, "2", None):
+        with pytest.raises(InvalidCharacterProfile):
+            module.update_character("private-a", "brand-a", {"name": "Bad", "generation": {"max_retries": invalid}})
+        with pytest.raises(InvalidCharacterProfile):
+            module.create_character("brand-a", {**complete_profile("bad-profile"), "generation": {"max_retries": invalid}})
+        assert module.get_character("private-a", "brand-a") == owned
+        assert module.get_character("bad-profile") is None
+    root = module.characters_root / "private-a"
+    assert json.loads((root / "generation.json").read_text()) == owned["generation"]
+    assert module.update_character("private-a", "brand-a", {"generation": {"max_retries": 0}})["generation"] == {"max_retries": 0}
+    history = module.character_versions("private-a")
+    assert [(row["version"], row["action"]) for row in history] == [(2, "update"), (1, "create")]
+    assert "generation" in history[0]["changed_fields"]
+    assert not module.character_versions("bad-profile")
+
+    # ID reuse does not expose unrelated old revisions, even after restart.
+    from modules.characters.characters_logic import CharactersModule, execute
+    execute("DELETE FROM characters WHERE id = %s", ("private-a",))
+    module._audit("private-a", "delete", "brand-a")
+    module.create_character("brand-b", complete_profile("private-a"))
+    again = CharactersModule().character_versions("private-a")
+    assert len(again) == 1 and again[0]["version"] == 1 and again[0]["actor_brand_id"] == "brand-b"
+
+
 def test_characters_module_refuses_an_unsafe_character_id(api, characters_db):
     """The ID names the character's directory: the module applies CORE's rule, so no
     directory outside the character library is created."""

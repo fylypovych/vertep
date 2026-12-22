@@ -23,8 +23,8 @@ import type { ProfileBadge, ProfileStat } from '../ui/entity-profile-layout.comp
 @Directive()
 export abstract class CharacterDetailController implements OnInit, CanComponentDeactivate {
   loading = signal(true);
-  tab = signal<'profile' | 'memory'>('profile');
-  readonly tabs = [{ id: 'profile', label: 'Профіль' }, { id: 'memory', label: 'Пам\'ять' }] as const;
+  tab = signal<'profile' | 'memory' | 'history'>('profile');
+  readonly tabs = [{ id: 'profile', label: 'Профіль' }, { id: 'memory', label: 'Пам\'ять' }, { id: 'history', label: 'Історія версій' }] as const;
   error = signal<string | null>(null);
   saving = signal(false);
   isEdit = signal(false);
@@ -116,6 +116,10 @@ export abstract class CharacterDetailController implements OnInit, CanComponentD
   get panel(): string { return panelRoutePrefix(this.router.url); }
   tid(id: string): string { return panelTestId(this.router.url, id); }
 
+  get canReadHistory(): boolean {
+    return this.policy.userRole() === 'admin' || (this.policy.userBrands() ?? []).includes(this.ownerBrandId);
+  }
+  visibleTabs() { return this.tabs.filter(item => item.id !== 'history' || (this.useModuleApi() && this.canReadHistory)); }
   get canSave(): boolean { return this.policy.can(this.isEdit() ? 'update_character' : 'create_character').allowed; }
   get saveReason(): string | null { return this.policy.disabledReason(this.isEdit() ? 'update_character' : 'create_character'); }
   get canDelete(): boolean { return this.policy.can('delete_character').allowed; }
@@ -144,6 +148,7 @@ export abstract class CharacterDetailController implements OnInit, CanComponentD
     const id = this.route.snapshot.paramMap.get('id');
     if (id && id !== 'new') {
       this.isEdit.set(true);
+      this.tab.set('profile');
       this.loadCharacter(id);
     } else {
       this.isEdit.set(false);
@@ -251,6 +256,11 @@ export abstract class CharacterDetailController implements OnInit, CanComponentD
     if (!this.canSave) return;
     if (!this.formId || !this.name) {
       this.toast.show('ID та назва обов\'язкові', 'error');
+      return;
+    }
+    const retries = this.generation.max_retries;
+    if (retries !== undefined && (typeof retries !== 'number' || !Number.isInteger(retries) || retries < 0)) {
+      this.toast.show('Кількість повторів має бути цілим невід’ємним числом', 'error');
       return;
     }
     if (!this.isEdit() && !this.ownerBrandId.trim()) {

@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from . import conversation_memory
-from .characters_logic import CharactersModule, InvalidCharacterId, health_check
+from .characters_logic import CharactersModule, InvalidCharacterId, InvalidCharacterProfile, health_check
 from .knowledge_logic import CharacterKnowledgeStore, KnowledgeError
 
 CORE = os.environ["VERTEP_CORE_URL"].rstrip("/")
@@ -123,6 +123,21 @@ class Handler(BaseHTTPRequestHandler):
     def _get_brand(self) -> str | None:
         query = self.path.split("?", 1)[1] if "?" in self.path else ""
         return _get_brand_id(self.headers, query)
+
+    def _read_scope(self, brand_id: str | None) -> tuple[str, ...] | None:
+        """None is trusted CORE/admin/module access, not an unrestricted moderator."""
+        if _caller_role(self.headers) != "moderator":
+            return None
+        allowed = tuple(sorted({item.strip() for item in self.headers.get("x-vertep-brands", "").split(",")
+                                if item.strip()}))
+        if brand_id and brand_id not in allowed:
+            raise PermissionError("brand access required")
+        return allowed
+
+    def _visible_character(self, module, character_id: str, brand_id: str | None, allowed):
+        if allowed is not None:
+            return module.get_character(character_id, brand_id, allowed_brands=allowed)
+        return module.get_character(character_id, brand_id)
 
     def _read_body(self) -> dict:
         length = int(self.headers.get("content-length", "0"))
@@ -353,22 +368,36 @@ class Handler(BaseHTTPRequestHandler):
         if len(parts) >= 3 and parts[0] == "characters" and parts[2] in ("knowledge", "timelines", "canon", "memory"):
             return self._handle_knowledge_get(parts, brand_id, _query_params(self.path))
 
-        # Scope moderator reads before loading profiles or references:
-        # unqualified requests see owned inactive plus shared active.
+        # Apply the same authoritative scope to every profile/nested read,
+        # including requests without brand_id and those naming another brand.
+        try:
+            allowed_brands = self._read_scope(brand_id)
+        except PermissionError as error:
+            return self._send(403, {"error": str(error)})
         if path_ == "/characters":
-            allowed_brands = None
-            if _caller_role(self.headers) == "moderator":
-                raw_brands = self.headers.get("x-vertep-brands", "")
-                allowed_brands = tuple(sorted({item.strip() for item in raw_brands.split(",") if item.strip()}))
-                if brand_id and brand_id not in allowed_brands:
-                    return self._send(403, {"error": "brand access required"})
             try:
                 module = CharactersModule()
                 chars = module.list_characters(brand_id) if allowed_brands is None else module.list_characters(
                     brand_id, allowed_brands=allowed_brands)
                 return self._send(200, chars)
-            except Exception as error:
-                return self._send(503, {"error": str(error)})
+            except Exception:
+                return self._send(503, {"error": "Characters module unavailable"})
+
+        if len(parts) == 3 and parts[0] == "characters" and parts[2] in ("versions", "usage"):
+            try:
+                module = CharactersModule()
+                char = self._visible_character(module, parts[1], brand_id, allowed_brands)
+                if not char:
+                    return self._send(404, {"error": "Character not found"})
+                # Shared active profiles do not disclose the owner's private history or usage.
+                if (allowed_brands is not None and char["owner_brand_id"] not in allowed_brands
+                        or _caller_role(self.headers) not in ("admin", "moderator", "core")):
+                    return self._send(403, {"error": "Character owner access required"})
+                result = (module.character_versions(parts[1]) if parts[2] == "versions"
+                          else module.character_usage(parts[1]))
+                return self._send(200, result)
+            except Exception:
+                return self._send(503, {"error": "Character history or usage unavailable"})
 
         # Character references
         if path_.startswith("/characters/") and path_.endswith("/references"):
@@ -376,7 +405,7 @@ class Handler(BaseHTTPRequestHandler):
             char_id = parts[2]
             try:
                 module = CharactersModule()
-                refs = module.get_character(char_id, brand_id)
+                refs = self._visible_character(module, char_id, brand_id, allowed_brands)
                 if not refs:
                     return self._send(404, {"error": "Character not found"})
                 return self._send(200, refs.get("references", []))
@@ -389,7 +418,7 @@ class Handler(BaseHTTPRequestHandler):
             char_id = parts[2]
             try:
                 module = CharactersModule()
-                char = module.get_character(char_id, brand_id)
+                char = self._visible_character(module, char_id, brand_id, allowed_brands)
                 if not char:
                     return self._send(404, {"error": "Character not found"})
                 # AC3: Active characters are available to all brands, no allowlist needed
@@ -403,6 +432,8 @@ class Handler(BaseHTTPRequestHandler):
             char_id = parts[2]
             try:
                 module = CharactersModule()
+                if allowed_brands is not None and not self._visible_character(module, char_id, brand_id, allowed_brands):
+                    return self._send(404, {"error": "Character not found"})
                 allowed, reasons = module.check_generation_allowed(char_id, brand_id)
                 return self._send(200, {"allowed": allowed, "reasons": reasons,
                                         "owner_brand_id": getattr(module, "last_owner", None)})
@@ -416,7 +447,7 @@ class Handler(BaseHTTPRequestHandler):
             filename = parts[4]
             try:
                 module = CharactersModule()
-                char = module.get_character(char_id, brand_id)
+                char = self._visible_character(module, char_id, brand_id, allowed_brands)
                 if not char:
                     return self._send(404, {"error": "Character not found"})
                 data = module.read_reference(char_id, filename)
@@ -431,7 +462,7 @@ class Handler(BaseHTTPRequestHandler):
             char_id = path_.split("/")[2]
             try:
                 module = CharactersModule()
-                char = module.get_character(char_id, brand_id)
+                char = self._visible_character(module, char_id, brand_id, allowed_brands)
                 if not char:
                     return self._send(404, {"error": "Character not found"})
                 return self._send(200, char)
@@ -538,7 +569,7 @@ class Handler(BaseHTTPRequestHandler):
                 module = CharactersModule()
                 char = module.create_character(brand_id, body)
                 return self._send(201, char)
-            except InvalidCharacterId as error:
+            except (InvalidCharacterId, InvalidCharacterProfile) as error:
                 return self._send(422, {"error": str(error)})
             except ValueError as error:
                 return self._send(409, {"error": str(error)})
@@ -639,6 +670,8 @@ class Handler(BaseHTTPRequestHandler):
                 module = CharactersModule()
                 char = module.update_character(char_id, brand_id, body)
                 return self._send(200, char)
+            except InvalidCharacterProfile as error:
+                return self._send(422, {"error": str(error)})
             except ValueError as error:
                 return self._send(409, {"error": str(error)})
             except Exception as error:
@@ -655,8 +688,26 @@ class Handler(BaseHTTPRequestHandler):
 
         brand_id = self._get_brand()
 
+        # Knowledge source deletion is a revocation, never deletion of its character.
+        parts = path_.strip("/").split("/")
+        if len(parts) == 5 and parts[0] == "characters" and parts[2:4] == ["knowledge", "sources"]:
+            try:
+                module = CharactersModule()
+                store = CharacterKnowledgeStore(module.characters_root)
+                result = store.apply_revocation(
+                    parts[1], {"target_type": "source", "target_id": parts[4],
+                               "action": "delete", "reason": "Knowledge source deleted through API"},
+                    actor=_caller_actor(self.headers), actor_brand=brand_id,
+                    actor_role=_caller_role(self.headers),
+                )
+                return self._send(200, {**result, "deleted": parts[4]})
+            except KnowledgeError as error:
+                return self._send(error.status, {"error": str(error)})
+            except Exception as error:
+                return self._send(503, {"error": str(error)})
+
         # Delete character
-        if path_.startswith("/characters/") and "/references" not in path_ and "/collaborations" not in path_ and "/activate" not in path_ and "/deactivate" not in path_ and "/can-generate" not in path_:
+        if path_.startswith("/characters/") and path_.count("/") == 2:
             char_id = path_.split("/")[2]
             try:
                 if not brand_id:

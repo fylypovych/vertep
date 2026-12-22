@@ -929,7 +929,10 @@ print(plan["system_components"][0])
       if [[ -s "$backup/core-config.tar.gz" ]]; then
         "${compose[@]}" up -d core
         # host-health is a read-only mount in CORE; older backups still contain it.
-        "${compose[@]}" exec -T core tar -xzf - -C / --exclude=data/config/host-health < "$backup/core-config.tar.gz"
+        # The deployment catalog was restored from the signed rollback release,
+        # not the mutable backup (which can carry stale dispatcher/scheduler).
+        "${compose[@]}" exec -T core tar -xzf - -C / --exclude=data/config/host-health \
+          --exclude=data/config/deployment-services.json < "$backup/core-config.tar.gz"
       fi
     fi
     rollback_services=()

@@ -30,9 +30,17 @@ PROFILE = {"name": "Герой", "language": "uk", "enabled": True, "system_prom
            "publishing": {"enabled": False}}
 
 
+@pytest.fixture
+def knowledge_share(tmp_path, monkeypatch):
+    root = tmp_path / "knowledge-share"
+    root.mkdir()
+    monkeypatch.setenv("VERTEP_SHARE_ROOT", str(root))
+    return root
+
+
 @requires_openssl
 @pytest.mark.parametrize("config_contour", ["fresh"], indirect=True)
-def test_owner_non_owner_and_admin_through_the_gateway_in_the_browser(module_runtime_env, config_contour,
+def test_owner_non_owner_and_admin_through_the_gateway_in_the_browser(knowledge_share, module_runtime_env, config_contour,
                                                                       tmp_path, monkeypatch, request):
     from tests.test_media_browser_e2e import sync_playwright, expect
     from tests.test_provider_process_acceptance import PASSWORD
@@ -126,7 +134,7 @@ def test_owner_non_owner_and_admin_through_the_gateway_in_the_browser(module_run
             assert created.status_code == 200, created.text
 
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch()
+            browser = playwright.chromium.launch(**({"executable_path": executable} if (executable := os.getenv("VERTEP_TEST_CHROMIUM_PATH")) else {}))
 
             def session(user, password):
                 context = browser.new_context()
@@ -156,6 +164,56 @@ def test_owner_non_owner_and_admin_through_the_gateway_in_the_browser(module_run
                 assert module_api(mod_b, headers_b, "POST", "/characters/hero/activate?brand_id=brand-b") == 200
                 assert module_api(admin, headers_admin, "POST", "/characters?brand_id=brand-a", {"id": "admin-made", **PROFILE}) == 201
                 assert module_api(admin, headers_admin, "PUT", "/characters/hero?brand_id=brand-b", {"name": "Герой 2"}) == 200
+
+                # #670: authenticated browser -> CORE Gateway -> Characters -> token-only CORE file API.
+                sources = url + "/api/modules/characters/v1/characters/hero/knowledge/sources"
+                brand_q = "?brand_id=brand-b"
+                def book(name):
+                    response = mod_b.request.post(sources + brand_q, headers=headers_b,
+                                                  data=json.dumps({"title": name, "content": name, "rights_status": "owned"}))
+                    assert response.status == 201, response.text()
+                    source = response.json()
+                    assert (knowledge_share / source["file_path"]).read_text() == name
+                    location = sources + "/" + source["source_id"]
+                    chunked = mod_b.request.post(location + "/chunks" + brand_q, headers=headers_b,
+                                                data=json.dumps({"chunks": [{"content": name, "page_number": 1}]}))
+                    assert chunked.ok, chunked.text()
+                    return source, location
+                source, location = book("unshared regression book")
+                deleted = mod_b.request.delete(location + brand_q, headers=headers_b)
+                assert deleted.ok, deleted.text()
+                assert not (knowledge_share / source["file_path"]).exists()
+                metadata = mod_b.request.get(location + brand_q).json()
+                assert metadata["file_path"] is None and metadata["rights_status"] == "revoked"
+                assert mod_b.request.get(location + "/chunks" + brand_q).json() == []
+                assert mod_b.request.get(url + "/api/modules/characters/v1/characters/hero").ok
+                late = mod_b.request.post(location + "/chunks" + brand_q, headers=headers_b,
+                                          data=json.dumps({"chunks": [{"content": "late extraction"}]}))
+                assert late.status == 409, late.text()
+                shared, shared_location = book("shared regression book")
+                # Seed the existing #651 metadata link without physically duplicating the book.
+                characters_logic.execute("INSERT INTO character_knowledge_sources "
+                                         "(source_id, character_id, title, source_type, language, version, sha256, "
+                                         "rights_status, file_path, size_bytes, created_by, shared_file) "
+                                         "SELECT %s, %s, title, source_type, language, version, sha256, rights_status, "
+                                         "file_path, size_bytes, created_by, TRUE FROM character_knowledge_sources WHERE source_id = %s",
+                                         ("shared-book-link", "admin-made", shared["source_id"]))
+                for context, headers, query, expected in ((mod_a, headers_a, brand_q, 403),
+                                                           (mod_a, headers_a, "?brand_id=brand-a", 403),
+                                                           (mod_b, headers_b, brand_q, 409),
+                                                           (admin, headers_admin, brand_q, 409)):
+                    denied = context.request.delete(shared_location + query, headers=headers)
+                    assert denied.status == expected, denied.text()
+                    if expected == 409:
+                        assert "linked" in denied.text()
+                assert (knowledge_share / shared["file_path"]).read_text() == "shared regression book"
+                assert mod_b.request.get(shared_location + brand_q).json()["file_path"] == shared["file_path"]
+                assert mod_b.request.get(shared_location + "/chunks" + brand_q).json()
+                assert admin.request.get(url + "/api/modules/characters/v1/characters/admin-made/knowledge/sources/shared-book-link").json()["file_path"] == shared["file_path"]
+                # Deleting a character may not bypass the same shared-file guard.
+                denied = admin.request.delete(url + "/api/modules/characters/v1/characters/admin-made?brand_id=brand-a", headers=headers_admin)
+                assert denied.status == 409 and "linked" in denied.text(), denied.text()
+                assert (knowledge_share / shared["file_path"]).exists()
                 # A character cannot be given to a brand that does not exist, whichever way it is created.
                 ghost = {"id": "ghost", **PROFILE}
                 assert module_api(admin, headers_admin, "POST", "/characters?brand_id=vertep", ghost) == 422
@@ -178,6 +236,41 @@ def test_owner_non_owner_and_admin_through_the_gateway_in_the_browser(module_run
                 assert scoped.ok and {item["id"] for item in scoped.json()} == {"hero"}
                 assert mod_b.request.get(catalog + "?brand_id=brand-a").status == 403
                 assert {item["id"] for item in admin.request.get(catalog).json()} == {"hero", "admin-made"}
+
+                # #654: unqualified details and nested routes follow the catalog.
+                assert module_api(mod_b, headers_b, "GET", "/characters/admin-made") == 404
+                assert module_api(mod_b, headers_b, "GET", "/characters/admin-made?brand_id=brand-a") == 403
+                for nested in ("references", "collaborations", "can-generate"):
+                    assert module_api(mod_b, headers_b, "GET", f"/characters/admin-made/{nested}") == 404
+                assert module_api(mod_a, headers_a, "GET", "/characters/admin-made") == 200
+                assert module_api(mod_a, headers_a, "GET", "/characters/hero") == 200
+                assert module_api(mod_a, headers_a, "GET", "/characters/hero/versions") == 403
+                assert module_api(mod_a, headers_a, "GET", "/characters/hero/usage") == 403
+                assert module_api(mod_b, headers_b, "POST", "/characters/hero/deactivate?brand_id=brand-b") == 200
+                assert module_api(mod_a, headers_a, "GET", "/characters/hero") == 404
+                assert module_api(mod_a, headers_a, "GET", "/characters/hero?brand_id=brand-b") == 403
+                assert module_api(mod_b, headers_b, "POST", "/characters/hero/activate?brand_id=brand-b") == 200
+                assert module_api(admin, headers_admin, "GET", "/characters/admin-made") == 200
+
+                # #659: reject invalid generation configuration before any profile change.
+                old = admin.request.get(catalog + "/hero").json()
+                assert module_api(admin, headers_admin, "PUT", "/characters/hero?brand_id=brand-b",
+                                  {"name": "invalid", "generation": {"max_retries": -5}}) == 422
+                assert admin.request.get(catalog + "/hero").json() == old
+                prior_versions = mod_b.request.get(catalog + "/hero/versions")
+                assert prior_versions.ok and any(row["action"] == "update" for row in prior_versions.json())
+                # A roster link is a real reference owned by Brands, not a local fixture.
+                brand = admin.request.get(url + "/api/brands").json()
+                linked = next(item for item in brand if item["id"] == "brand-a")
+                linked["metadata"] = {**(linked.get("metadata") or {}), "character_roster_ids": ["hero"]}
+                linked_response = admin.request.put(url + "/api/brands/brand-a", headers=headers_admin, data=json.dumps(linked))
+                assert linked_response.ok, linked_response.text()
+                usage = mod_b.request.get(catalog + "/hero/usage")
+                assert usage.ok and usage.json() == {"character_id": "hero", "total_jobs": 0, "total_brands": 1}
+                refused = mod_b.request.delete(catalog + "/hero?brand_id=brand-b", headers=headers_b)
+                assert refused.status == 409 and "brands: 1" in refused.text()
+                assert mod_b.request.get(catalog + "/hero").ok
+                assert mod_b.request.get(url + "/api/modules/self/characters/hero/usage").status == 403
                 for context in (admin, mod_a, mod_b):
                     page = context.new_page()
                     page.goto(url + "/modules/characters")
@@ -222,6 +315,11 @@ def test_owner_non_owner_and_admin_through_the_gateway_in_the_browser(module_run
                 page.goto(url + "/mc/characters")
                 page.goto(url + "/mc/characters/panel-made")
                 expect(sprite.locator("option:checked")).to_have_text("Спрайт 2")
+                page.get_by_test_id("character-tab-history").click()
+                expect(page.get_by_test_id("character-history")).to_be_visible(timeout=20000)
+                expect(page.get_by_test_id("character-revision").first).to_contain_text("Редагування")
+                expect(page.get_by_test_id("character-usage-jobs")).to_have_text("0")
+                expect(page.get_by_test_id("character-usage-brands")).to_have_text("0")
                 page.goto(url + "/mc/virtual-studio")
                 actor = page.get_by_test_id("studio-actor-panel-made")
                 expect(actor.locator("image")).to_have_attribute("href", re.compile(r"/sprite-02\.jpg$"))
@@ -243,6 +341,15 @@ def test_owner_non_owner_and_admin_through_the_gateway_in_the_browser(module_run
                 listed = admin.request.get(url + "/api/modules/characters/v1/characters").json()
                 assert [item["id"] for item in listed].count("panel-made") == 1
                 assert "bad id!" not in {item["id"] for item in listed}
+                page.close()
+
+                # Free character deletion through actual MC UI and module -> CORE callback.
+                page = admin.new_page()
+                page.goto(url + "/mc/characters/panel-made")
+                page.get_by_test_id("character-delete-btn").click()
+                page.get_by_role("dialog", name="Видалити персонажа").get_by_role("button", name="Підтвердити").click()
+                expect(page).to_have_url(re.compile(r"/mc/characters$"))
+                assert admin.request.get(catalog + "/panel-made").status == 404
                 page.close()
             finally:
                 browser.close()

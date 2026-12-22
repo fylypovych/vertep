@@ -784,22 +784,42 @@ def cancel_job(job_id: str, request: Request = None):
         return job
 
 
+class JobApproveAction(BaseModel):
+    expected_version: int | None = Field(default=None, ge=1)
+
+
 @router.post("/api/jobs/{job_id}/approve")
-def approve_job(job_id: str):
-    job = store.jobs.get(job_id)
-    if not job:
-        raise HTTPException(404, "Job not found")
-    with result_locks[job_id]:
-        if job.status == JobStatus.PENDING_APPROVAL:
-            job.approved = True
-            job.approval_status = "approved"
-            return store.update(job, JobStatus.READY, "JOB APPROVED")
+def approve_job(job_id: str, body: JobApproveAction | None = None):
+    # This is the legacy/final Job approval, not a way to bypass the script,
+    # storyboard or versioned video review endpoints. Check status/version
+    # before changing any fields or writing an approval event (#656).
+    with result_locks[job_id], store.lock:
+        job = store.jobs.get(job_id)
+        if not job:
+            raise HTTPException(404, "Job not found")
+        if job.status not in {JobStatus.PENDING_APPROVAL, JobStatus.READY}:
+            raise HTTPException(409, f"Cannot approve Job in status {job.status.value}")
+        expected = body.expected_version if body is not None else None
+        if expected is None:
+            # Keep the original bodyless, first-version approval contract
+            # (including already-issued Telegram callbacks). Once a Job has
+            # changed, an unversioned request cannot prove which version was seen.
+            if job.version != 1:
+                raise HTTPException(409, "Job changed; refresh and approve its current version")
+        elif expected != job.version:
+            raise HTTPException(409, f"Job changed; current version is {job.version}")
+        if job.status == JobStatus.READY and job.approved and job.approval_status == "approved":
+            return job
         job.approved = True
+        job.approval_status = "approved"
+        if job.status == JobStatus.PENDING_APPROVAL:
+            return store.update(job, JobStatus.READY, "JOB APPROVED")
         return store.event(job, "JOB APPROVED")
 
 
 class ScriptAction(BaseModel):
     actor: str = Field(default="api", min_length=1, max_length=200)
+    expected_version: int | None = Field(default=None, ge=1)
     expected_video_version: int | None = Field(default=None, ge=1)
 
 
@@ -809,15 +829,20 @@ class ScriptRevision(ScriptAction):
 
 @router.post("/api/jobs/{job_id}/script/approve")
 def approve_script_endpoint(job_id: str, body: ScriptAction):
-    job = store.jobs.get(job_id)
-    if not job:
-        raise HTTPException(404, "Job not found")
-    try:
-        job = approve_script(store, job, body.actor)
-    except ValueError as error:
-        raise HTTPException(409, str(error)) from error
-    executor.submit(_prepare_and_dispatch, job)
-    return job
+    # The current Web UI binds script approval to the reviewed Job version;
+    # keep actor-only requests from the older API clients compatible.
+    with result_locks[job_id]:
+        job = store.jobs.get(job_id)
+        if not job:
+            raise HTTPException(404, "Job not found")
+        if body.expected_version is not None and body.expected_version != job.version:
+            raise HTTPException(409, f"Job changed; current version is {job.version}")
+        try:
+            job = approve_script(store, job, body.actor)
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from error
+        executor.submit(_prepare_and_dispatch, job)
+        return job
 
 
 
@@ -1167,18 +1192,20 @@ def video(job_id: str, http_request: Request = None):
 
 
 @router.get("/api/jobs/{job_id}/artifacts")
-def job_artifacts(job_id: str):
+def job_artifacts(job_id: str, http_request: Request = None):
     job = store.jobs.get(job_id)
     if not job:
         raise HTTPException(404, "Job not found")
+    _require_job_brand(http_request, job)
     return {"job_id": job_id, "artifacts": job.artifacts}
 
 
 @router.post("/api/jobs/{job_id}/artifacts/verify")
-def verify_job_artifacts(job_id: str):
+def verify_job_artifacts(job_id: str, http_request: Request = None):
     job = store.jobs.get(job_id)
     if not job:
         raise HTTPException(404, "Job not found")
+    _require_job_brand(http_request, job)
     results = verify_artifacts(job, store.root)
     return {"job_id": job_id, "valid": all(item["valid"] for item in results), "results": results}
 

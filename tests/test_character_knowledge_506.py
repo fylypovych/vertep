@@ -82,14 +82,15 @@ def knowledge_env(api, tmp_path, monkeypatch, module_postgres, character_databas
     from core.module.gateway import issue_token
     from modules.characters import characters_logic, characters_module
 
-    registry = ModuleInstanceRegistry({"core_runtime": "0.0.6.38"}, PlacementStore(tmp_path / "placement.json"))
+    supported_core = bundled_manifest("characters")["core_compatibility"]["min"]
+    registry = ModuleInstanceRegistry({"core_runtime": supported_core}, PlacementStore(tmp_path / "placement.json"))
     credentials: dict[str, dict] = {}
     lifecycle = ModuleLifecycle(
         tmp_path / "lc",
         lambda package: None,
         database=ModuleDatabase(module_postgres),
         registry=registry,
-        system_versions={"core_runtime": "0.0.6.38"},
+        system_versions={"core_runtime": supported_core},
         store_credentials=lambda module_id, value: credentials.__setitem__(module_id, value),
         drain_timeout=1.0,
     )

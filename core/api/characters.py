@@ -149,8 +149,8 @@ async def update_character(
 @router.delete("/api/characters/{character_id}", dependencies=[require_module("characters")])
 def delete_character(request: Request, character_id: CharacterId, brand_id: str | None = Query(None)):
     """Delete a character (owner only, no remaining references)."""
-    from .resources import character_usage
-    dependencies = character_usage(character_id)
+    from .resources import _character_dependencies
+    dependencies = _character_dependencies(character_id)
     if dependencies["jobs"] or dependencies["brands"]:
         import json
         raise HTTPException(409, "Character is referenced by other resources",

@@ -110,21 +110,48 @@ def _core_database() -> dict:
     credentials = _core("/api/modules/self/database")
     if not isinstance(credentials, dict):
         raise CoreUnavailable("Module database is not provisioned")
+    if credentials.get("schema") != "mod_storyboard" or any(
+            not isinstance(credentials.get(key), str) or not credentials[key]
+            for key in ("role", "password", "host", "database")):
+        raise CoreUnavailable("Module database credentials are unavailable")
     return credentials
 
 
 def _connect():
+    import pg8000.dbapi
     with _lock:
+        connection = _state["connection"]
+        if connection is not None:
+            # PostgreSQL may have been recreated by a CORE update, even though
+            # this independently installed module container never restarted.
+            # Probe before an operation so dead sockets are discarded before
+            # a read (or mutation) reaches the scenario store.
+            try:
+                cursor = connection.cursor()
+                try:
+                    cursor.execute("SELECT 1")
+                    cursor.fetchone()
+                finally:
+                    cursor.close()
+            except (pg8000.dbapi.Error, OSError):
+                try:
+                    connection.close()
+                except (pg8000.dbapi.Error, OSError):
+                    pass
+                _state["connection"] = None
         if _state["connection"] is None:
-            import pg8000.dbapi
             credentials = _core_database()
-            connection = pg8000.dbapi.connect(
-                user=credentials["role"],
-                password=credentials["password"],
-                host=credentials["host"],
-                port=credentials["port"],
-                database=credentials["database"],
-            )
+            try:
+                connection = pg8000.dbapi.connect(
+                    user=credentials["role"],
+                    password=credentials["password"],
+                    host=credentials["host"],
+                    port=credentials["port"],
+                    database=credentials["database"],
+                    timeout=5,
+                )
+            except (pg8000.dbapi.Error, OSError, KeyError) as error:
+                raise CoreUnavailable("Storyboard database connection is unavailable") from error
             connection.autocommit = True
             _state["connection"] = connection
         return _state["connection"]

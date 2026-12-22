@@ -207,7 +207,9 @@ def pull_text_model(model: str) -> dict:
 
 def delete_text_model(model: str) -> None:
     endpoint = f"{os.getenv('OLLAMA_URL', 'http://ollama:11434')}/api/delete"
-    response = httpx.delete(endpoint, json={"name": model}, timeout=30)
+    # httpx.delete() deliberately does not accept a request body; Ollama's
+    # DELETE /api/delete requires the model name in JSON.
+    response = httpx.request("DELETE", endpoint, json={"name": model}, timeout=30)
     response.raise_for_status()
 
 

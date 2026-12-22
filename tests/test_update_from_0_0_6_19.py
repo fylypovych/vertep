@@ -134,4 +134,5 @@ def test_upgrade_health_timeout_names_the_unhealthy_service(monkeypatch):
 def test_rollback_never_restores_into_read_only_host_health_mount():
     script = (Path(__file__).resolve().parents[1] / "scripts" / "vertep").read_text(encoding="utf-8")
     assert "tar -czf - --exclude=data/config/host-health /data/config" in script
-    assert 'tar -xzf - -C / --exclude=data/config/host-health < "$backup/core-config.tar.gz"' in script
+    assert 'tar -xzf - -C / --exclude=data/config/host-health' in script
+    assert '--exclude=data/config/deployment-services.json < "$backup/core-config.tar.gz"' in script

@@ -34,6 +34,8 @@ PROFILES_PATH = ROOT / "config" / "module-permission-profiles.json"
 ADVISORY_KEY = ROOT / "installer" / "update-public.pem"
 TAG_RE = r"^{module}\.(\d+\.\d+\.\d+\.\d+)$"
 MAX_DOWNLOAD = 64 * 1024 * 1024
+# Keep a complete source scan below the update panel's 30-second polling window.
+RECOMMENDATION_SCAN_SECONDS = 25.0
 
 
 class SourceError(ValueError):
@@ -78,14 +80,32 @@ def _source_timeout() -> float:
         return 10.0
 
 
-def _default_fetch(url: str) -> bytes:
+def _default_fetch(url: str, *, deadline: float | None = None) -> bytes:
     if not url.startswith("https://"):
         raise SourceError("Only https sources are allowed")
     request = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json, application/json",
                                                    "User-Agent": "vertep-core"})
     try:
-        with urllib.request.urlopen(request, timeout=_source_timeout()) as response:  # noqa: S310 (https enforced)
-            data = response.read(MAX_DOWNLOAD + 1)
+        timeout = _source_timeout()
+        if deadline is not None:
+            timeout = min(timeout, deadline - time.monotonic())
+            if timeout <= 0:
+                raise SourceError("Перевірка джерел перевищила ліміт часу")
+        with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 (https enforced)
+            if deadline is None:
+                data = response.read(MAX_DOWNLOAD + 1)
+            else:
+                # read1 returns after an available chunk rather than waiting for the
+                # entire payload, so a slow response cannot keep a scan alive forever.
+                chunks = bytearray()
+                while len(chunks) <= MAX_DOWNLOAD:
+                    if time.monotonic() >= deadline:
+                        raise SourceError("Перевірка джерел перевищила ліміт часу")
+                    chunk = response.read1(min(65536, MAX_DOWNLOAD + 1 - len(chunks)))
+                    if not chunk:
+                        break
+                    chunks.extend(chunk)
+                data = bytes(chunks)
     except http.client.HTTPException as error:  # a cut connection is neither OSError nor ValueError
         raise SourceError("The source closed the connection before the download finished") from error
     if len(data) > MAX_DOWNLOAD:
@@ -98,19 +118,47 @@ class SourceResolver:
 
     def __init__(self, fetch: Callable[[str], bytes] = _default_fetch) -> None:
         self.fetch = fetch
+        self._fetch_locks: dict[str, threading.Lock] = {}
+        self._fetch_locks_guard = threading.Lock()
 
-    def _fetch_cached(self, url: str, url_cache: dict[str, bytes] | None) -> bytes:
+    def _fetch_cached(self, url: str, url_cache: dict[str, bytes | Exception] | None,
+                      *, deadline: float | None = None) -> bytes:
+        if url_cache is None:
+            return self._fetch_uncached(url, url_cache, deadline=deadline)
+        with self._fetch_locks_guard:
+            lock = self._fetch_locks.setdefault(url, threading.Lock())
+        # Deduplicate simultaneous requests for the shared GitHub release pages.
+        with lock:
+            return self._fetch_uncached(url, url_cache, deadline=deadline)
+
+    def _fetch_uncached(self, url: str, url_cache: dict[str, bytes | Exception] | None,
+                        *, deadline: float | None = None) -> bytes:
         if url_cache is not None and url in url_cache:
-            return url_cache[url]
-        data = self.fetch(url)
+            cached = url_cache[url]
+            if isinstance(cached, Exception):
+                raise SourceError(str(cached)) from cached
+            return cached
+        if deadline is not None and time.monotonic() >= deadline:
+            raise SourceError("Перевірка джерел перевищила ліміт часу")
+        try:
+            data = (_default_fetch(url, deadline=deadline) if self.fetch is _default_fetch
+                    else self.fetch(url))
+        except (OSError, ValueError, http.client.HTTPException) as error:
+            # Several installed modules usually share the same official GitHub
+            # release pages. A failing page is shared too, not retried per module.
+            if url_cache is not None:
+                url_cache[url] = error
+            raise
         if url_cache is not None:
             url_cache[url] = data
+        if deadline is not None and time.monotonic() >= deadline:
+            raise SourceError("Перевірка джерел перевищила ліміт часу")
         return data
 
-    def releases(self, source: Source, module_id: str, *, _url_cache: dict[str, bytes] | None = None,
-                 _defer_checksums: bool = False) -> list[dict]:
+    def releases(self, source: Source, module_id: str, *, _url_cache: dict[str, bytes | Exception] | None = None,
+                 _defer_checksums: bool = False, _deadline: float | None = None) -> list[dict]:
         if source.type == "registry":
-            index = json.loads(self._fetch_cached(source.location, _url_cache))
+            index = json.loads(self._fetch_cached(source.location, _url_cache, deadline=_deadline))
             entries = (index.get("modules") or {}).get(module_id) or []
             result = []
             for entry in entries:
@@ -126,12 +174,14 @@ class SourceResolver:
             url = f"https://api.github.com/repos/{owner_repo}/releases?per_page=100"
             if page > 1:
                 url = f"{url}&page={page}"
-            batch = json.loads(self._fetch_cached(url, _url_cache))
+            batch = json.loads(self._fetch_cached(url, _url_cache, deadline=_deadline))
             if not isinstance(batch, list):
                 raise SourceError(f"Invalid GitHub releases payload for {owner_repo}")
             releases.extend(batch)
             if len(batch) < 100:
                 break
+        else:
+            raise SourceError(f"GitHub release listing exceeds {max_pages} pages for {owner_repo}")
         pattern = re.compile(TAG_RE.format(module=re.escape(module_id)))
         result = []
         for release in releases:
@@ -147,15 +197,16 @@ class SourceResolver:
                     "package_url": package["browser_download_url"], "sha256": None, "unsupported": False}
             if checksum:
                 item["_checksum_url"] = checksum["browser_download_url"]
-            result.append(item if _defer_checksums else self._release_with_checksum(item, _url_cache))
+            result.append(item if _defer_checksums else self._release_with_checksum(item, _url_cache, deadline=_deadline))
         return result
 
-    def _release_with_checksum(self, release: dict, url_cache: dict[str, bytes] | None = None) -> dict:
+    def _release_with_checksum(self, release: dict, url_cache: dict[str, bytes | Exception] | None = None,
+                               *, deadline: float | None = None) -> dict:
         if "_checksum_url" not in release:
             return release
         materialized = dict(release)
         url = materialized.pop("_checksum_url")
-        raw = self._fetch_cached(url, url_cache).decode().split()
+        raw = self._fetch_cached(url, url_cache, deadline=deadline).decode().split()
         if not raw or not re.fullmatch(r"[a-fA-F0-9]{64}", raw[0]):
             raise SourceError("Invalid published package checksum")
         return {**materialized, "sha256": raw[0].lower()}
@@ -179,8 +230,9 @@ class SourceResolver:
                 return (0, tuple(int(p) for p in re.findall(r"\d+", item["version"])))
         return max(stable, key=key)
 
-    def download(self, release: dict) -> bytes:
-        data = self.fetch(release["package_url"])
+    def download(self, release: dict, *, url_cache: dict[str, bytes | Exception] | None = None,
+                 deadline: float | None = None) -> bytes:
+        data = self._fetch_cached(release["package_url"], url_cache, deadline=deadline)
         if release.get("sha256") and hashlib.sha256(data).hexdigest() != release["sha256"]:
             raise SourceError("Downloaded package does not match its published hash")
         return data
@@ -411,7 +463,8 @@ class ModuleSources:
         with _SNAPSHOTS_LOCK:
             return _SNAPSHOTS.setdefault(str(Path(self.lifecycle.root).resolve()),
                                          {"recommendations": [], "checked_at": None, "refreshing": False,
-                                          "inventory": None, "job": 0, "pin_revision": 0})
+                                          "inventory": None, "job": 0, "pin_revision": 0,
+                                          "started_at": None})
 
     def _save_history(self, module_id: str, history: list[str]) -> None:
         path = self.pins / f"{module_id}.json"
@@ -427,11 +480,12 @@ class ModuleSources:
         release = self.resolver.resolve(source, module_id, version)
         return self._fetch_release(module_id, release)
 
-    def _fetch_release(self, module_id: str, release: dict) -> tuple[dict, bytes, dict]:
-        release = self.resolver._release_with_checksum(release)
+    def _fetch_release(self, module_id: str, release: dict, *, url_cache=None,
+                       deadline: float | None = None) -> tuple[dict, bytes, dict]:
+        release = self.resolver._release_with_checksum(release, url_cache, deadline=deadline)
         data = self.cache.get(module_id, release["version"], release.get("sha256"))
         if data is None:
-            data = self.resolver.download(release)
+            data = self.resolver.download(release, url_cache=url_cache, deadline=deadline)
         try:
             package = json.loads(data)
         except ValueError as error:
@@ -520,17 +574,22 @@ class ModuleSources:
         from core.components import parse_version
         result = []
         installed = self.lifecycle.records() if records is None else records
-        url_cache: dict[str, bytes] = {}
-        for module_id, record in sorted(installed.items()):
-            pin = self.pin(module_id)
-            if pin is None:
-                continue
-            entry = {"module_id": module_id, "current": record["version"], "source": pin["source"],
+        url_cache: dict[str, bytes | Exception] = {}
+        deadline = time.monotonic() + RECOMMENDATION_SCAN_SECONDS
+        completed: dict[str, dict | None] = {}
+        condition = threading.Condition()
+
+        def scan(module_id, record):
+            entry = {"module_id": module_id, "current": record["version"], "source": None,
                      "available": None, "recommended": False, "risk": None, "reasons": []}
             try:
+                pin = self.pin(module_id)
+                if pin is None:
+                    return None
+                entry["source"] = pin["source"]
                 source = parse_source(pin["source"])
                 releases = [r for r in self.resolver.releases(
-                    source, module_id, _url_cache=url_cache, _defer_checksums=True) if r["stable"]]
+                    source, module_id, _url_cache=url_cache, _defer_checksums=True, _deadline=deadline) if r["stable"]]
 
                 def key(item):
                     try:
@@ -542,21 +601,36 @@ class ModuleSources:
                     # A bundled role and its container package share one version (#511).
                     newer = [r for r in releases if r["version"] == record["version"]]
                 if not newer:
-                    result.append({**entry, "reasons": ["Встановлено найновішу стабільну версію"]})
-                    continue
-                target = max(newer, key=key)
-                release, data, package = self._fetch_release(module_id, target)
-                report = assess(package, release, verify=self.lifecycle.verify, core_version=self.core_version,
-                                active=self._active(), advisories=self.advisories(), data=data)
-                if report["module_id"] not in (None, module_id):
-                    raise SourceError("Package is a different module")
-            except (SourceError, OSError, ValueError) as error:
-                result.append({**entry, "risk": "unknown", "reasons": [f"Джерело недоступне: {error}"]})
-                continue
-            current_profile = access_profile(self.lifecycle._manifest(record))
+                    reason = ("Встановлено найновішу стабільну версію" if releases else
+                              "Джерело не містить опублікованих стабільних пакетів модуля")
+                    return {**entry, "reasons": [reason]}
+                # The most recent release may require a newer CORE. If so, still
+                # offer the newest independently compatible signed package.
+                incompatible = []
+                newest_incompatible = None
+                for target in sorted(newer, key=key, reverse=True):
+                    release, data, package = self._fetch_release(module_id, target, url_cache=url_cache,
+                                                                  deadline=deadline)
+                    report = assess(package, release, verify=self.lifecycle.verify, core_version=self.core_version,
+                                    active=self._active(), advisories=self.advisories(), data=data)
+                    if report["module_id"] not in (None, module_id):
+                        raise SourceError("Package is a different module")
+                    failed = {c["name"] for c in report["checks"] if not c["ok"]}
+                    if failed != {"compatibility"}:
+                        break
+                    incompatible.append(target["version"])
+                    if newest_incompatible is None:
+                        newest_incompatible = (target, report)
+                else:
+                    target, report = newest_incompatible
+                current_profile = access_profile(self.lifecycle._manifest(record))
+                fixes = [a.get("id") for a in matching_advisories(self.advisories(), module_id, record["version"])
+                         if a.get("severity") in {"high", "critical"}]
+            except (SourceError, OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as error:
+                return {**entry, "risk": "unknown", "reasons": [f"Джерело недоступне: {error}"]}
             reasons = [f"{c['name']}: {c['detail']}" for c in report["checks"] if not c["ok"]]
-            fixes = [a.get("id") for a in matching_advisories(self.advisories(), module_id, record["version"])
-                     if a.get("severity") in {"high", "critical"}]
+            if incompatible:
+                reasons.append(f"Версії, несумісні з CORE {self.core_version}: {', '.join(incompatible)}")
             if not report["ok"]:
                 risk = "high"
             elif report["profile"] != current_profile:
@@ -566,19 +640,57 @@ class ModuleSources:
                 risk = "low"
             if fixes and report["ok"]:
                 reasons.append(f"Усуває вразливості встановленої версії: {', '.join(fixes)}")
-            result.append({**entry, "available": target["version"], "recommended": report["ok"],
-                           "risk": risk, "profile": report["profile"], "current_profile": current_profile,
-                           "urgent": bool(fixes) and report["ok"], "checks": report["checks"],
-                           "warnings": report["warnings"], "reasons": reasons})
+            return {**entry, "available": target["version"], "recommended": report["ok"],
+                    "risk": risk, "profile": report["profile"], "current_profile": current_profile,
+                    "urgent": bool(fixes) and report["ok"], "checks": report["checks"],
+                    "warnings": report["warnings"], "reasons": reasons}
+
+        def unavailable(module_id, record, reason):
+            try:
+                pin = self.pin(module_id)
+            except (OSError, ValueError, KeyError, TypeError):
+                pin = {}
+            if pin is None:
+                return None
+            return {"module_id": module_id, "current": record["version"], "source": pin.get("source"),
+                    "available": None, "recommended": False, "risk": "unknown", "reasons": [reason]}
+
+        def run(module_id, record):
+            try:
+                item = scan(module_id, record)
+            except Exception:
+                item = unavailable(module_id, record, "Не вдалося завершити перевірку джерела")
+            with condition:
+                completed[module_id] = item
+                condition.notify_all()
+
+        # Every module gets an independent chance to assess its signed package:
+        # a slow download for an early alphabetical module cannot starve the rest.
+        # Threads share release pages; all honor the same bounded deadline.
+        for module_id, record in installed.items():
+            threading.Thread(target=run, args=(module_id, record), name="module-source-scan", daemon=True).start()
+        with condition:
+            while len(completed) < len(installed):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                condition.wait(remaining)
+            finished = dict(completed)
+        for module_id, record in sorted(installed.items()):
+            item = (finished[module_id] if module_id in finished else
+                    unavailable(module_id, record, "Перевірка джерела перевищила ліміт часу"))
+            if item is not None:
+                result.append(item)
         return result
 
     def _recommendation_inventory(self, records: dict[str, dict]) -> tuple:
         return (self.core_version, tuple(
-            (module_id, record["version"], record.get("state"), "bundled" in (record.get("package") or {}))
+            (module_id, record["version"], record.get("state"), "bundled" in (record.get("package") or {}),
+             (((record.get("package") or {}).get("manifest") or {}).get("container") or {}).get("image"))
             for module_id, record in sorted(records.items())
         ))
 
-    def recommendations_snapshot(self, *, refresh: bool = False) -> dict:
+    def recommendations_snapshot(self, *, refresh: bool = False, background: bool = False) -> dict:
         """Serve the #553 cache without waiting for pinned sources on ordinary GETs.
 
         A cached offer remains valid across the TTL only while it describes the
@@ -594,19 +706,46 @@ class ModuleSources:
         records = self.lifecycle.records()
         inventory = self._recommendation_inventory(records)
 
+        def failed_items(reason: str) -> list[dict]:
+            result = []
+            for module_id, record in sorted(records.items()):
+                try:
+                    pin = self.pin(module_id)
+                except (OSError, ValueError, KeyError, TypeError):
+                    pin = {}
+                if pin is not None:
+                    result.append({"module_id": module_id, "current": record["version"],
+                                   "source": pin.get("source"), "available": None, "recommended": False,
+                                   "risk": "unknown", "reasons": [reason]})
+            return result
+
         with _SNAPSHOTS_LOCK:
             key = (inventory, state["pin_revision"])
+            expired = (state["refreshing"] and state["started_at"] is not None and
+                       time.monotonic() - state["started_at"] >= RECOMMENDATION_SCAN_SECONDS + 2)
+            if expired:
+                # DNS/transport may outlive its timeout. Do not leave an eternal
+                # spinner or let its late answer replace the current receipt.
+                state["job"] += 1
+                state.update(recommendations=failed_items("Перевірка джерел перевищила ліміт часу"),
+                             inventory=key, checked_at=time.time(), refreshing=False, started_at=None)
             checked_at = state["checked_at"]
             stale = state["inventory"] != key or checked_at is None or time.time() - checked_at > ttl
-            start = refresh or (stale and not state["refreshing"])
+            start = not state["refreshing"] and (refresh or stale)
             if start:
                 state["job"] += 1
                 state["refreshing"] = True
+                state["started_at"] = time.monotonic()
             job = state["job"]
 
         def compute() -> None:
             try:
-                items = self.recommendations(records)
+                try:
+                    items = self.recommendations(records)
+                except Exception as error:  # noqa: BLE001 - a failed scan must not spin forever
+                    import logging
+                    logging.getLogger(__name__).warning("Module recommendations failed: %s", type(error).__name__)
+                    items = failed_items("Не вдалося завершити перевірку джерел модулів")
                 current = self._recommendation_inventory(self.lifecycle.records())
                 with _SNAPSHOTS_LOCK:
                     if state["job"] == job and key == (current, state["pin_revision"]):
@@ -615,11 +754,13 @@ class ModuleSources:
                 with _SNAPSHOTS_LOCK:
                     if state["job"] == job:
                         state["refreshing"] = False
+                        state["started_at"] = None
 
-        if refresh:
-            compute()
-        elif start:
-            threading.Thread(target=compute, name="module-recommendations", daemon=True).start()
+        if start:
+            if refresh and not background:
+                compute()
+            else:
+                threading.Thread(target=compute, name="module-recommendations", daemon=True).start()
 
         current = self._recommendation_inventory(self.lifecycle.records())
         with _SNAPSHOTS_LOCK:

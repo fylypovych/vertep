@@ -6,6 +6,19 @@ import { BaseApiService } from './base-api.service';
 import { Character, Brand, Channel, Workflow, BrandCreateDTO, BrandUpdateDTO, ChannelCreateDTO, ChannelUpdateDTO, WorkflowSaveResponse, WorkflowDeleteResponse } from '../models';
 
 export interface CharacterReference { filename: string; sha256: string; size: number; }
+export interface CharacterRevision {
+  version: number;
+  revision_id: number;
+  action: string;
+  actor_brand_id: string | null;
+  at: string | null;
+  changed_fields: string[];
+}
+export interface CharacterUsage {
+  character_id: string;
+  total_jobs: number;
+  total_brands: number;
+}
 
 export interface ModuleCharacter {
   id: string;
@@ -281,6 +294,10 @@ export class ResourcesApiService {
   updateCharacter = (id: string, p: Character): Observable<Character> => this.http.put<Character>(`${this.base.url}/characters/${this.base.enc(id)}`, p, { headers: this.h() }).pipe(catchError(this.base.handleError));
   deleteCharacter = (id: string): Observable<{ deleted: string }> => this.http.delete<{ deleted: string }>(`${this.base.url}/characters/${this.base.enc(id)}`, { headers: this.h() }).pipe(catchError(this.base.handleError));
 
+  // The module gateway relays {"error": "..."} (rather than FastAPI detail).
+  private characterModuleError = (err: { status?: number; message?: string; error?: { error?: string; detail?: unknown } }) =>
+    this.base.handleError({ ...err, error: { ...err.error, detail: err.error?.error ?? err.error?.detail } });
+
   // Characters Module API (Application Module)
   moduleCharacters = (): Observable<ModuleCharacter[]> => this.http.get<ModuleCharacter[]>(`${this.base.url}/modules/characters/v1/characters`, { headers: this.h() }).pipe(catchError(this.base.handleError));
   /** Older COREs without the module router return plain FastAPI 404 Not Found.
@@ -294,10 +311,12 @@ export class ResourcesApiService {
           : throwError(() => err)),
     );
   }
+  moduleCharacterVersions = (id: string): Observable<CharacterRevision[]> => this.http.get<CharacterRevision[]>(`${this.base.url}/modules/characters/v1/characters/${this.base.enc(id)}/versions`, { headers: this.h() }).pipe(catchError(this.base.handleError));
+  moduleCharacterUsage = (id: string): Observable<CharacterUsage> => this.http.get<CharacterUsage>(`${this.base.url}/modules/characters/v1/characters/${this.base.enc(id)}/usage`, { headers: this.h() }).pipe(catchError(this.base.handleError));
   moduleCharacter = (id: string): Observable<ModuleCharacter> => this.http.get<ModuleCharacter>(`${this.base.url}/modules/characters/v1/characters/${this.base.enc(id)}`, { headers: this.h() }).pipe(catchError(this.base.handleError));
-  moduleCreateCharacter = (p: Character, brandId?: string): Observable<ModuleCharacter> => this.http.post<ModuleCharacter>(`${this.base.url}/modules/characters/v1/characters${ownerBrand(brandId)}`, p, { headers: this.h() }).pipe(catchError(this.base.handleError));
-  moduleUpdateCharacter = (id: string, p: Character, brandId?: string): Observable<ModuleCharacter> => this.http.put<ModuleCharacter>(`${this.base.url}/modules/characters/v1/characters/${this.base.enc(id)}${ownerBrand(brandId)}`, p, { headers: this.h() }).pipe(catchError(this.base.handleError));
-  moduleDeleteCharacter = (id: string, brandId?: string): Observable<{ deleted: string }> => this.http.delete<{ deleted: string }>(`${this.base.url}/modules/characters/v1/characters/${this.base.enc(id)}${ownerBrand(brandId)}`, { headers: this.h() }).pipe(catchError(this.base.handleError));
+  moduleCreateCharacter = (p: Character, brandId?: string): Observable<ModuleCharacter> => this.http.post<ModuleCharacter>(`${this.base.url}/modules/characters/v1/characters${ownerBrand(brandId)}`, p, { headers: this.h() }).pipe(catchError(this.characterModuleError));
+  moduleUpdateCharacter = (id: string, p: Character, brandId?: string): Observable<ModuleCharacter> => this.http.put<ModuleCharacter>(`${this.base.url}/modules/characters/v1/characters/${this.base.enc(id)}${ownerBrand(brandId)}`, p, { headers: this.h() }).pipe(catchError(this.characterModuleError));
+  moduleDeleteCharacter = (id: string, brandId?: string): Observable<{ deleted: string }> => this.http.delete<{ deleted: string }>(`${this.base.url}/modules/characters/v1/characters/${this.base.enc(id)}${ownerBrand(brandId)}`, { headers: this.h() }).pipe(catchError(this.characterModuleError));
   moduleActivateCharacter = (id: string, brandId?: string): Observable<ModuleCharacter> => this.http.post<ModuleCharacter>(`${this.base.url}/modules/characters/v1/characters/${this.base.enc(id)}/activate${ownerBrand(brandId)}`, {}, { headers: this.h() }).pipe(catchError(this.base.handleError));
   moduleDeactivateCharacter = (id: string, brandId?: string): Observable<ModuleCharacter> => this.http.post<ModuleCharacter>(`${this.base.url}/modules/characters/v1/characters/${this.base.enc(id)}/deactivate${ownerBrand(brandId)}`, {}, { headers: this.h() }).pipe(catchError(this.base.handleError));
   moduleCharacterReferences = (id: string): Observable<CharacterReference[]> => this.http.get<CharacterReference[]>(`${this.base.url}/modules/characters/v1/characters/${encodeURIComponent(id)}/references`, { headers: this.h() }).pipe(catchError(this.base.handleError));
