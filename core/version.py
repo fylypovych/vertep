@@ -41,3 +41,8 @@ def worker_incompatibility(worker: dict | None) -> str | None:
     if node_api == WORKER_API:
         return None
     return f"Несумісний контракт Worker: {node_api}, потрібен {WORKER_API}"
+
+
+# DEGRADED: the Worker itself is sound, but a selected module failed its probe. Only that
+# module's capabilities stop; the others keep taking tasks (owner decision 22.12.2026).
+USABLE_SELF_TEST = frozenset({"PASSED", "DEGRADED"})

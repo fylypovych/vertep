@@ -357,6 +357,8 @@ def _switch_provider(slot: str, backend: str, actor: str = "web",
     options = list(before.get("options") or [])
     if requested not in options:
         raise ProviderSwitchError(422, f"Unknown backend '{backend}' for slot '{slot}'")
+    if slot == "tts" and before.get("backend") == "piper" and requested == "none":
+        raise ProviderSwitchError(409, "Не можна вимкнути активний Piper; виберіть інший TTS-провайдер")
     if endpoint is not None:
         _validate_endpoint(slot, requested, endpoint)
     if before.get("backend") == requested and endpoint is None:

@@ -235,6 +235,9 @@ class DefaultComputeProvider(ComputeProvider):
             )
         return self._adapter.generate_output(workflow_path, topic, task_type)
 
+    def generate_self_test(self, workflow_path: str) -> tuple[bytes, str, str]:
+        return self._adapter.generate_self_test(workflow_path)
+
     def cancel(self) -> bool:
         return self._adapter.cancel()
 
@@ -527,7 +530,10 @@ def provider_matrix() -> dict[str, dict]:
     # TTS — default backend from env (per-character provider may override).
     tts_name = os.getenv("TTS_PROVIDER", "none").lower().strip()
     if tts_name == "piper":
-        tts_backend, tts_configured = "piper", PiperProvider().configured()
+        tts_backend = "piper"
+        # This is configuration, not readiness. The Worker verifies the
+        # actual hybrid TTS runtime before acknowledging activation.
+        tts_configured = PiperProvider().configured() or bool(os.getenv("TTS_URL", "").strip())
     elif tts_name == "kokoro":
         tts_backend, tts_configured = "kokoro", KokoroProvider().configured()
     else:

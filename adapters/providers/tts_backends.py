@@ -249,6 +249,10 @@ class HttpTTSProvider(TTSProvider):
             "speed": speed,
         }
         if preview:
+            # Hybrid auto-routing can use espeak for non-Ukrainian previews.
+            # An explicitly active Piper must be the engine actually previewed.
+            if (provider or self._provider_name).strip().lower() == "piper":
+                payload["provider"] = "piper"
             if language:
                 payload["language"] = str(language)
             if model:

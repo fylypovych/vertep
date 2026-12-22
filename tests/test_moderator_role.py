@@ -76,3 +76,21 @@ def test_session_reports_the_moderator_brands_and_job_actions_follow_the_job_bra
     foreign = moderator.post(f"/api/jobs/{job_b.job_id}/pause")
     assert foreign.status_code == 403
     assert moderator.request("DELETE", f"/api/jobs/{job_a.job_id}").status_code == 403  # deletion stays admin-only
+
+
+def test_brands_list_uses_authenticated_scope_not_client_headers(monkeypatch):
+    from core import brand_store
+
+    records = [{"id": "brand-a"}, {"id": "brand-b"}]
+    monkeypatch.setattr(brand_store, "list_brands", lambda: records)
+    for user, role, allowed, expected in (
+        ("mod", "moderator", ["brand-a"], records[:1]),
+        ("mod", "moderator", [], []),
+        ("root", "admin", None, records),
+    ):
+        client = _client(monkeypatch, user, role, allowed)
+        response = client.get("/api/brands", headers={
+            "x-vertep-role": "admin", "x-vertep-brands": "*",
+        })
+        assert response.status_code == 200, response.text
+        assert response.json() == expected

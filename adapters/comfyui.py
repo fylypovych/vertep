@@ -162,8 +162,12 @@ class ComfyUIAdapter:
         response.raise_for_status()
         return response.json()["name"]
 
+    def generate_self_test(self, workflow_path: str) -> tuple[bytes, str, str]:
+        return self.generate_output(workflow_path, "Vertep worker self-test", "image", self_test=True)
+
     def generate_output(self, workflow_path: str, topic: str, task_type: str = "image",
-                        references: list[tuple[str, bytes]] | None = None) -> tuple[bytes, str, str]:
+                        references: list[tuple[str, bytes]] | None = None, *,
+                        self_test: bool = False) -> tuple[bytes, str, str]:
         if os.getenv("DEMO_MODE", "false").lower() == "true":
             if task_type != "image":
                 raise RuntimeError("Demo mode has no synthetic video workflow")
@@ -190,6 +194,14 @@ class ComfyUIAdapter:
         # inside the workflow structure so that arbitrary ``topic`` values
         # (newlines, backslashes, quotes, Unicode) cannot corrupt serialized JSON.
         workflow = _substitute_placeholders(workflow, placeholder_values(topic))
+        if self_test:
+            # Reduce only the built-in readiness probe, not production workflows.
+            # The pinned workflow file itself remains unchanged on existing nodes.
+            for node in workflow.values():
+                if node.get("class_type") == "KSampler":
+                    node["inputs"]["steps"] = 2
+                elif node.get("class_type") == "EmptyLatentImage":
+                    node["inputs"].update(width=512, height=512)
         if references:
             workflow = apply_references(
                 workflow, [self._upload_reference(name, data) for name, data in references])

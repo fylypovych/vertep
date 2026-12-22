@@ -173,8 +173,9 @@ def test_update_applies_migrations_before_core_rebuild():
     assert "Всі сервіси Vertep запущено і працюють." in script
     assert "Сервіси Vertep зупинено. Дані збережено." in script
     assert "Оновлення заблоковано станом системи." in script
-    assert 'missing_infra+=("$service")' in script
-    assert 'up -d postgres redis' not in script
+    reconciliation = script.index('compose_with_progress up -d --no-deps postgres redis')
+    assert reconciliation < migration < core_rebuild
+    assert 'up -d --force-recreate --no-deps postgres redis' not in script
     assert script.count('up -d --force-recreate --no-deps --remove-orphans') == 2
 
 
@@ -269,6 +270,8 @@ def test_worker_gpu_probe_recovers_after_nvml_failure(monkeypatch):
 
     sample = "NVIDIA GeForce GTX 1660, 6144, 5980, 51, 12, 550.54.14, 7.5"
     readings = iter([sample, None, sample])
+    monkeypatch.setenv("CUDA_VERSION", "12.4")
+    monkeypatch.setattr(service, "_comfy_cuda_metrics", lambda _info: None)
 
     def run(*args, **kwargs):
         reading = next(readings)
@@ -421,3 +424,38 @@ def test_temporary_cleanup_skips_a_file_an_atomic_write_renamed_meanwhile(tmp_pa
     real = Path.rglob
     monkeypatch.setattr(Path, "rglob", lambda self, pattern: iter([gone, *real(self, pattern)]))
     assert cleanup_temporary_files(tmp_path, older_than_hours=0, dry_run=False) == [str(old)]
+
+
+def test_cleanup_retired_containers_scopes_only_stopped_compose_services(tmp_path):
+    from pathlib import Path
+    script = Path("scripts/vertep").read_text()
+    function = script.split("cleanup_retired_containers(){", 1)[1].split(
+        "# A systemd daemon-reload", 1)[0]
+    body = r'''
+ROOT=/opt/vertep
+release_root=/opt/vertep/current
+compose=(fake_compose)
+fake_compose(){ printf "name: vertep\n"; }
+docker(){
+  if [[ "$1" == ps ]]; then
+    [[ "$*" == *"label=com.docker.compose.project=vertep"* ]]
+    [[ "$*" == *"status=exited"* ]]
+    [[ "$*" == *"label=com.docker.compose.project.working_dir=/opt/vertep"* ]]
+    if [[ "$*" == *"service=dispatcher"* && "$*" != *"working_dir=/opt/vertep/current"* ]]; then
+      printf "aabbccddeeff\n"
+    fi
+  elif [[ "$1" == rm ]]; then
+    [[ "$#" == 2 && "$2" == aabbccddeeff ]] || exit 99
+    printf "%s\n" "$2" >> "$OUT"
+  else
+    exit 99
+  fi
+}
+'''
+    out = tmp_path / "removed"
+    import os
+    result = subprocess.run(["bash", "-ec", body + "\ncleanup_retired_containers(){" +
+                             function + "\ncleanup_retired_containers"],
+                            env={**os.environ, "OUT": str(out)}, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert out.read_text().splitlines() == ["aabbccddeeff"]

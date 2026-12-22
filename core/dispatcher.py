@@ -41,12 +41,12 @@ def _dispatcher_locked(method):
 
 def worker_self_test_fresh(worker: dict, now: datetime | None = None) -> bool:
     """Require a current Worker probe in the module-aware contract, even if it runs no tasks."""
-    from .version import worker_incompatibility
+    from .version import USABLE_SELF_TEST, worker_incompatibility
     if worker_incompatibility(worker):
         return False
 
     test = worker.get("self_test") or {}
-    if (not isinstance(test, dict) or test.get("status") != "PASSED"
+    if (not isinstance(test, dict) or test.get("status") not in USABLE_SELF_TEST
             or not isinstance(test.get("module_results"), dict)):
         return False
     try:

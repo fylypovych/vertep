@@ -10,7 +10,7 @@ import { JobsApiService } from '../core/api/jobs.api';
 import { Worker, Job } from '../core/models';
 import { nodePlacementLabel, computeJobStatistics } from '../core/presentation';
 
-const ONLINE = ['READY', 'ONLINE', 'FREE'];
+const ONLINE = ['READY', 'BUSY', 'ONLINE', 'FREE'];
 import { LoadingStateComponent } from '../shared/loading-state.component';
 import { ErrorStateComponent } from '../shared/error-state.component';
 import { RemoteState } from '../core/state/remote-state';
@@ -254,9 +254,9 @@ export class DashboardComponent implements OnInit {
     this.workersApi.list().subscribe({
       next: (workers) => {
         this.workers = workers;
-        this.onlineWorkers = workers.filter(w => ['READY', 'ONLINE', 'FREE'].includes(w.status)).length;
+        this.onlineWorkers = workers.filter(w => ONLINE.includes(w.status)).length;
         const groups: Record<string, { count: number; capabilities: Set<string> }> = {};
-        workers.filter(w => ['READY', 'ONLINE', 'FREE'].includes(w.status)).forEach(w => {
+        workers.filter(w => ONLINE.includes(w.status)).forEach(w => {
           const placement = w.is_core_local === true ? 'core' : 'worker';
           if (!groups[placement]) {
             groups[placement] = { count: 0, capabilities: new Set() };

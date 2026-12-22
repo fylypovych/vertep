@@ -16,6 +16,7 @@ from ..models import ModelProgressReport, WorkerHeartbeat, worker_transition_all
 from ..node_registry import registered_nodes, record_self_test
 from ..provider_switch import provider_executor_config, provider_config_revision, _PROVIDER_EXECUTOR_ENV_ALLOWLIST
 from ..provider_switch import reconcile_provider_activation
+from ..version import USABLE_SELF_TEST
 from ..pull_executor import ingest_model_progress, pending_model_command
 from ..rolling_update import assert_not_fenced, reconcile_rollout, rollout_status
 from ..security import _valid_worker_request
@@ -180,7 +181,7 @@ def heartbeat(payload: WorkerHeartbeat, request: Request):
             data.pop(field, None)
         data.pop("model_command_ack", None)
     data["last_seen"] = utc_now()
-    if self_test.get("status") in {"PASSED", "FAILED"}:
+    if self_test.get("status") in {*USABLE_SELF_TEST, "FAILED"}:
         registered = next((node for node in registered_nodes() if node["node_id"] == payload.node_name), None)
         if registered and not registered.get("revoked_at"):
             from ..dispatcher import current_tested_capabilities

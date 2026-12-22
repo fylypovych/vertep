@@ -1,6 +1,6 @@
 import { panelRoutePrefix } from '../core/services/ui-version.service';
 import { TPipe } from '../core/i18n/t.pipe';
-import { Component, Input, OnInit, computed, signal, OnDestroy } from '@angular/core';
+import { HostListener, Component, Input, OnInit, computed, signal, OnDestroy } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterModule } from '@angular/router';
@@ -501,6 +501,13 @@ export class JobsComponent implements OnInit, OnDestroy {
   }
 
   jobStatusLabel(status: string): string { return statusLabel(status); }
+
+  @HostListener('document:keydown.escape', ['$event'])
+  onCreateModalEscape(event: Event): void {
+    if (!this.showCreateModal || event.defaultPrevented) return;
+    event.preventDefault();
+    this.showCreateModal = false;
+  }
 
   openCreateModal(): void {
     this.newJob = {

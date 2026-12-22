@@ -174,20 +174,25 @@ def record(host):
     if current.is_symlink() and current.resolve().is_relative_to(root / "releases"):
         files["current"] = digest(current)
     units = dict(previous.get("units", {}))
+    release_is_active = active.is_symlink() and active.resolve().parent == root / "releases"
+    template_roots = [active, active / "installer"] if release_is_active else [root, root / "installer"]
+    matching = {}
     for name in UNIT_NAMES:
         unit = host.unit_path(name)
-        templates=[root/name,root/"installer"/name]
-        if unit.is_file() and not unit.is_symlink():
-            content=unit.read_text(encoding="utf-8")
-            if str(root) in content and any(template.is_file() and
-                    content==template.read_text(encoding="utf-8").replace("@VERTEP_ROOT@",str(root)) for template in templates):
+        if not unit.is_file() or unit.is_symlink():
+            continue
+        content = unit.read_text(encoding="utf-8")
+        if any(template.is_file() and not template.is_symlink()
+               and content == template.read_text(encoding="utf-8").replace("@VERTEP_ROOT@", str(root))
+               for directory in template_roots for template in [directory / name]):
+            matching[name] = content
+            if str(root) in content:
                 units[name] = digest(unit)
-    # Timer/path templates may not contain a root; require exact bundled content.
-    for name in UNIT_NAMES:
-        installed, bundled = host.unit_path(name), root / name
+    # A timer/path may be root-agnostic: only claim it with its matching service.
+    for name in matching:
         service = name.rsplit(".", 1)[0] + ".service"
-        if service in units and installed.is_file() and bundled.is_file() and not installed.is_symlink() and digest(installed) == digest(bundled):
-            units[name] = digest(installed)
+        if service in matching and str(root) in matching[service]:
+            units[name] = digest(host.unit_path(name))
     owned = owned_containers(host, host.inventory(), root)
     # Image provenance: a snapshot is valid only before Vertep created any container for
     # this root. Those images existed before Vertep and are never removed by it.

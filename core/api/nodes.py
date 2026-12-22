@@ -6,6 +6,7 @@ from fastapi import APIRouter, Body, HTTPException, Request
 from ..models import NodeAction, utc_now
 from ..node_registry import (create_registration_token, enroll_node, registered_nodes,
                              renew_node, record_self_test, revoke_node)
+from ..version import USABLE_SELF_TEST
 from ..security import _valid_worker_request
 from ..state import store
 from ..version import worker_incompatibility
@@ -630,14 +631,14 @@ def control_node(node_id: str, command: NodeAction):
         if worker.get("desired_state") == "QUARANTINED":
             raise HTTPException(409, "Quarantined worker must be explicitly unquarantined")
         worker.pop("desired_state", None)
-        worker["status"] = "READY" if (worker.get("self_test") or {}).get("status") == "PASSED" else "ERROR"
+        worker["status"] = "READY" if (worker.get("self_test") or {}).get("status") in USABLE_SELF_TEST else "ERROR"
     elif command.action == "quarantine":
         worker.update({"desired_state": "QUARANTINED", "status": "QUARANTINED"})
     elif command.action == "unquarantine":
         if worker.get("desired_state") != "QUARANTINED":
             raise HTTPException(409, "Worker is not quarantined")
         worker.pop("desired_state", None)
-        if (worker.get("self_test") or {}).get("status") == "PASSED":
+        if (worker.get("self_test") or {}).get("status") in USABLE_SELF_TEST:
             worker["status"] = "READY"
         else:
             # Unknown readiness after quarantine: force a fresh self-test.
@@ -658,7 +659,7 @@ def control_node(node_id: str, command: NodeAction):
         worker.update({"desired_state": "DISABLED", "status": "OFFLINE"})
     elif command.action == "enable":
         worker.pop("desired_state", None)
-        worker["status"] = "READY" if (worker.get("self_test") or {}).get("status") == "PASSED" else "ERROR"
+        worker["status"] = "READY" if (worker.get("self_test") or {}).get("status") in USABLE_SELF_TEST else "ERROR"
     elif command.action == "restart":
         worker["desired_state"] = "RESTARTING"
         worker["status"] = "UPDATING"

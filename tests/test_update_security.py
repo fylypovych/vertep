@@ -330,7 +330,7 @@ def test_signed_update_switches_runtime_images_and_host_executors():
     assert 'ln -sfn "$ROOT/scripts/vertep" /usr/local/bin/vertep' not in command
     assert "X-Vertep-Internal-Key" in command
     assert "cleanup_stale_compose_replacements" in command
-    assert command.index("cleanup_stale_compose_replacements", command.index("apply-update)")) < command.index('missing_infra=()')
+    assert command.index("cleanup_stale_compose_replacements", command.index("apply-update)")) < command.index('compose_with_progress up -d --no-deps postgres redis')
     assert 'up -d --force-recreate --no-deps --remove-orphans' in command
     assert command.count('source "$ROOT/.env"') >= 3
     assert '--exclude=releases' in command and '--exclude=current' in command

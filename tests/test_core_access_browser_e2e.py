@@ -108,9 +108,13 @@ def resources(ctx):
 
 @pytest.mark.parametrize("role,mode,expected", CELLS)
 @pytest.mark.parametrize("resource", sorted(VIEWS))
-def test_browser_role_state_resource_matrix(access_backend, tmp_path, role, mode, expected, resource):
+def test_browser_role_state_resource_matrix(access_backend, tmp_path, monkeypatch, role, mode, expected, resource):
     ctx = access_backend
     probe = PROBES[resource](ctx)
+    # GET /api/brands lists only assigned brands (#643): give the moderator those of the probe.
+    users = json.loads(os.environ["USERS_JSON"])
+    users["reader"]["brands"] = sorted({c.brand_id for c in store.repository.list_channels()})
+    monkeypatch.setenv("USERS_JSON", json.dumps(users))
     set_system_state(SystemState(mode), "Browser access acceptance")
     context, page = ctx["login"](role)
     try:

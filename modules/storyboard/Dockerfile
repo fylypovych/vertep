@@ -15,4 +15,7 @@ USER 65532
 
 EXPOSE 8080
 
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD python -c 'import os, urllib.request; urllib.request.urlopen("http://127.0.0.1:%s/health" % os.environ.get("PORT", "8080"), timeout=3).close()' || exit 1
+
 CMD ["python", "storyboard_module.py"]

@@ -4,6 +4,8 @@ import stat
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
+
 from adapters.comfyui import ComfyUIAdapter
 from core.dispatcher import available_worker, current_tested_capabilities
 from core.version import WORKER_API
@@ -191,3 +193,171 @@ def test_worker_keeps_last_confirmed_provider_config(monkeypatch, tmp_path):
 
     snapshot.write_text(json.dumps({"config": accepted, "revision": "invalid"}))
     assert service._provider_snapshot(snapshot) == {}
+
+
+def test_required_module_failure_is_not_reported_as_passed(monkeypatch):
+    from worker import service
+    plan = {"schema": 2, "system_components": ["worker"],
+            "selected_modules": ["image"], "capabilities": []}
+    monkeypatch.setattr(service, "effective_modules", lambda *_: {"image"})
+    def fail(*_):
+        raise TimeoutError("cold checkpoint timed out")
+    monkeypatch.setattr(service, "_probe_module", fail)
+    receipt = service.worker_self_test({"gpu_available": True}, plan=plan)
+    assert receipt["module_results"]["image"]["status"] == "FAILED"
+    assert receipt["status"] == "DEGRADED"
+    assert "image" in receipt["error"]
+
+
+def test_failed_module_stops_only_its_own_tasks():
+    now = datetime.now(timezone.utc)
+    worker = {"worker_api": WORKER_API, "status": "READY", "last_seen": now.isoformat(),
+              "capabilities": ["text_generation", "image_generation"],
+              "allowed_capabilities": ["text_generation", "image_generation"],
+              "self_test": {"status": "DEGRADED", "checked_at": now.isoformat(), "module_results": {
+                  "text": {"status": "PASSED"}, "image": {"status": "FAILED"}}}}
+    assert current_tested_capabilities(worker, now) == {"text_generation"}
+    worker["self_test"]["status"] = "FAILED"  # the Worker itself is broken: nothing runs
+    assert current_tested_capabilities(worker, now) == set()
+
+
+def test_gpu_p_uses_matching_cuda_allocator_and_gates_dispatch(monkeypatch):
+    from worker import service
+    import subprocess
+    import httpx
+
+    monkeypatch.setenv("COMFYUI_URL", "http://comfyui:8188")
+    monkeypatch.delenv("CUDA_VERSION", raising=False)
+    def run(args, **_):
+        stdout = ("NVIDIA GeForce RTX 3060 Laptop GPU, 6144, 578, 51, 12, 550.54.14, 8.6"
+                  if len(args) > 1 else "CUDA Version: 13.0")
+        return subprocess.CompletedProcess(args, 0, stdout=stdout)
+    monkeypatch.setattr(service.subprocess, "run", run)
+    device = {"type": "cuda", "name": "cuda:0 NVIDIA GeForce RTX 3060 Laptop GPU : cudaMallocAsync",
+              "vram_total": 6144*1048576, "vram_free": 4466*1048576}
+    def stats(url, **_):
+        return httpx.Response(200, json={"devices": [device]}, request=httpx.Request("GET", url))
+    monkeypatch.setattr(service.httpx, "get", stats)
+    metrics = service.gpu_info()
+    assert metrics["free_vram_mb"] == metrics["gpus"][0]["free_vram_mb"] == 4466
+    assert metrics["cuda_version"] == "13.0"
+    now = datetime.now(timezone.utc)
+    worker = {**metrics, "worker_api": WORKER_API, "node_name": "gpu-01", "status": "READY",
+              "last_seen": now.isoformat(), "capabilities": ["image_generation"],
+              "allowed_capabilities": ["image_generation"], "supported_workflows": ["*"],
+              "self_test": _image_receipt(now), "tested_capabilities": ["image_generation"]}
+    assert available_worker([worker], job(), min_vram_mb=4096)
+    assert not available_worker([worker], job(), min_vram_mb=5000)
+    device["name"] = "cuda:0 another GPU"
+    assert service.gpu_info()["free_vram_mb"] == 578
+    device["name"] = "cuda:0 NVIDIA GeForce RTX 3060 Laptop GPU"
+    device["vram_free"] = 7000*1048576
+    assert service.gpu_info()["free_vram_mb"] == 578
+
+
+def test_comfyui_light_probe_does_not_change_default_workflow(monkeypatch):
+    from adapters.comfyui import ComfyUIAdapter
+    import httpx
+
+    monkeypatch.setenv("DEMO_MODE", "false")
+    monkeypatch.setenv("WORKFLOWS_ROOT", str(Path("workflows").resolve()))
+    adapter = ComfyUIAdapter()
+    sent = []
+    monkeypatch.setattr(adapter, "submit", lambda workflow: sent.append(workflow) or {"prompt_id": "p"})
+    monkeypatch.setattr(adapter, "wait_for_result", lambda _id: {"outputs": {"1": {
+        "images": [{"filename": "test.png"}]}}})
+    monkeypatch.setattr("adapters.comfyui.httpx.get", lambda *_, **__: httpx.Response(
+        200, content=b"image" * 10, request=httpx.Request("GET", "http://comfyui/view")))
+    adapter.generate_self_test("workflows/image/demo.json")
+    adapter.generate_output("workflows/image/demo.json", "ordinary")
+    assert sent[0]["3"]["inputs"]["steps"] == 2
+    assert sent[0]["5"]["inputs"]["width"] == 512
+    assert sent[1]["3"]["inputs"]["steps"] == 20
+
+
+@pytest.mark.parametrize("probe_status", ["PASSED", "DEGRADED"])
+@pytest.mark.parametrize("core_state", ["READY", "OFFLINE", "DRAINING", "ERROR", "UPDATING"])
+def test_periodic_slow_probe_keeps_real_worker_loop_heartbeating(monkeypatch, tmp_path, core_state, probe_status):
+    import copy
+    import threading
+    from types import SimpleNamespace
+    from worker import service, application_supervisor, module_runtime
+
+    started = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+    beats = []
+    claims = []
+    calls = 0
+    pauses = 0
+
+    def probe(*_):
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            started.set()
+            try:
+                assert release.wait(5)
+            finally:
+                finished.set()
+        return {"status": probe_status, "module_results": {"image": {"status": "PASSED"}}}
+
+    class Client:
+        def __init__(self, **_):
+            self.headers = {}
+        def __enter__(self):
+            return self
+        def __exit__(self, *_):
+            pass
+        def post(self, url, json):
+            if url.endswith("/heartbeat"):
+                if not worker_transition_allowed(core_state, json["status"]):
+                    # CORE refuses BUSY from every state except READY and BUSY.
+                    detail = f"Illegal worker state transition: {core_state} -> {json['status']}"
+                    return service.httpx.Response(409, json={"detail": detail},
+                                                  request=service.httpx.Request("POST", url))
+                beats.append(copy.deepcopy(json))
+                assert started.wait(2)
+                assert not finished.is_set()
+            elif url.endswith("/claim"):
+                claims.append(url)
+            return SimpleNamespace(status_code=200, json=lambda: {
+                "configuration": {"allowed_capabilities": ["image_generation"]}},
+                raise_for_status=lambda: None)
+
+    class StopLoop(BaseException):
+        pass
+
+    def pause(_):
+        nonlocal pauses
+        pauses += 1
+        if len(beats) >= 3 or pauses >= 6:
+            raise StopLoop()
+
+    monkeypatch.setenv("CORE_ADDRESS", "http://localhost:8080")
+    monkeypatch.setenv("NODE_CONFIG_PATH", str(tmp_path / "node.json"))
+    monkeypatch.setenv("SELF_TEST_INTERVAL_SECONDS", "0")
+    monkeypatch.setattr(service, "gpu_info", lambda: {
+        "gpu_available": True, "gpu_name": "GPU", "vram_mb": 6144})
+    monkeypatch.setattr(service, "worker_self_test", probe)
+    monkeypatch.setattr(service, "enroll", lambda *_: "test-token")
+    monkeypatch.setattr(service, "renew_if_needed", lambda *_: "test-token")
+    monkeypatch.setattr(service, "refresh_node_token", lambda *_: "test-token")
+    monkeypatch.setattr(service, "text_model_catalog", lambda: [])
+    monkeypatch.setattr(service, "detect_hardware_capabilities", lambda *_: ["image_generation"])
+    monkeypatch.setattr(service, "read_synced_allowed_capabilities", lambda *_: ["image_generation"])
+    monkeypatch.setattr(service, "save_synced_node_config", lambda *_, **__: None)
+    monkeypatch.setattr(service, "module_probe_names", lambda: {"image"})
+    monkeypatch.setattr(module_runtime, "inventory", lambda: [])
+    monkeypatch.setattr(application_supervisor, "enabled", lambda: False)
+    monkeypatch.setattr(service.httpx, "Client", Client)
+    monkeypatch.setattr(service, "time", SimpleNamespace(monotonic=lambda: 100.0, sleep=pause))
+    try:
+        with pytest.raises(StopLoop):
+            service.main()
+        assert len(beats) == 3
+        assert all(beat["status"] == ("BUSY" if core_state == "READY" else "READY") for beat in beats)
+        assert not claims
+    finally:
+        release.set()
+        assert finished.wait(2)

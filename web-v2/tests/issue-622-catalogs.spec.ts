@@ -102,3 +102,24 @@ test('Brands can recover separate character and moderator errors without silent 
   await expect(page.getByTestId('brand-moderators-error')).toHaveCount(0);
   expect(legacyCalls).toBe(0);
 });
+
+test('MC dashboard counts BUSY workers and Escape dismisses the new-job dialog (#643)', async ({ page }) => {
+  await page.route('**/api/workers', route => route.fulfill({ json: [
+    { node_id: 'busy-worker', status: 'BUSY', is_core_local: true, capabilities: ['text'] },
+    { node_id: 'offline-worker', status: 'OFFLINE', is_core_local: false, capabilities: ['image'] },
+  ] }));
+  await page.goto('/mc');
+  await expect(page.getByTestId('stat-workers')).toContainText('1');
+  const topology = page.getByTestId('architecture');
+  await expect(topology.getByText('(text)', { exact: true })).toBeVisible();
+  await expect(topology.getByText('(image)', { exact: true })).toHaveCount(0);
+
+  await page.goto('/mc/jobs');
+  await page.getByTestId('create-job-button').click();
+  const dialog = page.getByTestId('create-job-modal');
+  await dialog.getByTestId('job-topic-input').fill('Відмінити чернетку');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await page.getByTestId('create-job-button').click();
+  await expect(dialog.getByTestId('job-topic-input')).toHaveValue('');
+});

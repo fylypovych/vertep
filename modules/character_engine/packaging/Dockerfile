@@ -16,5 +16,8 @@ COPY modules/character_engine/*.py modules/character_engine/
 COPY modules/character_engine/extension/ modules/character_engine/extension/
 USER 65532:65532
 EXPOSE 8080/tcp
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD python -c 'import urllib.request; from modules.character_engine.module_app import _local_container_ipv4; urllib.request.build_opener(urllib.request.ProxyHandler({})).open("http://%s:8080/health" % _local_container_ipv4(), timeout=3).close()' || exit 1
+
 ENTRYPOINT ["python", "-m", "modules.character_engine.module_app"]
 CMD []

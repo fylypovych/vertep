@@ -296,7 +296,7 @@ def _tts_slot_local() -> dict[str, Any]:
     tts_name = os.getenv("TTS_PROVIDER", "none").lower().strip()
     provider = providers_mod._make_tts(tts_name)
     tts_backend = getattr(provider, "provider", tts_name) or tts_name
-    tts_configured = bool(provider.configured())
+    tts_configured = bool(provider.configured()) or (tts_name == "piper" and bool(os.getenv("TTS_URL", "").strip()))
 
     explicit_options = getattr(providers_mod, "TTS_OPTIONS", None)
     if isinstance(explicit_options, (list, tuple)):

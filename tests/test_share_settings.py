@@ -74,7 +74,7 @@ def test_sign_in_password_change_and_delete_sync_smb(config_root, monkeypatch):
     assert nt_hash("Initial-pass-1") in smbpasswd and nt_hash("Editor-pass-1") in smbpasswd
     # A brand-scoped moderator with no brands sees an empty view, the administrator everything.
     views = (samba_root() / "views").read_text().splitlines()
-    assert "vts20000 . ." in views and not any(line.startswith("vts20001") for line in views)
+    assert "vts20000 . ." in views and [line for line in views if line.startswith("vts20001 ")] == ["vts20001 library -"]
     assert set_account_password("chief", "Changed-pass-2")
     assert nt_hash("Changed-pass-2") in (samba_root() / "smbpasswd").read_text()
     forget_user("chief")
@@ -112,3 +112,38 @@ def test_moderator_view_holds_only_its_brands(config_root):
 def test_unknown_role_gets_no_smb_account(config_root):
     remember_password("guest", "Guest-pass-1", "viewer")
     assert share_settings()["users"] == []
+
+def test_update_scope_is_rendered_without_library_claim(config_root):
+    from core.share_settings import update_role
+    remember_password("mod", "example", "admin")
+    update_role("mod", "moderator", brands=["new-brand"])
+    assert (samba_root() / "views").read_text().splitlines() == [
+        "vts20000 library -", "vts20000 brands/new-brand assets/brands/new-brand"
+    ]
+    update_role("mod", "moderator", brands=[])
+    assert (samba_root() / "views").read_text().splitlines() == ["vts20000 library -"]
+
+
+def test_samba_removes_legacy_ollama_keys_before_serving(tmp_path):
+    import subprocess
+    from pathlib import Path
+
+    share = tmp_path / "share"
+    ollama = share / "models" / "ollama"
+    nested = ollama / "models"
+    nested.mkdir(parents=True)
+    (ollama / "id_ed25519").touch()
+    (nested / "id_ed25519.pub").touch()
+    blob = nested / "keep-model"
+    blob.touch()
+    outside = tmp_path / "outside"
+    outside.touch()
+    (ollama / "id_ed25519.old").symlink_to(outside)
+
+    entrypoint = (Path(__file__).resolve().parents[1] / "docker/samba/entrypoint.sh").read_text()
+    cleanup = entrypoint.split("# Only model data", 1)[1].split("cat > /etc/samba/smb.conf", 1)[0]
+    cleanup = cleanup.split("\n", 1)[1]
+    subprocess.run(["sh", "-ec", 'SHARE="$1"\n' + cleanup, "clean-ollama", str(share)], check=True)
+    assert not list(ollama.rglob("id_ed25519*"))
+    assert blob.is_file() and outside.is_file()
+    assert "veto files = /.vertep/id_ed25519*/" in entrypoint

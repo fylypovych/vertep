@@ -82,6 +82,7 @@ def test_moderator_view_shows_only_own_brands(temp_samba_root, monkeypatch):
     lines.sort()
 
     expected = [
+        "vts20001 library -",
         "vts20001 library/brand-a library/brand-a",
         "vts20001 library/brand-a-alias library/brand-a-alias",
         "vts20001 brands/brand-a assets/brands/brand-a",
@@ -108,6 +109,7 @@ def test_moderator_with_multiple_brands(temp_samba_root, monkeypatch):
     lines.sort()
 
     expected = [
+        "vts20002 library -",
         "vts20002 library/brand-a library/brand-a",
         "vts20002 library/brand-a-alias library/brand-a-alias",
         "vts20002 library/brand-b library/brand-b",
@@ -120,7 +122,7 @@ def test_moderator_with_multiple_brands(temp_samba_root, monkeypatch):
 
 
 def test_moderator_with_no_brands_gets_empty_view(temp_samba_root):
-    """Moderator with no brands gets empty view (no lines)."""
+    """Moderator without assigned brands sees an empty, private library root."""
     from core.share_settings import _view_lines
 
     item = {
@@ -132,7 +134,7 @@ def test_moderator_with_no_brands_gets_empty_view(temp_samba_root):
     }
 
     lines = _view_lines("mod@vertep", item).strip()
-    assert lines == ""
+    assert lines == "vts20003 library -"
 
 
 def test_moderator_cannot_see_foreign_brand_folders(temp_samba_root, monkeypatch):

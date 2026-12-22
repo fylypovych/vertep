@@ -8,6 +8,8 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .version import USABLE_SELF_TEST
+
 _lock = threading.RLock()
 _ACTIVE_PHASES = {"DRAINING", "UPDATING", "SELF_TESTING"}
 
@@ -324,7 +326,7 @@ def _rollback_confirmed(rollout: dict, node: dict, record: dict) -> bool:
     test = record.get("self_test") or {}
     request = node.get("self_test_request")
     return (record.get("version") == node.get("previous_version")
-            and test.get("status") == "PASSED"
+            and test.get("status") in USABLE_SELF_TEST
             and str(test.get("checked_at", "")) >= str(node.get("phase_started_at", ""))
             and isinstance(request, dict)
             and request.get("operation_id") == rollout.get("operation_id")
@@ -475,7 +477,8 @@ def reconcile_rollout(workers: dict[str, dict]) -> dict:
                      and str(test.get("checked_at", "")) >= str(active.get("phase_started_at", "")))
             if not bound:
                 worker["self_test_requested_at"] = _now()
-            if bound and test.get("status") == "FAILED":
+            # An update that leaves a selected module broken is rolled back.
+            if bound and test.get("status") in {"FAILED", "DEGRADED"}:
                 active.update({"phase": "FAILED", "error": test.get("error", "Self-test failed")})
                 return _begin_rollback(rollout, workers, active["error"])
             if bound and test.get("status") == "PASSED":

@@ -68,9 +68,14 @@ def create_brand(config: BrandConfig):
 
 
 @router.get("/api/brands", dependencies=[require_module("brands")])
-def brands():
+def brands(request: Request):
     from ..brand_store import list_brands
-    return _brand_call(list_brands)
+    records = _brand_call(list_brands)
+    identity = getattr(request.state, "vertep_identity", None)
+    if identity and identity[1] == "admin":
+        return records
+    allowed = getattr(request.state, "vertep_brands", None) or set()
+    return [record for record in records if record.get("id") in allowed]
 
 
 @router.post("/api/brands/migrate-to-module", dependencies=[require_module("brands")])

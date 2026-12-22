@@ -122,6 +122,19 @@ def create_modular_plan(inventory: dict, node_kind: str, version: str,
     return plan
 
 
+def sync_plan_for_release(plan: dict, inventory: dict, version: str) -> dict:
+    """Refresh applied-plan metadata without granting or changing capabilities."""
+    if not verify_plan(plan):
+        raise ValueError("Invalid applied deployment plan")
+    known = set(inventory["core"]) | set(inventory["worker"])
+    retired = RETIRED_SERVICES - known
+    updated = {**plan, "version": version,
+               "services": [service for service in plan["services"] if service not in retired]}
+    updated.pop("sha256")
+    updated["sha256"] = _plan_digest(updated)
+    return updated
+
+
 def deployment_request_fields(plan: dict) -> dict:
     """Project the plan identity and selection onto a host deployment request."""
     if plan.get("schema") != 2:

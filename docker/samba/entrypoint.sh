@@ -20,6 +20,19 @@ chmod 0755 "$SHARE" "$SHARE/library"
 chgrp "$GROUP" "$SHARE/inbox"
 chmod 2775 "$SHARE/inbox"
 
+# Only model data belongs in the shared Ollama directory. Remove obsolete
+# credentials before starting smbd, without traversing share symlinks.
+if [ ! -L "$SHARE/models" ] && [ ! -L "$SHARE/models/ollama" ]; then
+  for model_dir in "$SHARE/models/ollama" "$SHARE/models/ollama/models"; do
+    [ -d "$model_dir" ] && [ ! -L "$model_dir" ] || continue
+    for legacy_key in "$model_dir"/id_ed25519*; do
+      if [ -f "$legacy_key" ] || [ -L "$legacy_key" ]; then
+        rm -f -- "$legacy_key"
+      fi
+    done
+  done
+fi
+
 cat > /etc/samba/smb.conf <<EOF
 [global]
    server role = standalone server
@@ -52,7 +65,7 @@ cat > /etc/samba/smb.conf <<EOF
    force group = $GROUP
    create mask = 0664
    directory mask = 2775
-   veto files = /.vertep/
+   veto files = /.vertep/id_ed25519*/
    hide dot files = yes
    include = /etc/samba/admins.conf
 EOF
@@ -89,6 +102,10 @@ build_views() {
       continue
     fi
     case "$link/$target" in */../*|../*|*/..|/*) continue ;; esac  # never leave the share
+    if [ "$link" = "library" ] && [ "$target" = "-" ]; then
+      mkdir -p "/views/$name/library"
+      continue
+    fi
     mkdir -p "/views/$name/$(dirname "$link")"
     ln -sfn "$SHARE/$target" "/views/$name/$link"
   done < "$CONF/views"

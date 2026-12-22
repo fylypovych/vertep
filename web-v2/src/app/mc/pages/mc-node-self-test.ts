@@ -1,6 +1,7 @@
 const labels = {
   ok: 'Пройдено',
   fail: 'Не пройдено',
+  degraded: 'Працює з проблемами',
   skip: 'Пропущено',
   pending: 'Очікує перевірки',
   notReady: 'Не готовий',
@@ -16,6 +17,7 @@ function result(value: unknown): Result {
   const key = typeof value === 'string' ? value.trim().toUpperCase() : value;
   if (key === true || key === 'OK' || key === 'PASSED' || key === 'PASS') return 'ok';
   if (key === false || key === 'FAILED' || key === 'FAIL' || key === 'ERROR') return 'fail';
+  if (key === 'DEGRADED') return 'degraded';
   if (key === 'SKIP' || key === 'SKIPPED') return 'skip';
   if (key === 'PENDING' || key === 'RUNNING' || key === 'PENDING_SELF_TEST') return 'pending';
   if (key === 'NOT_READY') return 'notReady';

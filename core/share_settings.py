@@ -108,8 +108,11 @@ def _view_lines(login: str, item: dict) -> str:
         return f"{item['unix']} . .\n"
     from .security import user_brands
     folders = _brand_folders()
-    lines = []
-    for brand in sorted(user_brands(login, role) or ()):
+    brands = item.get("brands")
+    if brands is None:  # Existing accounts predate explicit scope snapshots.
+        brands = user_brands(login, role)
+    lines = [f"{item['unix']} library -\n"]
+    for brand in sorted(brands or ()):
         # Only folders the registry gave to this brand_id: a look-alike name of another
         # brand never lands in this view.
         lines += [f"{item['unix']} library/{name} library/{name}\n" for name in sorted(folders.get(brand, []))]
@@ -166,7 +169,7 @@ def remember_password(user: str, password: str, role: str = "admin") -> None:
         _render(accounts)
 
 
-def update_role(user: str, role: str) -> None:
+def update_role(user: str, role: str, *, brands: list[str] | None = None) -> None:
     with _lock:
         accounts = _accounts()
         if user not in accounts:
@@ -175,6 +178,10 @@ def update_role(user: str, role: str) -> None:
             accounts.pop(user)
         else:
             accounts[user]["role"] = role
+            if role == "moderator" and brands is not None:
+                accounts[user]["brands"] = sorted(set(brands))
+            else:
+                accounts[user].pop("brands", None)
         _render(accounts)
 
 

@@ -153,9 +153,10 @@ def update_user(username: str, payload: dict, request: Request):
     new_role = _normalize_role(record.get("role", "moderator")) or "moderator"
     if password_changed:
         _remember_share_password(username, payload["password"])
-    else:
-        from core.share_settings import update_role
-        update_role(username, new_role)  # #573: the SMB view follows the role and brands
+    from core.share_settings import update_role
+    # Use the exact validated scope saved by this request, including an empty
+    # assignment and updates that also change credentials.
+    update_role(username, new_role, brands=record.get("brands", []))
     if new_role != previous_role or password_changed:
         revoke_user_sessions(username)
     return next(item for item in _listing() if item["user"] == username)

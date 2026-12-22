@@ -103,3 +103,21 @@ def test_moderators_cannot_manage_accounts_and_admin_cannot_lock_itself_out(setu
     assert boss.put("/api/settings/users/boss", json={"role": "moderator"}).status_code == 409
     assert boss.delete("/api/settings/users/boss").status_code == 409
     assert admin.put("/api/settings/users/root", json={"role": "moderator"}).status_code == 409  # installation admin
+
+
+def test_smb_brands_change_on_account_update_without_relogin(setup):
+    admin = setup["client"]("root", "admin")
+    assert admin.post("/api/settings/users", json={
+        "user": "anna", "role": "moderator", "brands": ["brand-a"],
+        "password": "anna-password-123",
+    }).status_code == 200
+    view = setup["config"] / "samba" / "views"
+    assert "brands/brand-a assets/brands/brand-a" in view.read_text()
+    assert admin.put("/api/settings/users/anna", json={"brands": ["brand-b"]}).status_code == 200
+    assert view.read_text().splitlines() == [
+        "vts20000 library -", "vts20000 brands/brand-b assets/brands/brand-b"
+    ]
+    assert admin.put("/api/settings/users/anna", json={"role": "admin"}).status_code == 200
+    assert view.read_text() == "vts20000 . .\n"
+    assert admin.put("/api/settings/users/anna", json={"role": "moderator", "brands": []}).status_code == 200
+    assert view.read_text() == "vts20000 library -\n"

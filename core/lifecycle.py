@@ -51,6 +51,17 @@ def _redispatch_after_restart() -> None:
             executor.submit(_prepare_and_dispatch, recovered_job)
 
 
+async def _maintain_checkpoint_uploads() -> None:
+    from .comfyui_checkpoint import cleanup_configured_uploads
+
+    while True:
+        try:
+            await asyncio.to_thread(cleanup_configured_uploads)
+        except OSError:
+            logging.getLogger(__name__).exception("Checkpoint upload cleanup failed")
+        await asyncio.sleep(3600)
+
+
 @asynccontextmanager
 async def lifespan(_app):
     # i.0.0.4.12: a failure keeps the file and stays visible; the store is not replaced.
@@ -186,6 +197,7 @@ async def lifespan(_app):
                 await asyncio.to_thread(stop_private)
             await asyncio.to_thread(_stop_telegram_polling)
 
+    checkpoint_task = asyncio.create_task(_maintain_checkpoint_uploads())
     telegram_task = asyncio.create_task(supervise_telegram())
     crl_task = asyncio.create_task(_refresh_node_crl()) if mtls_required else None
     try:
@@ -193,6 +205,9 @@ async def lifespan(_app):
     finally:
         if crl_task is not None:
             crl_task.cancel()
+        checkpoint_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await checkpoint_task
         watchdog_task.cancel()
         module_setup_task.cancel()
         telegram_task.cancel()

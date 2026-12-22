@@ -60,7 +60,7 @@ from worker.enrollment import (  # noqa: F401
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
-from core.version import WORKER_API
+from core.version import USABLE_SELF_TEST, WORKER_API
 
 logger = configure_logging("worker")
 pending_logs: list[dict] = []
@@ -102,8 +102,12 @@ def _probe_module(module: str, metrics: dict, adapter: ComputeProvider | None) -
         adapter = adapter or providers.compute()
         require_image_model(adapter)
         make_room("image")
-        data, _, kind = adapter.generate_output(os.getenv("SELF_TEST_WORKFLOW", "workflows/image/demo.json"),
-                                                 "Vertep worker self-test", "image")
+        workflow = os.getenv("SELF_TEST_WORKFLOW", "workflows/image/demo.json")
+        probe = getattr(adapter, "generate_self_test", None)
+        if callable(probe) and workflow == "workflows/image/demo.json":
+            data, _, kind = probe(workflow)
+        else:
+            data, _, kind = adapter.generate_output(workflow, "Vertep worker self-test", "image")
         if kind != "image" or len(data) < 16:
             raise RuntimeError("Image workflow returned no image")
         return {"kind": kind, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
@@ -195,6 +199,10 @@ def worker_self_test(metrics: dict, adapter: ComputeProvider | None = None, *, p
                "module_results": module_results}
     if status == "FAILED":
         receipt["error"] = "The applied schema-2 plan does not contain a system Worker"
+    else:
+        failed = sorted(name for name, result in module_results.items() if result["status"] == "FAILED")
+        if failed:
+            receipt.update(status="DEGRADED", error=f"Required module self-test did not pass: {', '.join(failed)}")
     return receipt
 
 
@@ -336,6 +344,17 @@ def _executor_resolves(key: str, value: str) -> bool:
         from core.engine_config import verify_effective_engine
         return verify_effective_engine(engine=engine, require_native_ffmpeg=True)["ready"] is True
     if key == "TTS_PROVIDER":
+        if expected == "piper":
+            # Voice tasks use the hybrid service, not a local Piper binary.
+            url = os.getenv("TTS_URL", "http://tts:8090").rstrip("/")
+            try:
+                response = httpx.get(f"{url}/voices", timeout=3)
+                response.raise_for_status()
+                catalog = response.json()
+            except (httpx.HTTPError, ValueError):
+                return False
+            advertised = catalog.get("providers") if isinstance(catalog, dict) else None
+            return isinstance(advertised, list) and "piper" in advertised
         provider = registry.tts()
         if str(getattr(provider, "provider", "") or "").strip().lower() != expected:
             return False
@@ -484,6 +503,26 @@ def _sync_provider_config(control: dict, snapshot_path: Path) -> None:
                 logger.warning("Could not remove temporary provider configuration")
 
 
+def _refresh_piper_audio_receipt(receipt: dict, control: dict) -> None:
+    """The revision-bound Worker probe of /voices is positive audio evidence.
+
+    A previous 'tts_disabled' receipt must not block preview until the next
+    full (possibly GPU-heavy) self-test. Do not refresh the whole receipt's
+    timestamp or upgrade unrelated failed modules.
+    """
+    config = control.get("provider_config")
+    if (_PROVIDER_ACTIVATION_ERROR or not isinstance(config, dict)
+            or config.get("TTS_PROVIDER") != "piper"
+            or os.getenv("TTS_PROVIDER") != "piper"
+            or control.get("provider_config_revision") != _PROVIDER_CONFIG_REVISION):
+        return
+    if "speech_synthesis" not in node_capabilities():
+        return
+    results = receipt.get("module_results", {})
+    if results.get("audio", {}).get("reason") == "tts_disabled":
+        results["audio"] = {"status": "PASSED", "evidence": {"provider": "piper", "source": "voices"}}
+
+
 def executor_provider_config() -> dict[str, str]:
     """Effective non-secret provider selection of this executor (Issue i.0.0.1.17).
 
@@ -612,6 +651,47 @@ def publisher_readiness() -> dict:
         name: reason for name, reason in sorted(reasons.items()) if name not in ready}}
 
 
+def _comfy_cuda_metrics(info: dict) -> None:
+    """Use actual CUDA allocator telemetry only for an unambiguous local card.
+
+    Under GPU-P/WDDM NVML reports host accounting, not necessarily CUDA's
+    available allocation. Do not mix devices, sum VRAM, or trust a remote
+    generator with coincidentally the same GPU model.
+    """
+    from urllib.parse import urlsplit
+
+    origin = os.getenv("COMFYUI_URL", "http://localhost:8188").rstrip("/")
+    if (info.get("gpu_count") != 1
+            or os.getenv("VERTEP_COMPUTE_PROVIDER", "").strip().lower() == "comfyui-distributed"):
+        return
+    try:
+        if urlsplit(origin).hostname not in {"localhost", "127.0.0.1", "::1", "comfyui", "host.docker.internal"}:
+            return
+        response = httpx.get(origin + "/system_stats", timeout=2, trust_env=False)
+        response.raise_for_status()
+        stats = response.json()
+        devices = stats["devices"]
+        if not isinstance(devices, list) or len(devices) != 1:
+            return
+        device = devices[0]
+        if device.get("type") != "cuda":
+            return
+        name = re.sub(r"^cuda:\d+\s+", "", str(device.get("name", ""))).split(" : ", 1)[0].strip()
+        if name != info["gpu_name"]:
+            return
+        total, free = device["vram_total"], device["vram_free"]
+        if (type(total) is not int or type(free) is not int or not 0 <= free <= total
+                or abs(total // 1048576 - info["vram_mb"]) > 64):
+            return
+        available = min(free // 1048576, info["vram_mb"])
+        info["free_vram_mb"] = info["gpus"][0]["free_vram_mb"] = available
+        version = str(stats.get("system", {}).get("cuda_version", ""))
+        if re.fullmatch(r"\d+\.\d+(?:\.\d+)?", version):
+            info["cuda_version"] = version
+    except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
+        return
+
+
 def gpu_info() -> dict:
     info = {"gpu_name": os.getenv("GPU_NAME", "unknown"),
             "gpu_count": int(os.getenv("GPU_COUNT", "0")),
@@ -637,6 +717,18 @@ def gpu_info() -> dict:
                          "gpu_profile": profile["profile_id"], "gpu_available": True})
     except (OSError, ValueError, IndexError, subprocess.SubprocessError):
         logger.warning("nvidia-smi metrics unavailable")
+    if info["gpu_available"]:
+        _comfy_cuda_metrics(info)
+        if info["cuda_version"] == "unknown":
+            try:
+                # The driver reports its maximum supported CUDA version.
+                output = subprocess.run(["nvidia-smi"], check=True, capture_output=True,
+                                        text=True, timeout=2).stdout
+                match = re.search(r"CUDA Version:\s*(\d+\.\d+)", output)
+                if match:
+                    info["cuda_version"] = match.group(1)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass
     return info
 
 
@@ -939,7 +1031,7 @@ def main() -> None:
     adapter = providers.compute()
     self_test = worker_self_test(metrics, adapter)
     payload["self_test"] = self_test
-    if self_test["status"] != "PASSED":
+    if self_test["status"] not in USABLE_SELF_TEST:
         payload["status"] = "ERROR"
     pool = ThreadPoolExecutor(max_workers=1)
     future = None
@@ -972,7 +1064,9 @@ def main() -> None:
         next_voice_catalog = 0.0
         workflow_execution_enabled = False
         active_self_test_request: dict | None = None
-        next_self_test = time.monotonic() + (15 if self_test["status"] != "PASSED"
+        self_test_future = None
+        self_test_request = None
+        next_self_test = time.monotonic() + (15 if self_test["status"] not in USABLE_SELF_TEST
                                              else float(os.getenv("SELF_TEST_INTERVAL_SECONDS", "300")))
         while True:
             try:
@@ -1025,12 +1119,22 @@ def main() -> None:
                 payload["provider_config_revision"] = _PROVIDER_CONFIG_REVISION
                 payload["provider_activation_error"] = _PROVIDER_ACTIVATION_ERROR
                 payload["provider_engine_revision"] = executor_engine_revision()
-                if _no_work_running(future, photo_claimed) and time.monotonic() >= next_self_test:
-                    payload["self_test"] = bind_self_test(
-                        worker_self_test(metrics, adapter),
-                        active_self_test_request, payload.get("version"))
-                    next_self_test = time.monotonic() + (15 if payload["self_test"]["status"] != "PASSED"
+                if self_test_future is not None and self_test_future.done():
+                    completed_probe, self_test_future = self_test_future, None
+                    try:
+                        receipt = completed_probe.result()
+                    except Exception as error:
+                        from core.logging_config import secret_redact
+                        receipt = {"status": "FAILED", "checked_at": datetime.now(timezone.utc).isoformat(),
+                                   "module_results": {}, "evidence": {},
+                                   "error": secret_redact(str(error))[:500]}
+                    payload["self_test"] = bind_self_test(receipt, self_test_request, payload.get("version"))
+                    next_self_test = time.monotonic() + (15 if payload["self_test"]["status"] not in USABLE_SELF_TEST
                                                          else float(os.getenv("SELF_TEST_INTERVAL_SECONDS", "300")))
+                if (self_test_future is None and _no_work_running(future, photo_claimed)
+                        and time.monotonic() >= next_self_test):
+                    self_test_request = active_self_test_request
+                    self_test_future = pool.submit(worker_self_test, dict(metrics), adapter)
                 # Package health is observed live, not inferred from a manifest
                 # or a successful probe preceding replacement of the module.
                 current_test = payload["self_test"]
@@ -1040,18 +1144,13 @@ def main() -> None:
                     **{name: result for name, result in current_test["module_results"].items()
                        if name in applied_module_ids},
                 }
-                if payload.get("self_test", {}).get("status") != "PASSED":
+                probe_failed = payload.get("self_test", {}).get("status") not in USABLE_SELF_TEST
+                if probe_failed:
+                    # Fail closed for work, but still process authenticated CORE
+                    # control, including restart/rollback to a known good runtime.
                     payload.update({"status": "ERROR", "current_job": None, "current_task": None})
-                    response = client.post(f"{core}/api/workers/heartbeat", json=payload)
-                    response.raise_for_status()
-                    control = response.json()
-                    _sync_provider_config(control, snapshot_path)
-                    workload_enabled = _sync_node_config(control, synced_path, payload, detected_capabilities)
-                    adapter = providers.compute()
-                    time.sleep(15)
-                    continue
-                if future is None:
-                    payload["status"] = worker_status(metrics, False)
+                elif future is None:
+                    payload["status"] = worker_status(metrics, False, busy=self_test_future is not None)
                 if future and future.done():
                     if photo_claimed is not None:
                         try:
@@ -1064,12 +1163,13 @@ def main() -> None:
                         if active_task and active_task.get("architecture_workflow"):
                             result.update(architecture_workflow=True, lease_id=active_task["lease_id"])
                         submit_result(client, core, result)
-                    payload.update({"current_job": None, "status": "READY"})
+                    payload.update({"current_job": None, "status": "ERROR" if probe_failed else
+                                    worker_status(metrics, False, busy=self_test_future is not None)})
                     payload["current_task"] = None
                     future = None
                     active_task = None
                     photo_claimed = None
-                if (claim_control_seen and workload_enabled and future is None
+                if (claim_control_seen and workload_enabled and future is None and self_test_future is None
                         and desired_state not in {"DRAINING", "QUARANTINED", "UPDATING", "ROLLBACK", "DISABLED", "RESTARTING", "REVOKED"}):
                     # Also check node status to prevent claims on DISABLED/RESTARTING/REVOKED
                     if payload.get("status") in {"DISABLED", "RESTARTING", "REVOKED", "OFFLINE", "ERROR", "QUARANTINED"}:
@@ -1141,6 +1241,12 @@ def main() -> None:
                             "acknowledged_at": datetime.now(timezone.utc).isoformat(),
                         }
                         heartbeat_response = client.post(f"{core}/api/workers/heartbeat", json=payload)
+                    elif (self_test_future is not None and payload["status"] == "BUSY"
+                            and str(detail).startswith("Illegal worker state transition")):
+                        # CORE accepts BUSY only from READY/BUSY. A background probe is not
+                        # a task, so an OFFLINE or DRAINING node must still be heard.
+                        payload["status"] = "READY"
+                        heartbeat_response = client.post(f"{core}/api/workers/heartbeat", json=payload)
                 heartbeat_response.raise_for_status()
                 control = heartbeat_response.json()
                 workload_enabled = _sync_node_config(control, synced_path, payload, detected_capabilities)
@@ -1158,24 +1264,25 @@ def main() -> None:
                 update_target = control.get("update_target_version")
                 rollback_target = control.get("rollback_target_version")
                 restart_operation_id = control.get("restart_operation_id")
-                if future is None and isinstance(control.get("provider_config"), dict):
+                if future is None and self_test_future is None and isinstance(control.get("provider_config"), dict):
                     # Issue i.0.0.1.17: the persisted switch reaches the executor
                     # that actually runs the task through the stock heartbeat
                     # channel — no new provider integration, no secret travels.
                     _sync_provider_config(control, snapshot_path)
+                    _refresh_piper_audio_receipt(payload["self_test"], control)
                     adapter = providers.compute()
                     payload["provider_config"] = executor_provider_config()
                 if control.get("model_command"):
                     handle_model_command(control.get("model_command"), core,
                                          payload["node_name"], client_options)
-                if desired_state == "ROLLBACK" and future is None:
+                if desired_state == "ROLLBACK" and future is None and self_test_future is None:
                     request_local_update(rollback_target or "previous", action="rollback")
                     payload["status"] = "UPDATING"
-                if desired_state == "RESTARTING" and future is None:
+                if desired_state == "RESTARTING" and future is None and self_test_future is None:
                     request_local_update(update_target or "current", action="restart",
                                          request_id=restart_operation_id)
                     payload["status"] = "UPDATING"
-                if update_target and future is None:
+                if update_target and future is None and self_test_future is None:
                     request_local_update(update_target)
                     desired_state = "UPDATING"
                     payload["status"] = "UPDATING"

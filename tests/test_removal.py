@@ -692,3 +692,21 @@ def test_delete_backups_only_targets_verified_parts_never_untracked_archives(ins
     assert not part.exists() and not (directory/"fixture.json").exists()
     assert (unknown/"operator-data").read_text() == "leave intact"
     assert key.read_bytes() == b"fixture key"
+
+
+def test_record_claims_rendered_active_units_but_not_modified_units(install):
+    host, *_ = install
+    active = host.root / "releases/0.0.6.36"
+    active.mkdir(parents=True)
+    (host.root / "current").symlink_to(active)
+    (active / "manifest.json").write_text('{"files": {}}')
+    service = "vertep-watchdog.service"
+    timer = "vertep-watchdog.timer"
+    for name, template in [(service, "ExecStart=@VERTEP_ROOT@/scripts/watchdog.py"), (timer, "OnBootSec=30s")]:
+        (active / name).write_text(template)
+        host.unit_path(name).write_text(template.replace("@VERTEP_ROOT@", str(host.root)))
+    recorded = r.record(host)["units"]
+    assert recorded[service] == r.digest(host.unit_path(service))
+    assert recorded[timer] == r.digest(host.unit_path(timer))
+    host.unit_path(service).write_text("locally modified")
+    assert r.record(host)["units"][service] == recorded[service]

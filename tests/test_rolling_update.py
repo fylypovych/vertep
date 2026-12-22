@@ -1,3 +1,5 @@
+import pytest
+
 from core.rolling_update import cancel_rollout, promote_rollout, reconcile_rollout, rollout_status, start_rollout
 
 
@@ -93,7 +95,8 @@ def test_rollout_rejects_parallel_operation(monkeypatch, tmp_path):
 # ── self-test binding to target version/time (Issue #53, #15) ───────────────
 
 
-def test_outdated_worker_failure_does_not_preempt_current_self_test(monkeypatch, tmp_path):
+@pytest.mark.parametrize("failed", ["FAILED", "DEGRADED"])
+def test_outdated_worker_failure_does_not_preempt_current_self_test(monkeypatch, tmp_path, failed):
     monkeypatch.setenv("UPDATE_STATE_DIR", str(tmp_path))
     start_rollout("2.0.0", ["gpu-1"])
     workers = {"gpu-1": {"node_name": "gpu-1", "status": "FREE", "version": "1.0.0",
@@ -101,10 +104,10 @@ def test_outdated_worker_failure_does_not_preempt_current_self_test(monkeypatch,
     reconcile_rollout(workers)
     workers["gpu-1"]["version"] = "2.0.0"
     reconcile_rollout(workers)
-    _inject_self_test(workers, "gpu-1", checked_at="2000-01-01T00:00:00+00:00", status="FAILED")
+    _inject_self_test(workers, "gpu-1", checked_at="2000-01-01T00:00:00+00:00", status=failed)
     reconcile_rollout(workers)
     assert rollout_status()["nodes"][0]["phase"] == "SELF_TESTING"
-    _inject_self_test(workers, "gpu-1", checked_at="2099-12-31T23:59:59+00:00", status="FAILED")
+    _inject_self_test(workers, "gpu-1", checked_at="2099-12-31T23:59:59+00:00", status=failed)
     reconcile_rollout(workers)
     assert rollout_status()["nodes"][0]["phase"] != "SELF_TESTING"
 

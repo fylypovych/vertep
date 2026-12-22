@@ -50,6 +50,29 @@ cleanup_stale_compose_replacements(){
     docker rm -f "$container_id" >/dev/null
   done < <(docker ps -a --filter "label=com.docker.compose.project=$project" --format '{{.ID}} {{.Names}}')
 }
+# Retired placeholders remain in signed Compose for historical rollback.
+# Compose --remove-orphans cannot remove a stopped service it still knows.
+cleanup_retired_containers(){
+  local project service id
+  project=$("${compose[@]}" config 2>/dev/null | sed -n 's/^name: *//p' | head -n1 || true)
+  [[ -n $project ]] || project=${COMPOSE_PROJECT_NAME:-vertep}
+  for service in dispatcher scheduler; do
+    # Match the exact Compose project, service and installation working directory.
+    # No force, no volumes and no removal of a running container.
+    while read -r id; do
+      [[ "$id" =~ ^[0-9a-f]{12,64}$ ]] || continue
+      docker rm "$id" >/dev/null || true
+    done < <(docker ps -a --filter "label=com.docker.compose.project=$project" \
+      --filter "label=com.docker.compose.service=$service" --filter "status=exited" \
+      --filter "label=com.docker.compose.project.working_dir=$ROOT" --format '{{.ID}}')
+    while read -r id; do
+      [[ "$id" =~ ^[0-9a-f]{12,64}$ ]] || continue
+      docker rm "$id" >/dev/null || true
+    done < <(docker ps -a --filter "label=com.docker.compose.project=$project" \
+      --filter "label=com.docker.compose.service=$service" --filter "status=exited" \
+      --filter "label=com.docker.compose.project.working_dir=$release_root" --format '{{.ID}}')
+  done
+}
 # A systemd daemon-reload drops the device cgroup rules of running NVIDIA containers
 # (NVML "Generic operating system error"); a restart applies them again.
 restart_gpu_containers(){
@@ -88,6 +111,53 @@ sync_host_runtime(){
   if [[ -f "$ROOT/scripts/remove-vertep.py" ]]; then
     python3 "$ROOT/scripts/remove-vertep.py" --root "$ROOT" --record
   fi
+}
+sync_release_metadata(){
+  local release=$1
+  python3 -I - "$ROOT" "$release" <<'PYMETA'
+import json
+import os
+import stat
+import sys
+import tempfile
+from pathlib import Path
+
+root, release = map(Path, sys.argv[1:])
+sys.path.insert(0, str(release))
+from core.deployment_plan import sync_plan_for_release
+
+config = root / "config/deployment-plan.json"
+manifest = release / "manifest.json"
+catalog = release / "config/deployment-services.json"
+version = (release / "VERSION").read_text().strip()
+plan = sync_plan_for_release(json.loads(config.read_text()),
+                             json.loads(catalog.read_text()), version)
+updates = [(config, (json.dumps(plan, ensure_ascii=False, indent=2) + "\n").encode()),
+           (root / "manifest.json", manifest.read_bytes())]
+metadata = []
+for target, data in updates:
+    try:
+        existing = target.lstat()
+    except FileNotFoundError:
+        existing = None
+    if existing is not None and not stat.S_ISREG(existing.st_mode):
+        raise ValueError(f"release metadata destination is not a regular file: {target}")
+    metadata.append((target, data, existing))
+for target, data, existing in metadata:
+    with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as output:
+        temporary = Path(output.name)
+        try:
+            output.write(data)
+            output.flush()
+            if existing is not None:
+                os.fchown(output.fileno(), existing.st_uid, existing.st_gid)
+                os.fchmod(output.fileno(), stat.S_IMODE(existing.st_mode))
+            else:
+                os.fchmod(output.fileno(), 0o640)
+            temporary.replace(target)
+        finally:
+            temporary.unlink(missing_ok=True)
+PYMETA
 }
 update_progress(){
   [[ -n "${VERTEP_UPDATE_STATUS_FILE:-}" && -f "${VERTEP_UPDATE_STATUS_FILE}" ]] || return 0
@@ -631,15 +701,13 @@ print("\x1f".join(str(s.get(k, "")) for k in ("request_id", "state", "progress",
       && compose+=(-f "$release_root/docker-compose.amd.yml")
     [[ "${GPU_VENDOR:-none}" == nvidia && -f "$release_root/docker-compose.nvidia.yml" ]] \
       && compose+=(-f "$release_root/docker-compose.nvidia.yml")
+    sync_release_metadata "$release_root"
     cleanup_stale_compose_replacements
     if [[ "$node_kind" == "core" ]]; then
       update_progress 70 UPDATING "Waiting for PostgreSQL and Redis"
-      mapfile -t running_services < <("${compose[@]}" ps --status running --services)
-      missing_infra=()
-      for service in postgres redis; do
-        printf '%s\n' "${running_services[@]}" | grep -qx "$service" || missing_infra+=("$service")
-      done
-      [[ ${#missing_infra[@]} -eq 0 ]] || "${compose[@]}" up -d "${missing_infra[@]}"
+      # Compose recreates these services only when the signed image/config changed;
+      # never renew their persistent volumes.
+      compose_with_progress up -d --no-deps postgres redis
       database_ready=false
       for attempt in {1..30}; do
         if "${compose[@]}" exec -T postgres pg_isready -U vertep -d vertep >/dev/null 2>&1; then
@@ -705,6 +773,10 @@ print("\x1f".join(str(s.get(k, "")) for k in ("request_id", "state", "progress",
       systemctl enable --no-reload --now vertep-update.path vertep-update.timer vertep-deployment.path vertep-watchdog.timer
       systemctl enable --no-reload vertep-startup-recovery.service
     fi
+    # Record the rendered units after installing them, not only before.
+    if [[ -f "$ROOT/scripts/remove-vertep.py" ]]; then
+      python3 "$ROOT/scripts/remove-vertep.py" --root "$ROOT" --record
+    fi
     update_progress 90 VERIFYING "Server restarted; waiting for health checks"
     core_update_ready() {
       local raw code body
@@ -727,6 +799,7 @@ sys.exit(0 if core_ok and not non_gpu_failed else 1)
         "${compose[@]}" ps --status running --services | grep -qx worker && { prune_old_images "$target_version"; exit 0; }
       elif core_update_ready \
           && data_services_ready; then
+        cleanup_retired_containers
         prune_old_images "$target_version"
         exit 0
       fi
@@ -805,6 +878,12 @@ print(plan["system_components"][0])
     # shellcheck disable=SC1091
     source "$ROOT/.env"
     set +a
+    if [[ "$restore_plan" != "$ROOT/config/deployment-plan.json" ]]; then
+      cp -a --remove-destination "$restore_plan" "$ROOT/config/deployment-plan.json"
+    fi
+    if [[ -f "$release_root/manifest.json" ]]; then
+      install -m 0640 "$release_root/manifest.json" "$ROOT/manifest.json"
+    fi
     sync_host_runtime "$release_root"
     compose=(docker compose --env-file "$ROOT/.env" -f "$release_root/docker-compose.yml")
     [[ "${GPU_VENDOR:-none}" == amd && -f "$release_root/docker-compose.amd.yml" ]] \

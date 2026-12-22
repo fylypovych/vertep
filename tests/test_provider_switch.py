@@ -165,6 +165,40 @@ def test_switch_persists_applies_and_verifies(isolated_config):
     assert load_provider_overrides() == {"TTS_PROVIDER": "mock"}
 
 
+def test_piper_resolves_against_worker_tts_runtime(monkeypatch):
+    from worker import service
+
+    monkeypatch.setenv("TTS_URL", "http://tts:8090")
+    monkeypatch.delenv("PIPER_URL", raising=False)
+    monkeypatch.setattr(service, "node_capabilities", lambda: ["speech_synthesis"])
+
+    for status, providers, expected in [
+        (200, ["piper"], True),
+        (200, ["espeak-ng"], False),
+        (503, ["piper"], False),
+    ]:
+        def get(url, timeout):
+            assert url == "http://tts:8090/voices"
+            return service.httpx.Response(
+                status, request=service.httpx.Request("GET", url), json={"providers": providers},
+            )
+        monkeypatch.setattr(service.httpx, "get", get)
+        assert service._executor_resolves("TTS_PROVIDER", "piper") is expected
+
+
+def test_active_piper_cannot_be_disabled(isolated_config, monkeypatch):
+    monkeypatch.setenv("TTS_PROVIDER", "piper")
+    monkeypatch.setenv("TTS_URL", "http://tts:8090")
+
+    assert provider_matrix()["tts"]["configured"] is True
+    with pytest.raises(ProviderSwitchError) as failure:
+        switch_provider("tts", "none", actor="tester")
+
+    assert failure.value.status_code == 409
+    assert provider_matrix()["tts"]["backend"] == "piper"
+    assert _overrides_file(isolated_config) == {}
+
+
 def test_switch_same_backend_is_a_noop(isolated_config):
     result = switch_provider("tts", "none", actor="tester")
     assert result["changed"] is False
@@ -333,7 +367,8 @@ def test_provider_switch_endpoint_success(isolated_config):
     assert _overrides_file(isolated_config)["overrides"]["TTS_PROVIDER"] == "mock"
 
 
-def test_switch_reaches_the_executor_and_drives_preview_and_restart(isolated_config, monkeypatch):
+@pytest.mark.parametrize("backend", ["mock", "piper"])
+def test_switch_reaches_the_executor_and_drives_preview_and_restart(isolated_config, monkeypatch, backend):
     """Issue i.0.0.1.17: switch through the stock config/deployment flow.
 
     CORE → persisted ``provider-overrides.json`` → heartbeat ``provider_config``
@@ -348,6 +383,7 @@ def test_switch_reaches_the_executor_and_drives_preview_and_restart(isolated_con
     # A loopback TTS runtime standing in for the stock espeak service: the HTTP
     # transport is controlled, the CORE → Worker config flow is not.
     seen: dict = {}
+    engine = "piper" if backend == "piper" else "espeak-ng"
 
     class _VoicesHandler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -355,16 +391,16 @@ def test_switch_reaches_the_executor_and_drives_preview_and_restart(isolated_con
 
         def do_GET(self):
             if self.path == "/voices":
-                body = json.dumps({"voices": [{"id": "uk", "name": "uk", "engine": "espeak-ng"}],
-                                   "models": ["espeak-ng"], "languages": ["uk"],
+                body = json.dumps({"voices": [{"id": "uk", "name": "uk", "engine": engine}],
+                                   "models": [engine], "languages": ["uk"],
                                    # Issue #198/#165.1: the stand-in mirrors the
                                    # real espeak runtime catalog, which advertises
                                    # only the synthesizer it actually is.  "mock"
                                    # and "none" are not synthesizers and must not
                                    # be advertised as ready providers.
-                                   "providers": ["espeak-ng"],
+                                   "providers": [engine],
                                    "speed_range": {"min": 80, "max": 450},
-                                   "engine": "espeak-ng"}).encode()
+                                   "engine": engine}).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
@@ -383,9 +419,16 @@ def test_switch_reaches_the_executor_and_drives_preview_and_restart(isolated_con
             seen["request"] = json.loads(self.rfile.read(length) or b"{}")
             import base64 as _b64
 
-            audio = b"RIFF\x04\x00\x00\x00WAVE-test"
+            import io
+            import wave
+
+            stream = io.BytesIO()
+            with wave.open(stream, "wb") as wav:
+                wav.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
+                wav.writeframes(b"\x00\x00" * 240)
+            audio = stream.getvalue()
             body = json.dumps({"audio_base64": _b64.b64encode(audio).decode(),
-                               "mime_type": "audio/wav", "engine": "espeak-ng",
+                               "mime_type": "audio/wav", "engine": engine,
                                "voice": seen["request"].get("voice", "uk")}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -402,8 +445,9 @@ def test_switch_reaches_the_executor_and_drives_preview_and_restart(isolated_con
         # The worker-side executor reads the same TTS_URL env as production.
         monkeypatch.setattr(role_executor.os, "environ", os.environ)
 
-        switched = switch_provider("tts", "mock", actor="tester")
-        assert switched["executor_config"] == {"TTS_PROVIDER": "mock"}
+        monkeypatch.delenv("PIPER_URL", raising=False)
+        switched = switch_provider("tts", backend, actor="tester")
+        assert switched["executor_config"] == {"TTS_PROVIDER": backend}
 
         monkeypatch.setenv("NODE_API_TOKEN", "worker-token")
         heartbeat = client.post("/api/workers/heartbeat", json={
@@ -412,13 +456,24 @@ def test_switch_reaches_the_executor_and_drives_preview_and_restart(isolated_con
             "detected_capabilities": ["speech_synthesis"],
             "capabilities": ["speech_synthesis"], "voice_catalog": {"voices": ["uk"]}},
             headers={"X-Vertep-Token": "worker-token"}).json()
-        assert heartbeat["provider_config"]["TTS_PROVIDER"] == "mock"
+        assert heartbeat["provider_config"]["TTS_PROVIDER"] == backend
 
         # The Worker applies the heartbeat delivery to its own executor env.
         monkeypatch.delenv("TTS_PROVIDER", raising=False)
-        applied = worker_service.apply_provider_config(heartbeat["provider_config"])
-        assert applied["TTS_PROVIDER"] == "mock"
-        assert worker_service.executor_provider_config()["TTS_PROVIDER"] == "mock"
+        revision = heartbeat["provider_config_revision"]
+        applied = worker_service.apply_provider_config(heartbeat["provider_config"], revision)
+        assert applied["TTS_PROVIDER"] == backend
+        assert worker_service.executor_provider_config()["TTS_PROVIDER"] == backend
+        confirmation = client.post("/api/workers/heartbeat", json={
+            "node_name": "voice-01", "vram_mb": 0, "worker_api": WORKER_API,
+            "supported_tasks": ["voice"], "self_test": worker_probe({"audio"}),
+            "detected_capabilities": ["speech_synthesis"], "capabilities": ["speech_synthesis"],
+            "voice_catalog": {"voices": ["uk"]},
+            "provider_config": applied, "provider_config_revision": revision,
+        }, headers={"X-Vertep-Token": "worker-token"})
+        assert confirmation.status_code == 200, confirmation.text
+        from core.provider_switch import provider_activation
+        assert provider_activation()["status"] == "COMMITTED"
 
         # Preview now proves the effective configuration end-to-end through the
         # real Worker executor path: CORE dispatches, the Worker claims and runs
@@ -449,6 +504,15 @@ def test_switch_reaches_the_executor_and_drives_preview_and_restart(isolated_con
         assert preview.status_code == 200, preview.text
         assert preview.headers["content-type"].startswith("audio/")
         assert seen["request"]["voice"] == "uk"
+        import io
+        import wave
+
+        with wave.open(io.BytesIO(preview.content), "rb") as wav:
+            assert wav.getnframes() == 240
+        if backend == "piper":
+            assert seen["request"]["provider"] == "piper"
+            disabled = client.post("/api/settings/providers/tts", json={"backend": "none"})
+            assert disabled.status_code == 409, disabled.text
 
         # The applied choice is reproduced after a restart of the CORE.
         os.environ.pop("TTS_PROVIDER", None)
@@ -456,9 +520,9 @@ def test_switch_reaches_the_executor_and_drives_preview_and_restart(isolated_con
         apply_provider_overrides()
         reset_provider_registry()
         effective = effective_provider_config("tts")
-        assert effective["backend"] == "mock"
-        assert effective["persisted"] == "mock"
-        assert effective["executor_config"]["TTS_PROVIDER"] == "mock"
+        assert effective["backend"] == backend
+        assert effective["persisted"] == backend
+        assert effective["executor_config"]["TTS_PROVIDER"] == backend
     finally:
         server.shutdown()
         server.server_close()
@@ -1162,3 +1226,24 @@ def test_empty_ollama_model_env_falls_back_to_default(monkeypatch):
 
     monkeypatch.setenv("OLLAMA_MODEL", "")
     assert OllamaClient().model == "llama3.2"
+
+
+def test_piper_activation_replaces_only_disabled_audio_receipt(monkeypatch):
+    from worker import service
+
+    monkeypatch.setenv("TTS_PROVIDER", "piper")
+    monkeypatch.setattr(service, "_PROVIDER_CONFIG_REVISION", "verified")
+    monkeypatch.setattr(service, "_PROVIDER_ACTIVATION_ERROR", False)
+    monkeypatch.setattr(service, "node_capabilities", lambda: ["speech_synthesis"])
+    receipt = {"status": "PASSED", "checked_at": "original", "module_results": {
+        "audio": {"status": "SKIPPED", "reason": "tts_disabled"},
+        "image": {"status": "PASSED"}}}
+    control = {"provider_config": {"TTS_PROVIDER": "piper"},
+               "provider_config_revision": "old"}
+    service._refresh_piper_audio_receipt(receipt, control)
+    assert receipt["module_results"]["audio"]["status"] == "SKIPPED"
+    control["provider_config_revision"] = "verified"
+    service._refresh_piper_audio_receipt(receipt, control)
+    assert receipt["module_results"]["audio"]["status"] == "PASSED"
+    assert receipt["checked_at"] == "original"
+    assert receipt["module_results"]["image"] == {"status": "PASSED"}

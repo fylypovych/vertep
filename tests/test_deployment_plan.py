@@ -144,3 +144,18 @@ def test_packaged_execution_profiles_use_exact_module_ids(tmp_path, monkeypatch)
     assert plan["selected_modules"] == ["audio", "text"]
     assert {"text_generation", "speech_synthesis"} <= set(plan["capabilities"])
     assert "worker" in plan["services"]
+
+
+def test_release_refresh_preserves_capabilities_and_removes_only_retired_services():
+    from core import deployment_plan as deployment
+
+    inventory = deployment.deployment_services()
+    plan = deployment.create_modular_plan(inventory, "core", "0.0.5.18", ["audio"])
+    plan["services"] += ["dispatcher", "scheduler"]
+    plan["sha256"] = deployment._plan_digest({k: v for k, v in plan.items() if k != "sha256"})
+    updated = deployment.sync_plan_for_release(plan, inventory, "0.0.6.37")
+    assert deployment.verify_plan(updated)
+    assert updated["version"] == "0.0.6.37"
+    assert updated["services"] == plan["services"][:-2]
+    assert updated["selected_modules"] == plan["selected_modules"]
+    assert updated["capabilities"] == plan["capabilities"]
