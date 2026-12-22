@@ -730,7 +730,7 @@ def task_input(task_id: str, reference: str, request: Request):
             raise HTTPException(404, "Approved publish input is unavailable")
         data = source.read_bytes()
         digest = hashlib.sha256(data).hexdigest()
-        if digest != intent.get("video_sha256") or len(
+        if digest != version.sha256 or digest != intent.get("video_sha256") or len(
                 data) != intent.get("video_size"):
             raise HTTPException(409, "Approved publish input is corrupt")
         return Response(

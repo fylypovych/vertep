@@ -126,6 +126,14 @@ def _publish_delivery_contract(job) -> dict:
     else:
         contract["sha256"] = None
         contract["size"] = None
+    from ...library import library_output, approved_archive, approved_archive_digest
+    if library_output(job):
+        # Pin the delivered bytes to the immutable approval, never re-authorize
+        # an overwrite of the library file simply by hashing changed contents.
+        expected = approved_archive_digest(job)
+        if expected is None or contract.get("sha256") != expected or approved_archive(job) is None:
+            from fastapi import HTTPException
+            raise HTTPException(409, "Approved publish input is corrupt")
     job.publish_delivery_contract = contract
     return contract
 

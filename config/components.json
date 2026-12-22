@@ -134,6 +134,29 @@
       "tests/test_workflow_standard_template.py"
     ]
   },
+  "local_tests": {
+    "description": "Only for a local `pytest-affected.py` without --base; CI ignores this section and keeps its full coverage.",
+    "path_tests": {
+      "core/api_error_codes.json": [
+        "tests/test_i18n_contract.py", "tests/test_issue_456_local_engine.py", "tests/test_model_catalog.py",
+        "tests/test_module_navigation.py", "tests/test_voice_preview.py", "tests/test_voice_worker_dispatch.py",
+        "tests/test_web_ui_contracts.py"],
+      "config/module-permission-profiles.json": [
+        "tests/test_issue_553_block_c.py", "tests/test_module_recommendations_snapshot.py", "tests/test_module_sources.py",
+        "tests/test_module_updates_browser_e2e.py"]
+    },
+    "standard_update": {
+      "tests": ["tests/test_standard_host_consumer_docker.py", "tests/test_standard_core_consumer_docker.py"],
+      "paths": ["scripts/vertep", "scripts/release-layout.py", "scripts/safe-extract.py", "scripts/update-runtime-env.py",
+                "scripts/update-agent.py", "scripts/core-rollout-coordinator.py", "bootstrap.sh", "deploy/docker-compose.yml",
+                "config/deployment-services.json", "db/**", "core/migration/**", "core/deployment_*.py", "core/operations.py",
+                "core/rolling_update.py", "core/update_*.py", "core/release_*.py", "core/node_registry.py",
+                "core/api/nodes.py", "core/api/operations.py", "core/api/workers.py", "core/telegram/**",
+                "worker/service.py", "worker/enrollment.py", "worker/protocol/**",
+                "tests/test_standard_host_consumer_docker.py", "tests/test_standard_core_consumer_docker.py",
+                "tests/test_mpt_process_lifecycle.py"]
+    }
+  },
   "shared_contracts": [
     "core/module/**",
     "core/protocol/**",

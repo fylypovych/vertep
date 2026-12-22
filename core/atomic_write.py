@@ -8,6 +8,7 @@ the pieces they need.
 
 import json
 import os
+import secrets
 import time
 from pathlib import Path
 from typing import Any
@@ -16,14 +17,39 @@ from typing import Any
 def atomic_write_bytes(path: Path, data: bytes, *, mode: int | None = None) -> None:
     """Write bytes to `path` without ever exposing a partially written file."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    with temporary.open("wb") as output:
-        output.write(data)
-        output.flush()
-        os.fsync(output.fileno())
-    if mode is not None:
-        os.chmod(temporary, mode)
-    _replace(temporary, path)
+    # O_EXCL makes the temporary pathname private to this operation, including
+    # concurrent writers within the same process. Keep it beside the target so
+    # replace cannot cross a filesystem boundary (or move config into a share).
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    while True:
+        temporary = path.with_name(f".{path.name}.{secrets.token_hex(16)}.tmp")
+        try:
+            fd = os.open(temporary, flags, 0o600 if mode is not None else 0o666)
+            break
+        except FileExistsError:
+            continue
+    replaced = False
+    try:
+        with os.fdopen(fd, "wb") as output:
+            output.write(data)
+            output.flush()
+            if mode is not None:
+                # The requested permissions must be durable with the data.
+                os.chmod(temporary, mode)
+            os.fsync(output.fileno())
+        _replace(temporary, path)
+        replaced = True
+        if os.name == "posix":
+            # A file fsync alone does not commit the directory's rename. If
+            # this fails the new contents may be visible, but are not durable.
+            directory_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+    finally:
+        if not replaced:
+            temporary.unlink(missing_ok=True)
 
 
 def _replace(temporary: Path, path: Path) -> None:

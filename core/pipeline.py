@@ -177,11 +177,11 @@ class JobStore:
                 return False
             from .configuration import job_profile_path
             profile_path = job_profile_path(self.jobs[job_id])
-            profile_path.unlink(missing_ok=True)
-            shutil.rmtree(profile_path.with_suffix(".refs"), ignore_errors=True)
+            self.repository.delete_job(job_id)
             del self.jobs[job_id]
             self._deleted.add(job_id)
-            self.repository.delete_job(job_id)
+            profile_path.unlink(missing_ok=True)
+            shutil.rmtree(profile_path.with_suffix(".refs"), ignore_errors=True)
             shutil.rmtree(self.root / job_id, ignore_errors=True)
             return True
 

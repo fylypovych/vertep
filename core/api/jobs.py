@@ -73,8 +73,13 @@ def public_video(job_id: str, version: int, expires: int, signature: str):
     if (not expected or not secrets.compare_digest(expected, signature) or expires < time.time()
             or job is None or job.active_video_version != version):
         raise HTTPException(404, "Video not found")
-    path = _active_video_file(job, store.root)
-    if not path.is_file():
+    from ..library import library_output, video_version_path
+    if library_output(job):
+        active = next((v for v in job.video_versions if v.version == version), None)
+        path = video_version_path(job, store.root, active) if active else None
+    else:
+        path = _active_video_file(job, store.root)
+    if path is None or not path.is_file():
         raise HTTPException(404, "Video not found")
     return FileResponse(path, media_type="video/mp4")
 
@@ -560,6 +565,11 @@ def job_assets(job_id: str, http_request: Request = None):
 
 @router.patch("/api/jobs/{job_id}")
 def edit_job(job_id: str, request: JobUpdate):
+    with result_locks[job_id]:
+        return _edit_job_locked(job_id, request)
+
+
+def _edit_job_locked(job_id: str, request: JobUpdate):
     job = store.jobs.get(job_id)
     if not job:
         raise HTTPException(404, "Job not found")
@@ -602,6 +612,11 @@ def edit_job(job_id: str, request: JobUpdate):
 
 @router.post("/api/jobs/{job_id}/regenerate")
 def regenerate_job(job_id: str):
+    with result_locks[job_id]:
+        return _regenerate_job_locked(job_id)
+
+
+def _regenerate_job_locked(job_id: str):
     job = store.jobs.get(job_id)
     if not job:
         raise HTTPException(404, "Job not found")
@@ -916,6 +931,11 @@ def regenerate_video_endpoint(job_id: str, body: ScriptAction | None = None):
 
 @router.delete("/api/jobs/{job_id}")
 def delete_job(job_id: str):
+    with result_locks[job_id]:
+        return _delete_job_locked(job_id)
+
+
+def _delete_job_locked(job_id: str):
     if not store.delete(job_id):
         raise HTTPException(404, "Job not found")
     for task in task_queue.ready_tasks() + task_queue.inflight_tasks():
@@ -1035,6 +1055,11 @@ def check_publication(job, store, *, additional: bool = False) -> None:
 
 @router.post("/api/jobs/{job_id}/publish", dependencies=[require_module("publisher")])
 def publish_job(job_id: str, channels: list[str] | None = None):
+    with result_locks[job_id]:
+        return _publish_job_locked(job_id, channels)
+
+
+def _publish_job_locked(job_id: str, channels: list[str] | None = None):
     job = store.jobs.get(job_id)
     if not job:
         raise HTTPException(404, "Job not found")
@@ -1111,8 +1136,9 @@ def video_version(job_id: str, version: int, sha256: str | None = None, http_req
     record = next((item for item in job.video_versions if item.version == version), None)
     if record is None:
         raise HTTPException(404, "Video not ready")
-    path = store.root / job_id / record.path
-    if (sha256 is not None and sha256 != record.sha256) or not path.is_file() or _digest(path) != record.sha256:
+    from ..library import video_version_path
+    path = video_version_path(job, store.root, record)
+    if (sha256 is not None and sha256 != record.sha256) or path is None or _digest(path) != record.sha256:
         raise HTTPException(409, "Artifact failed its integrity check")
     return FileResponse(path, media_type="video/mp4")
 
@@ -1131,6 +1157,11 @@ def video(job_id: str, http_request: Request = None):
                       (item.path == "final/video.mp4" or
                        item.path.startswith("final/video-v"))), None)
     if not artifact:
+        from ..library import switched_to_library, verified_exported_video
+        archived = verified_exported_video(job, job.library_video_sha256) if (
+            job.library_video_sha256 and switched_to_library(job)) else None
+        if archived is not None:
+            return FileResponse(archived, media_type="video/mp4")
         raise HTTPException(404, "Video not ready")
     return download_artifact(job_id, artifact.artifact_id, http_request=http_request)
 
@@ -1161,10 +1192,10 @@ def download_artifact(job_id: str, artifact_id: str, http_request: Request = Non
     artifact = next((item for item in job.artifacts if item.artifact_id == artifact_id), None)
     if not artifact:
         raise HTTPException(404, "Artifact not found")
-    integrity = verify_artifact(job, store.root, artifact)
-    if not integrity["valid"]:
+    from ..artifacts import verified_artifact_path
+    path = verified_artifact_path(job, store.root, artifact)
+    if path is None:
         raise HTTPException(409, "Artifact failed its integrity check")
-    path = store.root / job_id / artifact.path
     return FileResponse(path, media_type=artifact.mime_type, filename=artifact.filename)
 
 
@@ -1197,16 +1228,22 @@ async def upload_job_file(job_id: str, folder: str, filename: str, request: Requ
     except ValueError as error:
         raise HTTPException(400, str(error)) from error
     destination = store.root / job_id / folder / safe_name
-    if destination.exists():
-        raise HTTPException(409, "File already exists")
     def save() -> object:
-        destination.write_bytes(data)
-        return register_artifact(job, store.root, destination, "input", workflow="user-upload")
+        with result_locks[job_id]:
+            if store.jobs.get(job_id) is not job:
+                raise HTTPException(404, "Job not found")
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                with destination.open("xb") as target:
+                    target.write(data)
+            except FileExistsError as error:
+                raise HTTPException(409, "File already exists") from error
+            artifact = register_artifact(job, store.root, destination, "input", workflow="user-upload")
+            store.event(job, f"INPUT {artifact.artifact_id} UPLOADED")
+            return artifact
 
     # i.0.0.4.77: writing and hashing the upload stays off the event loop.
-    artifact = await asyncio.to_thread(save)
-    store.event(job, f"INPUT {artifact.artifact_id} UPLOADED")
-    return artifact
+    return await asyncio.to_thread(save)
 
 
 @router.get("/api/jobs/{job_id}/export")
@@ -1215,12 +1252,29 @@ def export_job(job_id: str, http_request: Request = None):
     if not job:
         raise HTTPException(404, "Job not found")
     _require_job_brand(http_request, job)
+    from ..library import library_output, approved_archive
     source = store.root / job_id
     buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-        for path in source.rglob("*"):
-            if path.is_file() and not path.name.endswith(".tmp"):
-                archive.write(path, path.relative_to(source).as_posix())
+    with result_locks[job_id]:
+        if store.jobs.get(job_id) is not job:
+            raise HTTPException(404, "Job not found")
+        restored_path = None
+        if library_output(job):
+            approved = approved_archive(job)
+            active = next((v for v in job.video_versions if v.version == job.active_video_version), None)
+            logical = Path(active.path if active else "final/video.mp4")
+            if approved is None or logical.is_absolute() or ".." in logical.parts:
+                raise HTTPException(409, "Approved publish input is unavailable")
+            restored_path = logical.as_posix()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+            for path in source.rglob("*"):
+                relative = path.relative_to(source).as_posix()
+                if path.is_file() and not path.name.endswith(".tmp") and relative != restored_path:
+                    archive.write(path, relative)
+            if restored_path is not None:
+                archive.write(approved, restored_path)
+                if "job.json" not in archive.namelist():
+                    archive.writestr("job.json", job.model_dump_json())
     return Response(buffer.getvalue(), media_type="application/zip",
                     headers={"Content-Disposition": f'attachment; filename="vertep-{job_id}.zip"'})
 
@@ -1260,7 +1314,7 @@ async def import_project(request: Request):
     original.update({"job_id": new_id, "created_at": imported.created_at,
                      "status": imported_status, "source": "import",
                      "active_task_id": None, "active_task_ids": {}, "assigned_worker": None,
-                     "output_path": None, "library_path": None, "work_cleaned_at": None})
+                     "output_path": None, "library_path": None, "library_video_sha256": None, "work_cleaned_at": None})
     try:
         imported = type(imported).model_validate(original)
     except ValueError as error:

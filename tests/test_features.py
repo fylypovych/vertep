@@ -18,11 +18,19 @@ from core.script_agent import ScriptAgent
 from core.storyboard import StoryboardService as _StoryboardServiceOrig
 
 
+def _until_deadline(seconds=30):
+    """Attempts bounded by time: job preparation is asynchronous and waits for the disk."""
+    deadline, attempt = time.monotonic() + seconds, 0
+    while attempt == 0 or time.monotonic() < deadline:
+        yield attempt
+        attempt += 1
+
+
 def _complete_script_task(client, job_id, node_name="text-worker"):
     """Simulate a Text Worker claiming, executing, and submitting a script task."""
     _heartbeat_text_worker(client, node_name)
     task = None
-    for _ in range(100):
+    for _ in _until_deadline():
         resp = client.post("/api/tasks/claim", json={"node_name": node_name, "vram_mb": 0},
                            headers={"X-Vertep-Token": "worker-token"})
         task = resp.json().get("task")
@@ -48,6 +56,8 @@ def _complete_storyboard_task(client, job_id, node_name="text-worker"):
         task = resp.json().get("task")
         if task and task.get("task") == "storyboard" and task.get("job_id") == job_id:
             break
+        if client.get(f"/api/jobs/{job_id}").json()["status"] != "STORYBOARD_QUEUED":
+            return None  # prepared meanwhile, there is nothing left to claim
         time.sleep(0.01)
     if not task:
         return None
@@ -520,7 +530,7 @@ def test_duplicate_worker_result_is_idempotent(monkeypatch):
     job_id = client.post("/api/jobs", json={"topic": "Idempotency", "min_vram_mb": 1}).json()["job_id"]
     approve_script(client, job_id)
     task = None
-    for _ in range(100):
+    for _ in _until_deadline():
         task = client.post("/api/tasks/claim", json={"node_name": "idem-worker", "vram_mb": 4096}, headers=headers).json().get("task")
         if task and task["job_id"] == job_id:
             break
@@ -543,7 +553,7 @@ def test_multiscene_job_fans_out_to_distinct_tasks(monkeypatch):
     client = TestClient(app)
     job_id = client.post("/api/jobs", json={"topic": "Two scenes"}).json()["job_id"]
     approve_script(client, job_id)
-    for _ in range(100):
+    for _ in _until_deadline():
         job = client.get(f"/api/jobs/{job_id}").json()
         if len(job.get("active_task_ids", {})) == 2:
             break
@@ -561,7 +571,7 @@ def test_worker_cannot_submit_another_workers_task(monkeypatch):
     job_id = client.post("/api/jobs", json={"topic": "Lease owner"}).json()["job_id"]
     approve_script(client, job_id)
     task = None
-    for _ in range(100):
+    for _ in _until_deadline():
         task = client.post("/api/tasks/claim", json={"node_name": "owner", "vram_mb": 4096}, headers=headers).json().get("task")
         if task and task["job_id"] == job_id:
             break
@@ -583,7 +593,7 @@ def test_invalid_artifact_batch_is_not_partially_written(monkeypatch):
     job_id = client.post("/api/jobs", json={"topic": "Atomic artifacts"}).json()["job_id"]
     approve_script(client, job_id)
     task = None
-    for _ in range(100):
+    for _ in _until_deadline():
         task = client.post("/api/tasks/claim", json={"node_name": "atomic-worker", "vram_mb": 4096}, headers=headers).json().get("task")
         if task and task["job_id"] == job_id:
             break
@@ -613,7 +623,7 @@ def test_exhausted_scene_cancels_parallel_sibling(monkeypatch):
     approve_script(client, job_id)
     claimed = []
     for worker in ("fatal-worker", "sibling-worker"):
-        for _ in range(100):
+        for _ in _until_deadline():
             task = client.post("/api/tasks/claim", json={"node_name": worker, "vram_mb": 4096}, headers=headers).json().get("task")
             if task and task["job_id"] == job_id:
                 claimed.append((worker, task))
@@ -643,7 +653,7 @@ def test_parallel_results_trigger_single_assembly(monkeypatch):
     approve_script(client, job_id)
     claimed = []
     for worker in ("parallel-a", "parallel-b"):
-        for _ in range(100):
+        for _ in _until_deadline():
             task = client.post("/api/tasks/claim", json={"node_name": worker, "vram_mb": 4096}, headers=headers).json().get("task")
             if task and task["job_id"] == job_id:
                 claimed.append((worker, task))
@@ -674,7 +684,7 @@ def test_pause_requests_worker_cancellation(monkeypatch):
     job_id = client.post("/api/jobs", json={"topic": "Cancel active", "min_vram_mb": 1}).json()["job_id"]
     approve_script(client, job_id)
     task = None
-    for _ in range(100):
+    for _ in _until_deadline():
         task = client.post("/api/tasks/claim", json={"node_name": "cancel-worker", "vram_mb": 4096}, headers=headers).json().get("task")
         if task and task["job_id"] == job_id:
             break
@@ -718,7 +728,7 @@ def test_distributed_video_artifact_reaches_final_assembly(monkeypatch, tmp_path
     job_id = response.json()["job_id"]
     approve_script(client, job_id)
     task = None
-    for _ in range(100):
+    for _ in _until_deadline():
         task = client.post("/api/tasks/claim", json={"node_name": "video-worker", "vram_mb": 4096,
                            "supported_tasks": ["video"], "supported_workflows": ["*"]}, headers=headers).json().get("task")
         if task and task["job_id"] == job_id:
@@ -753,7 +763,7 @@ def test_tts_pipeline_routes_to_voice_worker_and_produces_audio(monkeypatch, tmp
                                             "character_id": "voice-fixture"}).json()["job_id"]
     approve_script(client, job_id)
     image_task = None
-    for _ in range(100):
+    for _ in _until_deadline():
         resp = client.post("/api/tasks/claim", json={"node_name": "image-worker", "vram_mb": 4096}, headers=headers)
         body = resp.json()
         image_task = body.get("task")

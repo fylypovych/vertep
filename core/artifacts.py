@@ -73,9 +73,27 @@ def _verify_artifact_at(base: Path, item: ArtifactRecord) -> dict:
 
 def verify_artifact(job: Job, job_root: Path, item: ArtifactRecord) -> dict:
     """Verify one registered artifact without reading other Job files."""
+    from .library import archived_artifact_path
+    archived = archived_artifact_path(job, item)
+    if archived is not None:
+        return {"artifact_id": item.artifact_id, "path": item.path,
+                "exists": True, "valid": True, "expected_sha256": item.sha256,
+                "actual_sha256": item.sha256}
     return _verify_artifact_at((job_root / job.job_id).resolve(), item)
 
 
 def verify_artifacts(job: Job, job_root: Path) -> list[dict]:
+    return [verify_artifact(job, job_root, item) for item in job.artifacts]
+
+
+def verified_artifact_path(job: Job, job_root: Path, item: ArtifactRecord) -> Path | None:
+    """One resolution/check, returning exactly the file verified for download."""
+    from .library import archived_artifact_path
+    archived = archived_artifact_path(job, item)
+    if archived is not None:
+        return archived
     base = (job_root / job.job_id).resolve()
-    return [_verify_artifact_at(base, item) for item in job.artifacts]
+    path = (base / item.path).resolve()
+    if base in path.parents and path.is_file() and _digest(path) == item.sha256:
+        return path
+    return None

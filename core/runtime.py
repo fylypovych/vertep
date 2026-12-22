@@ -14,6 +14,7 @@ from core.state import executor
 from core.state import logger
 from core.state import store
 from core.state import task_queue
+from core.state import result_locks
 from core.system_state import dispatch_allowed
 import asyncio
 import os
@@ -281,9 +282,10 @@ def _run_maintenance_cleanup() -> None:
     if time.time() - last_maintenance <= 3600:
         return
     if os.getenv("AUTO_CLEANUP", "false").lower() == "true":
-        cleanup_jobs(store, dry_run=False)
-        cleanup_temporary_files(store.root, dry_run=False)
-    cleanup_work_files(store, dry_run=False)  # #573: always on, 7 days by owner decision
+        cleanup_jobs(store, dry_run=False, queue=task_queue, result_locks=result_locks, preparing=_preparing)
+        cleanup_temporary_files(store.root, dry_run=False, store=store, queue=task_queue,
+                                result_locks=result_locks, preparing=_preparing)
+    cleanup_work_files(store, dry_run=False, queue=task_queue, result_locks=result_locks, preparing=_preparing)  # #573: always on, 7 days by owner decision
     last_maintenance = time.time()
 
 

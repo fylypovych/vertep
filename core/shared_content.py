@@ -69,6 +69,9 @@ def state(job: Job) -> dict:
 def publication_allowed(job: Job, root: Path) -> tuple[bool, str | None]:
     """Atomic-boundary check (callers hold the store lock): every foreign owner
     approved the active version, the hash still matches the file on disk."""
+    from .library import library_output, approved_archive
+    if library_output(job) and approved_archive(job) is None:
+        return False, "Approved library video file does not match its approved hash"
     source = getattr(job, "shared_source", None)
     if source:
         return _derived_allowed(job, source, root)
@@ -83,8 +86,9 @@ def publication_allowed(job: Job, root: Path) -> tuple[bool, str | None]:
     if missing:
         return False, f"Shared content needs approval of brand(s): {', '.join(missing)}"
     from .pipeline import _digest
-    path = Path(root) / job.job_id / active.path
-    if not path.is_file() or _digest(path) != active.sha256:
+    from .library import video_version_path
+    path = video_version_path(job, root, active)
+    if path is None or _digest(path) != active.sha256:
         return False, "Approved video file does not match its approved hash"
     return True, None
 
@@ -132,8 +136,9 @@ def _derived_allowed(job: Job, source: dict, root: Path) -> tuple[bool, str | No
     if missing:
         return False, f"Shared content needs approval of brand(s): {', '.join(missing)}"
     mine = _active_version(job)
-    path = Path(root) / job.job_id / mine.path if mine else None
-    if mine is None or mine.sha256 != source.get("sha256") or not path.is_file() or _digest(path) != mine.sha256:
+    from .library import video_version_path
+    path = video_version_path(job, root, mine) if mine else None
+    if mine is None or mine.sha256 != source.get("sha256") or path is None or _digest(path) != mine.sha256:
         return False, "Approved video file does not match its approved hash"
     return True, None
 
@@ -157,12 +162,16 @@ def create_owner_publication(store, source_job: Job, brand: str, actor: str, met
                                 or any(not isinstance(tag, str) for tag in clean["hashtags"])):
         raise SharedContentError("hashtags must be a list of strings")
     title = str(clean.get("title") or source_job.topic)[:500]
+    from .library import video_version_path
+    source_path = video_version_path(source_job, store.root, active)
+    if source_path is None:
+        raise SharedContentError("Approved video file is unavailable")
     derived = store.create(title, source_job.character_id, source_job.priority, "shared-content",
                            source_job.task_type, 0, brand, source_job.workflow,
                            source_job.aspect_ratio, source_job.output_preset)
     target = store.root / derived.job_id / active.path
     target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(store.root / source_job.job_id / active.path, target)
+    shutil.copyfile(source_path, target)
     derived.video_versions = [VideoVersion(version=active.version, path=active.path, sha256=active.sha256,
                                            approved=True, approved_by=actor, approved_at=utc_now())]
     derived.active_video_version = active.version

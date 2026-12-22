@@ -14,6 +14,10 @@ class StateRepository(ABC):
     def completed_tasks(self) -> list[dict]:
         return []
 
+    def retention_reason(self, job: Job, *, files_only: bool, queue_idle: bool = False) -> str | None:
+        """Fail closed for repositories without a retention evidence contract."""
+        return "repository retention metadata unavailable"
+
     @abstractmethod
     def next_job_sequence(self, year: int, current: int) -> int: ...
 
@@ -58,6 +62,23 @@ class StateRepository(ABC):
 
 
 class FileRepository(StateRepository):
+    def retention_reason(self, job: Job, *, files_only: bool, queue_idle: bool = False) -> str | None:
+        latest = {}
+        try:
+            for line in (self.root / ".tasks.jsonl").read_text(encoding="utf-8").splitlines():
+                record = json.loads(line)
+                task = record["task"]
+                if task["job_id"] == job.job_id:
+                    latest[task["task_id"]] = record["status"]
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, KeyError, TypeError):
+            return "task history unreadable"
+        if latest and (not files_only or not queue_idle and any(status not in {
+                "COMPLETED", "FAILED", "CANCELLED"} for status in latest.values())):
+            return "persisted task history or active attempt"
+        return None
+
     def completed_tasks(self) -> list[dict]:
         latest = {}
         try:
@@ -104,9 +125,8 @@ class FileRepository(StateRepository):
     def save_job(self, job: Job) -> None:
         directory = self.root / job.job_id
         directory.mkdir(parents=True, exist_ok=True)
-        temporary = directory / "job.json.tmp"
-        temporary.write_text(job.model_dump_json(indent=2), encoding="utf-8")
-        temporary.replace(directory / "job.json")
+        from .atomic_write import atomic_write_text
+        atomic_write_text(directory / "job.json", job.model_dump_json(indent=2))
 
     def delete_job(self, job_id: str) -> None:
         return None
@@ -183,6 +203,14 @@ class FileRepository(StateRepository):
 
 
 class MemoryRepository(StateRepository):
+    def retention_reason(self, job: Job, *, files_only: bool, queue_idle: bool = False) -> str | None:
+        records = [record for record in self.tasks.values()
+                   if record["task"].get("job_id") == job.job_id]
+        if records and (not files_only or not queue_idle and any(record.get("status") not in {
+                "COMPLETED", "FAILED", "CANCELLED"} for record in records)):
+            return "persisted task history or active attempt"
+        return None
+
     def completed_tasks(self) -> list[dict]:
         return [{"task_id": record["task"]["task_id"], "job_id": record["task"]["job_id"],
             "task_type": record["task"].get("task"), "node_name": record.get("node_name")}
@@ -247,6 +275,37 @@ class MemoryRepository(StateRepository):
 
 
 class PostgresRepository(StateRepository):
+    def retention_reason(self, job: Job, *, files_only: bool, queue_idle: bool = False) -> str | None:
+        # Legacy migration populated separate receipts/attempt records. They
+        # can exist even if the current Job payload does not mention them.
+        with self.psycopg.connect(self.dsn) as connection:
+            if files_only:
+                row = connection.execute(
+                    """SELECT
+                        NOT %s AND EXISTS(SELECT 1 FROM task_attempts WHERE job_id=%s AND status NOT IN
+                               ('COMPLETED','FAILED','CANCELLED')),
+                        EXISTS(SELECT 1 FROM publications WHERE job_id=%s AND status <> 'PUBLISHED')""",
+                    (queue_idle, job.job_id, job.job_id)).fetchone()
+                if any(row):
+                    return "persisted task or publication is not terminal"
+                artifacts = connection.execute(
+                    "SELECT artifact_id,path,sha256 FROM artifacts WHERE job_id=%s", (job.job_id,)).fetchall()
+                if set(artifacts) != {(item.artifact_id, item.path, item.sha256)
+                                      for item in job.artifacts}:
+                    return "repository artifact metadata differs from job"
+            else:
+                row = connection.execute(
+                    """SELECT
+                        EXISTS(SELECT 1 FROM task_attempts WHERE job_id=%s),
+                        EXISTS(SELECT 1 FROM publications WHERE job_id=%s),
+                        EXISTS(SELECT 1 FROM artifacts WHERE job_id=%s),
+                        EXISTS(SELECT 1 FROM scenes WHERE job_id=%s),
+                        EXISTS(SELECT 1 FROM stage_attempts WHERE job_id=%s)""",
+                    (job.job_id,) * 5).fetchone()
+                if any(row):
+                    return "persisted publication, task or artifact history"
+        return None
+
     def completed_tasks(self) -> list[dict]:
         with self.psycopg.connect(self.dsn) as connection:
             rows = connection.execute("SELECT task_id,job_id,task_type,node_name FROM task_attempts WHERE status='COMPLETED'").fetchall()

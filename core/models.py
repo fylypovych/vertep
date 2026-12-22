@@ -349,6 +349,7 @@ class Job(BaseModel):
     # #573: folder of the approved result relative to /vertep_share/library, and
     # when the work/ files of the finished Job were removed.
     library_path: str | None = None
+    library_video_sha256: str | None = None  # verified archive handoff (including legacy videos)
     work_cleaned_at: str | None = None
     retries: int = 0
     source: str = "web"

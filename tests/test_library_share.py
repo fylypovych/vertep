@@ -89,8 +89,10 @@ def test_work_files_removed_seven_days_after_approval_or_cancel(store, share):
     from core.models import JobStatus
     old = (datetime.now(timezone.utc) - timedelta(days=8)).isoformat()
     approved = _ready_job(store)
+    approved.created_at = old
     approved.library_path = export_job(approved)
     cancelled = store.create("Скасовано", "hero", 1)
+    cancelled.created_at = old
     cancelled.status = JobStatus.CANCELLED
     fresh = _ready_job(store)
     fresh.library_path = export_job(fresh)
@@ -120,6 +122,7 @@ def test_library_path_outside_library_is_never_used(store, share):
     (outside / "video.mp4").write_bytes(b"x")
     job = _ready_job(store)
     job.library_path = "../assets/brands"
+    job.created_at = old
     job.event_log[-1].timestamp = old
 
     update_publication(job)

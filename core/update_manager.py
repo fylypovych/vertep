@@ -79,19 +79,22 @@ def mark_request_failed(request_id: str, message: str) -> dict:
     a retry becomes possible.
     """
     root = state_root()
-    status = _read_json(root / "status.json", {})
-    if not status:
-        status = update_status()
-    if str(status.get("state", "")).upper() in {"SUCCEEDED", "FAILED", "ROLLED_BACK"}:
-        return status
-    failed = {**status,
-              "state": "FAILED",
-              "phase": "RECOVERING",
-              "request_id": request_id or status.get("request_id"),
-              "message": message,
-              "updated_at": utc_now()}
-    atomic_write_json(root / "status.json", failed)
-    return failed
+    with _lock:
+        status = _read_json(root / "status.json", {})
+        if not status:
+            status = update_status()
+        if request_id and status.get("request_id") and status["request_id"] != request_id:
+            return status  # a newer request owns the status
+        if str(status.get("state", "")).upper() in {"SUCCEEDED", "FAILED", "ROLLED_BACK"}:
+            return status
+        failed = {**status,
+                  "state": "FAILED",
+                  "phase": "RECOVERING",
+                  "request_id": request_id or status.get("request_id"),
+                  "message": message,
+                  "updated_at": utc_now()}
+        atomic_write_json(root / "status.json", failed)
+        return failed
 
 
 def request_update(action: str, target_version: str | None = None) -> dict:

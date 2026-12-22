@@ -585,7 +585,7 @@ async def select_system_model(request: Request):
     if not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z._:/+-]{0,127}", name):
         raise HTTPException(422, "Invalid model name")
     from ..provider_switch import set_executor_override
-    set_executor_override("OLLAMA_MODEL", name, _actor_from_request(request)[0], "llm")
+    await asyncio.to_thread(set_executor_override, "OLLAMA_MODEL", name, _actor_from_request(request)[0], "llm")
     return {"active": name}
 
 
@@ -621,7 +621,7 @@ async def select_comfyui_checkpoint(request: Request):
     if name not in installed_checkpoints(directory):
         raise HTTPException(404, "Checkpoint is not installed")
     actor, _role = _actor_from_request(request)
-    select_checkpoint(name, actor)
+    await asyncio.to_thread(select_checkpoint, name, actor)
     return {"filename": name, "installed": True}
 
 
@@ -649,7 +649,7 @@ async def upload_comfyui_checkpoint(request: Request, upload_id: str, offset: in
     try:
         result = await asyncio.to_thread(upload_chunk, target, upload_id, offset, total, bytes(chunk))
         if result["installed"]:
-            select_checkpoint(target.name, _actor_from_request(request)[0])  # a new upload becomes active
+            await asyncio.to_thread(select_checkpoint, target.name, _actor_from_request(request)[0])  # a new upload becomes active
         return result
     except FileExistsError as error:
         raise HTTPException(409, str(error)) from error

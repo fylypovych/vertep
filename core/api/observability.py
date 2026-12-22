@@ -12,7 +12,7 @@ from ..health_checks import run_checks as _run_health_checks, health_status as _
 from ..logging_config import read_logs, secret_redact
 from ..maintenance import cleanup_jobs, cleanup_temporary_files
 from ..security import _valid_worker_request
-from ..state import store, task_queue, logger
+from ..state import store, task_queue, logger, result_locks
 from ..first_run import config_root, default_update_state_dir
 from ..alert_store import get_alert_store
 from ..system_state import get_system_state
@@ -601,8 +601,15 @@ def _reconcile_alerts() -> None:
 
 @router.post("/api/maintenance/cleanup")
 def maintenance_cleanup(dry_run: bool = True, retention_days: int | None = None):
-    result = cleanup_jobs(store, retention_days, dry_run)
-    result["temporary_files"] = cleanup_temporary_files(store.root, dry_run=dry_run)
+    from core.runtime import _preparing
+    try:
+        result = cleanup_jobs(store, retention_days, dry_run, queue=task_queue,
+                              result_locks=result_locks, preparing=_preparing)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    result["temporary_files"] = cleanup_temporary_files(
+        store.root, dry_run=dry_run, store=store, queue=task_queue,
+        result_locks=result_locks, preparing=_preparing)
     logger.info("Maintenance cleanup", extra={"action": "dry-run" if dry_run else "delete"})
     return result
 

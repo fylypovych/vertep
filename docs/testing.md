@@ -9,7 +9,7 @@
 | Команда | Локальні перевірки | Публікація |
 | --- | --- | --- |
 | `пуш` | `python -m compileall -q core adapters worker scripts installer tests`, `git diff --check`; без pytest, Playwright і вибіркових тестів | Версійний commit із `[skip ci]`, push у main; без tag/Release |
-| `тест` | Ті самі швидкі перевірки та `python scripts/pytest-affected.py`: зачеплені тести (pytest-testmon), а при змінах поза `.py`/документацією — повний набір | Commit без `[skip ci]`, push; CI (зміни від останнього зеленого commit) і Browser E2E |
+| `тест` | Ті самі швидкі перевірки та `python scripts/pytest-affected.py`: зачеплені тести (pytest-testmon), а при змінах поза `.py`/документацією/файлами компонентів і списком `local_tests` — повний набір; Docker-тести оновлення — лише при зміні їхньої частини, інакше їх виконує CI ([release.md §2.9](agent-rules/release.md)) | Commit без `[skip ci]`, push; CI (зміни від останнього зеленого commit) і Browser E2E |
 | `реліз` із локальними змінами | Повна логіка `тест` (`python scripts/pytest-affected.py`), далі release workflow | Лише після перевірок точного SHA |
 | `реліз` із чистим деревом | Без нового commit; перевірка CI/Browser gate точного SHA, release workflow виконує свої тести | Tag і Release створює лише workflow |
 

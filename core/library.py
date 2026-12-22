@@ -113,6 +113,7 @@ def export_job(job) -> str:
     metadata = {"job_id": job.job_id, "brand_id": job.brand_id, "character_id": job.character_id,
                 "topic": job.topic, "created_at": job.created_at,
                 "exported_at": datetime.now(timezone.utc).isoformat(), "version": job.version,
+                "video_version": job.active_video_version,
                 "vertep_version": os.getenv("VERTEP_VERSION", ""), "sha256": files}
     _write_atomic(folder / "metadata.json", json.dumps(metadata, ensure_ascii=False, indent=2).encode("utf-8"))
     return folder.relative_to(shared_storage.LIBRARY).as_posix()
@@ -120,13 +121,136 @@ def export_job(job) -> str:
 
 def exported_folder(job) -> Path | None:
     """The Job's library folder, only if it really lies inside library/ and exists."""
-    if not job.library_path:
+    if not getattr(job, "library_path", None):
         return None
     root = shared_storage.LIBRARY.resolve()
     folder = (root / job.library_path).resolve()
     if folder == root or not folder.is_relative_to(root) or not folder.is_dir():
         return None
     return folder
+
+
+def verified_exported_video(job, expected_sha256: str | None = None) -> Path | None:
+    """Return only this Job's complete, checksum-verified library video.
+
+    Older exports have no video_version; their checksum must still match the
+    immutable active version (or the legacy original at cleanup time).
+    """
+    folder = exported_folder(job)
+    if folder is None:
+        return None
+    try:
+        # The approved file and descriptor must be regular files directly in
+        # this job's library folder, never symlinks into another brand.
+        video, descriptor = folder / "video.mp4", folder / "metadata.json"
+        if any(path.is_symlink() or not path.is_file() for path in (video, descriptor)):
+            return None
+        metadata = json.loads(descriptor.read_text(encoding="utf-8"))
+        if any(metadata.get(key) != getattr(job, key)
+               for key in ("job_id", "brand_id", "character_id", "created_at")):
+            return None
+        if ("video_version" in metadata and
+                metadata["video_version"] != job.active_video_version):
+            return None
+        checksum = (metadata.get("sha256") or {}).get("video.mp4")
+        if not isinstance(checksum, str) or not re.fullmatch(r"[a-f0-9]{64}", checksum):
+            return None
+        expected_sha256 = expected_sha256 or getattr(job, "library_video_sha256", None)
+        if expected_sha256 is not None and checksum != expected_sha256:
+            return None
+        return video if shared_storage.sha256_file(video) == checksum else None
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+
+
+def sync_exported_video(video: Path) -> None:
+    """Commit the archive bytes and directory entries before dropping a copy."""
+    for path in (video, video.parent / "metadata.json"):
+        with path.open("rb") as handle:
+            os.fsync(handle.fileno())
+    if os.name == "posix":
+        root = shared_storage.LIBRARY.resolve()
+        folder = video.parent
+        if not folder.is_relative_to(root):
+            raise ValueError("Library path escapes root")
+        while True:
+            descriptor = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
+            if folder == root:
+                break
+            folder = folder.parent
+
+
+def switched_to_library(job) -> bool:
+    """The persisted output pointer is authoritative even if the copy is gone."""
+    try:
+        root = shared_storage.LIBRARY.resolve()
+        folder = (root / job.library_path).resolve() if getattr(job, "library_path", None) else None
+        return bool(folder and folder != root and folder.is_relative_to(root)
+                    and job.output_path and Path(job.output_path).resolve() == folder / "video.mp4")
+    except (ValueError, OSError):
+        return False
+
+
+def library_output(job) -> bool:
+    """Recognize any library output pointer, including an unavailable export."""
+    try:
+        return bool(getattr(job, "output_path", None) and
+                    Path(job.output_path).resolve().is_relative_to(shared_storage.LIBRARY.resolve()))
+    except (ValueError, OSError):
+        return False
+
+
+def approved_archive_digest(job) -> str | None:
+    if job.active_video_version is not None:
+        active = next((v for v in job.video_versions if v.version == job.active_video_version), None)
+        return active.sha256 if active is not None and active.approved else None
+    if job.library_video_sha256:
+        return job.library_video_sha256
+    # Legacy already-cleaned Jobs: only a persisted matching artifact can
+    # anchor the checksum; a writable metadata.json is not itself authority.
+    digests = {item.sha256 for item in job.artifacts
+               if item.kind == "video" and item.path == "final/video.mp4"}
+    return next(iter(digests)) if len(digests) == 1 else None
+
+
+def approved_archive(job) -> Path | None:
+    digest = approved_archive_digest(job)
+    if not digest or not switched_to_library(job):
+        return None
+    return verified_exported_video(job, digest)
+
+
+def video_version_path(job, root: Path, record) -> Path | None:
+    """Resolve an immutable version, including the verified retention archive."""
+    relative = Path(record.path)
+    if relative.is_absolute() or ".." in relative.parts or not relative.parts:
+        return None
+    if record.version == job.active_video_version and switched_to_library(job):
+        return verified_exported_video(job, record.sha256)
+    base = (Path(root) / job.job_id).resolve()
+    try:
+        path = (base / record.path).resolve()
+        return path if path.is_relative_to(base) and path != base and path.is_file() else None
+    except (OSError, ValueError):
+        return None
+
+
+def archived_artifact_path(job, item) -> Path | None:
+    """Only the exact exported video can replace a removed work artifact."""
+    if item.kind != "video" or not switched_to_library(job):
+        return None
+    if job.active_video_version is not None:
+        active = next((v for v in job.video_versions if v.version == job.active_video_version), None)
+        if active is None or item.sha256 != active.sha256 or item.path not in {
+                active.path, "final/video.mp4"}:
+            return None
+    elif item.path != "final/video.mp4":
+        return None
+    return verified_exported_video(job, item.sha256)
 
 
 def update_publication(job) -> None:

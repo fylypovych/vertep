@@ -1,4 +1,4 @@
-"""`тест` runs affected tests only for Python changes; anything else runs the full suite."""
+"""`тест` runs the tests affected by a change; an unknown non-Python file runs the full suite."""
 
 import importlib.util
 from pathlib import Path
@@ -141,3 +141,68 @@ def test_unknown_non_python_still_forces_full_even_with_deployment_override(monk
     calls = _runs(monkeypatch, changed=["bootstrap.sh", "deploy/unknown.toml"])
     assert affected.main(["--base", "abc"]) == 0
     assert len(calls) == 1 and calls[0][-1] == "--testmon-noselect"
+
+
+UPDATE = ["tests/test_standard_host_consumer_docker.py", "tests/test_standard_core_consumer_docker.py"]
+
+
+def _local(monkeypatch, changed, codes=(0, 0)):
+    calls = _runs(monkeypatch, changed=[], codes=codes)
+    monkeypatch.setattr(affected, "changed_files", lambda: changed)
+    assert affected.main([]) == 0
+    return calls
+
+
+def test_a_local_run_leaves_the_update_tests_to_ci_unless_their_area_changed(monkeypatch):
+    for changed in (["core/api/jobs.py"], ["config/unknown.json"]):  # testmon; full suite
+        calls = _local(monkeypatch, changed)
+        assert len(calls) == 1 and all(f"--ignore={test}" in calls[0] for test in UPDATE)
+    # testmon cannot see code executed in containers: the tests are named explicitly, once.
+    calls = _local(monkeypatch, ["core/rolling_update.py"])
+    assert all(f"--ignore={test}" in calls[0] for test in UPDATE)
+    assert calls[1][-2:] == sorted(UPDATE)
+    assert not any("--ignore" in arg for arg in _local(monkeypatch, ["db/new.sql", "config/unknown.json"])[0])
+
+
+def test_a_listed_shared_file_runs_its_tests_locally_and_everything_in_ci(monkeypatch):
+    from core import components
+
+    for path, tests in components.load_registry()["local_tests"]["path_tests"].items():
+        calls = _local(monkeypatch, [path])
+        assert "--testmon" in calls[0] and calls[1][-len(tests):] == sorted(tests)
+        # Together with an unlisted file the full suite still runs.
+        assert "--testmon-noselect" in _local(monkeypatch, [path, "config/unknown.json"])[0]
+        ci = _runs(monkeypatch, changed=[path])
+        assert affected.main(["--base", "abc"]) == 0
+        assert len(ci) == 1 and ci[0][-1] == "--testmon-noselect"
+
+
+def test_every_local_rule_names_existing_files_and_covers_the_deployment_paths():
+    from core import components
+
+    registry = components.load_registry()
+    rules = registry["local_tests"]
+    update = rules["standard_update"]
+    assert update["tests"] == UPDATE
+    for path, tests in rules["path_tests"].items():
+        assert (ROOT / path).is_file() and tests and all((ROOT / test).is_file() for test in tests)
+    for pattern in update["paths"]:
+        assert any(ROOT.glob(pattern)), pattern
+    for path, tests in registry["deployment_path_tests"].items():
+        if set(tests) & set(UPDATE):
+            assert components._matches(path, update["paths"]), path
+
+
+def test_ci_runs_every_test_that_a_local_run_leaves_out():
+    import re
+    import yaml
+
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
+    fleet = ("fleet-persistence-runtime-acceptance", "fleet-rollout-acceptance", "fleet-cancel-path-acceptance")
+    text = {name: " ".join(str(step.get("run", "")) for step in jobs[name]["steps"])
+            + str(jobs[name].get("strategy", "")) for name in fleet}
+    whole = text[fleet[0]]
+    deselected = set(re.findall(r"--deselect (\S+)", whole))
+    assert all(re.search(rf"(?<!--deselect )\b{re.escape(test)}(?!::)", whole) for test in UPDATE)
+    others = text[fleet[1]] + text[fleet[2]]
+    assert deselected and all(re.search(re.escape(test) + r"\b", others) for test in deselected)

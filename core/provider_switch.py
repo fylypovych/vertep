@@ -25,7 +25,7 @@ from .first_run import config_root
 
 _OVERRIDE_FILE = "provider-overrides.json"
 _SWITCHABLE_SLOTS = frozenset({"llm", "tts", "compute", "image", "video", "video_engine"})
-_switch_lock = threading.Lock()
+_switch_lock = threading.RLock()
 #: Env var that holds the endpoint of each external video engine (Issue #122 P8).
 _ENDPOINT_ENV_BY_SLOT = {
     ("video_engine", engine): env
@@ -147,13 +147,15 @@ def provider_status_matrix() -> dict:
 
 def reconcile_provider_activation(node_name: str, worker: dict) -> None:
     """Finish a deferred activation only from the executor's revision-bound ack."""
-    try:
-        transaction = json.loads(_activation_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return
-    if transaction.get("status") != "AWAITING_WORKER" or not _switch_lock.acquire(blocking=False):
+    if not _switch_lock.acquire(blocking=False):
         return
     try:
+        try:
+            transaction = json.loads(_activation_path().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if transaction.get("status") != "AWAITING_WORKER":
+            return
         capability = _SLOT_CAPABILITY.get(transaction.get("slot"))
         if capability and capability not in worker.get("capabilities", []):
             return
@@ -253,10 +255,11 @@ def set_executor_override(key: str, value: str, actor: str | None = None, slot: 
     """Persist one administrator-chosen executor value (model choice); heartbeats deliver it to Workers."""
     if key not in _PROVIDER_EXECUTOR_ENV_ALLOWLIST:
         raise ValueError(f"{key} is not an executor setting")
-    overrides = load_provider_overrides()
-    overrides[key] = value
-    _write_overrides(overrides, actor=actor, slot=slot)
-    apply_provider_overrides()
+    with _switch_lock:
+        overrides = load_provider_overrides()
+        overrides[key] = value
+        _write_overrides(overrides, actor=actor, slot=slot)
+        apply_provider_overrides()
 
 
 def _snapshot_path() -> Path:
@@ -281,25 +284,26 @@ def _save_snapshot(overrides: dict[str, str], actor: str | None = None,
 
 def apply_provider_overrides() -> dict[str, str]:
     """Apply persisted overrides to the live process environment."""
-    try:
-        transaction = json.loads(_activation_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        transaction = {}
-    if transaction.get("status") == "APPLYING":
-        _write_overrides(transaction["previous"], actor="restart-recovery", slot=transaction["slot"])
-        for key, value in transaction["environment"].items():
-            if value is None:
-                os.environ.pop(key, None)
-            else:
-                os.environ[key] = value
-        _activation_record({**transaction, "status": "ROLLED_BACK"})
-    applied: dict[str, str] = {}
-    for env_name, value in load_provider_overrides().items():
-        if not re.fullmatch(r"[A-Z][A-Z0-9_]*", env_name):
-            continue
-        os.environ[env_name] = value
-        applied[env_name] = value
-    return applied
+    with _switch_lock:
+        try:
+            transaction = json.loads(_activation_path().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            transaction = {}
+        if transaction.get("status") == "APPLYING":
+            _write_overrides(transaction["previous"], actor="restart-recovery", slot=transaction["slot"])
+            for key, value in transaction["environment"].items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+            _activation_record({**transaction, "status": "ROLLED_BACK"})
+        applied: dict[str, str] = {}
+        for env_name, value in load_provider_overrides().items():
+            if not re.fullmatch(r"[A-Z][A-Z0-9_]*", env_name):
+                continue
+            os.environ[env_name] = value
+            applied[env_name] = value
+        return applied
 
 
 def reset_provider_registry() -> None:

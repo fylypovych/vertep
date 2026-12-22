@@ -75,7 +75,8 @@ def _run(*command, **kwargs) -> str:
 def _pinned(image: str) -> dict:
     command = ["docker", "pull", "-q", image]
     transient_errors = ("i/o timeout", "network is unreachable", "connection reset by peer",
-                        "TLS handshake timeout", "temporary failure in name resolution")
+                        "TLS handshake timeout", "timeout awaiting response headers",
+                        "temporary failure in name resolution")
     for attempt in range(3):
         result = subprocess.run(command, capture_output=True, text=True)
         if result.returncode == 0:

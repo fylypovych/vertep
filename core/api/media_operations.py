@@ -60,6 +60,14 @@ def verified_voice_contract(job, audio):
 
 
 def enqueue_operation(job, kind, fields, *, audio=None):
+    from core.state import result_locks
+    with result_locks[job.job_id]:
+        if store.jobs.get(job.job_id) is not job:
+            raise HTTPException(404, "Job not found")
+        return _enqueue_operation_locked(job, kind, fields, audio=audio)
+
+
+def _enqueue_operation_locked(job, kind, fields, *, audio=None):
     if not dispatch_allowed() or job.status in {JobStatus.CANCELLED, JobStatus.PAUSED}:
         raise HTTPException(409, "Job cannot dispatch an operation")
     if audio is not None:

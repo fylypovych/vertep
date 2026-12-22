@@ -14,6 +14,10 @@ and the Vertep Release workflow (``--base``: the changes since the last green co
 * Any other non-Python change (CORE/unclassified YAML, workflows, shell, config, ...) ->
   the full suite.
 
+A local run (no ``--base``) is shorter by ``local_tests`` of the registry: a listed shared file
+runs its own tests instead of the full suite, and the sequential Docker update tests run only
+when their area changed. CI runs both without these limits.
+
 Extra arguments are passed to pytest. Exit code is pytest's; "no tests selected" is success.
 """
 
@@ -73,6 +77,21 @@ def non_python_impact(paths: list[str]):
     return components.impact(paths)
 
 
+def local_tests(paths: list[str]) -> tuple[set[str], set[str], list[str]]:
+    """Local run only: (paths with their own tests, tests to add, tests left to CI)."""
+    sys.path.insert(0, str(ROOT))
+    from core import components
+
+    rules = components.load_registry()["local_tests"]
+    mapped = rules["path_tests"].keys() & set(paths)
+    tests = {test for path in mapped for test in rules["path_tests"][path]}
+    update = rules["standard_update"]
+    if any(components._matches(path, update["paths"]) for path in paths):
+        # testmon does not see code executed inside containers: name the tests explicitly.
+        return mapped, tests | set(update["tests"]), []
+    return mapped, tests, update["tests"]
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--base", default=None,
@@ -88,7 +107,11 @@ def main(argv: list[str]) -> int:
     except subprocess.CalledProcessError:
         print(f"Base {args.base} is not available, running the full suite", flush=True)
         return subprocess.run(pytest + ["--testmon-noselect"] + pytest_args).returncode
-    untracked = needs_full_suite(paths)
+    mapped, added, left_to_ci = local_tests(paths) if args.base is None else (set(), set(), [])
+    if left_to_ci:
+        print("Left to CI, their area did not change: " + " ".join(left_to_ci), flush=True)
+        pytest_args += [f"--ignore={test}" for test in left_to_ci]
+    untracked = [path for path in needs_full_suite(paths) if path not in mapped]
     impact = non_python_impact(untracked) if untracked else None
     if impact and impact.full_suite:
         print("Non-Python changes outside components, running the full suite: " + ", ".join(untracked[:10])
@@ -97,14 +120,16 @@ def main(argv: list[str]) -> int:
     # For exact deployment paths with no Python changes, collecting the entire
     # testmon suite first would negate the narrow rule, particularly on a cold runner.
     # pytest runs an explicitly named file even when --ignore excludes it; CI runs those in their own jobs.
-    extra = [test for test in (impact.tests if impact else []) if f"--ignore={test}" not in pytest_args]
+    extra = [test for test in sorted(added.union(impact.tests if impact else [])) if f"--ignore={test}" not in pytest_args]
     deployment_only = bool(extra and impact and impact.deployment_lifecycle) and (
         set(untracked) == set(impact.reasons["deployment"])
     ) and not any(path.endswith(".py") for path in paths)
     code = 0
     if not deployment_only:
         print("Running the affected tests (pytest-testmon)", flush=True)
-        code = subprocess.run(pytest + ["--testmon"] + pytest_args).returncode
+        # The added tests run once, in the explicit run below.
+        once = [f"--ignore={test}" for test in sorted(added)]
+        code = subprocess.run(pytest + ["--testmon"] + pytest_args + once).returncode
         if code not in (0, NO_TESTS_COLLECTED):
             return code
     if extra:

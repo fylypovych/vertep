@@ -877,21 +877,22 @@ def add_pending_notification(chat_id: str, message: str) -> str:
     path = _state_dir() / "pending_notifications.json"
     _state_dir().mkdir(parents=True, exist_ok=True)
 
-    notifications = {}
-    if path.exists():
-        try:
-            notifications = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            pass
-    if not isinstance(notifications, dict):
+    with _lock:
         notifications = {}
+        if path.exists():
+            try:
+                notifications = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                pass
+        if not isinstance(notifications, dict):
+            notifications = {}
 
-    notification_id = secrets.token_hex(8)
-    notifications[notification_id] = {"notification_id": notification_id,
-                                     "chat_id": chat_id, "message": message,
-                                     "timestamp": _now()}
-    atomic_write_json(path, notifications)
-    return notification_id
+        notification_id = secrets.token_hex(8)
+        notifications[notification_id] = {"notification_id": notification_id,
+                                         "chat_id": chat_id, "message": message,
+                                         "timestamp": _now()}
+        atomic_write_json(path, notifications)
+        return notification_id
 
 
 def pending_notifications() -> list[dict[str, str]]:
@@ -920,13 +921,14 @@ def acknowledge_notification(notification_id: str) -> None:
 def pop_pending_notifications() -> list[dict[str, str]]:
     """Retrieve and clear all pending notifications."""
     path = _state_dir() / "pending_notifications.json"
-    if not path.exists():
-        return []
+    with _lock:
+        if not path.exists():
+            return []
 
-    try:
-        notifications = json.loads(path.read_text(encoding="utf-8"))
-        _state_dir().mkdir(parents=True, exist_ok=True)
-        atomic_write_json(path, {}) # Clear immediately
-        return [v for k, v in notifications.items()]
-    except (OSError, ValueError):
-        return []
+        try:
+            notifications = json.loads(path.read_text(encoding="utf-8"))
+            _state_dir().mkdir(parents=True, exist_ok=True)
+            atomic_write_json(path, {}) # Clear immediately
+            return [v for k, v in notifications.items()]
+        except (OSError, ValueError):
+            return []
