@@ -5,6 +5,7 @@ The fake Docker below reproduces the stand: containerd snapshotter, `<none>` ent
 stopped containers.
 """
 
+import hashlib
 import importlib.util
 import json
 import subprocess
@@ -203,3 +204,135 @@ def test_real_containerd_store_removes_old_and_untagged_vertep_images_and_keeps_
             subprocess.run(["docker", "image", "rm", orphan], capture_output=True)
         for tag in built:
             subprocess.run(["docker", "image", "rm", "-f", tag], capture_output=True)
+
+
+def monitoring_image(version, local=False):
+    image = vertep_image("module-monitoring", version)
+    if local:
+        image["RepoTags"] = [f"vertep-module-monitoring:{version}"]
+        image["RepoDigests"] = []
+    return image
+
+
+def lifecycle_record(version):
+    return {"module_id": "monitoring", "version": version, "state": "ACTIVE",
+            "package": {"manifest": {"module_id": "monitoring", "kind": "application",
+                                     "container": {"image": f"{REPO}module-monitoring@{digest('module-monitoring' + version)}"}}},
+            "previous": None}
+
+
+def write_json(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value))
+
+
+def write_monitoring_history(host):
+    root = host / "config/module-lifecycle"
+    current = lifecycle_record("0.0.4.20")
+    previous = lifecycle_record("0.0.4.19")
+    current["previous"] = {"version": previous["version"], "package": previous["package"],
+                           "snapshot": "/data/config/module-lifecycle/snapshots/monitoring/op2"}
+    write_json(root / "state/monitoring.json", current)
+    for operation, record in (("op1", lifecycle_record("0.0.4.18")), ("op2", previous)):
+        snapshot_dir = root / "snapshots/monitoring" / operation
+        write_json(snapshot_dir / "snapshot.json", {"record": record})
+        write_json(snapshot_dir / "checksum.json", {
+            "snapshot": hashlib.sha256((snapshot_dir / "snapshot.json").read_bytes()).hexdigest()})
+    return root
+
+
+def test_local_monitoring_cleanup_protects_independent_module_history(host):
+    install(host, "0.0.6.37")
+    write_monitoring_history(host)
+    retained = [monitoring_image(version) for version in ("0.0.4.18", "0.0.4.19", "0.0.4.20")]
+    # Local name and label prove ownership, but exact digest is also a rollback pin.
+    retained[0]["RepoTags"] = ["vertep-module-monitoring:rollback"]
+    obsolete_local = monitoring_image("0.0.4.17", local=True)
+    obsolete_remote = monitoring_image("0.0.4.16")
+    unknown = monitoring_image("0.0.4.15", local=True)
+    unknown["Config"]["Labels"] = {}
+    foreign = monitoring_image("0.0.4.14", local=True)
+    foreign["RepoTags"].append("different/project:1")
+    stopped = monitoring_image("0.0.4.13", local=True)
+    docker = Docker(retained + [obsolete_local, obsolete_remote, unknown, foreign, stopped],
+                    containers=[stopped["Id"]])
+    report = prune.prune(host, runner=docker)
+    assert set(docker.removed) == {obsolete_local["Id"], obsolete_remote["Id"]}
+    assert report["foreign"] == 2 and report["in_use"] == 1
+    assert all(image["Id"] in docker.images for image in retained)
+
+
+@pytest.mark.parametrize("problem", ["journal", "missing_pin", "corrupt_snapshot", "no_lifecycle"])
+def test_module_cleanup_fails_closed(host, problem):
+    install(host, "0.0.6.37")
+    if problem != "no_lifecycle":
+        root = write_monitoring_history(host)
+        if problem == "journal":
+            write_json(root / "journal/monitoring.json", {"op": "update", "phase": "preparing"})
+        elif problem == "corrupt_snapshot":
+            (root / "snapshots/monitoring/op1/snapshot.json").write_text("not JSON")
+    retained = [monitoring_image(version) for version in ("0.0.4.18", "0.0.4.19", "0.0.4.20")]
+    if problem == "missing_pin":
+        retained.pop()
+    obsolete = monitoring_image("0.0.4.17", local=True)
+    docker = Docker(retained + [obsolete, monitoring_image("0.0.4.16")])
+    prune.prune(host, runner=docker)
+    assert docker.removed == []
+
+
+def test_bundled_module_pin_of_previous_core_release_is_kept(host):
+    for version in ("0.0.6.35", "0.0.6.36", "0.0.6.37"):
+        install(host, version)
+    write_monitoring_history(host)
+    release_manifest = lifecycle_record("0.0.4.17")["package"]["manifest"]
+    write_json(host / "releases/0.0.6.35/runtime/module-manifests.json", {"monitoring": release_manifest})
+    retained = [monitoring_image(version) for version in ("0.0.4.17", "0.0.4.18", "0.0.4.19", "0.0.4.20")]
+    obsolete = monitoring_image("0.0.4.16", local=True)
+    docker = Docker(retained + [obsolete])
+    prune.prune(host, runner=docker)
+    assert docker.removed == [obsolete["Id"]]
+
+
+def test_module_cleanup_rechecks_journal_after_docker_inspection(host):
+    install(host, "0.0.6.37")
+    root = write_monitoring_history(host)
+    retained = [monitoring_image(version) for version in ("0.0.4.18", "0.0.4.19", "0.0.4.20")]
+    obsolete = monitoring_image("0.0.4.17", local=True)
+    docker = Docker(retained + [obsolete])
+
+    def runner(command, **kwargs):
+        result = docker(command, **kwargs)
+        if command[1:3] == ["image", "inspect"]:
+            write_json(root / "journal/monitoring.json", {"op": "update", "phase": "preparing"})
+        return result
+
+    prune.prune(host, runner=runner)
+    assert docker.removed == []
+
+
+def test_local_alias_is_not_owned_without_label_even_if_env_mentions_repository(host):
+    (host / ".env").write_text(env_for("0.0.6.37") +
+                              "VERTEP_MONITORING_IMAGE=vertep-module-monitoring:current\n")
+    prune.record(host, "0.0.6.37")
+    write_monitoring_history(host)
+    retained = [monitoring_image(version) for version in ("0.0.4.18", "0.0.4.19", "0.0.4.20")]
+    unknown = monitoring_image("0.0.4.17", local=True)
+    unknown["Config"]["Labels"] = {}
+    docker = Docker(retained + [unknown])
+    report = prune.prune(host, runner=docker)
+    assert report["foreign"] == 1 and not docker.removed
+
+
+def test_bootstrap_snapshot_in_651_share_keeps_rollback_image(host, tmp_path, monkeypatch):
+    share = tmp_path / "share"
+    monkeypatch.setenv("VERTEP_SHARE_ROOT", str(share))
+    install(host, "0.0.6.37")
+    snapshot = share / "system" / "backups" / "bootstrap-20261222-113000"
+    snapshot.mkdir(parents=True)
+    (snapshot / ".env").write_text(env_for("0.0.6.35"))
+    old = vertep_image("core", "0.0.6.34")
+    retained = vertep_image("core", "0.0.6.35")
+    docker = Docker([retained, old])
+    prune.prune(host, runner=docker)
+    assert docker.removed == [old["Id"]]
+    assert retained["Id"] in docker.images

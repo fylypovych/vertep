@@ -345,11 +345,15 @@ services:
     user: "0:0"
     env_file: .env
     volumes: ["./config:/data/config", "./storage:/data/storage", "./backups:/data/backups",
-              "/vertep_share/library:/vertep_share/library", "/vertep_share/assets:/vertep_share/assets"]
+              "/vertep_share/library:/vertep_share/library", "/vertep_share/assets:/vertep_share/assets",
+              "/vertep_share/knowledge:/vertep_share/knowledge",
+              "/vertep_share/ai/workflows:/vertep_share/ai/workflows",
+              "/vertep_share/system/storage:/vertep_share/system/storage",
+              "/vertep_share/system/sprites:/vertep_share/system/sprites"]
     environment:
       BACKUP_ROOT: /data/backups
-      # #573 (owner 04.12.2026): copies hold library/ and assets/ of /vertep_share; work/ and models/ are not copied.
-      BACKUP_SOURCES: "config:/data/config,storage:/data/storage,library:/vertep_share/library,assets:/vertep_share/assets"
+      # #651: retain legacy backup labels until the coordinated migration is qualified.
+      BACKUP_SOURCES: "config:/data/config,storage:/data/storage,library:/vertep_share/library,assets:/vertep_share/assets,knowledge:/vertep_share/knowledge,workflows:/vertep_share/ai/workflows,system-storage:/vertep_share/system/storage,system-sprites:/vertep_share/system/sprites"
       BACKUP_ENCRYPTION_KEY_FILE: /run/secrets/backup_encryption_key
       BACKUP_CORE_URL: http://core:8080
       PGPASSWORD: ${POSTGRES_PASSWORD}
@@ -507,7 +511,11 @@ services:
     ports: ["445:445"]
     environment:
       SMB_HOSTS_ALLOW: ${SMB_HOSTS_ALLOW:-10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 127.0.0.1}
-    volumes: ["/vertep_share:/share", "./config/samba:/data/config/samba:ro"]
+    volumes: ["/vertep_share/library:/share/library", "/vertep_share/inbox:/share/inbox",
+              "/vertep_share/knowledge:/share/knowledge", "/vertep_share/ai:/share/ai",
+              "/vertep_share/tmp_work:/share/tmp_work", "/vertep_share/models:/share/models",
+              "/vertep_share/work:/share/work", "/vertep_share/assets:/share/assets",
+              "./config/samba:/data/config/samba:ro"]
     healthcheck:
       test: ["CMD", "sh", "-c", "find /tmp/vertep-samba.alive -mmin -1 | grep -q ."]
       interval: 30s

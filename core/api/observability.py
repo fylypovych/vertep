@@ -571,7 +571,7 @@ def _reconcile_alerts() -> None:
     # A live node reports READY after a heartbeat (ONLINE/FREE are normalized to
     # READY on ingest), so a WORKER_OFFLINE alert must clear on READY as well;
     # otherwise a recovered node stays alerted forever.
-    online_states = {"READY", "BUSY", "DRAINING", "ONLINE", "FREE"}
+    online_states = {"READY", "BUSY", "DRAINING", "ONLINE", "FREE", "SELF_TESTING"}
     online_names = {w.get("node_name") for w in workers() if w.get("status") in online_states}
     for worker in workers():
         if worker.get("status") in {"OFFLINE", "ERROR"}:

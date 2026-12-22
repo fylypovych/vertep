@@ -290,6 +290,7 @@ export class McNavRailComponent {
       { label: 'Контент', items: [
         ...moduleItems.filter(item => !published.includes(item) && !extensions.includes(item)),
         { label: 'Шаблони обробки', path: '/mc/workflows' },
+        { label: 'Файловий менеджер', path: '/mc/files' },
       ] },
       { label: 'Система', items: [
         { label: 'Стан системи', path: '/mc/health' },

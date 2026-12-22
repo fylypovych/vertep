@@ -74,7 +74,7 @@ def test_sign_in_password_change_and_delete_sync_smb(config_root, monkeypatch):
     assert nt_hash("Initial-pass-1") in smbpasswd and nt_hash("Editor-pass-1") in smbpasswd
     # A brand-scoped moderator with no brands sees an empty view, the administrator everything.
     views = (samba_root() / "views").read_text().splitlines()
-    assert "vts20000 . ." in views and [line for line in views if line.startswith("vts20001 ")] == ["vts20001 library -"]
+    assert "vts20000 . -" in views and [line for line in views if line.startswith("vts20001 ")] == ["vts20001 library -"]
     assert set_account_password("chief", "Changed-pass-2")
     assert nt_hash("Changed-pass-2") in (samba_root() / "smbpasswd").read_text()
     forget_user("chief")
@@ -94,11 +94,10 @@ def test_moderator_view_holds_only_its_brands(config_root):
     views = (samba_root() / "views").read_text().splitlines()
     mod = sorted(line for line in views if line.startswith("vts20001 "))
     assert "vts20001 library/old-name library/old-name" in mod
-    assert "vts20001 brands/brand-a assets/brands/brand-a" in mod
     assert "vts20001 library/brand-b-brand-a library/brand-b-brand-a" in mod
     assert "vts20001 library/brand-b library/brand-b" not in mod
     assert not any(" . " in line or "work" in line or "assets/brands/brand-b" in line for line in mod)
-    assert "vts20000 . ." in views
+    assert "vts20000 . -" in views
     # Brands change without a password: the view follows; a lost role drops the account.
     save_user("mod", {"role": "moderator", "password_hash": password_hash("x"), "brands": ["brand-b"]})
     update_role("mod", "moderator")
@@ -118,7 +117,7 @@ def test_update_scope_is_rendered_without_library_claim(config_root):
     remember_password("mod", "example", "admin")
     update_role("mod", "moderator", brands=["new-brand"])
     assert (samba_root() / "views").read_text().splitlines() == [
-        "vts20000 library -", "vts20000 brands/new-brand assets/brands/new-brand"
+        "vts20000 library -"
     ]
     update_role("mod", "moderator", brands=[])
     assert (samba_root() / "views").read_text().splitlines() == ["vts20000 library -"]

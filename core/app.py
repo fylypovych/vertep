@@ -10,6 +10,7 @@ from . import telegram_pump
 from .api.workflows import router as workflows_router
 from .api.resources import router as resources_router
 from .api.users import router as users_router
+from .api.files import router as files_router
 from .api.settings import router as settings_router
 from .api.models import router as models_router
 from .api.setup import router as setup_router
@@ -37,6 +38,7 @@ from .api.events import router as events_router
 from .api.telegram import router as telegram_router
 from .api.status import router as status_router
 from .module.gateway import router as module_gateway_router
+from .module.character_files import router as character_files_router
 
 suppress_photo_media_access_logs()
 app = FastAPI(title="Vertep CORE", version=application_version(), lifespan=lifespan)
@@ -45,6 +47,7 @@ app.include_router(workflows_router)
 app.include_router(resources_router)
 app.include_router(settings_router)
 app.include_router(users_router)
+app.include_router(files_router)
 app.include_router(models_router)
 app.include_router(setup_router)
 app.include_router(jobs_router)
@@ -70,6 +73,7 @@ app.include_router(auth_router)
 app.include_router(events_router)
 app.include_router(telegram_router)
 app.include_router(status_router)
+app.include_router(character_files_router)
 app.include_router(module_gateway_router)
 telegram_pump.register_restart(handlers._restart_telegram_polling)
 telegram_pump.register_service(lambda: handlers.telegram_polling_service)

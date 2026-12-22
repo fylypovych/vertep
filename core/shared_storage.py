@@ -76,3 +76,27 @@ def ensure_layout() -> None:
                  LIBRARY, WORK_JOBS, ASSETS_CHARACTERS, ASSETS_BRANDS, ASSETS_WORKFLOWS,
                  INBOX, VERT_EP_TMP):
         path.mkdir(parents=True, exist_ok=True)
+
+
+# #651 target layout. The legacy paths above remain authoritative until the
+# deployment transaction has migrated and verified every source (including
+# module volumes). Creating these destinations is not evidence of migration.
+KNOWLEDGE = SHARE_ROOT / "knowledge"
+AI = SHARE_ROOT / "ai"
+AI_MODELS = AI / "models"
+AI_WORKFLOWS = AI / "workflows"
+TMP_WORK = SHARE_ROOT / "tmp_work"
+TMP_JOBS = TMP_WORK / "jobs"
+TMP_FILES = TMP_WORK / "tmp"
+SYSTEM = SHARE_ROOT / "system"
+SYSTEM_STORAGE = SYSTEM / "storage"
+SYSTEM_BACKUPS = SYSTEM / "backups"
+SYSTEM_LOGS = SYSTEM / "logs"
+SYSTEM_SPRITES = SYSTEM / "sprites"
+
+
+def ensure_target_layout() -> None:
+    for path in (LIBRARY, KNOWLEDGE, AI_WORKFLOWS, TMP_JOBS, TMP_FILES, INBOX,
+                 SYSTEM_STORAGE, SYSTEM_BACKUPS, SYSTEM_LOGS, SYSTEM_SPRITES,
+                 *(AI_MODELS / name for name in ("ollama", "comfyui", "tts", "stt", "musetalk"))):
+        path.mkdir(mode=0o750, parents=True, exist_ok=True)

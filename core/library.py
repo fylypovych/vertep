@@ -1,6 +1,6 @@
 """Approved Job results in /vertep_share/library (#573, owner decisions 04.12.2026).
 
-Layout: library/<brand>/<character>/<YYYY>/<MM>/<YYYY-MM-DD>_<title>_<job-id-short>/
+Layout: library/<brand>/<character>/<YY.MM.DD>/<id>_<title>/
 with video.mp4, script.md, publication.json and metadata.json (sha256 of every file).
 A folder is written once; a later export of the same Job gets a new suffixed folder.
 """
@@ -81,11 +81,14 @@ def _publication(job) -> dict:
 def library_folder(job, now: datetime | None = None) -> Path:
     when = now or datetime.now(timezone.utc)
     title = (job.script or {}).get("title") or job.topic
-    name = f"{when:%Y-%m-%d}_{slug(title, 'video', 40)}_{job.job_id[:8]}"
-    from core.share_settings import claim_brand_folder
-    brand_folder = claim_brand_folder(job.brand_id, slug(_brand_name(job.brand_id), job.brand_id))
+    if not all(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}", value)
+               for value in (job.job_id, job.character_id, job.brand_id)):
+        raise ValueError("Invalid stable identifier for library export")
+    name = f"{job.job_id}_{slug(title, 'video', 40)}"
+    from core.share_settings import storage_brand_folder
+    brand_folder = storage_brand_folder(job.brand_id)
     base = (shared_storage.LIBRARY / brand_folder
-            / slug(_character_name(job.character_id), job.character_id) / f"{when:%Y}" / f"{when:%m}" / name)
+            / job.character_id / f"{when:%y.%m.%d}" / name)
     folder, number = base, 1
     while folder.exists():  # never overwrite an earlier export
         number += 1

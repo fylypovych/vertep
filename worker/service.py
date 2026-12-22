@@ -651,6 +651,20 @@ def publisher_readiness() -> dict:
         name: reason for name, reason in sorted(reasons.items()) if name not in ready}}
 
 
+def _cuda_runtime_from_stats(system: dict) -> tuple[str | None, str | None]:
+    """Report version with its source; a PyTorch CUDA build tag is not the
+    nvidia-smi driver's maximum supported version."""
+    explicit = str(system.get("cuda_version", ""))
+    if re.fullmatch(r"\d+\.\d+(?:\.\d+)?", explicit):
+        return explicit, "comfyui"
+    torch_version = str(system.get("pytorch_version", ""))
+    build = re.search(r"\+cu(\d{2,3})(?:[.\-]|$)", torch_version)
+    if build:
+        digits = build.group(1)
+        return f"{int(digits[:-1])}.{int(digits[-1:])}", "comfyui_pytorch_build"
+    return None, None
+
+
 def _comfy_cuda_metrics(info: dict) -> None:
     """Use actual CUDA allocator telemetry only for an unambiguous local card.
 
@@ -685,18 +699,26 @@ def _comfy_cuda_metrics(info: dict) -> None:
             return
         available = min(free // 1048576, info["vram_mb"])
         info["free_vram_mb"] = info["gpus"][0]["free_vram_mb"] = available
-        version = str(stats.get("system", {}).get("cuda_version", ""))
-        if re.fullmatch(r"\d+\.\d+(?:\.\d+)?", version):
-            info["cuda_version"] = version
+        system = stats.get("system", {})
+        if isinstance(system, dict):
+            version, source = _cuda_runtime_from_stats(system)
+            if version:
+                info.update(cuda_version=version, cuda_runtime_version=version,
+                            cuda_version_source=source)
     except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
         return
 
 
 def gpu_info() -> dict:
+    env_cuda = os.getenv("CUDA_VERSION", "").strip()
+    env_cuda = env_cuda if re.fullmatch(r"\d+\.\d+(?:\.\d+)?", env_cuda) else None
     info = {"gpu_name": os.getenv("GPU_NAME", "unknown"),
             "gpu_count": int(os.getenv("GPU_COUNT", "0")),
             "vram_mb": int(os.getenv("VRAM_MB", "0")),
-            "cuda_version": os.getenv("CUDA_VERSION", "unknown"),
+            "cuda_version": env_cuda or "unknown",
+            "cuda_runtime_version": env_cuda,
+            "cuda_version_source": "environment" if env_cuda else "unknown",
+            "cuda_driver_max_version": None,
             "gpu_available": False}
     try:
         query = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total,memory.free,temperature.gpu,utilization.gpu,driver_version,compute_cap",
@@ -719,16 +741,21 @@ def gpu_info() -> dict:
         logger.warning("nvidia-smi metrics unavailable")
     if info["gpu_available"]:
         _comfy_cuda_metrics(info)
-        if info["cuda_version"] == "unknown":
-            try:
-                # The driver reports its maximum supported CUDA version.
-                output = subprocess.run(["nvidia-smi"], check=True, capture_output=True,
-                                        text=True, timeout=2).stdout
-                match = re.search(r"CUDA Version:\s*(\d+\.\d+)", output)
-                if match:
+        try:
+            # nvidia-smi's banner describes the driver's compatibility ceiling,
+            # even if a different CUDA runtime is executing the current model.
+            output = subprocess.run(["nvidia-smi"], check=True, capture_output=True,
+                                    text=True, timeout=2).stdout
+            match = re.search(r"CUDA Version:\s*(\d+\.\d+)", output)
+            if match:
+                info["cuda_driver_max_version"] = match.group(1)
+                if info["cuda_version"] == "unknown":
+                    # Preserve the old display field for existing clients but
+                    # never claim a driver-only observation is runtime evidence.
                     info["cuda_version"] = match.group(1)
-            except (OSError, ValueError, subprocess.SubprocessError):
-                pass
+                    info["cuda_version_source"] = "driver_max"
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
     return info
 
 
@@ -1029,10 +1056,10 @@ def main() -> None:
                "voice_catalog": {},
                "version": os.getenv("VERTEP_VERSION"), "worker_api": WORKER_API}
     adapter = providers.compute()
-    self_test = worker_self_test(metrics, adapter)
-    payload["self_test"] = self_test
-    if self_test["status"] not in USABLE_SELF_TEST:
-        payload["status"] = "ERROR"
+    # Enrollment and heartbeat must not wait for a cold runtime probe.  A
+    # PENDING receipt is not evidence authorizing production work.
+    payload["self_test"] = {"status": "PENDING", "module_results": {}, "evidence": {}}
+    payload["status"] = "SELF_TESTING"
     pool = ThreadPoolExecutor(max_workers=1)
     future = None
     active_task = None
@@ -1066,8 +1093,7 @@ def main() -> None:
         active_self_test_request: dict | None = None
         self_test_future = None
         self_test_request = None
-        next_self_test = time.monotonic() + (15 if self_test["status"] not in USABLE_SELF_TEST
-                                             else float(os.getenv("SELF_TEST_INTERVAL_SECONDS", "300")))
+        next_self_test = 0.0
         while True:
             try:
                 if pin_path and (current_pin := pin_path.read_bytes()) != pinned_certificate:
@@ -1134,6 +1160,8 @@ def main() -> None:
                 if (self_test_future is None and _no_work_running(future, photo_claimed)
                         and time.monotonic() >= next_self_test):
                     self_test_request = active_self_test_request
+                    # The last receipt stays valid until this probe finishes: dropping it would
+                    # take a healthy node out of health checks and dispatch at every interval.
                     self_test_future = pool.submit(worker_self_test, dict(metrics), adapter)
                 # Package health is observed live, not inferred from a manifest
                 # or a successful probe preceding replacement of the module.
@@ -1145,10 +1173,11 @@ def main() -> None:
                        if name in applied_module_ids},
                 }
                 probe_failed = payload.get("self_test", {}).get("status") not in USABLE_SELF_TEST
+                probe_status = "SELF_TESTING" if payload["self_test"].get("status") == "PENDING" else "ERROR"
                 if probe_failed:
                     # Fail closed for work, but still process authenticated CORE
                     # control, including restart/rollback to a known good runtime.
-                    payload.update({"status": "ERROR", "current_job": None, "current_task": None})
+                    payload.update({"status": probe_status, "current_job": None, "current_task": None})
                 elif future is None:
                     payload["status"] = worker_status(metrics, False, busy=self_test_future is not None)
                 if future and future.done():
@@ -1163,7 +1192,7 @@ def main() -> None:
                         if active_task and active_task.get("architecture_workflow"):
                             result.update(architecture_workflow=True, lease_id=active_task["lease_id"])
                         submit_result(client, core, result)
-                    payload.update({"current_job": None, "status": "ERROR" if probe_failed else
+                    payload.update({"current_job": None, "status": probe_status if probe_failed else
                                     worker_status(metrics, False, busy=self_test_future is not None)})
                     payload["current_task"] = None
                     future = None
@@ -1172,7 +1201,7 @@ def main() -> None:
                 if (claim_control_seen and workload_enabled and future is None and self_test_future is None
                         and desired_state not in {"DRAINING", "QUARANTINED", "UPDATING", "ROLLBACK", "DISABLED", "RESTARTING", "REVOKED"}):
                     # Also check node status to prevent claims on DISABLED/RESTARTING/REVOKED
-                    if payload.get("status") in {"DISABLED", "RESTARTING", "REVOKED", "OFFLINE", "ERROR", "QUARANTINED"}:
+                    if payload.get("status") in {"DISABLED", "RESTARTING", "REVOKED", "OFFLINE", "ERROR", "SELF_TESTING", "QUARANTINED"}:
                         # Don't claim tasks in these states
                         pass
                     else:
@@ -1241,10 +1270,11 @@ def main() -> None:
                             "acknowledged_at": datetime.now(timezone.utc).isoformat(),
                         }
                         heartbeat_response = client.post(f"{core}/api/workers/heartbeat", json=payload)
-                    elif (self_test_future is not None and payload["status"] == "BUSY"
+                    elif (self_test_future is not None and payload["status"] in {"BUSY", "SELF_TESTING"}
                             and str(detail).startswith("Illegal worker state transition")):
-                        # CORE accepts BUSY only from READY/BUSY. A background probe is not
-                        # a task, so an OFFLINE or DRAINING node must still be heard.
+                        # CORE accepts BUSY only from READY/BUSY, and an older CORE refuses
+                        # SELF_TESTING from READY. A background probe is not a task, so the
+                        # node must still be heard.
                         payload["status"] = "READY"
                         heartbeat_response = client.post(f"{core}/api/workers/heartbeat", json=payload)
                 heartbeat_response.raise_for_status()

@@ -73,3 +73,15 @@ mounts.
 
 - Pre-update backup — частина `update-system.md`.
 - Користувацькі `characters/brands/workflows` переносяться зі старого ephemeral root до його заміни; видалені користувачем записи seed не повертає.
+
+### Підготовчий етап #651 (до узгодженого перемикання сховища)
+
+Власник погодив цільові джерела: `config`, `library`, `knowledge`,
+`ai/workflows`, `system/storage` і `system/sprites`. Не копіюються
+`system/backups`, `system/logs`, `tmp_work`, `ai/models` та `inbox`.
+
+До завершення міграції Compose додатково монтує нові джерела в backup-service,
+але зберігає старі мітки `storage` і `assets`. Модульні metadata містяться у
+схемах PostgreSQL; **файли, які ще перебувають у власних Docker volume модулів,
+не потрапляють у ці файлові джерела**. Не вважати backup/restore персонажів
+доведеним до перевірки перенесення volume та відновлення БД разом із файлами.

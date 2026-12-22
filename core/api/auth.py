@@ -213,7 +213,7 @@ class AdminAuthMiddleware(BaseHTTPMiddleware):
                 operation = "model_pull"
             elif path.startswith("/api/models/text") and request.method in {"POST", "DELETE"}:
                 operation = "model_pull"
-            elif path.startswith("/api/characters"):
+            elif path.startswith(("/api/characters", "/api/files/", "/api/modules/self/character-files/")):
                 operation = "resource_management"
             elif path.startswith("/api/brands"):
                 operation = "resource_management"
@@ -430,6 +430,8 @@ def _moderator_may_change(request, brands) -> bool:
         return not path.startswith(("/api/modules/token", "/api/modules/self"))
     if request.method != "POST":
         return False
+    if path in {"/api/files/upload", "/api/files/mkdir", "/api/files/delete", "/api/files/rename"}:
+        return True  # file manager rechecks each exact path and brand
     if path in {"/api/publisher/photo-posts/import/preview", "/api/publisher/photo-posts/import/commit",
                 "/api/publisher/photo-posts/approve", "/api/publisher/photo-posts/schedule"} or re.fullmatch(
                     r"/api/publisher/photo-posts/[0-9a-f]{64}/(cancel|retry)", path):

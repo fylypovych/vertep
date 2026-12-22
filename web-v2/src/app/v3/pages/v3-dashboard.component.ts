@@ -237,7 +237,7 @@ export class V3DashboardComponent implements OnInit {
 
   /** CORE sees only its own host; GPUs are reported by online nodes in heartbeats. */
   resourceRows = computed<ResourceBar[]>(() => {
-    const gpus = this.workers().filter(w => ['READY', 'BUSY', 'ONLINE', 'FREE'].includes(w.status) && (w.vram_mb || w.gpu_name));
+    const gpus = this.workers().filter(w => ['READY', 'BUSY', 'ONLINE', 'FREE', 'SELF_TESTING'].includes(w.status) && (w.vram_mb || w.gpu_name));
     if (!gpus.length) return this.resources();
     const total = gpus.reduce((sum, w) => sum + (w.vram_mb || 0), 0);
     const used = gpus.reduce((sum, w) => sum + Math.max(0, (w.vram_mb || 0) - (w.free_vram_mb ?? w.vram_mb ?? 0)), 0);
@@ -247,7 +247,7 @@ export class V3DashboardComponent implements OnInit {
     return [...this.resources(), { label: 'GPU', value, color: 'var(--v3-violet, #7c3aed)', detail: [vram, `${gpus.length} GPU`].filter(Boolean).join(' · ') }];
   });
 
-  onlineWorkers = computed(() => this.workers().filter(w => ['READY', 'BUSY', 'ONLINE', 'FREE'].includes(w.status)).length);
+  onlineWorkers = computed(() => this.workers().filter(w => ['READY', 'BUSY', 'ONLINE', 'FREE', 'SELF_TESTING'].includes(w.status)).length);
   activeJobs = computed(() => computeJobStatistics(this.jobs()).active);
   queuedJobs = computed(() => computeJobStatistics(this.jobs()).queued);
   statusCounts = computed(() => {
@@ -286,7 +286,7 @@ export class V3DashboardComponent implements OnInit {
 
   workerMembers = computed<MemberListItem[]>(() =>
     this.workers().map(w => {
-      const online = ['READY', 'BUSY', 'ONLINE', 'FREE'].includes(w.status);
+      const online = ['READY', 'BUSY', 'ONLINE', 'FREE', 'SELF_TESTING'].includes(w.status);
       const load = percentLabel(w.gpu_load ?? w.cpu_load);
       const subtitleParts = [nodePlacementLabel(w.is_core_local), load ? load : null, w.temperature ? `${w.temperature}°C` : null].filter(Boolean);
       return {

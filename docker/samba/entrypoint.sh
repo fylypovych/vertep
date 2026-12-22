@@ -1,7 +1,7 @@
 #!/bin/sh
 # #573: serves /vertep_share as \\<host>\vertep_share. CORE writes the state to
 # /data/config/samba (read-only here): settings.json, smbpasswd, usermap and views.
-# Each user gets its own view /views/<unix>: administrators the whole tree with full
+# Each user gets its own view /views/<unix>: administrators the allowed non-system roots with full
 # write and delete (owner decision 12.12.2026), moderators read-only links to the
 # folders of their brands only.
 # Secrets never live in the share.
@@ -22,8 +22,9 @@ chmod 2775 "$SHARE/inbox"
 
 # Only model data belongs in the shared Ollama directory. Remove obsolete
 # credentials before starting smbd, without traversing share symlinks.
-if [ ! -L "$SHARE/models" ] && [ ! -L "$SHARE/models/ollama" ]; then
-  for model_dir in "$SHARE/models/ollama" "$SHARE/models/ollama/models"; do
+for model_parent in "$SHARE/models" "$SHARE/ai/models"; do
+  [ ! -L "$model_parent" ] && [ ! -L "$model_parent/ollama" ] && [ ! -L "$SHARE/ai" ] || continue
+  for model_dir in "$model_parent/ollama" "$model_parent/ollama/models"; do
     [ -d "$model_dir" ] && [ ! -L "$model_dir" ] || continue
     for legacy_key in "$model_dir"/id_ed25519*; do
       if [ -f "$legacy_key" ] || [ -L "$legacy_key" ]; then
@@ -31,7 +32,7 @@ if [ ! -L "$SHARE/models" ] && [ ! -L "$SHARE/models/ollama" ]; then
       fi
     done
   done
-fi
+done
 
 cat > /etc/samba/smb.conf <<EOF
 [global]
@@ -72,7 +73,7 @@ EOF
 : > /etc/samba/admins.conf
 
 # The share is read-only; administrators (the accounts whose view is the whole
-# tree, ". ." in views) write and delete everywhere as root via admin users.
+# allowed roots, "." marker in views) write and delete via admin users.
 sync_users() {
   : > /etc/samba/usermap
   if [ -f "$CONF/usermap" ]; then cat "$CONF/usermap" > /etc/samba/usermap; fi
@@ -98,7 +99,13 @@ build_views() {
   while read -r name link target; do
     [ -n "$name" ] || continue
     if [ "$link" = "." ]; then
-      ln -sfn "$SHARE" "/views/$name"
+      # Never expose system/ or the share root itself. Accept old admin marker
+      # as well so pre-upgrade saved views cannot reintroduce a broad share.
+      mkdir -p "/views/$name"
+      for permitted in library knowledge ai tmp_work inbox models work assets; do
+        [ -d "$SHARE/$permitted" ] && [ ! -L "$SHARE/$permitted" ] || continue
+        ln -sfn "$SHARE/$permitted" "/views/$name/$permitted"
+      done
       continue
     fi
     case "$link/$target" in */../*|../*|*/..|/*) continue ;; esac  # never leave the share
@@ -106,6 +113,11 @@ build_views() {
       mkdir -p "/views/$name/library"
       continue
     fi
+    # Only a single registered brand directory may appear in a moderator view.
+    case "$link" in library/*) ;; *) continue ;; esac
+    [ "$link" = "$target" ] || continue
+    case "${link#library/}" in ""|*/*) continue ;; esac
+    [ ! -L "$SHARE/$target" ] || continue
     mkdir -p "/views/$name/$(dirname "$link")"
     ln -sfn "$SHARE/$target" "/views/$name/$link"
   done < "$CONF/views"

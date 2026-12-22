@@ -52,8 +52,8 @@ def test_export_writes_library_folder_with_checksums(store, share):
     parts = relative.split("/")
     now = datetime.now(timezone.utc)
     from core.library import _brand_name, slug
-    assert parts[:4] == [slug(_brand_name("brand01"), "brand01"), "hero", f"{now:%Y}", f"{now:%m}"]
-    assert parts[4].startswith(f"{now:%Y-%m-%d}_iak-pratsiuie-vertep_{job.job_id[:8]}")
+    assert parts[:3] == ["brand01", "hero", f"{now:%y.%m.%d}"]
+    assert parts[3].startswith(f"{job.job_id}_iak-pratsiuie-vertep")
     assert (folder / "video.mp4").read_bytes() == b"final-video"
     assert "Перша сцена" in (folder / "script.md").read_text(encoding="utf-8")
     metadata = json.loads((folder / "metadata.json").read_text(encoding="utf-8"))
@@ -161,7 +161,9 @@ def test_compose_mounts_the_share_for_backup_and_samba():
         return re.split(r"\n  [a-z-]+:\n", compose.split(f"\n  {name}:\n", 1)[1], maxsplit=1)[0]
     assert "library:/vertep_share/library,assets:/vertep_share/assets" in service("backup-service")
     samba = service("samba")
-    assert '"/vertep_share:/share"' in samba and '"./config/samba:/data/config/samba:ro"' in samba
+    assert '"/vertep_share:/share"' not in samba and '"./config/samba:/data/config/samba:ro"' in samba
+    assert '"/vertep_share/library:/share/library"' in samba
+    assert "/vertep_share/system" not in samba
     assert '"445:445"' in samba and "privileged" not in samba
 
 

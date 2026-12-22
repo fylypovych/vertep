@@ -3,7 +3,7 @@
 Tests the SMB share served by the Samba container against the /vertep_share tree.
 Coverage (owner decisions 04.12.2026, 12.12.2026):
 1. Admin reads and writes permitted share folders (owner 12.12.2026)
-2. Moderator reads only own library folders + brands/<own-brands>/ projection, no write
+2. Moderator reads only own library folders, no write (#651: no brands/ projection)
 3. Deny: foreign brands, work/, models/, .vertep/, anonymous access
 4. Dynamic access updates on role/brand change and new brand folder creation
 """
@@ -116,6 +116,7 @@ def share_root(tmp_path_factory):
     (root / "models" / "musetalk").mkdir(parents=True)
     (root / "inbox").mkdir(parents=True)
     (root / ".vertep" / "tmp").mkdir(parents=True)
+    (root / "system" / "storage").mkdir(parents=True)
 
     # Create brand directories before writing files
     (root / "assets" / "brands" / "brand-a").mkdir(parents=True)
@@ -334,6 +335,7 @@ def test_admin_reads_entire_share(samba_container):
     assert "assets" in out
     assert "work" in out
     assert "models" in out
+    assert "system" not in out  # #651: service data never leaves through SMB
 
     # Read from library
     rc, out, err = smbclient(host, share, admin["login"], admin["password"],
@@ -390,41 +392,41 @@ def test_admin_writes_inbox(samba_container):
 
 
 def test_moderator_reads_own_brands_only(samba_container):
-    """Moderator reads only own library folders + brands/<own-brands>/ projection, no write."""
+    """Moderator reads only own library folders, no write."""
     host = samba_container["host"]
     port = samba_container["port"]
     share = samba_container["share"]
     mod_a = samba_container["users"][1]  # brand-a moderator
 
-    # List root - should only see library and brands
+    # List root - should only see library
     rc, out, err = smbclient(host, share, mod_a["login"], mod_a["password"], "ls", port)
     assert rc == 0, f"Moderator cannot list: {err}"
 
     # Should see library
     assert "library" in out
 
-    # Should see brands
-    assert "brands" in out
+    # #651: assets/brands is no longer projected
+    assert "brands" not in out
 
     # Should NOT see inbox, work, models
     assert "inbox" not in out
     assert "work" not in out
     assert "models" not in out
 
-    # List brands directory - should only see brand-a
-    rc, out, err = smbclient(host, share, mod_a["login"], mod_a["password"], "cd brands; ls", port)
+    # List library - should only see brand-a
+    rc, out, err = smbclient(host, share, mod_a["login"], mod_a["password"], "cd library; ls", port)
     assert rc == 0
     assert "brand-a" in out
     assert "brand-b" not in out
 
-    # The moderator sees the own-brand asset projection as brands/brand-a.
+    # The moderator reads the own-brand folder.
     rc, out, err = smbclient(host, share, mod_a["login"], mod_a["password"],
-                             "get brands/brand-a/logo.png -", port)
-    assert rc == 0, f"Moderator cannot read own brand assets: {err}"
+                             "get library/brand-a/test-video.mp4 -", port)
+    assert rc == 0, f"Moderator cannot read own brand folder: {err}"
 
-    # Try to read from assets/brands/brand-b - should fail (not in view)
+    # Try to read brand-b - should fail (not in view)
     rc, out, err = smbclient(host, share, mod_a["login"], mod_a["password"],
-                             "get brands/brand-b/logo.png -", port)
+                             "get library/brand-b/test-video.mp4 -", port)
     assert rc != 0, "Moderator should not access foreign brand"
 
     # Try to write anywhere - should fail (moderators are read-only)
@@ -452,13 +454,13 @@ def test_deny_foreign_brands_work_models_vertep_anonymous(samba_container):
 
     # Foreign brand (brand-b) - should not be visible/accessible
     rc, out, err = smbclient(host, share, mod_a["login"], mod_a["password"],
-                             "cd brands; ls", port)
+                             "cd library; ls", port)
     assert rc == 0
     assert "brand-b" not in out, "Foreign brand should not be visible"
 
     # Try to access brand-b directly
     rc, out, err = smbclient(host, share, mod_a["login"], mod_a["password"],
-                             "get brands/brand-b/logo.png -", port)
+                             "get library/brand-b/test-video.mp4 -", port)
     assert rc != 0, "Foreign brand assets should be denied"
 
     # work/ - should not be visible
@@ -491,7 +493,7 @@ def test_dynamic_access_updates_on_role_change(samba_container):
     samba_config_root = samba_container["samba_config_root"]
 
     # Initially moderator can only see brand-a
-    rc, out, err = smbclient(host, share, mod_a["login"], mod_a["password"], "cd brands; ls", port)
+    rc, out, err = smbclient(host, share, mod_a["login"], mod_a["password"], "cd library; ls", port)
     assert rc == 0
     assert "brand-a" in out
     assert "brand-b" not in out
@@ -556,7 +558,7 @@ def test_dynamic_access_updates_on_brand_change(samba_container):
     samba_config_root = samba_container["samba_config_root"]
 
     # Initially moderator sees only brand-a
-    rc, out, err = smbclient(host, share, mod_a["login"], mod_a["password"], "cd brands; ls", port)
+    rc, out, err = smbclient(host, share, mod_a["login"], mod_a["password"], "cd library; ls", port)
     assert rc == 0
     assert "brand-a" in out
     assert "brand-b" not in out
@@ -593,17 +595,17 @@ def test_dynamic_access_updates_on_brand_change(samba_container):
     setup_test_users(samba_dir, users)
 
     # Wait for Samba to reload
-    wait_for_samba_view(host, share, mod_a, port, "cd brands; ls", "brand-b")
+    wait_for_samba_view(host, share, mod_a, port, "cd library; ls", "brand-b")
 
     # Now moderator should see both brands
-    rc, out, err = smbclient(host, share, mod_a["login"], mod_a["password"], "cd brands; ls", port)
+    rc, out, err = smbclient(host, share, mod_a["login"], mod_a["password"], "cd library; ls", port)
     assert rc == 0
     assert "brand-a" in out
     assert "brand-b" in out, "Moderator should see newly assigned brand-b"
 
     # And access brand-b assets
     rc, out, err = smbclient(host, share, mod_a["login"], mod_a["password"],
-                             "get brands/brand-b/logo.png -", port)
+                             "get library/brand-b/test-video.mp4 -", port)
     assert rc == 0, "Moderator should access newly assigned brand-b assets"
 
 
@@ -616,8 +618,8 @@ def test_new_brand_folder_creation(samba_container):
     samba_config_root = samba_container["samba_config_root"]
     share_root = samba_container["share_root"]
 
-    # Initially moderator sees only brand-a in brands/
-    rc, out, err = smbclient(host, share, mod_a["login"], mod_a["password"], "cd brands; ls", port)
+    # Initially moderator sees only brand-a in library/
+    rc, out, err = smbclient(host, share, mod_a["login"], mod_a["password"], "cd library; ls", port)
     assert rc == 0
     assert "brand-a" in out
     assert "brand-c" not in out

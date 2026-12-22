@@ -10,7 +10,7 @@ import { JobsApiService } from '../core/api/jobs.api';
 import { Worker, Job } from '../core/models';
 import { nodePlacementLabel, computeJobStatistics } from '../core/presentation';
 
-const ONLINE = ['READY', 'BUSY', 'ONLINE', 'FREE'];
+const ONLINE = ['READY', 'BUSY', 'ONLINE', 'FREE', 'SELF_TESTING'];
 import { LoadingStateComponent } from '../shared/loading-state.component';
 import { ErrorStateComponent } from '../shared/error-state.component';
 import { RemoteState } from '../core/state/remote-state';

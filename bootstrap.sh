@@ -458,6 +458,11 @@ install -d -m 0755 /vertep_share/{library,inbox,work,assets,models} /vertep_shar
   /vertep_share/models/{ollama,tts,stt,musetalk} \
   /vertep_share/models/comfyui/{checkpoints,loras,vae,clip,clip_vision,unet,diffusion_models,text_encoders,controlnet,upscale_models,embeddings}
 install -d -m 0700 /vertep_share/.vertep/tmp
+# #651: prepare target paths; do not infer a completed data migration from their presence.
+install -d -m 0750 /vertep_share/knowledge /vertep_share/ai/{workflows,models} \
+  /vertep_share/tmp_work/jobs /vertep_share/system/{storage,logs,backups,sprites}
+install -d -m 0700 /vertep_share/tmp_work/tmp
+
 # The signed Compose runtime manages SMB access to this tree.
 
 # An installed system must never be moved to an older release by re-running bootstrap

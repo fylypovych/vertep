@@ -95,6 +95,13 @@ async def lifespan(_app):
             _lg2.warning("Persistent user-data ensure failed: %s", _e)
         except Exception:
             pass
+    # #643: refresh persisted SMB views at startup so legacy duplicate folder
+    # claims are excluded without requiring a password change or a new login.
+    try:
+        from .share_settings import refresh_views
+        refresh_views()
+    except Exception:  # noqa: BLE001 - network folders never block startup
+        logging.getLogger(__name__).exception("SMB views were not refreshed")
     mtls_required = os.getenv("NODE_MTLS_REQUIRED", "false").lower() == "true"
     if mtls_required:
         write_node_crl()

@@ -277,24 +277,29 @@ def test_comfyui_light_probe_does_not_change_default_workflow(monkeypatch):
 
 @pytest.mark.parametrize("probe_status", ["PASSED", "DEGRADED"])
 @pytest.mark.parametrize("core_state", ["READY", "OFFLINE", "DRAINING", "ERROR", "UPDATING"])
-def test_periodic_slow_probe_keeps_real_worker_loop_heartbeating(monkeypatch, tmp_path, core_state, probe_status):
+@pytest.mark.parametrize("cold_probe", [True, False])
+def test_slow_probe_keeps_real_worker_loop_heartbeating(monkeypatch, tmp_path, core_state, probe_status, cold_probe):
     import copy
     import threading
     from types import SimpleNamespace
     from worker import service, application_supervisor, module_runtime
+    from core.api.workers import _pending_self_test_transition
 
     started = threading.Event()
     release = threading.Event()
     finished = threading.Event()
     beats = []
     claims = []
-    calls = 0
     pauses = 0
+    rejected = []
+    calls = 0
+    enrolled = threading.Event()
 
     def probe(*_):
         nonlocal calls
         calls += 1
-        if calls > 1:
+        assert enrolled.is_set(), "cold probe must not block enrollment"
+        if cold_probe or calls > 1:
             started.set()
             try:
                 assert release.wait(5)
@@ -311,14 +316,14 @@ def test_periodic_slow_probe_keeps_real_worker_loop_heartbeating(monkeypatch, tm
             pass
         def post(self, url, json):
             if url.endswith("/heartbeat"):
-                if not worker_transition_allowed(core_state, json["status"]):
-                    # CORE refuses BUSY from every state except READY and BUSY.
+                if not worker_transition_allowed(core_state, json["status"]) and not _pending_self_test_transition(core_state, json):
+                    rejected.append(json["status"])
                     detail = f"Illegal worker state transition: {core_state} -> {json['status']}"
                     return service.httpx.Response(409, json={"detail": detail},
                                                   request=service.httpx.Request("POST", url))
-                beats.append(copy.deepcopy(json))
-                assert started.wait(2)
-                assert not finished.is_set()
+                if started.is_set():
+                    beats.append(copy.deepcopy(json))
+                    assert not finished.is_set()
             elif url.endswith("/claim"):
                 claims.append(url)
             return SimpleNamespace(status_code=200, json=lambda: {
@@ -331,8 +336,9 @@ def test_periodic_slow_probe_keeps_real_worker_loop_heartbeating(monkeypatch, tm
     def pause(_):
         nonlocal pauses
         pauses += 1
-        if len(beats) >= 3 or pauses >= 6:
+        if len(beats) >= 3 or pauses >= 50:
             raise StopLoop()
+        threading.Event().wait(0.01)
 
     monkeypatch.setenv("CORE_ADDRESS", "http://localhost:8080")
     monkeypatch.setenv("NODE_CONFIG_PATH", str(tmp_path / "node.json"))
@@ -340,7 +346,7 @@ def test_periodic_slow_probe_keeps_real_worker_loop_heartbeating(monkeypatch, tm
     monkeypatch.setattr(service, "gpu_info", lambda: {
         "gpu_available": True, "gpu_name": "GPU", "vram_mb": 6144})
     monkeypatch.setattr(service, "worker_self_test", probe)
-    monkeypatch.setattr(service, "enroll", lambda *_: "test-token")
+    monkeypatch.setattr(service, "enroll", lambda *_: enrolled.set() or "test-token")
     monkeypatch.setattr(service, "renew_if_needed", lambda *_: "test-token")
     monkeypatch.setattr(service, "refresh_node_token", lambda *_: "test-token")
     monkeypatch.setattr(service, "text_model_catalog", lambda: [])
@@ -356,7 +362,13 @@ def test_periodic_slow_probe_keeps_real_worker_loop_heartbeating(monkeypatch, tm
         with pytest.raises(StopLoop):
             service.main()
         assert len(beats) == 3
-        assert all(beat["status"] == ("BUSY" if core_state == "READY" else "READY") for beat in beats)
+        if cold_probe:
+            assert all(beat["status"] == "SELF_TESTING" and beat["self_test"]["status"] == "PENDING" for beat in beats)
+            assert not rejected
+        else:
+            # A repeated probe keeps the last receipt, so the node stays healthy and dispatchable.
+            assert all(beat["self_test"]["status"] == probe_status for beat in beats)
+            assert all(beat["status"] == ("BUSY" if core_state == "READY" else "READY") for beat in beats)
         assert not claims
     finally:
         release.set()

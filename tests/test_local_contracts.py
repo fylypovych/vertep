@@ -274,6 +274,8 @@ def test_worker_gpu_probe_recovers_after_nvml_failure(monkeypatch):
     monkeypatch.setattr(service, "_comfy_cuda_metrics", lambda _info: None)
 
     def run(*args, **kwargs):
+        if args[0] == ["nvidia-smi"]:  # the banner with the driver's CUDA ceiling
+            return subprocess.CompletedProcess(args[0], 0, stdout="")
         reading = next(readings)
         if reading is None:
             raise subprocess.CalledProcessError(1, args[0])

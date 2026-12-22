@@ -14,7 +14,7 @@ import { ErrorStateComponent } from '../../shared/error-state.component';
 import { RemoteState } from '../../core/state/remote-state';
 import { McThemeService } from '../mc-theme.service';
 
-const ONLINE: string[] = ['READY', 'BUSY', 'ONLINE', 'FREE'];
+const ONLINE: string[] = ['READY', 'BUSY', 'ONLINE', 'FREE', 'SELF_TESTING'];
 
 function gigabytes(bytes: number, locale: string): string {
   const value = bytes / 1024 ** 3;

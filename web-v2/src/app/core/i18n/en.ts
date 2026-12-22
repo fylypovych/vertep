@@ -1,5 +1,18 @@
 // English text by its Ukrainian source; a missing entry shows Ukrainian (#433, #434).
 export const EN: Record<string, string> = {
+  "Замінити наявний файл?": "Replace the existing file?",
+  "Скачати": "Download",
+  "Перейменувати": "Rename",
+  "Шлях": "Path",
+  "Видалити файл або порожню теку?": "Delete the file or empty folder?",
+  "Нова назва": "New name",
+  "Тека порожня": "Folder is empty",
+  "Створити теку": "Create folder",
+  "Назва теки": "Folder name",
+  "Теки": "Folders",
+  "На рівень вище": "Up one level",
+  "Корінь": "Root",
+  "Файловий менеджер": "File manager",
   "Готові сцени": "Completed scenes",
   "Локація студії": "Studio location",
   "Вертеп": "Vertep",

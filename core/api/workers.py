@@ -40,6 +40,18 @@ def _is_core_local(node_id: str | None) -> bool:
     return is_core_local_node(node_id)
 
 
+def _pending_self_test_transition(previous_status: str, data: dict) -> bool:
+    """A task-free probe is a liveness signal, not a production BUSY state.
+
+    This is restricted to pending receipts; authenticated administrative
+    quarantine/revocation transitions remain unavailable to the Worker itself.
+    """
+    return (previous_status in {"READY", "BUSY", "DRAINING", "ONLINE", "FREE"}
+            and data.get("status") == "SELF_TESTING"
+            and (data.get("self_test") or {}).get("status") == "PENDING"
+            and not data.get("current_task"))
+
+
 @router.post("/api/workers/heartbeat")
 def heartbeat(payload: WorkerHeartbeat, request: Request):
     if not _valid_worker_request(payload.node_name, request):
@@ -133,7 +145,8 @@ def heartbeat(payload: WorkerHeartbeat, request: Request):
             # between the acknowledged restart effect and the Fleet operation
             # that requested it (Issue #174.4).
             data["restart_operation_id"] = restart_operation_id
-            data["status"] = "READY"
+            data["status"] = ("READY" if ready else
+                              "SELF_TESTING" if self_test.get("status") == "PENDING" else "ERROR")
         else:
             data["desired_state"] = desired
             data["restart_operation_id"] = restart_operation_id
@@ -150,8 +163,9 @@ def heartbeat(payload: WorkerHeartbeat, request: Request):
     # An authenticated heartbeat from an idle Worker can acknowledge a pending
     # drain even if the last persisted heartbeat marked it offline or unhealthy.
     recovering_drain = (desired == "DRAINING" and data["status"] == "DRAINING"
-                        and not data.get("current_task") and previous_status in {"OFFLINE", "ERROR"})
-    if previous and not recovering_drain and not worker_transition_allowed(previous_status, data["status"]):
+                        and not data.get("current_task") and previous_status in {"OFFLINE", "ERROR", "SELF_TESTING"})
+    if (previous and not recovering_drain and not _pending_self_test_transition(previous_status, data)
+            and not worker_transition_allowed(previous_status, data["status"])):
         raise HTTPException(409, f"Illegal worker state transition: {previous_status} -> {data['status']}")
     if previous and previous.get("scheduler_last_claim_at"):
         data["scheduler_last_claim_at"] = previous["scheduler_last_claim_at"]
@@ -327,8 +341,12 @@ def workers(status: str | None = None, capability: str | None = None):
         if record and item.get("status") not in {"REVOKED", "OFFLINE", "BUSY"}:
             from ..dispatcher import worker_self_test_fresh
             if not worker_self_test_fresh(item):
-                item["status"] = "ERROR"
-                item["runtime_status"] = "UNKNOWN"
+                if ((item.get("self_test") or {}).get("status") == "PENDING"
+                        and item.get("status") not in {"QUARANTINED", "REVOKED"}):
+                    item["runtime_status"] = "PENDING_SELF_TEST"
+                else:
+                    item["status"] = "ERROR"
+                    item["runtime_status"] = "UNKNOWN"
         item["update_state"] = {
             "desired_state": item.pop("desired_state", None),
             "update_target_version": item.pop("update_target_version", None),

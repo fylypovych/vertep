@@ -45,8 +45,31 @@ def _node_context(node: dict) -> dict:
         runtime["self_test"] = {key: value for key, value in runtime["self_test"].items() if key != "role"}
     if "runtime" in node:
         node["runtime"] = runtime or None
+    # #644: enrollment hardware is a historical snapshot. Overlay authenticated
+    # Worker telemetry for both the list and details, without reenrollment or
+    # mutating the registered node's identity/capability grants.
+    import re
+    hardware = dict(node["hardware"]) if isinstance(node.get("hardware"), dict) else {}
+    def valid_cuda(value):
+        return isinstance(value, str) and re.fullmatch(r"\d+\.\d+(?:\.\d+)?", value) is not None
+    if runtime.get("gpu_available") is not False and valid_cuda(runtime.get("cuda_version")):
+        hardware["cuda_version"] = runtime["cuda_version"]
+        hardware["cuda_version_source"] = runtime.get("cuda_version_source") or "legacy_report"
+        for field in ("cuda_runtime_version", "cuda_driver_max_version"):
+            value = runtime.get(field)
+            hardware[field] = value if valid_cuda(value) else None
+    if hardware or "hardware" in node:
+        node["hardware"] = hardware
+
     if isinstance(node.get("self_test"), dict):
         node["self_test"] = {key: value for key, value in node["self_test"].items() if key != "role"}
+    # #644: a cold/periodic self-test is live but has not proved readiness.
+    # Do not let a stale durable ONLINE receipt mask the fresh pending probe.
+    pending_receipt = runtime.get("self_test")
+    if (isinstance(pending_receipt, dict) and pending_receipt.get("status") == "PENDING"
+            and node.get("status") in {"SELF_TESTING", "DRAINING", "UPDATING", "RECOVERING", "RESTARTING"}):
+        node["runtime_status"] = "PENDING_SELF_TEST"
+
     capabilities = list(node.get("capabilities") or [])
     detected = runtime.get("detected_capabilities") or node.get("detected_capabilities") or []
     allowed = node.get("allowed_capabilities", runtime.get("allowed_capabilities", capabilities))

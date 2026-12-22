@@ -103,15 +103,17 @@ test('Brands can recover separate character and moderator errors without silent 
   expect(legacyCalls).toBe(0);
 });
 
-test('MC dashboard counts BUSY workers and Escape dismisses the new-job dialog (#643)', async ({ page }) => {
+test('MC dashboard counts BUSY and SELF_TESTING workers and Escape dismisses the new-job dialog (#643/#644)', async ({ page }) => {
   await page.route('**/api/workers', route => route.fulfill({ json: [
     { node_id: 'busy-worker', status: 'BUSY', is_core_local: true, capabilities: ['text'] },
+    { node_id: 'probing-worker', status: 'SELF_TESTING', is_core_local: false, capabilities: ['speech_synthesis'] },
     { node_id: 'offline-worker', status: 'OFFLINE', is_core_local: false, capabilities: ['image'] },
   ] }));
   await page.goto('/mc');
-  await expect(page.getByTestId('stat-workers')).toContainText('1');
+  await expect(page.getByTestId('stat-workers')).toContainText('2');
   const topology = page.getByTestId('architecture');
   await expect(topology.getByText('(text)', { exact: true })).toBeVisible();
+  await expect(topology.getByText('(speech_synthesis)', { exact: true })).toBeVisible();
   await expect(topology.getByText('(image)', { exact: true })).toHaveCount(0);
 
   await page.goto('/mc/jobs');

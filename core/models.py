@@ -498,6 +498,9 @@ class WorkerHeartbeat(BaseModel):
     gpu_count: int = 0
     vram_mb: int = 0
     cuda_version: str = "demo"
+    cuda_runtime_version: str | None = None
+    cuda_driver_max_version: str | None = None
+    cuda_version_source: str | None = None
     driver_version: str | None = None
     compute_capability: str | None = None
     gpu_architecture: str | None = None

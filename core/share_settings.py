@@ -1,16 +1,14 @@
 """SMB access to /vertep_share (#573 AC5, owner decisions 04.12.2026).
 
-SMB only; people sign in with their Web UI login and password. Administrators
-see the whole tree read-only and may write to ``inbox/``; a moderator sees only
-the ``library/`` and ``assets/brands/`` folders of its brands, read-only
-(owner decision 04.12.2026). CORE renders the files the samba container reads
+SMB only; people sign in with their Web UI login and password. Administrators see permitted non-system share roots; a moderator sees only
+registered ``library/`` folders of its brands (#651). CORE renders the files the samba container reads
 from ``config/samba`` (mounted read-only there):
 
 * ``settings.json`` - ``{"enabled": bool}``;
 * ``smbpasswd`` - Samba passdb import file with the NT hash of each password;
 * ``usermap`` - maps the Web UI login to the container's unix account;
 * ``views`` - ``<unix> <path in the user's view> <path in /vertep_share>`` per line,
-  ``<unix> . .`` for the whole tree.
+  ``<unix> . -`` for the administrator allowlist.
 
 The NT hash exists only because SMB needs it. It is captured when the password is
 known in clear (sign-in, change, set by an administrator), lives in a 0600 file
@@ -94,7 +92,7 @@ def _render(accounts: dict) -> None:
     _write(root / "views", "".join(_view_lines(login, item) for login, item in accounts.items()))
 
 
-def _brand_folders() -> dict:
+def _load_brand_folders() -> dict:
     try:
         data = json.loads((samba_root() / "brand-folders.json").read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
@@ -102,10 +100,34 @@ def _brand_folders() -> dict:
         return {}
 
 
+def _folder_owners(folders: dict) -> dict[str, set[str]]:
+    owners: dict[str, set[str]] = {}
+    for brand, names in folders.items():
+        if isinstance(names, list):
+            for name in names:
+                if isinstance(name, str):
+                    owners.setdefault(name, set()).add(brand)
+    return owners
+
+
+def _brand_folders() -> dict:
+    """Return only unambiguous ownership for read/authorization callers.
+
+    Older releases could allocate the same suffixed folder twice. Preserve
+    those records for administrator reconciliation, but expose the folder to
+    neither moderator and never choose it for a new export (#643 AC6).
+    """
+    raw = _load_brand_folders()
+    owners = _folder_owners(raw)
+    return {brand: [name for name in names
+                    if isinstance(name, str) and owners.get(name) == {brand}]
+            for brand, names in raw.items() if isinstance(names, list)}
+
+
 def _view_lines(login: str, item: dict) -> str:
-    role = item.get("role", "admin")
+    role = item.get("role", "moderator")
     if role == "admin":
-        return f"{item['unix']} . .\n"
+        return f"{item['unix']} . -\n"
     from .security import user_brands
     folders = _brand_folders()
     brands = item.get("brands")
@@ -116,7 +138,6 @@ def _view_lines(login: str, item: dict) -> str:
         # Only folders the registry gave to this brand_id: a look-alike name of another
         # brand never lands in this view.
         lines += [f"{item['unix']} library/{name} library/{name}\n" for name in sorted(folders.get(brand, []))]
-        lines.append(f"{item['unix']} brands/{brand} assets/brands/{brand}\n")
     return "".join(lines)
 
 
@@ -127,14 +148,19 @@ def claim_brand_folder(brand_id: str, name: str) -> str:
     with look-alike names never share a folder (and a moderator's view).
     """
     with _lock:
-        folders = _brand_folders()
+        # Keep the raw registry for allocation: ambiguous historical folders
+        # must remain reserved, even though no moderator may see them.
+        folders = _load_brand_folders()
+        owners = _folder_owners(folders)
+        candidate = name
+        suffix = f"{name}-{brand_id}"
+        number = 1
+        while owners.get(candidate, {brand_id}) != {brand_id}:
+            candidate = suffix if number == 1 else f"{suffix}-{number}"
+            number += 1
+        name = candidate
         if name in folders.get(brand_id, []):
             return name
-        owners = {folder: owner for owner, names in folders.items() for folder in names}
-        if owners.get(name, brand_id) != brand_id:
-            name = f"{name}-{brand_id}"
-            if name in folders.get(brand_id, []):
-                return name
         folders.setdefault(brand_id, []).append(name)
         _write(samba_root() / "brand-folders.json", json.dumps(folders, ensure_ascii=False, indent=2))
         accounts = _accounts()
@@ -143,12 +169,32 @@ def claim_brand_folder(brand_id: str, name: str) -> str:
         return name
 
 
+def storage_brand_folder(brand_id: str) -> str:
+    """Keep one stable directory for new job exports and module references.
+
+    Prefer a previously registered name, so existing SMB rights stay intact.
+    New brands use their stable ID rather than a mutable display name.
+    """
+    names = _brand_folders().get(brand_id, [])
+    name = names[0] if names else claim_brand_folder(brand_id, brand_id)
+    from core.file_store import parts
+    if len(parts(name)) != 1:
+        raise ValueError("Invalid registered brand folder")
+    return name
+
+
 def refresh_views() -> None:
-    """Re-render after a change of a user's role or brands."""
+    """Refresh only access views; startup never rewrites stored credentials."""
     with _lock:
         accounts = _accounts()
-        if accounts:
-            _render(accounts)
+        path = samba_root() / "views"
+        if accounts or path.exists():
+            lines = []
+            for login, item in accounts.items():
+                if not isinstance(item, dict) or not item.get("unix"):
+                    continue
+                lines.append(_view_lines(login, item))
+            _write(path, "".join(lines))
 
 
 def remember_password(user: str, password: str, role: str = "admin") -> None:

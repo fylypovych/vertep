@@ -244,6 +244,7 @@ def _heartbeat_worker(client, node_name):
 
 
 def test_disposable_worker_failure_alert_ack_and_resolution(monkeypatch, tmp_path):
+    from core.version import WORKER_API
     from core.alert_store import reset_alert_store
     reset_alert_store()
     client, _ = _client(monkeypatch, tmp_path, NODE_API_TOKEN=None)
@@ -268,9 +269,13 @@ def test_disposable_worker_failure_alert_ack_and_resolution(monkeypatch, tmp_pat
     assert acked["state"] == "acknowledged"
     assert acked["acknowledged_by"] == "admin"
 
-    # The node returns -> reconcile resolves the *same* alert and keeps history.
+    # The node returns with an in-progress cold probe. It is alive, despite
+    # not yet being ready for dispatch, and resolves the *same* offline alert.
     monkeypatch.setenv("HEARTBEAT_TIMEOUT", "3600")
-    assert _heartbeat_worker(client, node).status_code == 200
+    assert client.post("/api/workers/heartbeat", json={
+        "node_name": node, "worker_api": WORKER_API, "status": "SELF_TESTING",
+        "self_test": {"status": "PENDING", "module_results": {}},
+    }, headers=_worker_headers(node)).status_code == 200
     resolved = [a for a in client.get("/api/alerts").json() if a["id"] == alert_id]
     assert resolved and resolved[0]["state"] == "resolved"
 

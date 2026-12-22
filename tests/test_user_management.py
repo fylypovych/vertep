@@ -106,18 +106,22 @@ def test_moderators_cannot_manage_accounts_and_admin_cannot_lock_itself_out(setu
 
 
 def test_smb_brands_change_on_account_update_without_relogin(setup):
+    from core.share_settings import claim_brand_folder
+    claim_brand_folder("brand-a", "folder-a")
+    claim_brand_folder("brand-b", "folder-b")
     admin = setup["client"]("root", "admin")
     assert admin.post("/api/settings/users", json={
         "user": "anna", "role": "moderator", "brands": ["brand-a"],
         "password": "anna-password-123",
     }).status_code == 200
     view = setup["config"] / "samba" / "views"
-    assert "brands/brand-a assets/brands/brand-a" in view.read_text()
+    # #651: a moderator sees only library/<folder> of its brands.
+    assert view.read_text() == "vts20000 library -\nvts20000 library/folder-a library/folder-a\n"
     assert admin.put("/api/settings/users/anna", json={"brands": ["brand-b"]}).status_code == 200
     assert view.read_text().splitlines() == [
-        "vts20000 library -", "vts20000 brands/brand-b assets/brands/brand-b"
+        "vts20000 library -", "vts20000 library/folder-b library/folder-b"
     ]
     assert admin.put("/api/settings/users/anna", json={"role": "admin"}).status_code == 200
-    assert view.read_text() == "vts20000 . .\n"
+    assert view.read_text() == "vts20000 . -\n"
     assert admin.put("/api/settings/users/anna", json={"role": "moderator", "brands": []}).status_code == 200
     assert view.read_text() == "vts20000 library -\n"

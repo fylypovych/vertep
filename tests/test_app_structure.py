@@ -73,6 +73,15 @@ def test_all_method_path_contracts_match_the_before_extraction_snapshot():
         ["POST", "/api/setup/models/pull"],
         ["POST", "/api/setup/models/pull/{operation_id}/cancel"],
         ["GET", "/api/settings/share"],  # #573 /vertep_share SMB settings.
+        ["GET", "/api/files"],  # #651: file manager over /vertep_share, role and brand checked per path.
+        ["GET", "/api/files/download"],
+        ["POST", "/api/files/upload"],
+        ["POST", "/api/files/mkdir"],
+        ["POST", "/api/files/delete"],
+        ["POST", "/api/files/rename"],
+        ["GET", "/api/modules/self/character-files/{character}/{kind}/{filename}"],  # #651 A1: Characters token only.
+        ["POST", "/api/modules/self/character-files/{character}/{kind}/{filename}"],
+        ["DELETE", "/api/modules/self/character-files/{character}/{kind}/{filename}"],
         ["PUT", "/api/settings/share"],
         ["GET", "/api/settings/request-limit"],  # 0.0.5.49: request size limit (Settings → Загальне).
         ["PUT", "/api/settings/request-limit"],

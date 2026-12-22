@@ -49,8 +49,8 @@ def temp_samba_root_empty(tmp_path, monkeypatch):
     return samba_root
 
 
-def test_admin_view_shows_entire_tree(temp_samba_root):
-    """Admin user gets '. .' view (entire tree)."""
+def test_admin_view_is_the_permitted_roots_marker(temp_samba_root):
+    """Admin user gets the '. -' marker: every permitted root (#651)."""
     from core.share_settings import _view_lines
 
     item = {
@@ -62,11 +62,11 @@ def test_admin_view_shows_entire_tree(temp_samba_root):
     }
 
     lines = _view_lines("admin@vertep", item).strip().split("\n")
-    assert lines == ["vts20000 . ."]
+    assert lines == ["vts20000 . -"]
 
 
 def test_moderator_view_shows_only_own_brands(temp_samba_root, monkeypatch):
-    """Moderator gets library/ and brands/ for their brands only."""
+    """Moderator gets library/ of their brands only."""
     from core.share_settings import _view_lines
 
     item = {
@@ -85,7 +85,6 @@ def test_moderator_view_shows_only_own_brands(temp_samba_root, monkeypatch):
         "vts20001 library -",
         "vts20001 library/brand-a library/brand-a",
         "vts20001 library/brand-a-alias library/brand-a-alias",
-        "vts20001 brands/brand-a assets/brands/brand-a",
     ]
     expected.sort()
 
@@ -113,8 +112,6 @@ def test_moderator_with_multiple_brands(temp_samba_root, monkeypatch):
         "vts20002 library/brand-a library/brand-a",
         "vts20002 library/brand-a-alias library/brand-a-alias",
         "vts20002 library/brand-b library/brand-b",
-        "vts20002 brands/brand-a assets/brands/brand-a",
-        "vts20002 brands/brand-b assets/brands/brand-b",
     ]
     expected.sort()
 
