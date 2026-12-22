@@ -85,7 +85,7 @@ def _sql(dsn, name, statement):
 def test_signed_component_cycle_preserves_module_data(name, tmp_path, module_postgres):
     key = Ed25519PrivateKey.generate()
     trust = TrustStore({"vertep": Publisher("vertep", {"acme-k1": pem(key)}, ["github.com/fylypovych/vertep"])})
-    versions = {"core_runtime": "0.0.6.26"}
+    versions = {"core_runtime": Path("VERSION").read_text().strip()}
     registry = ModuleInstanceRegistry(versions, PlacementStore(tmp_path / "placement.json"))
     lifecycle = ModuleLifecycle(tmp_path / "lifecycle", lambda package: verify_package(package, trust),
                                 database=ModuleDatabase(module_postgres), registry=registry,

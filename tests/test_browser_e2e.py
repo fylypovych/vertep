@@ -3477,7 +3477,7 @@ def test_setup_wizard_application_modules_ready_and_relaunch_no_reinstall():
         page_errors, console_errors = _attach_error_collector(page)
         permissions = {
             "brands": [],
-            "characters": ["characters.read", "characters.write", "characters.collaborate"],
+            "characters": ["characters.read", "characters.write", "characters.collaborate", "characters.files"],
             "storyboard": ["storyboard.read"],
             "monitoring": ["monitoring.read"],
         }

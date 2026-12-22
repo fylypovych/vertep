@@ -113,25 +113,38 @@ def rename(root: Path, names: tuple[str, ...], new_name: str):
         raise ValueError("Invalid filename")
     with directory(root, names[:-1]) as fd:
         _entry(fd, names[-1])
-        # Linux renameat2(RENAME_NOREPLACE) is atomic even with concurrent SMB writers.
-        import ctypes
-        libc = ctypes.CDLL(None, use_errno=True)
-        renameat2 = libc.renameat2
-        renameat2.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int,
-                              ctypes.c_char_p, ctypes.c_uint]
-        renameat2.restype = ctypes.c_int
-        if renameat2(fd, os.fsencode(names[-1]), fd, os.fsencode(new_name), 1):
-            code = ctypes.get_errno()
-            raise OSError(code, os.strerror(code))
+        _rename_no_replace(fd, names[-1], fd, new_name)
+
+
+def _rename_no_replace(src_fd: int, source: str, dest_fd: int, destination: str):
+    # Linux renameat2(RENAME_NOREPLACE) is atomic even with concurrent SMB writers.
+    import ctypes
+    libc = ctypes.CDLL(None, use_errno=True)
+    renameat2 = libc.renameat2
+    renameat2.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int,
+                          ctypes.c_char_p, ctypes.c_uint]
+    renameat2.restype = ctypes.c_int
+    if renameat2(src_fd, os.fsencode(source), dest_fd, os.fsencode(destination), 1):
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+
 
 
 def upload(root: Path, names: tuple[str, ...], source: BinaryIO, tmp_root: Path,
-           limit: int = MAX_FILE_BYTES) -> dict:
+           limit: int = MAX_FILE_BYTES, *, overwrite: bool = True) -> dict:
     _checked(names)
     if not names:
         raise ValueError("File required")
     import hashlib
-    with directory(root, names[:-1]) as destination, directory(tmp_root) as staging:
+    try:
+        # Keep the staging parents descriptor-relative too; checking a parent
+        # and reopening it by absolute path would allow a concurrent symlink swap.
+        relative = tmp_root.relative_to(root)
+    except ValueError:
+        staging_dir = directory(tmp_root)  # explicitly configured external staging root
+    else:
+        staging_dir = directory(root, relative.parts)
+    with directory(root, names[:-1]) as destination, staging_dir as staging:
         if os.fstat(destination).st_dev != os.fstat(staging).st_dev:
             raise OSError(errno.EXDEV, "Staging and target must be on the same filesystem")
         size = 0
@@ -159,7 +172,10 @@ def upload(root: Path, names: tuple[str, ...], source: BinaryIO, tmp_root: Path,
             else:
                 if not stat.S_ISREG(info.st_mode):
                     raise IsADirectoryError(names[-1])
-            os.replace(temporary, names[-1], src_dir_fd=staging, dst_dir_fd=destination)
+            if overwrite:
+                os.replace(temporary, names[-1], src_dir_fd=staging, dst_dir_fd=destination)
+            else:
+                _rename_no_replace(staging, temporary, destination, names[-1])
             os.fsync(destination)
             return {"sha256": digest.hexdigest(), "size": size}
         finally:

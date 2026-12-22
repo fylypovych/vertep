@@ -45,14 +45,14 @@ def _module_connection(dsn, credentials):
 def installed(api, tmp_path, monkeypatch, module_postgres, character_database_pool):
     from modules.characters import characters_logic, characters_module
     from core.module.gateway import issue_token
-    registry = ModuleInstanceRegistry({"core_runtime": "0.0.4.11"}, PlacementStore(tmp_path / "placement.json"))
+    registry = ModuleInstanceRegistry({"core_runtime": "0.0.6.38"}, PlacementStore(tmp_path / "placement.json"))
     credentials = {}
     lifecycle = ModuleLifecycle(tmp_path / "lc", lambda package: None, database=ModuleDatabase(module_postgres),
-                                registry=registry, system_versions={"core_runtime": "0.0.4.11"},
+                                registry=registry, system_versions={"core_runtime": "0.0.6.38"},
                                 store_credentials=lambda module_id, value: credentials.__setitem__(module_id, value),
                                 drain_timeout=1.0)
     assert lifecycle.install_bundled("characters")["state"] == "INSTALLED"
-    registry.approve_permissions("characters", ["characters.read", "characters.write", "characters.collaborate"])
+    registry.approve_permissions("characters", ["characters.read", "characters.write", "characters.collaborate", "characters.files"])
     assert lifecycle.activate("characters")["state"] == "ACTIVE"
     connection = _module_connection(module_postgres, credentials["characters"])
     character_database_pool["connections"].append(connection)
@@ -72,8 +72,10 @@ def installed(api, tmp_path, monkeypatch, module_postgres, character_database_po
     core_registry.set_placement("characters", ["text-node"])
     core_registry.approve_permissions("characters", list(manifest.permissions))
     assert core_registry.ready_instances("characters")
+    from tests.character_shared_store import bind_shared_store
+    shared_root = bind_shared_store(api, monkeypatch, tmp_path, token=characters_module.TOKEN)
     yield {"lifecycle": lifecycle, "module": module, "server": server, "dsn": module_postgres,
-           "credentials": credentials, "files": files, "connection": connection, "api": api}
+           "credentials": credentials, "files": files, "shared_root": shared_root, "connection": connection, "api": api}
     from modules.real_tests.api import _run_executor
     from core.state import executor
     from tests.conftest import _finish_executor_work
@@ -115,6 +117,7 @@ def test_installed_package_has_its_schema_files_api_and_ui(installed):
         ["m002_knowledge_memory"],
         ["m003_epistemic_state"],
         ["m004_conversation_memory"],
+        ["m005_shared_files"],
     ]
     assert installed["lifecycle"].data_dir("characters").is_dir()
     status, ui = _call(installed, "GET", "/ui/index.html")

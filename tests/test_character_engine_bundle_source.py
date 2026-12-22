@@ -281,12 +281,13 @@ def test_mode_candidate_declares_scoped_route_and_exact_migration():
     with pytest.raises(ValueError, match="migration list"):
         bundle.build_unsigned(bundle.canonical(data), files, unified)
 
-def test_characters_source_pair_is_compatible_with_578():
+def test_characters_source_pair_is_compatible_with_the_engine_core_range():
     import yaml
+    from modules.character_engine.packaging.release_input import CORE_MIN
 
     path = Path(__file__).resolve().parents[1] / "modules/characters/manifest.yaml"
     raw = path.read_bytes()
-    bundle.validate_characters_dependency(raw, "0.0.5.78")
+    bundle.validate_characters_dependency(raw, CORE_MIN)
     original = yaml.safe_load(raw)
     for changes in (
         {"version": "0.0.4.23"},
@@ -294,14 +295,14 @@ def test_characters_source_pair_is_compatible_with_578():
         {"provides": [dict(type="api", name="characters", version="2.0"), original["provides"][1]]},
         {"api": {**original["api"], "version": "2.0"}},
         {"api": None},
-        {"migrations": original["migrations"][:-1]},
-        {"core_compatibility": {"min": "0.0.5.79", "max": "0.0.9.99"}},
+        {"migrations": [m for m in original["migrations"] if m["id"] != "m004_conversation_memory"]},
+        {"core_compatibility": {"min": "0.0.6.39", "max": "0.0.9.99"}},
     ):
         paired = yaml.safe_dump({**original, **changes}).encode()
         with pytest.raises(ValueError, match="unified memory requires"):
-            bundle.validate_characters_dependency(paired, "0.0.5.78")
+            bundle.validate_characters_dependency(paired, CORE_MIN)
     with pytest.raises(ValueError, match="invalid Characters"):
-        bundle.validate_characters_dependency(b"null", "0.0.5.78")
+        bundle.validate_characters_dependency(b"null", CORE_MIN)
 
 
 def test_text_source_pair_checks_the_worker_contract_and_core_without_declaring_a_gateway_api():

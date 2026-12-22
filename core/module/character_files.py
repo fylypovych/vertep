@@ -84,7 +84,16 @@ def put(request: Request, character: str, kind: Literal["references", "knowledge
     try:
         _prepare(root, names)
         _prepare(root, ("tmp_work", "tmp", "_"))
-        result = file_store.upload(root, names, io.BytesIO(data), root / "tmp_work/tmp", limit=MAX[kind])
+        try:
+            result = file_store.upload(root, names, io.BytesIO(data), root / "tmp_work/tmp",
+                                       limit=MAX[kind], overwrite=False)
+        except FileExistsError:
+            # Retry a verified identical upload, never overwrite a domain file.
+            with file_store.open_download(root, names) as handle:
+                existing = handle.read(MAX[kind] + 1)
+            if existing != data:
+                raise HTTPException(409, "Shared storage file already differs") from None
+            result = {"sha256": upload.sha256, "size": len(existing)}
     except OSError:
         raise HTTPException(409, "Shared storage write failed") from None
     gateway.audit("module.character_files", "allowed", module="characters", character=character,

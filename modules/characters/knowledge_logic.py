@@ -26,7 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from . import characters_logic as cl
+from . import characters_logic as cl, file_storage
 
 VERIFIED_RIGHTS = frozenset({"owned", "licensed", "public_domain"})
 ALL_RIGHTS = frozenset({"unverified", "owned", "licensed", "public_domain", "quarantined", "rejected", "revoked"})
@@ -250,6 +250,7 @@ class CharacterKnowledgeStore:
 
     # -- K1: Character Knowledge Library (Sources) -------------------------------
 
+    @file_storage.serialized
     def register_source(
         self,
         character_id: str,
@@ -320,20 +321,21 @@ class CharacterKnowledgeStore:
         size_bytes = int(payload.get("size_bytes") or 0)
         if raw_bytes is not None:
             size_bytes = len(raw_bytes)
+            if not 0 < size_bytes <= file_storage._LIMITS["knowledge"]:
+                raise KnowledgeError("Knowledge file is empty or larger than 25 MiB", 422)
             ext = {"markdown": ".md", "pdf": ".pdf", "docx": ".docx", "html": ".html"}.get(source_type, ".txt")
-            target_dir = self.characters_root / character_id / "knowledge" / "sources"
-            target_dir.mkdir(parents=True, exist_ok=True)
             filename = f"{source_id}_v{version}{ext}"
-            (target_dir / filename).write_bytes(raw_bytes)
-            file_path_rel = f"knowledge/sources/{filename}"
+            # Store a canonical, share-relative path only; no copy in /data.
+            file_storage.put(character_id, "knowledge", filename, raw_bytes)
+            file_path_rel = f"knowledge/{character_id}/{filename}"
 
         metadata = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}
         cl.execute(
             "INSERT INTO character_knowledge_sources "
             "(source_id, character_id, title, source_type, language, version, sha256, origin, "
             "license_info, rights_status, quarantine_reason, file_path, size_bytes, page_count, "
-            "metadata, created_by, created_at, updated_at) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW(), NOW())",
+            "metadata, created_by, created_at, updated_at, shared_file) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW(), NOW(), %s)",
             (
                 source_id,
                 character_id,
@@ -351,6 +353,7 @@ class CharacterKnowledgeStore:
                 int(payload.get("page_count") or 0),
                 json.dumps(metadata, ensure_ascii=False),
                 actor,
+                raw_bytes is not None,
             ),
         )
         self._audit(character_id, "knowledge_source_register", actor_brand, {
@@ -907,6 +910,7 @@ class CharacterKnowledgeStore:
 
     # -- K3 / Contract 4: Knowledge Revocation & Incidents -----------------------
 
+    @file_storage.serialized
     def apply_revocation(
         self,
         character_id: str,
@@ -964,15 +968,25 @@ class CharacterKnowledgeStore:
             elif action == "delete":
                 # Keep minimal audit & provenance; delete raw file and content.
                 if source.get("file_path"):
-                    raw_path = self.characters_root / character_id / source["file_path"]
-                    if raw_path.is_file():
-                        raw_path.unlink()
+                    path_parts = source["file_path"].split("/")
+                    if len(path_parts) != 3 or path_parts[0] != "knowledge":
+                        raise KnowledgeError("Invalid knowledge file metadata", 409)
+                    shared = cl.query("SELECT shared_file FROM character_knowledge_sources WHERE character_id = %s AND source_id = %s",
+                                      (character_id, target_id))
+                    if shared and shared[0][0] and path_parts[1] == character_id:
+                        file_storage.delete(character_id, "knowledge", path_parts[2])
+                    elif shared and not shared[0][0] and path_parts[1] == "sources" and Path(path_parts[2]).name == path_parts[2]:
+                        raw_path = self.characters_root / character_id / source["file_path"]
+                        if raw_path.is_file() and not raw_path.is_symlink():
+                            raw_path.unlink()
+                    else:
+                        raise KnowledgeError("Invalid knowledge file metadata", 409)
                 cl.execute(
                     "DELETE FROM character_knowledge_chunks WHERE character_id = %s AND source_id = %s",
                     (character_id, target_id),
                 )
                 cl.execute(
-                    "UPDATE character_knowledge_sources SET rights_status = 'revoked', file_path = NULL, "
+                    "UPDATE character_knowledge_sources SET rights_status = 'revoked', file_path = NULL, shared_file = FALSE, "
                     "quarantine_reason = %s, updated_at = NOW() WHERE character_id = %s AND source_id = %s",
                     (f"deleted: {reason}", character_id, target_id),
                 )

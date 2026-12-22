@@ -82,19 +82,19 @@ def knowledge_env(api, tmp_path, monkeypatch, module_postgres, character_databas
     from core.module.gateway import issue_token
     from modules.characters import characters_logic, characters_module
 
-    registry = ModuleInstanceRegistry({"core_runtime": "0.0.4.18"}, PlacementStore(tmp_path / "placement.json"))
+    registry = ModuleInstanceRegistry({"core_runtime": "0.0.6.38"}, PlacementStore(tmp_path / "placement.json"))
     credentials: dict[str, dict] = {}
     lifecycle = ModuleLifecycle(
         tmp_path / "lc",
         lambda package: None,
         database=ModuleDatabase(module_postgres),
         registry=registry,
-        system_versions={"core_runtime": "0.0.4.18"},
+        system_versions={"core_runtime": "0.0.6.38"},
         store_credentials=lambda module_id, value: credentials.__setitem__(module_id, value),
         drain_timeout=1.0,
     )
     assert lifecycle.install_bundled("characters")["state"] == "INSTALLED"
-    registry.approve_permissions("characters", ["characters.read", "characters.write", "characters.collaborate"])
+    registry.approve_permissions("characters", ["characters.read", "characters.write", "characters.collaborate", "characters.files"])
     assert lifecycle.activate("characters")["state"] == "ACTIVE"
 
     connection = _module_connection(module_postgres, credentials["characters"])
@@ -116,6 +116,8 @@ def knowledge_env(api, tmp_path, monkeypatch, module_postgres, character_databas
     core_registry.set_placement("characters", ["text-node"])
     core_registry.approve_permissions("characters", list(manifest.permissions))
     assert core_registry.ready_instances("characters")
+    from tests.character_shared_store import bind_shared_store
+    shared_root = bind_shared_store(api, monkeypatch, tmp_path, token=characters_module.TOKEN)
 
     yield {
         "lifecycle": lifecycle,
@@ -124,6 +126,7 @@ def knowledge_env(api, tmp_path, monkeypatch, module_postgres, character_databas
         "dsn": module_postgres,
         "credentials": credentials,
         "files": files,
+        "shared_root": shared_root,
         "connection": connection,
         "api": api,
         "endpoint": endpoint,
@@ -213,6 +216,9 @@ def test_k1_source_registration_isolation_quarantine_and_backup_restore(knowledg
     assert src["version"] == 1
     assert src["rights_status"] == "unverified"
     assert src["quarantine_reason"]
+    assert src["file_path"].startswith("knowledge/hero-a/")
+    assert (env["shared_root"] / src["file_path"]).read_bytes() == payload_bytes
+    assert not (env["files"] / "hero-a/knowledge/sources").exists()
 
     # Idempotent re-import of identical bytes keeps version 1 and returns same source_id
     st_dup, src_dup = _mod_call(
@@ -1292,3 +1298,107 @@ def test_concealed_knowledge_never_leaks_through_sharing(knowledge_env):
     seen = {it["item_id"] for it in ctx["items"]}
     assert ids["knows"] in seen
     assert ids["conceals"] not in seen and ids["unaware"] not in seen
+
+
+def test_shared_files_encrypted_backup_restore_and_reference_consumer(knowledge_env, tmp_path, monkeypatch):
+    """Actual Backup Service archive + PostgreSQL dump/restore, not a file-only mock."""
+    import os
+    import shutil
+    from fastapi.testclient import TestClient
+    from modules.characters import characters_logic as cl, file_storage
+    from modules.characters.knowledge_logic import CharacterKnowledgeStore
+    from services import backup_service
+
+    if not shutil.which("pg_dump") or not shutil.which("pg_restore"):
+        pytest.skip("matching PostgreSQL client tools required for actual backup roundtrip")
+    env = knowledge_env
+    hero = "backup-hero"
+    module = env["module"]
+    module.create_character("brand-a", complete_profile(hero))
+    png = b"\x89PNG\r\n\x1a\nreference for backup"
+    ref = module.upload_reference(hero, "brand-a", png)
+    book = b"knowledge restored exactly"
+    kstore = CharacterKnowledgeStore(module.characters_root)
+    source = kstore.register_source(hero, {"title": "book", "content": book.decode(), "rights_status": "owned"},
+                                    actor="admin", actor_brand="brand-a", actor_role="admin")
+    config = tmp_path / "backup-config"
+    config.mkdir()
+    dsn = urlparse(env["dsn"])
+    for key, value in {
+        "BACKUP_ROOT": str(tmp_path / "backups"),
+        "BACKUP_SOURCES": f"config:{config},library:{env['shared_root'] / 'library'},knowledge:{env['shared_root'] / 'knowledge'}",
+        "BACKUP_ENCRYPTION_KEY": base64.b64encode(b"k"*32).decode(),
+        "BACKUP_PG_DUMP_PATH": str(tmp_path / "pg.dump"),
+        "BACKUP_REMOTE_CMD": "", "BACKUP_REDIS_DUMP_CMD": "", "BACKUP_CORE_URL": "", "CORE_ADDRESS": "",
+        "POSTGRES_HOST": dsn.hostname, "POSTGRES_PORT": str(dsn.port), "POSTGRES_DB": unquote(dsn.path[1:]),
+        "POSTGRES_USER": unquote(dsn.username or ""), "PGPASSWORD": unquote(dsn.password or ""),
+    }.items():
+        monkeypatch.setenv(key, value)
+    for name in ("BACKUP_PG_DUMP_CMD", "BACKUP_PG_RESTORE_CMD", "BACKUP_REDIS_LOGICAL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("BACKUP_ADMISSION_CONFIG_ROOT", str(config))
+    backup = TestClient(backup_service.app)
+    snap = backup.post("/snapshots", json={"job_id":"shared-files-test"})
+    assert snap.status_code == 200, snap.text
+    sid = snap.json()["snapshot_id"]
+    module.delete_reference(hero, "brand-a", ref["filename"])
+    kstore.apply_revocation(hero, {"target_type":"source","target_id":source["source_id"],"action":"delete","reason":"test"},
+                            actor="admin", actor_brand="brand-a", actor_role="admin")
+    assert module.read_reference(hero, ref["filename"]) is None
+    assert not (env["shared_root"] / source["file_path"]).exists()
+    challenge = backup.post(f"/snapshots/{sid}/restore")
+    assert challenge.status_code == 200, challenge.text
+    restored = backup.post(f"/snapshots/{sid}/restore/confirm", params={"token":challenge.json()["confirmation_token"]})
+    assert restored.status_code == 200, restored.text
+    assert restored.json()["status"] == "done"
+    # This is the same module read consumed by CORE's generation reference path.
+    assert module.read_reference(hero, ref["filename"]) == png
+    metadata = kstore.get_source(hero, source["source_id"], actor_brand="brand-a", actor_role="admin")
+    assert metadata["sha256"] == hashlib.sha256(book).hexdigest()
+    assert file_storage.read(hero, "knowledge", metadata["file_path"].split("/")[-1],
+                             metadata["sha256"], metadata["size_bytes"]) == book
+
+
+def test_old_knowledge_volume_migration_checks_bytes_and_preserves_original(knowledge_env):
+    from modules.characters import characters_logic as cl, file_storage
+    from modules.characters.knowledge_logic import CharacterKnowledgeStore
+    from modules.characters.storage_migration import migrate_character
+    env = knowledge_env
+    hero = "legacy-book"
+    env["module"].create_character("brand-a", complete_profile(hero))
+    store = CharacterKnowledgeStore(env["files"])
+    data = b"older book"
+    sha = hashlib.sha256(data).hexdigest()
+    source = store.register_source(hero, {"title":"legacy", "sha256":sha, "size_bytes":len(data)},
+                                   actor="admin", actor_brand="brand-a", actor_role="admin")
+    filename = source["source_id"] + "_v1.txt"
+    old = env["files"] / hero / "knowledge/sources" / filename
+    old.parent.mkdir(parents=True)
+    old.write_bytes(data)
+    cl.execute("UPDATE character_knowledge_sources SET file_path=%s WHERE source_id=%s",
+               ("knowledge/sources/"+filename, source["source_id"]))
+    assert migrate_character(env["files"], hero) == {"references":0,"knowledge":1}
+    metadata = store.get_source(hero, source["source_id"], actor_brand="brand-a", actor_role="admin")
+    assert metadata["file_path"] == f"knowledge/{hero}/{filename}"
+    assert old.read_bytes() == data
+    assert file_storage.read(hero, "knowledge", filename, sha, len(data)) == data
+
+
+def test_deleting_a_character_removes_its_shared_files_so_the_id_can_be_reused(knowledge_env, monkeypatch):
+    from modules.characters import characters_logic
+    from modules.characters.knowledge_logic import CharacterKnowledgeStore, KnowledgeError
+    core = characters_logic._core
+    monkeypatch.setattr(characters_logic, "_core", lambda method, path, body=None:
+                        {"total_jobs": 0, "total_brands": 0} if path.endswith("/usage") else core(method, path, body))
+    env, hero = knowledge_env, "short-lived"
+    module, store = env["module"], CharacterKnowledgeStore(env["files"])
+    who = {"actor": "admin", "actor_brand": "brand-a", "actor_role": "admin"}
+    for content in ("first book", "another book"):
+        module.create_character("brand-a", complete_profile(hero))
+        module.upload_reference(hero, "brand-a", b"\x89PNG\r\n\x1a\n" + content.encode())
+        source = store.register_source(hero, {"title": "b", "source_id": "book", "content": content}, **who)
+        assert (env["shared_root"] / source["file_path"]).read_text() == content
+        with pytest.raises(KnowledgeError, match="empty"):
+            store.register_source(hero, {"title": "empty", "content": ""}, **who)
+        module.delete_character(hero, "brand-a")
+        assert not [p for p in env["shared_root"].rglob("*") if p.is_file() and hero in p.parts]

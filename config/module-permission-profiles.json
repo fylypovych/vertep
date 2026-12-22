@@ -4,7 +4,7 @@
   "order": ["minimal", "standard", "elevated"],
   "profiles": {
     "minimal": ["characters.read", "brands.read"],
-    "standard": ["characters.write", "characters.collaborate", "brands.write", "storyboard.read", "publishing.read"],
+    "standard": ["characters.write", "characters.collaborate", "characters.files", "brands.write", "storyboard.read", "publishing.read"],
     "elevated": ["publishing.publish", "monitoring.read"]
   }
 }

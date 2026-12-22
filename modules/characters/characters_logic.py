@@ -25,6 +25,8 @@ from typing import Any
 
 import pg8000.dbapi
 
+from . import file_storage
+
 CORE = os.environ["VERTEP_CORE_URL"].rstrip("/")
 TOKEN = os.environ["VERTEP_MODULE_TOKEN"]
 UI_DIR = Path(__file__).with_name("ui")
@@ -306,7 +308,7 @@ class CharactersModule:
                     )
                 """)
                 # Knowledge & Memory tables (#506 m002_knowledge_memory), epistemic state (#575 m003_epistemic_state)
-                for name in ("m002_knowledge_memory.sql", "m003_epistemic_state.sql"):
+                for name in ("m002_knowledge_memory.sql", "m003_epistemic_state.sql", "m005_shared_files.sql"):
                     migration_path = Path(__file__).resolve().parent / "migrations" / name
                     if not migration_path.is_file():
                         continue
@@ -490,6 +492,7 @@ class CharactersModule:
         self._audit(character_id, "update", brand_id, data)
         return self.get_character(character_id, brand_id) or {}
 
+    @file_storage.serialized
     def delete_character(self, character_id: str, brand_id: str) -> None:
         """Delete character (owner only, no dependencies)."""
         char = self.get_character(character_id, brand_id)
@@ -499,6 +502,14 @@ class CharactersModule:
         jobs = _core("GET", f"/api/characters/{character_id}/usage")
         if jobs.get("total_jobs", 0) > 0 or jobs.get("total_brands", 0) > 0:
             raise ValueError("Character is referenced by other resources")
+        # CORE resolves the folder through the character, so its shared files go before the row.
+        # Old volume files stay: they are the rollback copy.
+        stored = query("SELECT DISTINCT 'references', storage_filename FROM character_references "
+                       "WHERE character_id = %s AND storage_filename IS NOT NULL "
+                       "UNION SELECT 'knowledge', split_part(file_path, '/', 3) FROM character_knowledge_sources "
+                       "WHERE character_id = %s AND shared_file AND file_path IS NOT NULL", (character_id, character_id))
+        for kind, filename in stored:
+            file_storage.delete(character_id, kind, filename)
         execute("DELETE FROM characters WHERE id = %s", (character_id,))
         self._audit(character_id, "delete", brand_id, {})
 
@@ -529,6 +540,7 @@ class CharactersModule:
         self._audit(character_id, "deactivate", brand_id, {})
         return self.get_character(character_id, brand_id) or {}
 
+    @file_storage.serialized
     def upload_reference(self, character_id: str, brand_id: str, data: bytes) -> dict:
         """Upload reference image (owner only)."""
         char = self.get_character(character_id, brand_id)
@@ -551,28 +563,63 @@ class CharactersModule:
         refs = query("SELECT filename FROM character_references WHERE character_id = %s", (character_id,))
         if filename not in [r[0] for r in refs] and len(refs) >= 5:
             raise ValueError("Maximum 5 references allowed")
-        # Save file
-        ref_dir = self.characters_root / character_id / "references"
-        ref_dir.mkdir(parents=True, exist_ok=True)
-        (ref_dir / filename).write_bytes(data)
+        # New uploads use the shared store. Never fall back to a volume on
+        # transport failure. Commit metadata only after a verified receipt.
+        file_storage.put(character_id, "references", filename, data)
         execute("""
-            INSERT INTO character_references (character_id, filename, sha256, size)
-            VALUES (%s, %s, %s, %s)
-            ON CONFLICT (character_id, filename) DO UPDATE SET sha256 = EXCLUDED.sha256, size = EXCLUDED.size
-        """, (character_id, filename, digest, len(data)))
+            INSERT INTO character_references (character_id, filename, sha256, size, storage_filename)
+            VALUES (%s, %s, %s, %s, %s)
+            ON CONFLICT (character_id, filename) DO UPDATE SET sha256 = EXCLUDED.sha256,
+                size = EXCLUDED.size, storage_filename = EXCLUDED.storage_filename
+        """, (character_id, filename, digest, len(data), filename))
         self._audit(character_id, "reference_upload", brand_id, {"filename": filename})
         return {"filename": filename, "sha256": digest, "size": len(data)}
 
+    @file_storage.serialized
     def delete_reference(self, character_id: str, brand_id: str, filename: str) -> None:
         """Delete reference image (owner only)."""
         char = self.get_character(character_id, brand_id)
         if not char or char["owner_brand_id"] != brand_id:
             raise ValueError("Not owner or character not found")
-        path = self.characters_root / character_id / "references" / filename
-        if path.is_file():
-            path.unlink()
+        rows = query("SELECT storage_filename FROM character_references WHERE character_id = %s AND filename = %s",
+                     (character_id, filename))
+        if not rows:
+            return
+        stored = rows[0][0]
+        if stored:
+            # Several logical legacy names may point at one immutable digest.
+            others = query("SELECT 1 FROM character_references WHERE character_id = %s AND storage_filename = %s AND filename <> %s",
+                           (character_id, stored, filename))
+            if not others:
+                file_storage.delete(character_id, "references", stored)
+        else:
+            if Path(filename).name != filename or filename in {".", ".."}:
+                raise ValueError("Invalid reference filename")
+            path = self.characters_root / character_id / "references" / filename
+            if path.is_file() and not path.is_symlink():
+                path.unlink()
         execute("DELETE FROM character_references WHERE character_id = %s AND filename = %s", (character_id, filename))
         self._audit(character_id, "reference_delete", brand_id, {"filename": filename})
+
+    @file_storage.serialized
+    def read_reference(self, character_id: str, filename: str) -> bytes | None:
+        rows = query("SELECT sha256, size, storage_filename FROM character_references WHERE character_id = %s AND filename = %s",
+                     (character_id, filename))
+        if not rows:
+            return None
+        digest, size, stored = rows[0]
+        if stored:
+            return file_storage.read(character_id, "references", stored, digest, size)
+        # Only explicitly unmigrated rows may read the preserved old volume.
+        if Path(filename).name != filename or filename in {".", ".."}:
+            raise ValueError("Invalid reference filename")
+        path = self.characters_root / character_id / "references" / filename
+        if path.is_symlink() or not path.is_file():
+            return None
+        data = path.read_bytes()
+        if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
+            raise RuntimeError("Legacy reference checksum mismatch")
+        return data
 
     def check_generation_allowed(self, character_id: str, brand_id: str | None = None) -> tuple[bool, list[str]]:
         """Whether a NEW generation of ``brand_id`` may use the character.

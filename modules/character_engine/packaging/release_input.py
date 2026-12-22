@@ -15,7 +15,8 @@ from . import bundle_source as ce
 ROOT = Path(__file__).resolve().parents[3]
 MODULE_ROOT = ROOT / "modules/character_engine"
 # An independent module like Brands and Characters: one package serves this CORE range.
-CORE_MIN = "0.0.5.95"
+# Not older than the paired Characters candidate supports (shared files, #651).
+CORE_MIN = "0.0.6.38"
 CORE_MAX = "0.0.9.99"
 MODULE_VERSION = (MODULE_ROOT / "VERSION").read_text(encoding="utf-8").strip()
 PUBLISHER = "vertep"

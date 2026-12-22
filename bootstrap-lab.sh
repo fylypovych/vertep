@@ -23,20 +23,16 @@ BUILD_FROM_SOURCE=${VERTEP_LAB_BUILD_FROM_SOURCE:-0}
 [[ ${1:-} == --build-from-source ]] && BUILD_FROM_SOURCE=1
 CONNECT_ONLY=0
 [[ ${1:-} == --connect-only ]] && CONNECT_ONLY=1
+CLI_ONLY=${VERTEP_LAB_CLI_ONLY:-0}
+[[ ${1:-} == --install-cli ]] && CLI_ONLY=1
+LAB_BIN_DIR=${VERTEP_LAB_BIN_DIR:-/usr/local/bin}
 MIN_RAM_MB=${VERTEP_LAB_MIN_RAM_MB:-4096}  # owner decision 16.11.2026 (was 8192)
 MIN_DISK_MB=${VERTEP_LAB_MIN_DISK_MB:-30720}
 
 fail(){ printf 'VERTEP LAB: %s\n' "$*" >&2; exit 1; }
 progress(){ printf '\n==> %s\n' "$*"; }
 
-[[ ${EUID:-$(id -u)} -eq 0 ]] || fail "run as root (curl … | sudo bash)"
-. /etc/os-release
-# The same supported hosts as bootstrap.sh (0.0.3.60); docker.io/docker-compose-v2 come from Ubuntu.
-[[ ${ID:-} == ubuntu && ( ${VERSION_ID:-} == 24.04 || ${VERSION_ID:-} == 26.04 ) ]] \
-  || fail "Ubuntu Server 24.04 or 26.04 LTS is required"
-# The laboratory must stay isolated from production (AGENTS.md §4.6).
-[[ ! -e /opt/vertep/docker-compose.yml ]] || fail "Vertep is installed here; use a separate VM"
-if [[ $CONNECT_ONLY == 1 ]]; then
+prepare_connect(){
   [[ -f $LAB_ROOT/lab.env ]] || fail "No installed LAB found in $LAB_ROOT"
   [[ -n ${VERTEP_CORE_URL:-} && -n ${VERTEP_LAB_TOKEN:-} && -n ${VERTEP_CORE_PIN:-} ]] \
     || fail "VERTEP_CORE_URL, VERTEP_LAB_TOKEN and VERTEP_CORE_PIN are required to connect to Vertep"
@@ -56,25 +52,40 @@ if [[ $CONNECT_ONLY == 1 ]]; then
     *) fail "Existing LAB Compose configuration does not match $LAB_ROOT";;
   esac
   "${lab_compose[@]}" config -q </dev/null
-else
-  ram_mb=$(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo)
-  disk_mb=$(df -Pm / | awk 'NR==2{print $4}')
-  (( ram_mb >= MIN_RAM_MB )) || fail "at least ${MIN_RAM_MB} MB RAM is required (found ${ram_mb})"
-  (( disk_mb >= MIN_DISK_MB )) || fail "at least ${MIN_DISK_MB} MB free disk is required (found ${disk_mb})"
+}
 
-  progress "Installing Docker"
-  export DEBIAN_FRONTEND=noninteractive
-  apt-get update -qq </dev/null
-  apt-get install -y -qq ca-certificates curl git openssl python3 python3-cryptography \
-    docker.io docker-compose-v2 </dev/null >/dev/null
-  systemctl enable --now docker >/dev/null
-  install -d -m 0700 "$LAB_ROOT"
-fi
+[[ ${EUID:-$(id -u)} -eq 0 ]] || fail "run as root (curl … | sudo bash)"
+. /etc/os-release
+# The same supported hosts as bootstrap.sh (0.0.3.60); docker.io/docker-compose-v2 come from Ubuntu.
+[[ ${ID:-} == ubuntu && ( ${VERSION_ID:-} == 24.04 || ${VERSION_ID:-} == 26.04 ) ]] \
+  || fail "Ubuntu Server 24.04 or 26.04 LTS is required"
+# The laboratory must stay isolated from production (AGENTS.md §4.6).
+[[ ! -e /opt/vertep/docker-compose.yml && ! -e /opt/vertep/.env ]] || fail "Vertep is installed here; use a separate VM"
+if [[ $CONNECT_ONLY == 1 ]]; then prepare_connect; fi
+
+install_host_cli(){
+  local source=$1 destination="$LAB_BIN_DIR/vertep-lab" temporary
+  [[ -f $source ]] && grep -q 'VERTEP LAB HOST CLI' "$source" || fail "Verified LAB release has no host CLI"
+  install -d -m 0755 "$LAB_BIN_DIR"
+  if [[ -e $destination || -L $destination ]]; then
+    [[ -f $destination && ! -L $destination ]] && grep -q 'VERTEP LAB HOST CLI' "$destination" \
+      || fail "Unrelated vertep-lab command already exists"
+  fi
+  temporary=$(mktemp "$LAB_BIN_DIR/.vertep-lab.XXXXXX")
+  install -m 0755 "$source" "$temporary"
+  mv -fT "$temporary" "$destination"
+}
 
 # The newest stable lab.<version>, verified (sha256 + Ed25519 signature of the Vertep
 # publisher) before its compose file and image digests are used. Nothing is built.
 install_from_release(){
-  local package=$LAB_ROOT/package trust
+  local mode=${1:-install} package=$LAB_ROOT/package trust output_root=$LAB_ROOT
+  if [[ $mode == cli ]]; then
+    [[ -d $LAB_ROOT && ! -L $LAB_ROOT ]] || fail "Invalid LAB root"
+    package=$(mktemp -d "$LAB_ROOT/.cli-stage.XXXXXX")
+    output_root=$package
+    trap 'rm -rf -- "$package"' EXIT
+  fi
   install -d -m 0700 "$package"
   if [[ -z $LAB_TAG ]]; then
     LAB_TAG=$(curl -fsSL "$RELEASES_API" | python3 -I -c '
@@ -84,6 +95,7 @@ tags = [r["tag_name"] for r in json.load(sys.stdin)
 print(max(tags, key=lambda t: tuple(map(int, t.split(".")[1:]))) if tags else "")')
     [[ -n $LAB_TAG ]] || fail "no signed LAB release (lab.<version>) found"
   fi
+  [[ $LAB_TAG =~ ^lab\.[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "Invalid LAB release tag"
   progress "Fetching the signed LAB package $LAB_TAG"
   curl -fsSL "$DOWNLOAD_BASE/$LAB_TAG/package.json" -o "$package/package.json"
   curl -fsSL "$DOWNLOAD_BASE/$LAB_TAG/package.json.sha256" -o "$package/package.json.sha256"
@@ -110,9 +122,9 @@ print(max(tags, key=lambda t: tuple(map(int, t.split(".")[1:]))) if tags else ""
   }
 VERTEP_MODULE_TRUST
   fi
-  python3 -I - "$package/package.json" "$trust" "$LAB_ROOT" > "$package/images.env" <<'PY' \
+  VERTEP_EXPECTED_LAB_TAG=$LAB_TAG python3 -I - "$package/package.json" "$trust" "$output_root" > "$package/images.env" <<'PY' \
     || fail "the LAB package signature or content is not valid"
-import base64, json, re, sys
+import base64, json, os, re, sys
 from cryptography.hazmat.primitives import serialization
 package_path, trust_path, root = sys.argv[1:]
 package = json.load(open(package_path, encoding="utf-8"))
@@ -123,20 +135,32 @@ key = serialization.load_pem_public_key(trust["keys"][package["signer"]].encode(
 key.verify(base64.b64decode(package["signature"], validate=True), raw)  # raises on forgery
 manifest = package["manifest"]
 assert manifest["name"] == "lab" and manifest["publisher"] == "vertep"
+expected = os.environ.get("VERTEP_EXPECTED_LAB_TAG")
+assert not expected or expected == "lab." + manifest["version"]
 assert manifest["placement"]["target"] == "isolated_lab"
 assert manifest["provenance"]["repository"] in trust["repositories"]
 images = json.loads(base64.b64decode(package["files"]["images.json"]))
 pinned = re.compile(r"[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}")
 assert {"lab-control", "lab-web"} <= set(images) <= {"lab-control", "lab-web", "lab-eval"} and all(pinned.fullmatch(v) for v in images.values())
 assert images["lab-control"] == manifest["container"]["image"]
+cli = base64.b64decode(package["files"]["vertep-lab"], validate=True)
+assert b"VERTEP LAB HOST CLI" in cli
 with open(f"{root}/docker-compose.yml", "wb") as handle:
-    handle.write(base64.b64decode(package["files"]["docker-compose.yml"]))
+    handle.write(base64.b64decode(package["files"]["docker-compose.yml"], validate=True))
+with open(f"{root}/vertep-lab", "wb") as handle:
+    handle.write(cli)
 lines = [f"LAB_CONTROL_IMAGE={images['lab-control']}", f"LAB_WEB_IMAGE={images['lab-web']}"]
 if "lab-eval" in images:
     lines.append(f"LAB_EVAL_IMAGE={images['lab-eval']}")
 lines.append(f"LAB_VERSION={manifest['version']}")
 print("\n".join(lines))
 PY
+  install_host_cli "$output_root/vertep-lab"
+  if [[ $mode == cli ]]; then
+    rm -rf -- "$package"
+    trap - EXIT
+    return 0
+  fi
   set_value(){ sed -i "/^$1=/d" "$env_file"; printf '%s=%s\n' "$1" "$2" >> "$env_file"; }
   while IFS='=' read -r name value; do set_value "$name" "$value"; done < "$package/images.env"
   progress "Starting the signed images"
@@ -180,8 +204,44 @@ chmod -R go+rX "$LAB_ROOT/src"
     -f "$LAB_ROOT/src/deploy/lab/docker-compose.web.yml" \
     -f "$LAB_ROOT/src/deploy/lab/docker-compose.web.build.yml" up -d --build --wait </dev/null
   fix_lab_state_permissions
+  install_host_cli "$LAB_ROOT/src/deploy/lab/vertep-lab.py"
   release_label="$REF (з джерел)"
 }
+
+# An already installed LAB can recover its host CLI even when its disk is full.
+# There is no apt installation or clean-install 30 GiB requirement on this path.
+if [[ $CONNECT_ONLY != 1 ]]; then
+  if [[ $CLI_ONLY == 1 || ( -f $LAB_ROOT/lab.env && $BUILD_FROM_SOURCE != 1 ) ]]; then
+    [[ -f $LAB_ROOT/lab.env && ( -f $LAB_ROOT/docker-compose.yml || -f $LAB_ROOT/src/deploy/lab/docker-compose.web.yml ) ]] \
+      || fail "No installed LAB found in $LAB_ROOT"
+    if [[ $CLI_ONLY == 1 || ! -x $LAB_BIN_DIR/vertep-lab ]]; then
+      install_from_release cli
+    fi
+    if [[ $CLI_ONLY == 1 ]]; then
+      printf 'LAB CLI: %s/vertep-lab (status, update, remove)\n' "$LAB_BIN_DIR"
+      exit 0
+    fi
+    "$LAB_BIN_DIR/vertep-lab" --root "$LAB_ROOT" update </dev/null
+    # The connection command from Vertep is the same for a new and an installed LAB.
+    [[ -n ${VERTEP_CORE_URL:-}${VERTEP_LAB_TOKEN:-} ]] || exit 0
+    CONNECT_ONLY=1
+    prepare_connect
+  fi
+fi
+if [[ $CONNECT_ONLY != 1 ]]; then
+  ram_mb=$(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo)
+  disk_mb=$(df -Pm / | awk 'NR==2{print $4}')
+  (( ram_mb >= MIN_RAM_MB )) || fail "at least ${MIN_RAM_MB} MB RAM is required (found ${ram_mb})"
+  (( disk_mb >= MIN_DISK_MB )) || fail "at least ${MIN_DISK_MB} MB free disk is required (found ${disk_mb})"
+
+  progress "Installing Docker"
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -qq </dev/null
+  apt-get install -y -qq ca-certificates curl git openssl python3 python3-cryptography \
+    docker.io docker-compose-v2 </dev/null >/dev/null
+  systemctl enable --now docker >/dev/null
+  install -d -m 0700 "$LAB_ROOT"
+fi
 
 progress "Preparing configuration"
 env_file=$LAB_ROOT/lab.env
@@ -327,7 +387,9 @@ PY
     lab-control lab-web </dev/null
 else
   if [[ $BUILD_FROM_SOURCE == 1 ]]; then build_from_source; else install_from_release; fi
+  printf '%s\n' 'Vertep LAB' > "$LAB_ROOT/.vertep-lab-installation"
   printf '\nЛабораторію встановлено (%s).\n' "$release_label"
+  printf 'Керування: vertep-lab status | update | remove\n'
 fi
 printf 'Панель (HTTPS): https://%s:%s\n' "$vm_address" "$web_port"
 if [[ $connected == 1 ]]; then

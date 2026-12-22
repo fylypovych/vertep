@@ -96,7 +96,7 @@ def test_owner_non_owner_and_admin_through_the_gateway_in_the_browser(module_run
         assert api.post("/api/nodes/module-registry/lifecycle/install", json={"bundled": "characters"}).status_code == 200
         assert api.put("/api/nodes/module-registry/placement/characters", json={"node_ids": ["cpu-node"]}).status_code == 200
         approval = api.put("/api/nodes/module-registry/approval/characters",
-                           json={"permissions": ["characters.read", "characters.write", "characters.collaborate"]})
+                           json={"permissions": ["characters.read", "characters.write", "characters.collaborate", "characters.files"]})
         assert approval.status_code == 200, approval.text
         activated = api.post("/api/nodes/module-registry/lifecycle/activate", json={"module_id": "characters"})
         assert activated.status_code == 200 and activated.json()["state"] == "ACTIVE", activated.text

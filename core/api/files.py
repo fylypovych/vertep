@@ -146,10 +146,15 @@ def download(request: Request, path: str = Query(...), scope: str = "share"):
 def upload(request: Request, path: str, file: UploadFile = File(...)):
     def operation(root, names):
         stage = root / "tmp_work" / "tmp"
-        # Staging is inside this filesystem. Reuse the legacy staging location
-        # until the coordinated migration is activated.
-        if not stage.is_dir():
-            stage = shared_storage.VERT_EP_TMP
+        # Do not silently fall back to the abandoned staging path. Create the
+        # approved layout descriptor-relatively without following links.
+        for folder in (("tmp_work",), ("tmp_work", "tmp")):
+            try:
+                file_store.mkdir(root, folder)
+            except FileExistsError:
+                pass
+            with file_store.directory(root, folder):
+                pass
         return file_store.upload(root, names, file.file, stage)
     return _perform(request, "upload", "share", path, operation, write=True)
 

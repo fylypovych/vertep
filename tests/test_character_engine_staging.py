@@ -316,3 +316,26 @@ def test_wheelhouse_excludes_arbitrary_build_inputs_and_rejects_bad_wheels(tmp_p
     with patch.object(image, "WHEELS", {"wheel-alias.whl": image.sha(expected.read_bytes())}):
         with pytest.raises(OSError):
             image.wheel_inputs(tmp_path)
+
+
+def test_image_contract_requires_exactly_the_reviewed_health_probe():
+    """0.0.6.38: the release preflight refused the HEALTHCHECK its own Dockerfile declares."""
+    import pytest
+    from modules.character_engine.packaging import image
+
+    ref = "registry/ce@sha256:" + "0" * 64
+    ids = {"SOURCE_REVISION": "r", "ADAPTER_SHA256": "a", "UI_SHA256": "u"}
+
+    def data(healthcheck):
+        return {"Os": "linux", "RepoDigests": [ref], "Config": {
+            "WorkingDir": "/app", "User": "65532:65532", "ExposedPorts": {"8080/tcp": {}},
+            "Entrypoint": ["python", "-m", "modules.character_engine.module_app"], "Healthcheck": healthcheck,
+            "Labels": {"org.opencontainers.image.revision": "r",
+                       "io.vertep.character_engine.adapter-sha256": "a",
+                       "io.vertep.character_engine.ui-sha256": "u"}}}
+
+    assert "/health" in image.healthcheck_command()
+    image.validate_image(data({"Test": ["CMD-SHELL", image.healthcheck_command()]}), ref, ids)
+    for wrong in (None, {"Test": ["NONE"]}, {"Test": ["CMD-SHELL", "true"]}):
+        with pytest.raises(ValueError, match="module contract"):
+            image.validate_image(data(wrong), ref, ids)

@@ -98,6 +98,11 @@ def inspect_local(image: str) -> dict:
     return entries[0]
 
 
+def healthcheck_command() -> str:
+    """The only health probe the image may carry: the one in the reviewed Dockerfile."""
+    return re.search(r"^HEALTHCHECK .*\\\n\s+CMD (.+)$", (HERE / "Dockerfile").read_text(encoding="utf-8"), re.M).group(1)
+
+
 def validate_image(data: dict, image: str, identities: dict[str, str]) -> None:
     config = data.get("Config") or {}
     labels = config.get("Labels") or {}
@@ -111,7 +116,7 @@ def validate_image(data: dict, image: str, identities: dict[str, str]) -> None:
         or config.get("Cmd") not in (None, [])
         or set(config.get("ExposedPorts") or {}) != {"8080/tcp"}
         or config.get("Volumes")
-        or config.get("Healthcheck")
+        or (config.get("Healthcheck") or {}).get("Test") != ["CMD-SHELL", healthcheck_command()]
     ):
         raise ValueError("local image configuration does not match the Worker module contract")
     expected = {

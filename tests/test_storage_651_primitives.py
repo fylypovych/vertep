@@ -130,3 +130,14 @@ def test_target_backup_matrix_and_excluded_roots(tmp_path, monkeypatch):
     with tarfile.open(archive_path) as archive:
         actual = set(archive.getnames())
     assert actual == {name for item in labels for name in (item.split(":")[0], item.split(":")[0] + "/sample")}
+
+
+def test_upload_staging_parent_cannot_escape_through_symlink(tmp_path):
+    root, outside = tmp_path / "share", tmp_path / "outside"
+    root.mkdir()
+    (outside / "tmp").mkdir(parents=True)
+    (root / "tmp_work").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(OSError):
+        fs.upload(root, ("target.txt",), io.BytesIO(b"data"), root / "tmp_work/tmp")
+    assert not (root / "target.txt").exists()
+    assert not list((outside / "tmp").iterdir())

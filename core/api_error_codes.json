@@ -318,6 +318,7 @@
   "File checksum mismatch": "character_file_checksum_mismatch",
   "Reference filename must match its checksum": "character_reference_name_mismatch",
   "File not found": "character_file_not_found",
+  "Shared storage file already differs": "shared_storage_file_differs",
   "Shared storage write failed": "shared_storage_write_failed",
   "Shared storage read failed": "shared_storage_read_failed",
   "Shared storage deletion failed": "shared_storage_delete_failed"

@@ -26,10 +26,11 @@ MIGRATIONS = {
     "0.0.4.24": ["m001_initial", "m002_knowledge_memory", "m003_epistemic_state", "m004_conversation_memory"],
     "0.0.4.25": ["m001_initial", "m002_knowledge_memory", "m003_epistemic_state", "m004_conversation_memory"],
     "0.0.4.26": ["m001_initial", "m002_knowledge_memory", "m003_epistemic_state", "m004_conversation_memory"],
+    "0.0.4.27": ["m001_initial", "m002_knowledge_memory", "m003_epistemic_state", "m004_conversation_memory", "m005_shared_files"],
 }
 # Version that introduced each migration (as in manifest.yaml); migrations apply by id.
 INTRODUCED = {"m001_initial": "1.0.0", "m002_knowledge_memory": "0.0.4.18",
-              "m003_epistemic_state": "0.0.4.22", "m004_conversation_memory": "0.0.4.24"}
+              "m003_epistemic_state": "0.0.4.22", "m004_conversation_memory": "0.0.4.24", "m005_shared_files": "0.0.4.27"}
 
 
 def image(version: str, registry: str) -> str:
@@ -55,7 +56,7 @@ def package(version: str, pinned_image: str, private_key, signer: str, publisher
         "module_id": "characters",
         "version": version,
         "kind": "application",
-        "core_compatibility": {"min": "0.0.3.91", "max": "0.0.9.99"},
+        "core_compatibility": {"min": "0.0.6.38" if "m005_shared_files" in MIGRATIONS[version] else "0.0.3.91", "max": "0.0.9.99"},
         "dependencies": [],
         "capabilities": ["characters_api"],
         "resource_requirements": {"min_vram_mb": 0, "min_cpu_cores": 1, "min_ram_mb": 512},
@@ -100,7 +101,8 @@ def package(version: str, pinned_image: str, private_key, signer: str, publisher
         ]},
         "ui": {"entry": "index.html", "navigation": [{"id": "characters", "label": "Персонажі"}],
                "files": {"index.html": hashlib.sha256(ui).hexdigest()}},
-        "permissions": ["characters.read", "characters.write", "characters.collaborate"],
+        "permissions": ["characters.read", "characters.write", "characters.collaborate"]
+                       + (["characters.files"] if "m005_shared_files" in MIGRATIONS[version] else []),
         "secret_refs": [],
         "migrations": [{"id": migration, "version": INTRODUCED[migration]} for migration in MIGRATIONS[version]],
         "services": [{"name": "api"}],

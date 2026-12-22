@@ -73,6 +73,8 @@ def characters_db(api, tmp_path, monkeypatch, module_postgres, character_databas
     characters_root = tmp_path / "characters-db"
     monkeypatch.setenv("CHARACTERS_ROOT", str(characters_root))
     module = characters_logic.CharactersModule()
+    from tests.character_shared_store import bind_shared_store
+    bind_shared_store(api, monkeypatch, tmp_path, module=module)
     try:
         yield module
     finally:
@@ -117,7 +119,7 @@ def test_characters_module_install_and_lifecycle(api):
     resp = api.put("/api/nodes/module-registry/placement/characters", json={"node_ids": ["text-node"]})
     assert resp.status_code == 200
 
-    resp = api.put("/api/nodes/module-registry/approval/characters", json={"permissions": ["characters.read", "characters.write", "characters.collaborate"]})
+    resp = api.put("/api/nodes/module-registry/approval/characters", json={"permissions": ["characters.read", "characters.write", "characters.collaborate", "characters.files"]})
     assert resp.status_code == 200
 
     # Activation with the module's own schema, API/UI, archive and restore runs on a
@@ -216,7 +218,10 @@ def test_characters_ac4_deactivation_preserves_references(api, characters_db):
         "SELECT filename FROM character_references WHERE character_id = %s", ("character-a",)
     )
     assert references[0][0] == uploaded["filename"]
-    assert (characters_db.characters_root / "character-a" / "references" / uploaded["filename"]).is_file()
+    from core import shared_storage
+    assert (shared_storage.SHARE_ROOT / "library/brand-a/character-a/references" / uploaded["filename"]).is_file()
+    assert not (characters_db.characters_root / "character-a" / "references" / uploaded["filename"]).exists()
+    assert characters_db.read_reference("character-a", uploaded["filename"]) == b"\x89PNG\r\n\x1a\nreference"
     assert characters_db.check_generation_allowed("character-a") == (False, ["Character is not active"])
     assert characters_db.check_generation_allowed("character-a", "brand-b") == (False, ["Character is not active"])
     assert characters_db.check_generation_allowed("character-a", "brand-a") == (True, [])  # the owner keeps using it
@@ -442,3 +447,41 @@ def test_core_job_creation_follows_owner_and_activation_and_spares_existing_jobs
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+def test_shared_file_migration_preserves_logical_reference_and_is_idempotent(characters_db):
+    import hashlib
+    from core import shared_storage
+    from modules.characters import characters_logic as cl
+    from modules.characters.storage_migration import migrate_character
+    hero = "character-a"
+    characters_db.create_character("brand-a", complete_profile(hero))
+    data = b"\x89PNG\r\n\x1a\nlegacy"
+    digest = hashlib.sha256(data).hexdigest()
+    old = characters_db.characters_root / hero / "references" / "face.png"
+    old.parent.mkdir(parents=True)
+    old.write_bytes(data)
+    cl.execute("INSERT INTO character_references (character_id, filename, sha256, size) VALUES (%s,%s,%s,%s)",
+               (hero, "face.png", digest, len(data)))
+    assert migrate_character(characters_db.characters_root, hero) == {"references": 1, "knowledge": 0}
+    assert (shared_storage.SHARE_ROOT / "library/brand-a" / hero / "references" / (digest[:16]+".png")).read_bytes() == data
+    assert old.read_bytes() == data
+    assert characters_db.read_reference(hero, "face.png") == data
+    assert migrate_character(characters_db.characters_root, hero) == {"references": 0, "knowledge": 0}
+
+
+def test_migration_mismatch_does_not_switch_metadata(characters_db):
+    import hashlib
+    from modules.characters import characters_logic as cl
+    from modules.characters.storage_migration import migrate_character
+    hero = "character-a"
+    characters_db.create_character("brand-a", complete_profile(hero))
+    old = characters_db.characters_root / hero / "references" / "face.png"
+    old.parent.mkdir(parents=True)
+    old.write_bytes(b"corrupt")
+    cl.execute("INSERT INTO character_references (character_id, filename, sha256, size) VALUES (%s,%s,%s,%s)",
+               (hero, "face.png", hashlib.sha256(b"original").hexdigest(), len(b"original")))
+    with pytest.raises(RuntimeError, match="size or type"):
+        migrate_character(characters_db.characters_root, hero)
+    assert cl.query("SELECT storage_filename FROM character_references WHERE character_id=%s", (hero,))[0][0] is None
+    assert old.read_bytes() == b"corrupt"

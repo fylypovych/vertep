@@ -55,3 +55,15 @@ def test_checksum_mismatch_and_unavailable_owner(gateway_api, monkeypatch):
     monkeypatch.setattr(files.gateway,"call_module",lambda *_: (200, {"id":"hero","owner_brand_id":"../bad"}))
     assert api.get(path).status_code == 409
     assert not list(root.iterdir())
+
+
+def test_module_upload_is_idempotent_but_cannot_overwrite(gateway_api):
+    api, root, _ = gateway_api
+    path = "/api/modules/self/character-files/hero/knowledge/src-123_v1.txt"
+    def body(data):
+        return {"sha256": hashlib.sha256(data).hexdigest(),
+                "data_base64": base64.b64encode(data).decode()}
+    assert api.post(path, json=body(b"abc")).status_code == 200
+    assert api.post(path, json=body(b"abc")).status_code == 200
+    assert api.post(path, json=body(b"def")).status_code == 409
+    assert (root / "knowledge/hero/src-123_v1.txt").read_bytes() == b"abc"

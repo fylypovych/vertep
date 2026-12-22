@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 
-test('file manager navigates, uploads, downloads, renames and confirms deletion', async ({ page }) => {
+test('file manager navigates, creates folders, uploads, downloads, renames and confirms deletion', async ({ page }) => {
   const file = (name: string) => ({name, directory: false, size: 3, writable: true});
   let entries = [file('old.txt')];
   let uploaded = false;
@@ -12,6 +12,11 @@ test('file manager navigates, uploads, downloads, renames and confirms deletion'
     if (url.pathname === '/api/files') {
       return route.fulfill({ json: { scopes: ['share','config','tls'], writable: url.searchParams.get('path') === 'inbox',
         entries: url.searchParams.get('path') === 'inbox' ? entries : [{name:'inbox', directory:true, size:0,writable: false}] }});
+    }
+    if (url.pathname === '/api/files/mkdir') {
+      expect(request.postDataJSON().path).toBe('inbox/new-folder');
+      entries.push({name:'new-folder',directory:true,size:0,writable:true});
+      return route.fulfill({json:{}});
     }
     if (url.pathname === '/api/files/upload') {
       uploaded = url.searchParams.get('path') === 'inbox/new.txt';
@@ -34,6 +39,9 @@ test('file manager navigates, uploads, downloads, renames and confirms deletion'
   await expect(panel).toBeVisible();
   await panel.getByRole('treeitem', {name:'📁 inbox'}).click();
   await expect(panel.getByText('old.txt', {exact:true})).toBeVisible();
+  await panel.getByPlaceholder('Назва теки').fill('new-folder');
+  await panel.getByRole('button', {name:'Створити теку'}).click();
+  await expect(panel.locator('li').filter({hasText:'new-folder'})).toBeVisible();
   await panel.locator('input[type=file]').setInputFiles({name:'new.txt', mimeType:'text/plain', buffer:Buffer.from('abc')});
   await expect(panel.getByText('new.txt', {exact:true})).toBeVisible();
   expect(uploaded).toBeTruthy();

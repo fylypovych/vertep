@@ -419,10 +419,10 @@ class Handler(BaseHTTPRequestHandler):
                 char = module.get_character(char_id, brand_id)
                 if not char:
                     return self._send(404, {"error": "Character not found"})
-                ref_path = module.characters_root / char_id / "references" / filename
-                if not ref_path.is_file():
+                data = module.read_reference(char_id, filename)
+                if data is None:
                     return self._send(404, {"error": "Reference not found"})
-                return self._send(200, ref_path.read_bytes(), "image/png")
+                return self._send(200, data, "image/png")
             except Exception as error:
                 return self._send(503, {"error": str(error)})
 

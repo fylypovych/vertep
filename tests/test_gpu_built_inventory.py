@@ -100,9 +100,9 @@ def test_built_inventory_delivery_readiness_dispatch_and_media_trace(
     node = "built-inventory-gpu"
     plan = create_modular_plan(deployment_services(), "worker", application_version(), ["image"])
 
-    def readiness():
+    def readiness(expected_status="PASSED"):
         receipt = worker_self_test({"gpu_available": True}, ComfyUIAdapter(), plan=plan)
-        assert receipt["status"] == "PASSED", receipt
+        assert receipt["status"] == expected_status, receipt
         return receipt
 
     def report(result):
@@ -122,21 +122,21 @@ def test_built_inventory_delivery_readiness_dispatch_and_media_trace(
     cases = {}
     original = expected.read_text(encoding="utf-8")
     monkeypatch.setenv("COMFYUI_RUNTIME_INVENTORY", str(config / "missing.json"))
-    cases["missing"] = readiness()
+    cases["missing"] = readiness("DEGRADED")
     report(cases["missing"])
     assert cases["missing"]["module_results"]["image"]["status"] == "FAILED" and claim() is None
     monkeypatch.setenv("COMFYUI_RUNTIME_INVENTORY", str(expected))
     drift = json.loads(original)
     drift["components"]["comfyui"]["commit"] = "0" * 40
     expected.write_text(json.dumps(drift), encoding="utf-8")
-    cases["drift"] = readiness()
+    cases["drift"] = readiness("DEGRADED")
     report(cases["drift"])
     assert cases["drift"]["module_results"]["image"]["status"] == "FAILED" and claim() is None
     expected.write_text(original, encoding="utf-8")
     workflow = workflows / "image" / "demo.json"
     original_workflow = workflow.read_bytes()
     workflow.write_bytes(original_workflow + b"\n ")
-    cases["checksum"] = readiness()
+    cases["checksum"] = readiness("DEGRADED")
     report(cases["checksum"])
     assert cases["checksum"]["module_results"]["image"]["status"] == "FAILED" and claim() is None
     workflow.write_bytes(original_workflow)

@@ -39,7 +39,7 @@ NODE = "wizard-local-worker"
 LABELS = {"brands": "Бренди", "characters": "Персонажі", "storyboard": "Сторіборд", "monitoring": "Моніторинг"}
 PERMISSIONS = {
     "brands": [],
-    "characters": ["characters.read", "characters.write", "characters.collaborate"],
+    "characters": ["characters.read", "characters.write", "characters.collaborate", "characters.files"],
     "storyboard": ["storyboard.read"],
     "monitoring": ["monitoring.read"],
 }

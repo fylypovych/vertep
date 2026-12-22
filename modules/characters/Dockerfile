@@ -19,7 +19,7 @@ RUN pip install --no-cache-dir -r modules/characters/requirements.txt
 # Copy module code
 COPY __init__.py modules/characters/__init__.py
 COPY characters_module.py modules/characters/
-COPY characters_logic.py modules/characters/
+COPY characters_logic.py file_storage.py storage_migration.py modules/characters/
 COPY knowledge_logic.py conversation_memory.py modules/characters/
 COPY manifest.yaml modules/characters/
 COPY migrations/ modules/characters/migrations/

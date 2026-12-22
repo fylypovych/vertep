@@ -474,7 +474,7 @@ def test_setup_activates_all_selected_application_modules_only_after_the_local_w
         "deployment_request_id": request_id,
         "permissions": {
             "brands": [],
-            "characters": ["characters.read", "characters.write", "characters.collaborate"],
+            "characters": ["characters.read", "characters.write", "characters.collaborate", "characters.files"],
             "storyboard": ["storyboard.read"],
             "monitoring": ["monitoring.read"],
         },

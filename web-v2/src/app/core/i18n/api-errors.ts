@@ -320,6 +320,7 @@ export const API_ERRORS: Record<string, { uk: string; en: string }> = {
   "character_file_checksum_mismatch": { uk: "Контрольна сума файлу не збігається", en: "File checksum mismatch" },
   "character_reference_name_mismatch": { uk: "Назва файлу не відповідає його контрольній сумі", en: "Reference filename must match its checksum" },
   "character_file_not_found": { uk: "Файл не знайдено", en: "File not found" },
+  "shared_storage_file_differs": { uk: "У спільному сховищі вже є інший файл із такою назвою", en: "Shared storage file already differs" },
   "shared_storage_write_failed": { uk: "Не вдалося записати файл у спільне сховище", en: "Shared storage write failed" },
   "shared_storage_read_failed": { uk: "Не вдалося прочитати файл зі спільного сховища", en: "Shared storage read failed" },
   "shared_storage_delete_failed": { uk: "Не вдалося видалити файл зі спільного сховища", en: "Shared storage deletion failed" },

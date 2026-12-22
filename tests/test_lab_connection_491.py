@@ -197,7 +197,8 @@ def test_bootstrap_connects_with_a_local_key_and_writes_the_panel_chain(fake_cor
     assert pinned.fingerprint(hashes.SHA256()).hex() == fingerprint
 
 
-def test_connect_only_reuses_installed_lab_without_install_or_pull(fake_core, tmp_path):
+@pytest.mark.parametrize("arguments", [["--connect-only"], []])
+def test_connecting_an_installed_lab_keeps_it_and_installs_nothing(fake_core, tmp_path, arguments):
     url, fingerprint, received = fake_core
     root = tmp_path / "installed"
     root.mkdir()
@@ -218,21 +219,30 @@ esac
         tool = binaries / name
         tool.write_text("#!/bin/sh\nexit 99\n")
         tool.chmod(0o755)
+    host_cli = binaries / "vertep-lab"
+    host_cli.write_text('#!/bin/sh\nprintf "%s\\n" "$*" > "$VERTEP_LAB_ROOT/cli.log"\n')
+    host_cli.chmod(0o755)
     chown = binaries / "chown"
     chown.write_text("#!/bin/sh\nexit 0\n")
     chown.chmod(0o755)
+    # Do not depend on the CI sandbox's permission to enumerate its interfaces.
+    hostname = binaries / "hostname"
+    hostname.write_text('#!/bin/sh\ncase "$1" in -I) echo 192.0.2.50;; *) echo lab.test;; esac\n')
+    hostname.chmod(0o755)
     # The fixture runs without host privileges or an Ubuntu dependency.
     source = (ROOT / "bootstrap-lab.sh").read_text(encoding="utf-8")
     start = source.index("[[ ${EUID")
     end = source.index("if [[ $CONNECT_ONLY", start)
-    result = subprocess.run(["bash", "-s", "--", "--connect-only"], input=source[:start] + source[end:],
+    result = subprocess.run(["bash", "-s", "--", *arguments], input=source[:start] + source[end:],
                             capture_output=True, text=True, timeout=60, env={
                                 "PATH": f"{binaries}:{Path(sys.executable).parent}:/usr/bin:/bin",
                                 "VERTEP_CORE_URL": url, "VERTEP_LAB_TOKEN": "one-time",
                                 "VERTEP_CORE_PIN": fingerprint, "VERTEP_LAB_ROOT": str(root),
+                                "VERTEP_LAB_BIN_DIR": str(binaries),
                             })
     assert result.returncode == 0, result.stderr
     assert len(received) == 1
+    assert (root / "cli.log").exists() == (not arguments)  # a plain re-run updates first, then connects
     assert "LAB_OWNER_TOKEN=keep-existing-owner" in (root / "lab.env").read_text()
     assert "LAB_RESOURCE_TOKEN=lease-1" in (root / "lab.env").read_text()
     assert (root / "docker-compose.yml").read_text() == "existing signed compose\n"
