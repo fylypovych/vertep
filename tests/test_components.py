@@ -226,7 +226,7 @@ def test_the_manifest_cli_signs_a_real_module_release(keys, tmp_path, component)
     assert manifest["tag"] == f"{component}.{c.declared_version(component)}"
     # Publisher's bundled role manifest has no compatibility; the package manifest has it (#510).
     assert manifest["compatibility"]["api"] == {"namespace": component, "version": "1.0"}
-    assert manifest["compatibility"]["core"]["min"] and manifest["compatibility"]["core"]["max"]
+    assert list(manifest["compatibility"]["core"]) == ["min"]  # Owner decision 23.12.2026: no upper CORE bound.
 
 
 # -- CI workflow ---------------------------------------------------------------------------------

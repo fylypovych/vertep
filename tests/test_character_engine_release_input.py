@@ -27,7 +27,7 @@ def test_character_engine_release_uses_complete_paired_package():
     assert manifest["version"] == (ROOT / "modules/character_engine/VERSION").read_text().strip()
     assert manifest["container"]["image"] == image and manifest["provenance"]["revision"] == commit
     # An independent module like Brands: one package serves a CORE range, not one CORE build.
-    assert manifest["core_compatibility"] == {"min": "0.0.6.41", "max": "0.0.9.99"}
+    assert manifest["core_compatibility"] == {"min": "0.0.6.41"}
     assert set(package["files"]) == {"index.html", *release_input.SQL_PATHS}
     assert [entry["name"] for entry in manifest["requires"]] == ["text_generation", "characters_conversation_memory"]
     assert manifest["dependencies"] == [{"name": "characters", "min_version": "0.0.4.24"}]

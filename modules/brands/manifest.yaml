@@ -1,10 +1,10 @@
 schema_version: "2.0"
 name: brands
 module_id: brands
-version: "0.0.4.19"
+version: "0.0.4.20"
 kind: application
 label: Бренди
-core_compatibility: {min: "0.0.4.11", max: "0.0.9.99"}
+core_compatibility: {min: "0.0.4.11"}
 dependencies: []
 capabilities:
   - brands_api

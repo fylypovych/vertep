@@ -14,10 +14,9 @@ from . import bundle_source as ce
 
 ROOT = Path(__file__).resolve().parents[3]
 MODULE_ROOT = ROOT / "modules/character_engine"
-# An independent module like Brands and Characters: one package serves this CORE range.
+# An independent module like Brands and Characters: one package serves this CORE version and newer.
 # Not older than the paired Characters candidate supports (its usage endpoint in CORE).
 CORE_MIN = "0.0.6.41"
-CORE_MAX = "0.0.9.99"
 MODULE_VERSION = (MODULE_ROOT / "VERSION").read_text(encoding="utf-8").strip()
 PUBLISHER = "vertep"
 KEY_ID = "vertep-modules-1"
@@ -28,7 +27,7 @@ SQL_PATHS = (ce.SQL, ce.RUNTIME_SQL, ce.SUPPORT_SQL, ce.DISPATCH_SQL, ce.SESSION
 
 def unsigned_package(image: str, revision: str) -> dict:
     ce.validate_characters_dependency(
-        ce._read(ROOT / "modules/characters/manifest.yaml", ce.MANIFEST_LIMIT), CORE_MIN, CORE_MAX
+        ce._read(ROOT / "modules/characters/manifest.yaml", ce.MANIFEST_LIMIT), CORE_MIN
     )
     ce.validate_text_dependency(
         ce._read(ROOT / "modules/text/manifest.yaml", ce.MANIFEST_LIMIT),
@@ -38,7 +37,7 @@ def unsigned_package(image: str, revision: str) -> dict:
     files[ce.UI] = ce._read(MODULE_ROOT / "extension" / ce.UI, ce.UI_LIMIT)
     hashes = {path: hashlib.sha256(data).hexdigest() for path, data in files.items()}
     qualified = ce.Qualification(
-        image=image, source_revision=revision, core_version=CORE_MIN, core_max=CORE_MAX, ui_sha256=hashes[ce.UI],
+        image=image, source_revision=revision, core_version=CORE_MIN, ui_sha256=hashes[ce.UI],
         migration_sha256=hashes[ce.SQL], runtime_migration_sha256=hashes[ce.RUNTIME_SQL],
         support_migration_sha256=hashes[ce.SUPPORT_SQL], character_profile=True,
         dispatch_migration_sha256=hashes[ce.DISPATCH_SQL], session_migration_sha256=hashes[ce.SESSION_SQL],
@@ -52,7 +51,7 @@ def unsigned_package(image: str, revision: str) -> dict:
         **{key: [] for key in ce.EMPTY},
         "schema_version": "2.0", "name": ce.MODULE, "module_id": ce.MODULE, "kind": "application",
         "description": "Character Engine for Vertep", "version": MODULE_VERSION,
-        "core_compatibility": {"min": CORE_MIN, "max": CORE_MAX},
+        "core_compatibility": {"min": CORE_MIN},
         "placement": {"target": "any", "scaling": "single_owner", "requires_gpu": False},
         "resource_requirements": ce.CE1_RESOURCES,
         "api": {"namespace": ce.MODULE, "version": ce.ENGINE_API["version"], "routes": ce.qualified_routes(qualified)},

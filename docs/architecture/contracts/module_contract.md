@@ -23,7 +23,7 @@ name: brands
 module_id: vertep.brands          # типово = name
 version: "1.0.0"
 kind: application                 # execution (типово) | application
-core_compatibility: {min: "0.0.3.0", max: "0.0.9.99"}
+core_compatibility: {min: "0.0.3.0"}
 dependencies:                     # модулі або системні core_runtime/python_runtime/docker_runtime/gpu_runtime
   - {name: characters, min_version: "1.0.0", max_version: "1.9.9"}
 capabilities: [brands_api]

@@ -3,7 +3,7 @@ name: characters
 module_id: characters
 version: "0.0.4.28"
 kind: application
-core_compatibility: {min: "0.0.6.41", max: "0.0.9.99"}
+core_compatibility: {min: "0.0.6.41"}
 dependencies: []
 capabilities:
   - characters_api

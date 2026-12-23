@@ -58,7 +58,7 @@ def package(version: str, pinned_image: str, private_key, signer: str, publisher
         "version": version,
         "kind": "application",
         "core_compatibility": {"min": ("0.0.6.41" if version == "0.0.4.28" else
-                                       "0.0.6.38" if "m005_shared_files" in MIGRATIONS[version] else "0.0.3.91"), "max": "0.0.9.99"},
+                                       "0.0.6.38" if "m005_shared_files" in MIGRATIONS[version] else "0.0.3.91")},
         "dependencies": [],
         "capabilities": ["characters_api"],
         "resource_requirements": {"min_vram_mb": 0, "min_cpu_cores": 1, "min_ram_mb": 512},
