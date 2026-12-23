@@ -165,7 +165,8 @@ STATE_OPERATION_POLICY = {
     # The pre-update backup starts on entering UPDATING: a Job accepted from then on
     # is not in it and would be lost by a database rollback (i.0.0.4.9).
     SystemState.UPDATING: {"read"},
-    SystemState.RECOVERING: {"read", "restore"},
+    # "recovery" is refused by its handler while an updater still holds the host lock.
+    SystemState.RECOVERING: {"read", "restore", "recovery"},
     SystemState.READ_ONLY: {"read"},
     SystemState.EMERGENCY: {"read", "recovery"},
 }

@@ -231,6 +231,9 @@ def test_wizard_persists_selection_and_reconciles_modules(wizard_core, monkeypat
                     monkeypatch.setattr(lifecycle, "self_test", lambda manifest:
                                         manifest.module_id != "storyboard" and original_self_test(manifest))
 
+                # No module runs behind these endpoints; the real file migration (#651) is covered by
+                # tests/test_characters_module.py and tests/test_characters_browser_rbac.py.
+                monkeypatch.setattr("core.module.gateway.migrate_character_files", lambda instance: None)
                 nodes.append({"node_id": NODE})
                 beat = {"node_name": NODE, "node_id": NODE, "status": "READY", "worker_api": WORKER_API,
                         "self_test": worker_probe()}

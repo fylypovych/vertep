@@ -449,20 +449,10 @@ fi
 
 progress "Preparing immutable Vertep runtime"
 install -d -m 0750 "$INSTALL_ROOT"/{data,config,logs,backups,storage,models,runtime,tls}
-# #573: shared Vertep tree on the system disk (owner 04.12.2026); never holds secrets.
-# D11: Explicitly create share root with 0755 for SMB access
-install -d -m 0755 /vertep_share
-# umask 077: install -d gives parents it creates 0700, so list them explicitly (SMB views read through them).
-install -d -m 0755 /vertep_share/{library,inbox,work,assets,models} /vertep_share/models/comfyui /vertep_share/work/jobs \
-  /vertep_share/assets/{characters,brands,workflows} \
-  /vertep_share/models/{ollama,tts,stt,musetalk} \
-  /vertep_share/models/comfyui/{checkpoints,loras,vae,clip,clip_vision,unet,diffusion_models,text_encoders,controlnet,upscale_models,embeddings}
-install -d -m 0700 /vertep_share/.vertep/tmp
-# #651: prepare target paths; do not infer a completed data migration from their presence.
-install -d -m 0750 /vertep_share/knowledge /vertep_share/ai/{workflows,models} \
-  /vertep_share/tmp_work/jobs /vertep_share/system/{storage,logs,backups,sprites}
-install -d -m 0700 /vertep_share/tmp_work/tmp
-
+# Retain the legacy profile import roots; the selected signed Compose decides
+# whether the remaining storage layout is old or the verified #651 cutover.
+install -d -m 0755 /vertep_share /vertep_share/{library,inbox,assets}
+install -d -m 0755 /vertep_share/assets/{characters,brands}
 # The signed Compose runtime manages SMB access to this tree.
 
 # An installed system must never be moved to an older release by re-running bootstrap
@@ -1258,6 +1248,15 @@ select_bootstrap_health_contract(){
 select_bootstrap_health_contract
 
 progress "Starting Vertep $version"
+if grep -q '^# vertep-storage-layout: 651$' "$INSTALL_ROOT/docker-compose.yml"; then
+  python3 "$INSTALL_ROOT/scripts/update-runtime-env.py" --bootstrap-storage-layout "$INSTALL_ROOT" "$INSTALL_ROOT"
+else
+  # The latest bootstrap may still select a signed pre-cutover release.
+  install -d -m 0755 /vertep_share/{work,models} /vertep_share/work/jobs \
+    /vertep_share/assets/workflows /vertep_share/models/{ollama,comfyui,tts,stt,musetalk} \
+    /vertep_share/models/comfyui/{checkpoints,loras,vae,clip,clip_vision,unet,diffusion_models,text_encoders,controlnet,upscale_models,embeddings}
+  install -d -m 0700 /vertep_share/.vertep/tmp
+fi
 compose=(docker compose --env-file "$INSTALL_ROOT/.env" -f "$INSTALL_ROOT/docker-compose.yml")
 [[ $gpu_vendor == amd ]] && compose+=(-f "$INSTALL_ROOT/docker-compose.amd.yml")
 [[ $gpu_vendor == nvidia ]] && compose+=(-f "$INSTALL_ROOT/docker-compose.nvidia.yml")

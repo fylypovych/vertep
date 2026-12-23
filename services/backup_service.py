@@ -1,6 +1,7 @@
 """Зашифровані локальні snapshot для Backup Node."""
 
 import base64
+import filecmp
 import hashlib
 import json
 import os
@@ -285,6 +286,38 @@ def _sources() -> list[tuple[str, Path]]:
             return sources
     return [("config", Path(os.getenv("BACKUP_CONFIG_ROOT", "/data/config"))),
             ("storage", Path(os.getenv("BACKUP_STORAGE_ROOT", "/data/storage")))]
+
+
+def _merge_legacy_storage(extracted: Path, destinations: dict[str, Path]) -> None:
+    """#651: combine the two historical storage labels into one restore source.
+
+    Prior releases backed up `/data/storage` and `/vertep_share/system/storage`
+    separately. Both now refer to the same target. Merge the *extracted staging
+    directories*, never the live destination. Reject conflicting relative paths
+    before touching PostgreSQL or live files rather than guessing which is newer.
+    Configurations which still use both labels keep the original behaviour.
+    """
+    if "storage" not in destinations or "system-storage" in destinations:
+        return
+    legacy, canonical = extracted / "system-storage", extracted / "storage"
+    if not legacy.is_dir():
+        return
+    if not canonical.exists():
+        legacy.rename(canonical)
+        return
+    if not canonical.is_dir():
+        raise ValueError("Conflicting historical storage roots")
+    for item in sorted(legacy.rglob("*")):
+        target = canonical / item.relative_to(legacy)
+        if item.is_dir():
+            if target.exists() and not target.is_dir():
+                raise ValueError("Conflicting historical storage entries")
+            target.mkdir(parents=True, exist_ok=True)
+        elif target.exists():
+            if not target.is_file() or not filecmp.cmp(item, target, shallow=False):
+                raise ValueError("Conflicting historical storage entries")
+        else:
+            item.rename(target)
 
 
 # The key cannot protect a copy of itself and must survive a restore untouched.
@@ -1023,6 +1056,15 @@ def _execute_restore(snapshot_id: str, token: str | None = None) -> dict:
             with tarfile.open(decrypted, "r:gz") as tar:
                 _safe_extract(tar, extracted)
                 
+            destinations = dict(_sources())
+            try:
+                _merge_legacy_storage(extracted, destinations)
+            except ValueError as error:
+                message = str(error)
+                _set_system_state("NORMAL", f"Restore refused before changes: {message}")
+                _set_restore_progress(snapshot_id, 0, message, status="failed")
+                raise _RefusedBeforeChanges(message) from error
+
             # The snapshot can overwrite the PostgreSQL-backed global state.
             # CORE must acknowledge the shared filesystem fence before mutations.
             try:
@@ -1050,7 +1092,6 @@ def _execute_restore(snapshot_id: str, token: str | None = None) -> dict:
                     if result.returncode != 0:
                         raise RuntimeError(f"pg_restore failed: {result.stderr.decode()}")
             _set_restore_progress(snapshot_id, 60, "Очищення старих файлів...")
-            destinations = dict(_sources())
             for label, destination in destinations.items():
                 source_root = extracted / label
                 if not source_root.is_dir():

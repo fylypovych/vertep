@@ -15,7 +15,7 @@ ALLOW=${SMB_HOSTS_ALLOW:-10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 127.0.0.1}
 addgroup -g "$GID" "$GROUP" 2>/dev/null || true
 mkdir -p "$SHARE/inbox" "$SHARE/library" /views /var/lib/samba/private /run/samba /var/cache/samba /var/log/samba
 # Older bootstraps left these parents 0700 (umask 077); views must traverse them.
-for dir in work assets models models/comfyui; do if [ -d "$SHARE/$dir" ]; then chmod 0755 "$SHARE/$dir"; fi; done
+for dir in library knowledge ai ai/models tmp_work inbox; do if [ -d "$SHARE/$dir" ] && [ ! -L "$SHARE/$dir" ]; then chmod 0755 "$SHARE/$dir"; fi; done
 chmod 0755 "$SHARE" "$SHARE/library"
 chgrp "$GROUP" "$SHARE/inbox"
 chmod 2775 "$SHARE/inbox"
@@ -102,7 +102,7 @@ build_views() {
       # Never expose system/ or the share root itself. Accept old admin marker
       # as well so pre-upgrade saved views cannot reintroduce a broad share.
       mkdir -p "/views/$name"
-      for permitted in library knowledge ai tmp_work inbox models work assets; do
+      for permitted in library knowledge ai tmp_work inbox; do
         [ -d "$SHARE/$permitted" ] && [ ! -L "$SHARE/$permitted" ] || continue
         ln -sfn "$SHARE/$permitted" "/views/$name/$permitted"
       done

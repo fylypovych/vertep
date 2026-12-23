@@ -167,10 +167,10 @@ def test_the_deployment_writes_the_expected_inventory_from_the_bundle_pins(tmp_p
     config.mkdir(parents=True)
     (config / "comfyui-runtime-pins.json").write_text(
         json.dumps(pinned_document(DOCKERFILE.read_text(encoding="utf-8"))), encoding="utf-8")
-    workflows = share / "assets" / "workflows" / "image"  # #573: the shared tree ComfyUI reads
+    workflows = share / "ai" / "workflows" / "image"  # #651: the shared tree ComfyUI reads
     workflows.mkdir(parents=True)
     (workflows / "demo.json").write_text(json.dumps({"1": {"class_type": "CLIPTextEncode"}}), encoding="utf-8")
-    (share / "models" / "comfyui").mkdir(parents=True)
+    (share / "ai" / "models" / "comfyui").mkdir(parents=True)
 
     inventory = apply_deployment.gpu_runtime_inventory(tmp_path)
     assert inventory is not None

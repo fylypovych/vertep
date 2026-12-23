@@ -146,3 +146,45 @@ def test_core_address_comes_from_the_installation_env(monkeypatch, tmp_path):
     (tmp_path / ".env").write_text("VERTEP_CORE_URL=http://127.0.0.1:18080\n", encoding="utf-8")
     monkeypatch.setenv("VERTEP_ROOT", str(tmp_path))
     assert agent._core_url() == "http://127.0.0.1:18080"
+
+
+def test_startup_uses_the_host_state_directory_not_the_container_path(tmp_path, monkeypatch):
+    """.env sets CONFIG_ROOT=/data/config, which exists only inside the containers."""
+    state_dir = tmp_path / "config" / "update"
+    state_dir.mkdir(parents=True)
+    (state_dir / "system-state.json").write_text(json.dumps({"state": "RECOVERING", "operation_id": "a" * 32}))
+    monkeypatch.setenv("VERTEP_ROOT", str(tmp_path))
+    monkeypatch.setenv("CONFIG_ROOT", "/data/config")
+    monkeypatch.setenv("UPDATE_STATE_DIR", "/data/config/update")
+    monkeypatch.setenv("SYSTEM_STATE_BACKEND", "file")
+    seen = []
+    monkeypatch.setattr(recovery, "recover_interrupted_update", lambda root, path: seen.append(path) or False)
+    monkeypatch.setattr(recovery, "restart_containers", lambda root: "stack already running")
+    assert recovery.main([]) == 0
+    assert seen == [state_dir]
+    assert json.loads((state_dir / "system-state.json").read_text())["state"] == "NORMAL"
+
+
+def test_startup_waits_for_the_database_before_recovering_an_apply(tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    (tmp_path / "apply-transaction.json").write_text(json.dumps(
+        {"phase": "APPLY", "request_id": "a" * 32, "target_version": "0.0.0.2"}))
+    monkeypatch.setenv("UPDATE_DATABASE_URL", "postgresql://test")
+    monkeypatch.setattr("core.update_lease.update_database_url", lambda: "postgresql://test")
+    started, answers = [], [False, True]
+    monkeypatch.setattr(recovery, "_run_compose_up", lambda compose, services, *_: started.extend(services))
+    monkeypatch.setattr(recovery.time, "sleep", lambda _seconds: None)
+
+    class OperationalError(Exception):
+        pass
+
+    def connect(*_args, **_kwargs):
+        if not answers.pop(0):
+            raise OperationalError("starting")
+        return SimpleNamespace(close=lambda: None)
+
+    monkeypatch.setitem(sys.modules, "psycopg", SimpleNamespace(connect=connect, OperationalError=OperationalError))
+    recovery.wait_for_update_database(tmp_path)
+    assert started == ["postgres"] and answers == []

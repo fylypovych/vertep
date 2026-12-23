@@ -27,9 +27,9 @@ role and brand updates and is not acceptance evidence.
 
 The tests verify the role-based permission matrix:
 
-1. **Admin** - Reads and writes allowed share folders (including inbox/ and library/)
-2. **Moderator** - Reads only own library/ folders + brands/<own-brands>/ (projection of assets/brands/), no write
-3. **Deny** - Foreign brands, work/, models/, .vertep/, anonymous access
+1. **Admin** - Reads and writes library/, knowledge/, ai/, tmp_work/, inbox/ only
+2. **Moderator** - Reads only own library/ folders, no write
+3. **Deny** - Foreign brands, system/, legacy work/, models/, assets/, .vertep/, anonymous access
 4. **Dynamic updates** - Role changes, brand assignment changes, new brand folders
 
 ## Test Users

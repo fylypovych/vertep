@@ -196,6 +196,86 @@ def test_a_lost_lease_database_does_not_mask_the_outcome_or_keep_the_local_lock(
         assert lease.fence_epoch == 3
 
 
+class _FenceDatabase:
+    """The update_fences row and advisory lock as PostgreSQL connections see them."""
+    def __init__(self):
+        self.row, self.online, self.locked, self.connections = [0, ""], True, False, []
+
+    def connect(self, *_args, **_kwargs):
+        if not self.online:
+            raise ConnectionError("PostgreSQL is starting")
+        connection = SimpleNamespace(alive=True)
+
+        def execute(query, params=()):
+            if not connection.alive:
+                raise ConnectionError("the connection is closed")
+            result = None
+            if "pg_try_advisory_lock" in query:
+                result, self.locked = (not self.locked,), True
+            elif "RETURNING epoch" in query:
+                self.row = [self.row[0] + 1, params[0]]
+                result = (self.row[0],)
+            elif query.startswith("SELECT epoch"):
+                result = tuple(self.row)
+            elif "INSERT INTO update_fences" in query:
+                self.row = list(params[:2])
+            return SimpleNamespace(fetchone=lambda: result)
+        connection.execute = execute
+        connection.close = lambda: setattr(connection, "alive", False)
+        self.connections.append(connection)
+        return connection
+
+    def restart(self):
+        for connection in self.connections:
+            connection.alive = False
+        self.locked = False
+
+
+@pytest.fixture
+def fence_database(monkeypatch):
+    database = _FenceDatabase()
+    monkeypatch.delenv("UPDATE_DATABASE_URL", raising=False)
+    monkeypatch.setenv("DATABASE_URL", "postgresql://test")
+    monkeypatch.setitem(sys.modules, "psycopg", SimpleNamespace(connect=database.connect))
+    return database
+
+
+def test_update_lease_survives_only_an_announced_database_replacement(fence_database, tmp_path):
+    fence_database.row = [6, "earlier"]
+    with UpdateLease(tmp_path, "update") as lease:
+        lease.handover_path.write_text("replacing\n")
+        fence_database.restart()
+        fence_database.online = False
+        lease.assert_current()
+        fence_database.online = True
+        lease.handover_path.write_text("ready\n")
+        fence_database.row = [5, "older copy restored by rollback"]
+        lease.assert_current()
+        assert not lease.handover_path.exists() and fence_database.locked
+        assert fence_database.row == [7, "update"]
+        lease.assert_current()
+        fence_database.restart()
+        with pytest.raises(RuntimeError, match="fence is unavailable"):
+            lease.assert_current()
+
+
+@pytest.mark.parametrize("state", ["replacing", "ready"])
+def test_update_lease_stops_when_another_agent_took_over_during_the_replacement(
+        fence_database, tmp_path, state):
+    with UpdateLease(tmp_path, "update") as lease:
+        lease.handover_path.write_text(state)
+        fence_database.restart()
+        fence_database.row, fence_database.locked = [lease.fence_epoch + 1, "other"], True
+        for _ in range(2):
+            with pytest.raises(RuntimeError, match="fence was lost"):
+                lease.assert_current()
+        fence_database.locked = False  # the other agent finished meanwhile
+        lease.handover_path.write_text("ready")
+        with pytest.raises(RuntimeError, match="fence was lost"):
+            lease.assert_current()
+    assert not lease.handover_path.exists()
+
+
 def test_audit_log_is_hash_chained(tmp_path):
     spec = importlib.util.spec_from_file_location(
         "update_agent", Path(__file__).parents[1] / "scripts" / "update-agent.py")

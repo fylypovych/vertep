@@ -25,9 +25,18 @@ def serialized(function):
     return locked
 
 
+def valid_filename(kind: str, filename: str) -> bool:
+    if (not isinstance(filename, str) or not filename or filename.startswith(".")
+            or "/" in filename or "\\" in filename or len(filename.encode()) > 255
+            or any(ord(c) < 32 or ord(c) == 127 for c in filename)):
+        return False
+    suffixes = {"references": {"png", "jpg", "jpeg", "webp"},
+                "knowledge": {"txt", "md", "pdf", "docx", "html"}}
+    return "." in filename and filename.rsplit(".", 1)[-1].lower() in suffixes.get(kind, set())
+
+
 def _route(character: str, kind: str, filename: str) -> str:
-    pattern = {"references": _REF, "knowledge": _BOOK}.get(kind)
-    if not _ID.fullmatch(character) or pattern is None or not pattern.fullmatch(filename):
+    if not _ID.fullmatch(character) or not valid_filename(kind, filename):
         raise ValueError("Invalid shared character file identity")
     return "/api/modules/self/character-files/" + "/".join(quote(s, safe="") for s in (character, kind, filename))
 
@@ -61,3 +70,24 @@ def read(character: str, kind: str, filename: str, digest: str, size: int) -> by
 def delete(character: str, kind: str, filename: str) -> None:
     if _request("DELETE", character, kind, filename).get("deleted") is not True:
         raise RuntimeError("Shared character file deletion not confirmed")
+
+
+def replace(character: str, kind: str, filename: str, data: bytes, previous: str | None) -> dict:
+    if not 0 < len(data) <= _LIMITS[kind]:
+        raise ValueError("Character file size outside allowed limits")
+    digest = hashlib.sha256(data).hexdigest()
+    result = _request("PUT", character, kind, filename,
+                      {"sha256": digest, "data_base64": base64.b64encode(data).decode("ascii"),
+                       "expected_sha256": previous})
+    if result.get("sha256") != digest or result.get("size") != len(data):
+        raise RuntimeError("Shared character file receipt mismatch")
+    return result
+
+
+def rename(character: str, kind: str, filename: str, name: str, digest: str) -> dict:
+    if not valid_filename(kind, name):
+        raise ValueError("Invalid managed filename")
+    result = _request("PATCH", character, kind, filename, {"name": name, "expected_sha256": digest})
+    if result.get("renamed") is not True:
+        raise RuntimeError("Shared character file rename not confirmed")
+    return result

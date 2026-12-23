@@ -170,3 +170,23 @@ def test_rolling_compatibility_rejects_contract_migrations(monkeypatch, tmp_path
     monkeypatch.setenv("REQUIRE_ROLLING_COMPATIBILITY", "true")
     with pytest.raises(RuntimeError, match="Contract migrations"):
         validate_manifest(manifest, public_key, current="1.5.0")
+
+
+def test_administrator_leaves_an_abandoned_recovery_but_not_an_active_one(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+    from core.app import app
+    from core.update_lease import local_update_lock
+
+    monkeypatch.setenv("UPDATE_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr("core.api.status.system_status",
+                        lambda: {"core": "OK", "postgres": "OK", "redis": "OK"})
+    client = TestClient(app)
+    set_system_state(SystemState.RECOVERING, "rollback", "a" * 32)
+    with local_update_lock(tmp_path):
+        assert client.post("/api/system/recovery/normal", json={}).status_code == 409
+        assert get_system_state()["state"] == "RECOVERING"
+    assert client.post("/api/system/recovery/normal", json={}).status_code == 200
+    assert get_system_state()["state"] == "NORMAL"
+    set_system_state(SystemState.RECOVERING, "restore", "restore:snap-1")
+    assert client.post("/api/system/recovery/normal", json={}).status_code == 423
+    assert get_system_state()["state"] == "RECOVERING"

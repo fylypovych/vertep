@@ -179,7 +179,7 @@ test('налаштування моделей є біля бекендів Ollam
   await expect(page.getByTestId('backend-row-llm').getByTestId('ollama-models-link'))
     .toHaveAttribute('href', '/v3/pipeline?tab=models');
   const model = page.getByTestId('backend-row-image').getByTestId('comfyui-checkpoint');
-  // Installed models from /vertep_share/models are offered in a list; the choice is saved.
+  // Installed models from /vertep_share/ai/models are offered in a list; the choice is saved.
   const select = model.getByTestId('comfyui-checkpoint-select');
   await expect(select.locator('option')).toHaveText(['Виберіть модель', 'old.safetensors']);
   await select.selectOption('old.safetensors');

@@ -81,3 +81,65 @@ test('file manager sorts by column with folders first and shows readable sizes',
   await panel.getByRole('button', {name:'Розмір'}).click();
   await expect(rows).toHaveText([/z-dir/, /a\.bin/, /b\.txt/]);
 });
+
+test('managed Knowledge writes, shared-file conflict and read-only opt scope respect the API permissions', async ({ page }) => {
+  const requestPaths: string[] = [];
+  const file = (name: string, writable: boolean) => ({name, directory:false, size:12, modified:1766480000, writable});
+  const dir = (name: string) => ({name, directory:true, size:0, modified:0, writable:false});
+  await page.route('**/api/**', route => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (url.pathname.endsWith('/session')) return route.fulfill({ json:{authenticated:true,user:'admin',role:'admin'} });
+    if (url.pathname.endsWith('/status')) return route.fulfill({ json:{version:'0.0.6.46',api_major:1,system:{state:'NORMAL'}} });
+    if (url.pathname === '/api/files') {
+      const path = url.searchParams.get('path');
+      const scope = url.searchParams.get('scope');
+      const managed = path === 'knowledge/hero';
+      return route.fulfill({ json:{ scopes:['share','opt'], writable:managed, mkdir_allowed:false,
+        entries:scope === 'opt' ? [file('VERSION',false)] : managed ? [file('book.txt',true)] : path === 'knowledge' ? [dir('hero')] : [dir('knowledge')] } });
+    }
+    if (url.pathname === '/api/files/delete') {
+      requestPaths.push(req.postDataJSON().path);
+      return route.fulfill({status:409,json:{ detail:'Knowledge file is linked to another source or character' }});
+    }
+    return route.fulfill({json:[]});
+  });
+  await page.goto('/mc/files');
+  const panel = page.getByTestId('file-manager');
+  await panel.getByRole('treeitem',{name:'knowledge'}).click();
+  await panel.getByRole('treeitem',{name:'hero'}).click();
+  await expect(panel.getByRole('button',{name:'Створити теку'})).toHaveCount(0);
+  await expect(panel.locator('input[type=file]')).toBeEnabled();
+  await panel.getByRole('button',{name:'Дії: book.txt'}).click();
+  await page.getByRole('menuitem',{name:'Видалити'}).click();
+  await panel.getByRole('alertdialog').getByRole('button',{name:'Видалити'}).click();
+  await expect(panel.getByRole('alert')).toContainText('Файл використовується іншим персонажем');
+  expect(requestPaths).toEqual(['knowledge/hero/book.txt']);
+  await panel.getByRole('button',{name:'/opt/vertep',exact:true}).click();
+  await expect(panel.getByText('VERSION',{exact:true})).toBeVisible();
+  await expect(panel.locator('input[type=file]')).toHaveCount(0);
+  await expect(panel.getByRole('button',{name:'Створити теку'})).toHaveCount(0);
+  await panel.getByRole('button',{name:'Дії: VERSION'}).click();
+  await expect(page.getByRole('menuitem',{name:'Скачати'})).toBeVisible();
+  await expect(page.getByRole('menuitem',{name:'Видалити'})).toHaveCount(0);
+  await expect(page.getByRole('menuitem',{name:'Перейменувати'})).toHaveCount(0);
+});
+
+test('moderator file manager is accessible from v2/v3 panel navigation with English labels', async ({ page }) => {
+  await page.addInitScript(() => { localStorage.setItem('vertep_language','en'); });
+  await page.route('**/api/**', route => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith('/session')) return route.fulfill({json:{authenticated:true,user:'moderator',role:'moderator',brands:['own']}});
+    if (url.pathname.endsWith('/status')) return route.fulfill({json:{version:'0.0.6.46',api_major:1,system:{state:'NORMAL'}}});
+    if (url.pathname === '/api/files') return route.fulfill({json:{scopes:['share'],writable:false,mkdir_allowed:false,entries:[]}});
+    return route.fulfill({json:[]});
+  });
+  await page.goto('/files');
+  await expect(page.getByTestId('sidebar-nav').getByText('File manager',{exact:true})).toBeVisible();
+  const panel = page.getByTestId('file-manager');
+  await expect(panel.getByText('Folder is empty')).toBeVisible();
+  await expect(panel.getByRole('button',{name:'/opt/vertep'})).toHaveCount(0);
+  await page.goto('/v3/files');
+  await expect(page.getByTestId('v3-nav-files')).toHaveText('File manager');
+  await expect(panel.getByText('Folder is empty')).toBeVisible();
+});

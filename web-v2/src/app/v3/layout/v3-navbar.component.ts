@@ -18,6 +18,7 @@ const V3_PAGE_TITLES: Record<string, { title: string; subtitle: string }> = {
   'brands':     { title: 'Бренди',                   subtitle: 'Бренди, персонажі та канали' },
   'characters': { title: 'Персонажі',                subtitle: 'Профілі та конфігурація персонажів' },
   'published':  { title: 'Опубліковане',             subtitle: 'Опублікований контент' },
+  'files':      { title: 'Файловий менеджер', subtitle: 'Спільне сховище файлів' },
   'workers':    { title: 'Вузли',                    subtitle: 'Вузли та їх стан' },
   'monitor':    { title: 'Моніторинг',               subtitle: 'Стан системи, алерти та логи' },
   'health':     { title: 'Моніторинг',               subtitle: 'Стан системи, алерти та логи' },

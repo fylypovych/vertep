@@ -27,7 +27,7 @@ NEW → SCRIPT_QUEUED → SCRIPT_GENERATING → SCRIPT_PENDING_APPROVAL → SCRI
 | `NORMAL` | Штатна робота. |
 | `MAINTENANCE` | Нові задачі накопичуються (`WAITING_FOR_SYSTEM`), активні добігають. |
 | `UPDATING` | Жодні задачі не запускаються. |
-| `RECOVERING` | Відновлення після невдалого оновлення. |
+| `RECOVERING` | Відновлення після невдалого оновлення. Якщо воно обірвалося, адміністратор повертає `NORMAL` у Web UI; CORE відмовляє, доки оновлення, відкат або restore ще тривають. |
 | `READ_ONLY` | Тільки читання. |
 | `EMERGENCY` | Лише аварійні дії адміністратора. |
 

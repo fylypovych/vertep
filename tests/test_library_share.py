@@ -59,7 +59,7 @@ def test_export_writes_library_folder_with_checksums(store, share):
     metadata = json.loads((folder / "metadata.json").read_text(encoding="utf-8"))
     assert metadata["job_id"] == job.job_id
     assert metadata["sha256"]["video.mp4"] == shared_storage.sha256_file(folder / "video.mp4")
-    assert not list((share / ".vertep" / "tmp").iterdir())  # atomic writes leave nothing behind
+    assert not list((share / "tmp_work" / "tmp").iterdir())  # atomic writes leave nothing behind
     # A second export never overwrites the first folder.
     assert export_job(job) != relative
 
@@ -172,16 +172,21 @@ def test_compose_mounts_the_share_for_backup_and_samba():
 
 def test_bootstrap_lists_every_share_parent_explicitly():
     """uutils install -d (Ubuntu 25.10+) gives the parents it creates 0700 under umask 077,
-    and SMB views read through work/, assets/, models/: every parent must be listed with 0755."""
+    and SMB views read through shared roots: every parent must be listed with 0755."""
     import re
     import subprocess
     from pathlib import PurePosixPath
     from pathlib import Path
     bootstrap = (Path(__file__).parents[1] / "bootstrap.sh").read_text(encoding="utf-8")
-    block = re.search(r"\ninstall -d -m 0755 /vertep_share/\{library.*?\n(?!  )", bootstrap, re.S).group(0)
-    args = block.split("install -d -m 0755", 1)[1].replace("\\\n", " ")
-    listed = set(subprocess.run(["bash", "-c", f"printf '%s\\n' {args}"], check=True,
-                                capture_output=True, text=True).stdout.split())
+    # The bootstrap now chooses between a legacy and a migrated layout.
+    # Check all public roots explicitly listed by its legacy/import branches.
+    blocks = re.findall(r"(?m)^[ \t]*install -d -m 0755 (/vertep_share[^\n]*)",
+                        bootstrap.replace("\\\n", " "))
+    listed = set()
+    for args in blocks:
+        listed.update(subprocess.run(["bash", "-c", f"printf '%s\\n' {args}"], check=True,
+                                     capture_output=True, text=True).stdout.split())
+    assert "/vertep_share/assets/workflows" in listed
     share = PurePosixPath("/vertep_share")
     for path in map(PurePosixPath, listed):
         for parent in path.parents:
@@ -192,7 +197,7 @@ def test_bootstrap_lists_every_share_parent_explicitly():
 def test_samba_entrypoint_repairs_share_parents_left_0700():
     from pathlib import Path
     entry = (Path(__file__).parents[1] / "docker" / "samba" / "entrypoint.sh").read_text(encoding="utf-8")
-    assert 'for dir in work assets models models/comfyui; do if [ -d "$SHARE/$dir" ]; then chmod 0755' in entry
+    assert 'for dir in library knowledge ai ai/models tmp_work inbox; do if [ -d "$SHARE/$dir" ] && [ ! -L "$SHARE/$dir" ]; then chmod 0755' in entry
 
 
 

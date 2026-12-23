@@ -106,14 +106,15 @@ def test_owner_non_owner_and_admin_through_the_gateway_in_the_browser(knowledge_
         approval = api.put("/api/nodes/module-registry/approval/characters",
                            json={"permissions": ["characters.read", "characters.write", "characters.collaborate", "characters.files"]})
         assert approval.status_code == 200, approval.text
-        activated = api.post("/api/nodes/module-registry/lifecycle/activate", json={"module_id": "characters"})
-        assert activated.status_code == 200 and activated.json()["state"] == "ACTIVE", activated.text
-        # The container's token and database credentials come from CORE.
+        # The container's token and database credentials come from CORE; activation already
+        # calls the module (#651 file migration), so the token is there before it.
         issued = httpx.post(url + "/api/modules/token", headers=node_auth, timeout=30,
                             json={"node_name": "cpu-node", "module_id": "characters"})
         assert issued.status_code == 200, issued.text
         for target in (characters_logic, characters_module):
             monkeypatch.setattr(target, "TOKEN", issued.json()["token"])
+        activated = api.post("/api/nodes/module-registry/lifecycle/activate", json={"module_id": "characters"})
+        assert activated.status_code == 200 and activated.json()["state"] == "ACTIVE", activated.text
         characters_logic.CharactersModule()  # provisions its tables in its own schema via CORE credentials
 
         registry = "/api/nodes/module-registry"

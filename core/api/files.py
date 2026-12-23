@@ -1,10 +1,12 @@
-"""Web UI file operations for #651. Domain-owned writes fail closed until the
-corresponding module has a metadata transaction; never edit references or
-Knowledge behind Characters' back.
+"""Web UI shared-file operations. Managed writes are owned by Characters.
+
+Root and exact-path authorization apply before bytes are read or changed.
 """
 from __future__ import annotations
 
+import base64
 import errno
+import os
 from pathlib import Path
 from urllib.parse import quote
 
@@ -17,6 +19,8 @@ from core import file_store, shared_storage
 from core.first_run import config_root
 from core.module.gateway import audit
 from core.share_settings import _brand_folders
+from core.configuration import SAFE_ID
+from .characters import _call, _segment
 
 router = APIRouter(prefix="/api/files")
 _ERRORS = {403: "Доступ заборонено", 404: "Файл або теку не знайдено", 409: "Назву вже зайнято або тека не порожня",
@@ -30,41 +34,97 @@ def _identity(request: Request):
     return identity
 
 
-def _root(request, scope: str, path: str, *, write=False):
-    actor, role = _identity(request)
+def _managed(names):
+    """Return the domain identity without trusting a client-supplied brand."""
+    if len(names) >= 2 and names[0] == "knowledge":
+        if len(names) > 3 or not SAFE_ID.fullmatch(names[1]):
+            raise PermissionError
+        return names[1], "knowledge", names[2] if len(names) == 3 else None
+    if len(names) >= 4 and names[0] == "library" and names[3] == "references":
+        if len(names) > 5 or not SAFE_ID.fullmatch(names[2]):
+            raise PermissionError
+        return names[2], "references", names[4] if len(names) == 5 else None
+    return None
+
+
+def _managed_call(request, names, action, **payload):
+    character, kind, filename = _managed(names)
+    _, role = _identity(request)
+    profile = _call(request, "GET", f"/characters/{_segment(character)}")
+    if not isinstance(profile, dict) or profile.get("id") != character:
+        raise PermissionError
+    owner = profile.get("owner_brand_id")
+    if not isinstance(owner, str) or not SAFE_ID.fullmatch(owner):
+        raise PermissionError
+    if kind == "references" and names[1] not in _brand_folders().get(owner, []):
+        raise PermissionError
+    brands = getattr(request.state, "vertep_brands", ()) or ()
+    if role == "admin" or owner in brands:
+        candidates = [owner]
+    elif kind == "knowledge" and brands and profile.get("active"):
+        # Never choose an arbitrary foreign brand or retry a mutation. Let the
+        # module authorize each user's actual collaboration before selecting it.
+        candidates = sorted(brand for brand in brands if SAFE_ID.fullmatch(brand))
+    else:
+        raise PermissionError
+    route = f"/characters/{_segment(character)}/managed-files"
+    access = {"action": "access", "kind": kind,
+              "filename": None if action == "upload" else filename}
+    for brand in candidates:
+        try:
+            allowed = _call(request, "POST", route, params={"brand_id": brand}, json_body=access)
+        except HTTPException as error:
+            if error.status_code in {403, 404} and len(candidates) > 1:
+                continue
+            raise
+        if not isinstance(allowed, dict) or allowed.get("allowed") is not True:
+            continue
+        if action == "access":
+            return allowed
+        return _call(request, "POST", route, params={"brand_id": brand},
+                     json_body={"action": action, "kind": kind, "filename": filename, **payload})
+    raise PermissionError
+
+
+def _root(request, scope: str, path: str, *, write=False, action=None):
+    _, role = _identity(request)
     names = file_store.parts(path)
-    if scope in {"config", "tls"}:
+    if scope in {"opt", "config", "tls"}:
         if role != "admin" or write:
             raise PermissionError
-        from os import getenv
-        root = config_root() if scope == "config" else Path(getenv("TLS_ROOT", "/data/tls"))
+        root = {"opt": Path(os.getenv("VERTEP_INSTALL_ROOT", "/opt/vertep")),
+                "config": config_root(), "tls": Path(os.getenv("TLS_ROOT", "/data/tls"))}[scope]
         return root, names
     if scope != "share":
         raise PermissionError
     allowed = {"library", "knowledge", "ai", "tmp_work", "inbox", "system"}
     if names and names[0] not in allowed:
         raise PermissionError
+    managed = _managed(names)
     if role == "moderator":
-        if names and names[0] != "library":
+        if names and names[0] not in {"library", "knowledge"}:
             raise PermissionError
-        if len(names) >= 2:
+        if names and names[0] == "library" and len(names) >= 2:
             brands = getattr(request.state, "vertep_brands", ()) or ()
             folders = _brand_folders()
             if names[1] not in {folder for brand in brands for folder in folders.get(brand, [])}:
                 raise PermissionError
-        if write and len(names) < 3:
-            raise PermissionError
+        if managed and not write:
+            _managed_call(request, names, "access")
     if write:
         if not names or len(names) == 1:
             raise PermissionError
-        # The old and new Characters/Brands stores must never diverge as a
-        # consequence of a raw file-manager request. Do not rename their parent
-        # directories either. Until coordinated cutover, these are read-only.
-        if (names[0] == "knowledge"
-                or names[0] == "library" and (
-                    len(names) < 4 or "references" in names or names[-1] == "brand.json"
-                )
-                or names[:2] == ("system", "sprites")):
+        if managed:
+            # Domain directory entries are not movable/deletable and new files
+            # must be registered by the module, not written to disk behind it.
+            if action == "mkdir" or managed[2] is None and action != "contents":
+                raise HTTPException(409, "Цими файлами керує модуль, змінити їх тут не можна")
+            if action in {"upload", "delete", "rename", "contents", "entry"}:
+                # Actual mutation rechecks permissions inside the module.
+                access_names = names[:-1] if action == "upload" else names
+                _managed_call(request, access_names, "access")
+            return shared_storage.SHARE_ROOT, names
+        if names[0] == "library" and (len(names) < 4 or names[-1] == "brand.json"):
             raise HTTPException(409, "Цими файлами керує модуль, змінити їх тут не можна")
     return shared_storage.SHARE_ROOT, names
 
@@ -72,12 +132,18 @@ def _root(request, scope: str, path: str, *, write=False):
 def _perform(request, action, scope, path, operation, *, write=False):
     actor, _ = _identity(request)
     try:
-        root, names = _root(request, scope, path, write=write)
-        # Audit before any data access; a failed audit must not expose contents.
+        names = file_store.parts(path)
+        # Audit before any data access, including the module authorization lookup;
+        # a failed audit must not expose contents.
         audit("files." + action, "started", actor=actor, scope=scope, path="/".join(names))
+        root, names = _root(request, scope, path, write=write, action=action)
         result = operation(root, names)
-    except HTTPException:
+    except HTTPException as error:
         audit("files." + action, "denied", actor=actor, scope=scope)
+        if error.status_code >= 500:
+            raise HTTPException(error.status_code, "Модуль або сховище недоступні") from None
+        if error.status_code in {403, 404}:
+            raise HTTPException(error.status_code, _ERRORS[error.status_code]) from None
         raise
     except (ValueError, PermissionError):
         audit("files." + action, "denied", actor=actor, scope=scope)
@@ -102,30 +168,43 @@ def listing(request: Request, scope: str = "share", path: str = ""):
     def operation(root, names):
         entries = file_store.list_entries(root, names)
         if scope == "share" and not names:
-            allowed = {"library"} if role == "moderator" else {"library", "knowledge", "ai", "tmp_work", "inbox", "system"}
+            allowed = {"library", "knowledge"} if role == "moderator" else {"library", "knowledge", "ai", "tmp_work", "inbox", "system"}
             entries = [item for item in entries if item["name"] in allowed]
         if scope == "share" and names == ("library",) and role == "moderator":
             brands = getattr(request.state, "vertep_brands", ()) or ()
             folders = _brand_folders()
             allowed = {folder for brand in brands for folder in folders.get(brand, [])}
             entries = [item for item in entries if item["name"] in allowed]
+        visible = []
         for item in entries:
+            child = "/".join((*names, item["name"]))
+            if role == "moderator" and scope == "share" and names[:1] == ("knowledge",):
+                try:
+                    _root(request, scope, child)
+                except (PermissionError, ValueError):
+                    continue
+                except HTTPException as error:
+                    if error.status_code in {403, 404}:
+                        continue
+                    raise
+            visible.append(item)
             try:
-                _root(request, scope, "/".join((*names, item["name"])), write=True)
+                _root(request, scope, child, write=True, action="entry")
                 item["writable"] = True
             except (PermissionError, HTTPException, ValueError):
                 item["writable"] = False
-        return entries
+        return visible
 
     entries = _perform(request, "list", scope, path, operation)
     try:
-        _root(request, scope, path, write=True)
+        _root(request, scope, path, write=True, action="contents")
         writable = True
     except (PermissionError, HTTPException, ValueError):
         # Inbox/AI/etc. roots are protected from deletion but may accept files.
         writable = scope == "share" and role == "admin" and path in {"inbox", "ai", "tmp_work", "system"}
     return JSONResponse({"entries": entries, "writable": writable,
-                         "scopes": ["share", "config", "tls"] if role == "admin" else ["share"]},
+                         "mkdir_allowed": writable and not (scope == "share" and _managed(file_store.parts(path))),
+                         "scopes": ["share", "opt", "config", "tls"] if role == "admin" else ["share"]},
                         headers={"Cache-Control": "no-store"})
 
 
@@ -143,8 +222,15 @@ def download(request: Request, path: str = Query(...), scope: str = "share"):
 
 
 @router.post("/upload")
-def upload(request: Request, path: str, file: UploadFile = File(...)):
+def upload(request: Request, path: str, file: UploadFile = File(...), scope: str = "share"):
     def operation(root, names):
+        managed = _managed(names)
+        if managed:
+            limit = (10 if managed[1] == "references" else 25) * 1024 * 1024
+            data = file.file.read(limit + 1)
+            if not data or len(data) > limit:
+                raise OverflowError
+            return _managed_call(request, names, "upload", data_base64=base64.b64encode(data).decode("ascii"))
         stage = root / "tmp_work" / "tmp"
         # Do not silently fall back to the abandoned staging path. Create the
         # approved layout descriptor-relatively without following links.
@@ -156,22 +242,27 @@ def upload(request: Request, path: str, file: UploadFile = File(...)):
             with file_store.directory(root, folder):
                 pass
         return file_store.upload(root, names, file.file, stage)
-    return _perform(request, "upload", "share", path, operation, write=True)
+    return _perform(request, "upload", scope, path, operation, write=True)
 
 
 class FileAction(BaseModel):
     path: str
     name: str | None = None
+    scope: str = "share"
 
 
 @router.post("/mkdir")
 def mkdir(request: Request, body: FileAction):
-    return _perform(request, "mkdir", "share", body.path, file_store.mkdir, write=True)
+    return _perform(request, "mkdir", body.scope, body.path, file_store.mkdir, write=True)
 
 
 @router.post("/delete")
 def delete(request: Request, body: FileAction):
-    return _perform(request, "delete", "share", body.path, file_store.remove, write=True)
+    def operation(root, names):
+        if _managed(names):
+            return _managed_call(request, names, "delete")
+        return file_store.remove(root, names)
+    return _perform(request, "delete", body.scope, body.path, operation, write=True)
 
 
 @router.post("/rename")
@@ -179,6 +270,8 @@ def rename(request: Request, body: FileAction):
     def operation(root, names):
         if not body.name or len(file_store.parts(body.name)) != 1:
             raise ValueError
-        _root(request, "share", "/".join((*names[:-1], body.name)), write=True)
+        if _managed(names):
+            return _managed_call(request, names, "rename", name=body.name)
+        _root(request, "share", "/".join((*names[:-1], body.name)), write=True, action="rename")
         return file_store.rename(root, names, body.name)
-    return _perform(request, "rename", "share", body.path, operation, write=True)
+    return _perform(request, "rename", body.scope, body.path, operation, write=True)

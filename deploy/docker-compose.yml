@@ -1,3 +1,4 @@
+# vertep-storage-layout: 651
 name: vertep
 services:
   proxy:
@@ -92,10 +93,10 @@ services:
       VERTEP_MODULE_DATABASE_HOST: module-postgres
       REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
       VERTEP_REQUIRE_REDIS_QUEUE: "true"
-      JOB_ROOT: /vertep_share/work/jobs
+      JOB_ROOT: /vertep_share/tmp_work/jobs
       CHARACTERS_ROOT: /vertep_share/assets/characters
       BRANDS_ROOT: /vertep_share/assets/brands
-      WORKFLOWS_ROOT: /vertep_share/assets/workflows
+      WORKFLOWS_ROOT: /vertep_share/ai/workflows
       WORKFLOW_DEFINITIONS_ROOT: /data/workflow-definitions
       WORKFLOW_DEFAULT_MODE: static
       LOG_ROOT: /data/logs
@@ -128,11 +129,12 @@ services:
     secrets: [secret_store_passphrase, postgres_password, redis_password]
     volumes:
       - ./config:/data/config
-      - ./logs:/data/logs
-      - /vertep_share/models/comfyui/checkpoints:/data/comfyui-checkpoints  # #573: the dir ComfyUI reads
-      - ./storage:/data/storage
+      - "${VERTEP_INSTALL_ROOT:-/opt/vertep}:/opt/vertep:ro"  # #651 administrator file-manager read only
+      - /vertep_share/system/logs:/data/logs
+      - /vertep_share/ai/models/comfyui/checkpoints:/data/comfyui-checkpoints  # #573: the dir ComfyUI reads
+      - /vertep_share/system/storage:/data/storage
       - /vertep_share:/vertep_share  # #573: jobs, assets, library
-      - ./backups:/data/backups
+      - /vertep_share/system/backups:/data/backups
       - ./tls:/data/tls:ro
       - ./config/host-health:/data/config/host-health:ro
       - ./workflow-definitions:/data/workflow-definitions:ro
@@ -153,11 +155,11 @@ services:
     env_file: .env
     environment:
       DATABASE_URL: "host=postgres port=5432 dbname=vertep user=vertep password=${POSTGRES_PASSWORD}"
-      JOB_ROOT: /vertep_share/work/jobs
+      JOB_ROOT: /vertep_share/tmp_work/jobs
       CHARACTERS_ROOT: /vertep_share/assets/characters
       BRANDS_ROOT: /vertep_share/assets/brands
-      WORKFLOWS_ROOT: /vertep_share/assets/workflows
-    volumes: ["./storage:/data/storage", "/vertep_share:/vertep_share", "./config:/data/config"]
+      WORKFLOWS_ROOT: /vertep_share/ai/workflows
+    volumes: ["/vertep_share/system/storage:/data/storage", "/vertep_share:/vertep_share", "./config:/data/config"]
     depends_on:
       postgres: {condition: service_healthy}
     restart: "no"
@@ -182,11 +184,11 @@ services:
       SCHEDULER_TAGS: "${SCHEDULER_TAGS:-}"
       CORE_CA_PATH: "${CORE_CA_PATH:-}"
       NODE_CONFIG_PATH: /data/config/node-credentials.json
-      WORKFLOWS_ROOT: /vertep_share/assets/workflows
+      WORKFLOWS_ROOT: /vertep_share/ai/workflows
       # Issue #122 §6/P3: a Worker executes an assembly only from the shared Job
       # storage; CORE delivers Job-relative references, never its own paths, so the
       # same delivery works on another host with a different root.
-      JOB_ROOT: /vertep_share/work/jobs
+      JOB_ROOT: /vertep_share/tmp_work/jobs
       CHARACTERS_ROOT: /vertep_share/assets/characters
       MODELS_ROOT: /data/models/comfyui  # 573: the tree ComfyUI reads and the inventory digests
       STT_URL: ${STT_URL:-http://stt:8099}
@@ -206,7 +208,7 @@ services:
       OLLAMA_URL: http://ollama:11434
       OLLAMA_MODEL: "${OLLAMA_MODEL:-}"
       # The pull guard must measure the exact bind source used by Ollama below.
-      OLLAMA_MODELS_DIR: /vertep_share/models/ollama
+      OLLAMA_MODELS_DIR: /vertep_share/ai/models/ollama
       OLLAMA_HEALTH_URL: http://ollama:11434/api/tags
       TTS_URL: "${TTS_URL:-http://tts:8090}"
       TTS_HEALTH_URL: http://tts:8090/health
@@ -222,7 +224,7 @@ services:
       # Application module containers are started by the host executor (no Docker in the Worker).
       VERTEP_APPLICATION_MODULES: ${VERTEP_APPLICATION_MODULES:-host}
       VERTEP_APPLICATION_STATE: /data/config/application-modules/state.json
-    volumes: ["/vertep_share/models:/data/models", "./logs:/data/logs", "./config:/data/config", "./backups:/data/backups", "./storage:/data/storage", "/vertep_share:/vertep_share"]
+    volumes: ["/vertep_share/ai/models:/data/models", "/vertep_share/system/logs:/data/logs", "./config:/data/config", "/vertep_share/system/backups:/data/backups", "/vertep_share/system/storage:/data/storage", "/vertep_share:/vertep_share"]
     healthcheck:
       test: ["CMD-SHELL", "python -c 'import worker.service' >/dev/null"]
       interval: 30s
@@ -237,8 +239,8 @@ services:
     # build and its custom nodes against the workflow/model checksums it serves.
     # Issue #120: ./config/comfyui-runtime is the shared report volume the
     # entrypoint writes and the Worker observes (COMFYUI_ROOT).
-    volumes: ["/vertep_share/models/comfyui:/opt/comfyui/models:ro",
-              "./storage:/data/output",
+    volumes: ["/vertep_share/ai/models/comfyui:/opt/comfyui/models:ro",
+              "/vertep_share/system/storage:/data/output",
               "./config/comfyui-runtime:/data/runtime-report"]
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8188/system_stats"]
@@ -250,7 +252,7 @@ services:
     cap_drop: ["ALL"]
   tts:
     image: ${VERTEP_TTS_IMAGE:-${VERTEP_IMAGE_REPOSITORY}/tts:${VERTEP_VERSION}}
-    volumes: ["/vertep_share/models:/data/models", "./storage:/data/output"]
+    volumes: ["/vertep_share/ai/models:/data/models", "/vertep_share/system/storage:/data/output"]
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8090/health"]
       interval: 20s
@@ -271,7 +273,7 @@ services:
       STT_MODEL: "${STT_MODEL:-small}"
       STT_DEVICE: "${STT_DEVICE:-cpu}"
       STT_COMPUTE_TYPE: "${STT_COMPUTE_TYPE:-int8}"
-    volumes: ["/vertep_share/models:/data/models"]
+    volumes: ["/vertep_share/ai/models:/data/models"]
     expose: ["8099"]
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8099/health"]
@@ -288,7 +290,7 @@ services:
     # Internal-only (no published host ports); enable with `--profile lora-trainer`.
     image: ${VERTEP_LORA_TRAINER_IMAGE:-${VERTEP_IMAGE_REPOSITORY}/lora-trainer:${VERTEP_VERSION}}
     profiles: ["lora-trainer"]
-    volumes: ["/vertep_share/models:/data/models", "./storage:/data/storage"]
+    volumes: ["/vertep_share/ai/models:/data/models", "/vertep_share/system/storage:/data/storage"]
     expose: ["8101"]
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8101/health"]
@@ -303,7 +305,7 @@ services:
     # Internal-only (no published host ports); enable with `--profile musetalk`.
     image: ${VERTEP_MUSETALK_IMAGE:-${VERTEP_IMAGE_REPOSITORY}/musetalk:${VERTEP_VERSION}}
     profiles: ["musetalk"]
-    volumes: ["/vertep_share/models/musetalk:/opt/musetalk/models:ro"]
+    volumes: ["/vertep_share/ai/models/musetalk:/opt/musetalk/models:ro"]
     environment:
       HF_HUB_OFFLINE: "1"
       TRANSFORMERS_OFFLINE: "1"
@@ -322,11 +324,11 @@ services:
     environment:
       LOG_ROOT: /data/logs
       LOG_LEVEL: "${LOG_LEVEL:-INFO}"
-      JOB_ROOT: /vertep_share/work/jobs
+      JOB_ROOT: /vertep_share/tmp_work/jobs
       VERTEP_VERSION: "${VERTEP_VERSION:-}"
       DEMO_MODE: "${DEMO_MODE:-false}"
       PUBLISHER_MOCK: "${PUBLISHER_MOCK:-false}"
-    volumes: ["./config:/data/config", "./logs:/data/logs", "./storage:/data/storage", "/vertep_share:/vertep_share"]
+    volumes: ["./config:/data/config", "/vertep_share/system/logs:/data/logs", "/vertep_share/system/storage:/data/storage", "/vertep_share:/vertep_share"]
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8091/health"]
       interval: 20s
@@ -344,16 +346,15 @@ services:
     # non-privileged and constrained by no-new-privileges below.
     user: "0:0"
     env_file: .env
-    volumes: ["./config:/data/config", "./storage:/data/storage", "./backups:/data/backups",
+    volumes: ["./config:/data/config", "/vertep_share/system/storage:/data/storage", "/vertep_share/system/backups:/data/backups",
               "/vertep_share/library:/vertep_share/library", "/vertep_share/assets:/vertep_share/assets",
               "/vertep_share/knowledge:/vertep_share/knowledge",
               "/vertep_share/ai/workflows:/vertep_share/ai/workflows",
-              "/vertep_share/system/storage:/vertep_share/system/storage",
               "/vertep_share/system/sprites:/vertep_share/system/sprites"]
     environment:
       BACKUP_ROOT: /data/backups
-      # #651: retain legacy backup labels until the coordinated migration is qualified.
-      BACKUP_SOURCES: "config:/data/config,storage:/data/storage,library:/vertep_share/library,assets:/vertep_share/assets,knowledge:/vertep_share/knowledge,workflows:/vertep_share/ai/workflows,system-storage:/vertep_share/system/storage,system-sprites:/vertep_share/system/sprites"
+      # #651: storage is the stable archive label for the shared system/storage root.
+      BACKUP_SOURCES: "config:/data/config,storage:/data/storage,library:/vertep_share/library,assets:/vertep_share/assets,knowledge:/vertep_share/knowledge,workflows:/vertep_share/ai/workflows,system-sprites:/vertep_share/system/sprites"
       BACKUP_ENCRYPTION_KEY_FILE: /run/secrets/backup_encryption_key
       BACKUP_CORE_URL: http://core:8080
       PGPASSWORD: ${POSTGRES_PASSWORD}
@@ -446,7 +447,7 @@ services:
     cap_add: ["CHOWN", "DAC_READ_SEARCH", "SETGID", "SETUID"]
   ollama:
     image: ${VERTEP_OLLAMA_IMAGE:-ollama/ollama:0.11.4}
-    volumes: ["/vertep_share/models/ollama:/root/.ollama/models"]
+    volumes: ["/vertep_share/ai/models/ollama:/root/.ollama/models"]
     healthcheck:
       test: ["CMD", "ollama", "list"]
       interval: 30s
@@ -513,8 +514,7 @@ services:
       SMB_HOSTS_ALLOW: ${SMB_HOSTS_ALLOW:-10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 127.0.0.1}
     volumes: ["/vertep_share/library:/share/library", "/vertep_share/inbox:/share/inbox",
               "/vertep_share/knowledge:/share/knowledge", "/vertep_share/ai:/share/ai",
-              "/vertep_share/tmp_work:/share/tmp_work", "/vertep_share/models:/share/models",
-              "/vertep_share/work:/share/work", "/vertep_share/assets:/share/assets",
+              "/vertep_share/tmp_work:/share/tmp_work",
               "./config/samba:/data/config/samba:ro"]
     healthcheck:
       test: ["CMD", "sh", "-c", "find /tmp/vertep-samba.alive -mmin -1 | grep -q ."]
@@ -529,7 +529,7 @@ services:
     image: ${VERTEP_LOG_COLLECTOR_IMAGE:-grafana/promtail:3.5.2}
     command: ["-config.file=/etc/promtail/config.yml", "-config.expand-env=true"]
     volumes:
-      - ./logs:/var/log/vertep:ro
+      - /vertep_share/system/logs:/var/log/vertep:ro
       - log-collector-data:/run/promtail
     depends_on:
       log-store: {condition: service_healthy}
@@ -576,7 +576,7 @@ services:
     env_file: .env
     volumes:
       - ./config:/data/config
-      - ./backups:/data/backups
+      - /vertep_share/system/backups:/data/backups
     read_only: true
     security_opt: ["no-new-privileges:true"]
     cap_drop: ["ALL"]

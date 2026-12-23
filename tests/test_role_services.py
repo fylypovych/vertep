@@ -80,6 +80,42 @@ def test_backup_service_creates_encrypted_snapshot_and_receipt(monkeypatch, tmp_
     assert (storage / "artifact.bin").read_bytes() == b"content that must not remain plaintext"
 
 
+
+@pytest.mark.parametrize("conflict", [False, True])
+def test_651_restore_merges_historical_storage_labels(monkeypatch, tmp_path, conflict):
+    """After the cutover a legacy copy cannot silently lose either storage tree."""
+    config, old, target, backups = (tmp_path / name for name in ("config", "old", "system-storage", "backups"))
+    for folder in (config, old, target, backups):
+        folder.mkdir()
+    (old / "old-only").write_bytes(b"old data")
+    (target / "target-only").write_bytes(b"target data")
+    (old / "both").write_bytes(b"same")
+    (target / "both").write_bytes(b"different" if conflict else b"same")
+    monkeypatch.setenv("BACKUP_ROOT", str(backups))
+    monkeypatch.setenv("BACKUP_SOURCES", f"config:{config},storage:{old},system-storage:{target}")
+    monkeypatch.setenv("BACKUP_ENCRYPTION_KEY", base64.b64encode(b"k" * 32).decode("ascii"))
+    monkeypatch.setenv("BACKUP_PG_DUMP_CMD", "")
+    monkeypatch.setenv("BACKUP_REDIS_DUMP_CMD", "")
+    monkeypatch.delenv("BACKUP_REDIS_LOGICAL", raising=False)
+    client = TestClient(backup_service.app)
+    snap = client.post("/snapshots", json={"job_id": "historical-storage"})
+    assert snap.status_code == 200, snap.text
+    monkeypatch.setenv("BACKUP_SOURCES", f"config:{config},storage:{target}")
+    for filename in ("target-only", "both"):
+        (target / filename).unlink()
+    (target / "live-only").write_bytes(b"live")
+    restored = _restore(client, snap.json()["snapshot_id"])
+    if conflict:
+        assert restored.status_code == 409, restored.text
+        assert "Conflicting historical storage entries" in restored.text
+        assert {file.name: file.read_bytes() for file in target.iterdir()} == {"live-only": b"live"}
+    else:
+        assert restored.status_code == 200, restored.text
+        assert {file.name: file.read_bytes() for file in target.iterdir()} == {
+            "old-only": b"old data", "target-only": b"target data", "both": b"same"}
+    # The earlier source is no longer a destination and remains untouched.
+    assert (old / "old-only").read_bytes() == b"old data"
+
 def test_backup_remote_copy_failure_surfaces(monkeypatch, tmp_path):
     """A configured remote copy that fails must fail the snapshot, not fake success."""
     config, storage, backups = tmp_path / "config", tmp_path / "storage", tmp_path / "backups"

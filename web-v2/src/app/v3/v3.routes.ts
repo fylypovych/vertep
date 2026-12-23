@@ -15,6 +15,11 @@ export const V3_ROUTES: Routes = [
         title: 'Дашборд',
       },
       {
+        path: 'files',
+        loadComponent: () => import('../mc/pages/file-manager.component').then(m => m.FileManagerComponent),
+        title: 'Файловий менеджер',
+      },
+      {
         path: 'jobs',
         loadComponent: () => import('./pages/v3-jobs-workspace.component').then(m => m.V3JobsWorkspaceComponent),
         title: 'Завдання і черга',

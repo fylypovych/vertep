@@ -522,3 +522,67 @@ def test_migration_mismatch_does_not_switch_metadata(characters_db):
         migrate_character(characters_db.characters_root, hero)
     assert cl.query("SELECT storage_filename FROM character_references WHERE character_id=%s", (hero,))[0][0] is None
     assert old.read_bytes() == b"corrupt"
+
+
+def test_lifecycle_migration_works_with_read_only_role_default(characters_db):
+    import hashlib
+    from core import shared_storage
+    from modules.characters import characters_logic as cl
+    from modules.characters.storage_migration import migrate_all
+
+    hero = "character-a"
+    characters_db.create_character("brand-a", complete_profile(hero))
+    data = b"\x89PNG\r\n\x1a\nlegacy"
+    digest = hashlib.sha256(data).hexdigest()
+    old = characters_db.characters_root / hero / "references" / "face.png"
+    old.parent.mkdir(parents=True)
+    old.write_bytes(data)
+    cl.execute("INSERT INTO character_references (character_id, filename, sha256, size) VALUES (%s,%s,%s,%s)",
+               (hero, "face.png", digest, len(data)))
+    cl.execute("SET default_transaction_read_only = on")
+    try:
+        # Lifecycle fences the role read-only. Only the migration's explicitly
+        # verified metadata transaction may write before READY.
+        assert migrate_all(characters_db.characters_root) == {"verified": True, "references": 1, "knowledge": 0}
+        assert cl.query("SHOW default_transaction_read_only")[0][0] == "on"
+        assert old.read_bytes() == data
+        assert (shared_storage.SHARE_ROOT / "library/brand-a" / hero / "references" / (digest[:16]+".png")).read_bytes() == data
+    finally:
+        cl.execute("SET default_transaction_read_only = off")
+
+
+def test_651_module_update_migrates_files_while_the_database_is_read_only(characters_db, monkeypatch):
+    """An update keeps the module role read-only until the self-test passed (#513), and the
+    file migration is part of that self-test: only its own transaction may write."""
+    import hashlib
+    from modules.characters import characters_logic, characters_module, file_storage
+
+    data = b"\x89PNG\r\n\x1a\n" + b"face"
+    digest = hashlib.sha256(data).hexdigest()
+    characters_db.create_character("brand-a", complete_profile("character-a"))
+    legacy = characters_db.characters_root / "character-a" / "references"
+    legacy.mkdir(parents=True, exist_ok=True)
+    (legacy / "face.png").write_bytes(data)
+    characters_logic.execute("INSERT INTO character_references (character_id, filename, sha256, size) "
+                             "VALUES (%s, %s, %s, %s)", ("character-a", "face.png", digest, len(data)))
+    shared = {}
+    monkeypatch.setattr(file_storage, "put", lambda *args: shared.__setitem__(args[:3], args[3]))
+    monkeypatch.setattr(file_storage, "read", lambda *args: shared[args[:3]])
+    monkeypatch.setattr(characters_module, "TOKEN", "core-token")
+    server = ThreadingHTTPServer(("127.0.0.1", 0), characters_module.Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    characters_logic.execute("SET default_transaction_read_only = on")
+    try:
+        connection = HTTPConnection("127.0.0.1", server.server_address[1], timeout=30)
+        connection.request("POST", "/migration/shared-storage", headers={
+            "x-vertep-module-token": "core-token", "x-vertep-caller": "core", "content-length": "0"})
+        response = connection.getresponse()
+        assert (response.status, json.loads(response.read())) == (
+            200, {"verified": True, "references": 1, "knowledge": 0})
+    finally:
+        characters_logic.execute("SET default_transaction_read_only = off")
+        server.shutdown()
+        server.server_close()
+    assert list(shared.values()) == [data]
+    assert [row[0] for row in characters_logic.query("SELECT storage_filename FROM character_references")] == [f"{digest[:16]}.png"]
+    assert (legacy / "face.png").read_bytes() == data

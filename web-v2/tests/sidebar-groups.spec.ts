@@ -25,7 +25,7 @@ const menu = (page: any) => page.getByTestId('sidebar-nav').evaluate((nav: HTMLE
   return result;
 });
 
-const CONTENT = ['Завдання', 'Черга виконання', 'Опубліковане', 'Персонажі', 'Бренди', 'Шаблони обробки'];
+const CONTENT = ['Завдання', 'Черга виконання', 'Опубліковане', 'Персонажі', 'Бренди', 'Шаблони обробки', 'Файловий менеджер'];
 const SYSTEM = ['Стан системи', 'Логи', 'Стан підключень', 'Вузли', 'Модулі', 'Оновлення', 'Бекапи'];
 const SETTINGS = ['Загальне', 'Публікація', 'Telegram-бот', 'Моделі', 'Рушій відеогенерації', 'Режим workflow', 'Брендинг',
   'Ключі інтеграцій', 'Безпека', 'Користувачі'];
@@ -93,7 +93,7 @@ test('сторінки модулів є в меню й відкриваютьс
   await page.goto('/jobs');
   await expect(page.getByTestId('sidebar-nav').getByText('Бренди', { exact: true })).toBeVisible({ timeout: 20000 });
   const groups = await menu(page);
-  expect(groups['Контент']).toEqual(['Завдання', 'Черга виконання', 'Бренди', 'Шаблони обробки']);
+  expect(groups['Контент']).toEqual(['Завдання', 'Черга виконання', 'Бренди', 'Шаблони обробки', 'Файловий менеджер']);
   expect(groups['Розширення модулів']).toEqual(['Демо']);
   await page.goto('/characters');
   await expect(page).toHaveURL(/\/$/);

@@ -35,7 +35,7 @@ def has_space(needed_bytes: int, path: Path | None = None) -> bool:
 
 
 def atomic_write(target: Path, data: bytes) -> None:
-    """Write data to target atomically via .vertep/tmp on same filesystem."""
+    """Write data to target atomically via tmp_work/tmp on same filesystem."""
     target.parent.mkdir(parents=True, exist_ok=True)
     VERT_EP_TMP.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=VERT_EP_TMP)
@@ -53,7 +53,7 @@ def atomic_write(target: Path, data: bytes) -> None:
 
 SHARE_ROOT = Path(os.getenv("VERTEP_SHARE_ROOT", "/vertep_share"))
 
-MODELS = SHARE_ROOT / "models"
+MODELS = SHARE_ROOT / "ai" / "models"
 MODELS_OLLAMA = MODELS / "ollama"
 MODELS_COMFYUI = MODELS / "comfyui"
 MODELS_TTS = MODELS / "tts"
@@ -61,14 +61,14 @@ MODELS_STT = MODELS / "stt"
 MODELS_MUSETALK = MODELS / "musetalk"
 
 LIBRARY = SHARE_ROOT / "library"
-WORK = SHARE_ROOT / "work"
+WORK = SHARE_ROOT / "tmp_work"
 WORK_JOBS = WORK / "jobs"
 ASSETS = SHARE_ROOT / "assets"
 ASSETS_CHARACTERS = ASSETS / "characters"
 ASSETS_BRANDS = ASSETS / "brands"
-ASSETS_WORKFLOWS = ASSETS / "workflows"
+ASSETS_WORKFLOWS = SHARE_ROOT / "ai" / "workflows"
 INBOX = SHARE_ROOT / "inbox"
-VERT_EP_TMP = SHARE_ROOT / ".vertep" / "tmp"
+VERT_EP_TMP = SHARE_ROOT / "tmp_work" / "tmp"
 
 
 def ensure_layout() -> None:
@@ -78,9 +78,8 @@ def ensure_layout() -> None:
         path.mkdir(parents=True, exist_ok=True)
 
 
-# #651 target layout. The legacy paths above remain authoritative until the
-# deployment transaction has migrated and verified every source (including
-# module volumes). Creating these destinations is not evidence of migration.
+# #651 unified layout. /assets/characters and /assets/brands are retained
+# only for non-destructive import of legacy profiles.
 KNOWLEDGE = SHARE_ROOT / "knowledge"
 AI = SHARE_ROOT / "ai"
 AI_MODELS = AI / "models"

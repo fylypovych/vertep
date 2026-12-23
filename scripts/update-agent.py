@@ -299,6 +299,9 @@ def run_fenced(command: list[str], root: Path, state_dir: Path, lease,
     # Pre-mutation guard: never even start the privileged command if the fence
     # is already gone (persisted fence kept).
     assert_mutation_allowed(state_dir, lease)
+    if getattr(lease, "distributed", False):
+        # Tells the host script that this agent confirms the fence after a PostgreSQL change.
+        extra_env = {**(extra_env or {}), "VERTEP_UPDATE_HANDOVER_FILE": str(lease.handover_path)}
     process = _spawn(command, root, extra_env=extra_env)
     collected: dict = {}
 
@@ -395,7 +398,10 @@ def transition(state_dir: Path, state: dict, phase: str, message: str,
     atomic_json(state_dir / "status.json", state)
     append_audit(state_dir, {"operation_id": state.get("request_id"), "phase": phase,
                              "message": message, "action": state.get("action")})
-    if phase in SystemState.__members__:
+    if phase == "RECOVERING":
+        # The rollback may be what brings the database back; its absence must not stop it.
+        _record_system_state(state, SystemState.RECOVERING, message, state.get("request_id"), state_dir)
+    elif phase in SystemState.__members__:
         set_system_state(SystemState[phase], message, state.get("request_id"), state_dir)
     _record_lifecycle_operation(state_dir, state)
 

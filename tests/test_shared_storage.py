@@ -24,12 +24,12 @@ def test_shared_storage_paths(monkeypatch):
     monkeypatch.delenv("VERTEP_SHARE_ROOT", raising=False)
     importlib.reload(ss)
     assert str(ss.SHARE_ROOT) == "/vertep_share"
-    assert ss.MODELS_OLLAMA == ss.SHARE_ROOT / "models" / "ollama"
+    assert ss.MODELS_OLLAMA == ss.SHARE_ROOT / "ai" / "models" / "ollama"
     assert ss.LIBRARY == ss.SHARE_ROOT / "library"
-    assert ss.WORK == ss.SHARE_ROOT / "work"
+    assert ss.WORK == ss.SHARE_ROOT / "tmp_work"
     assert ss.ASSETS == ss.SHARE_ROOT / "assets"
     assert ss.INBOX == ss.SHARE_ROOT / "inbox"
-    assert ss.VERT_EP_TMP == ss.SHARE_ROOT / ".vertep" / "tmp"
+    assert ss.VERT_EP_TMP == ss.SHARE_ROOT / "tmp_work" / "tmp"
 
 
 def test_ensure_layout_creates_directories(tmp_share_root):
@@ -53,7 +53,7 @@ def test_atomic_write_and_sha256(tmp_share_root):
 def test_atomic_write_uses_tmp_on_same_filesystem(tmp_share_root):
     target = tmp_share_root / "file.txt"
     ss.atomic_write(target, b"data")
-    tmp_content = list(tmp_share_root.rglob(".vertep/tmp/*"))
+    tmp_content = list(tmp_share_root.rglob("tmp_work/tmp/*"))
     assert len(tmp_content) == 0
 
 

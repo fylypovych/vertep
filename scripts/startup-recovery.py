@@ -30,11 +30,6 @@ def get_root() -> Path:
     return Path(os.getenv("VERTEP_ROOT", Path(__file__).resolve().parent.parent))
 
 
-def get_update_state_dir() -> Path:
-    from core.first_run import default_update_state_dir
-    return default_update_state_dir()
-
-
 def recover_interrupted_update(root: Path, state_dir: Path) -> bool:
     """Return True when a release was rolled back and must still prove its health."""
     # Use the same verifier and lease as the update service. A boot-time
@@ -46,7 +41,32 @@ def recover_interrupted_update(root: Path, state_dir: Path) -> bool:
         raise RuntimeError("Update recovery module is unavailable")
     agent = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(agent)
+    if agent._apply_transaction(state_dir) is None:
+        return False
+    wait_for_update_database(root)
     return bool(agent.recover_if_interrupted(root, state_dir))
+
+
+def wait_for_update_database(root: Path, attempts: int = 60, delay: float = 5) -> None:
+    """The update lease lives in PostgreSQL, which may still be starting after a power loss
+    or may be missing because the interrupted update was replacing it."""
+    if not os.getenv("UPDATE_DATABASE_URL"):
+        return
+    import psycopg
+    from core.update_lease import update_database_url
+
+    error = _run_compose_up(compose_command(root), ["postgres"], subprocess.run,
+                            float(os.getenv("STARTUP_RECOVERY_UP_TIMEOUT", "180")))
+    if error:
+        print(f"{now()} STARTUP-RECOVERY: {error}", file=sys.stderr)
+    for attempt in range(attempts):
+        try:
+            psycopg.connect(update_database_url(), connect_timeout=5).close()
+            return
+        except (psycopg.OperationalError, RuntimeError):
+            if attempt + 1 == attempts:
+                raise
+            time.sleep(delay)
 
 
 def restore_system_state(root: Path, state_dir: Path) -> None:
@@ -345,7 +365,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.parse_args(argv)
     root = get_root()
     os.environ["VERTEP_ROOT"] = str(root)
-    state_dir = get_update_state_dir()
+    # CONFIG_ROOT in .env is the path inside the containers; this runs on the host.
+    state_dir = root / "config" / "update"
     print(f"{now()} STARTUP-RECOVERY: checking system state", file=sys.stderr)
     rolled_back = recover_interrupted_update(root, state_dir)
     restore_system_state(root, state_dir)

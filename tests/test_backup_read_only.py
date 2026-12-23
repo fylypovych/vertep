@@ -12,7 +12,8 @@ def test_production_backup_storage_contract():
     compose = yaml.safe_load(Path("deploy/docker-compose.yml").read_text(encoding="utf-8"))
     service = compose["services"]["backup-service"]
     assert service["environment"]["BACKUP_ROOT"] == "/data/backups"
-    assert "./backups:/data/backups" in service["volumes"]
+    assert "/vertep_share/system/backups:/data/backups" in service["volumes"]
+    assert "/vertep_share/system/storage:/data/storage" in service["volumes"]
     assert service["read_only"] is True
     assert "/tmp:rw,noexec,nosuid,size=512m" in service["tmpfs"]
     assert service["environment"]["BACKUP_ENCRYPTION_KEY_FILE"] == "/run/secrets/backup_encryption_key"

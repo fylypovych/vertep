@@ -104,6 +104,14 @@ class ModuleReadiness:
                         and instance.manifest.kind == manifest.kind
                         and (manifest.kind != "application" or bool(instance.endpoint))
                         and instance.reported_ready and not others):
+                    if (manifest.module_id == "characters"
+                            and manifest.health.get("self_test") == "shared-storage-v1"):
+                        from .gateway import migrate_character_files
+                        try:
+                            migrate_character_files(instance)
+                        except Exception:
+                            self._diagnostic.reason = "Characters shared storage migration did not verify"
+                            return False
                     return True
                 seen.append(f"{instance.node_id}: {instance.manifest.version} ({instance.manifest.kind}), "
                             f"{'ready' if instance.reported_ready else 'not ready'}{', ' + ', '.join(others) if others else ''}"

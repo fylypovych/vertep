@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[3]
 MODULE_ROOT = ROOT / "modules/character_engine"
 # An independent module like Brands and Characters: one package serves this CORE version and newer.
 # Not older than the paired Characters candidate supports (its usage endpoint in CORE).
-CORE_MIN = "0.0.6.41"
+CORE_MIN = "0.0.6.47"
 MODULE_VERSION = (MODULE_ROOT / "VERSION").read_text(encoding="utf-8").strip()
 PUBLISHER = "vertep"
 KEY_ID = "vertep-modules-1"

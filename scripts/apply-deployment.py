@@ -139,8 +139,8 @@ def gpu_runtime_inventory(root: Path) -> dict | None:
         return None
     inventory = build_expected_inventory(
         components=components,
-        workflows_root=share_root() / "assets" / "workflows",  # #573
-        models_root=share_root() / "models" / "comfyui",
+        workflows_root=share_root() / "ai" / "workflows",  # #573
+        models_root=share_root() / "ai" / "models" / "comfyui",
     )
     write_expected_inventory(root / "config/comfyui-runtime-inventory.json", inventory)
     return inventory
@@ -226,7 +226,7 @@ def share_root() -> Path:
 
 @contextlib.contextmanager
 def _host_storage_env(root: Path):
-    """Point persistent_data helpers at ``<root>/storage`` when running on the host.
+    """Point persistent_data helpers at ``/vertep_share/system/storage`` when running on the host.
 
     ``vertep-deployment.service`` runs outside containers with
     ``ProtectSystem=strict`` and ``ReadWritePaths=<root>``, so defaulting to
@@ -238,10 +238,10 @@ def _host_storage_env(root: Path):
         return
     # #573: user data lives in /vertep_share, the same absolute path the containers mount.
     assets = share_root() / "assets"
-    shared = {"STORAGE_ROOT": str(root / "storage"),
+    shared = {"STORAGE_ROOT": str(share_root() / "system" / "storage"),
               "CHARACTERS_ROOT": str(assets / "characters"),
               "BRANDS_ROOT": str(assets / "brands"),
-              "WORKFLOWS_ROOT": str(assets / "workflows")}
+              "WORKFLOWS_ROOT": str(share_root() / "ai" / "workflows")}
     added = [key for key in shared if key not in os.environ]
     os.environ.update({key: shared[key] for key in added})
     try:

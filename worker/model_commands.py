@@ -116,7 +116,7 @@ def _resolve_ollama_models_path() -> Path:
         check_path = Path(configured)
     else:
         candidates = [
-            Path("/vertep_share/models/ollama"),
+            Path("/vertep_share/ai/models/ollama"),
             Path("/usr/share/ollama/.ollama/models"),
             Path("/root/.ollama/models"),
             Path.home() / ".ollama" / "models",

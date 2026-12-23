@@ -109,7 +109,7 @@ def test_target_backup_matrix_and_excluded_roots(tmp_path, monkeypatch):
     raw = compose["services"]["backup-service"]["environment"]["BACKUP_SOURCES"]
     labels = raw.split(",")
     assert set(label.split(":")[0] for label in labels) == {
-        "config", "storage", "library", "assets", "knowledge", "workflows", "system-storage", "system-sprites"}
+        "config", "storage", "library", "assets", "knowledge", "workflows", "system-sprites"}
     sources = []
     for item in labels:
         label, _ = item.split(":", 1)

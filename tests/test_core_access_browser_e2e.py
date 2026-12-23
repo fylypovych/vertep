@@ -247,8 +247,8 @@ def test_browser_create_job_denied_without_persistence(access_backend, role, mod
         context.close()
 
 
-@pytest.mark.parametrize("role,mode,expected", [("admin", "RECOVERING", 423),
-    ("admin", "READ_ONLY", 423), ("moderator", "EMERGENCY", 403)])
+@pytest.mark.parametrize("role,mode,expected", [
+    ("admin", "READ_ONLY", 423), ("moderator", "EMERGENCY", 403), ("moderator", "RECOVERING", 403)])
 def test_browser_recovery_denied_preserves_state(access_backend, role, mode, expected):
     set_system_state(mode, "Browser recovery forbidden acceptance")
     context, page = access_backend["login"](role)

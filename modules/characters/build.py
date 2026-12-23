@@ -28,6 +28,7 @@ MIGRATIONS = {
     "0.0.4.26": ["m001_initial", "m002_knowledge_memory", "m003_epistemic_state", "m004_conversation_memory"],
     "0.0.4.27": ["m001_initial", "m002_knowledge_memory", "m003_epistemic_state", "m004_conversation_memory", "m005_shared_files"],
     "0.0.4.28": ["m001_initial", "m002_knowledge_memory", "m003_epistemic_state", "m004_conversation_memory", "m005_shared_files"],
+    "0.0.4.29": ["m001_initial", "m002_knowledge_memory", "m003_epistemic_state", "m004_conversation_memory", "m005_shared_files"],
 }
 # Version that introduced each migration (as in manifest.yaml); migrations apply by id.
 INTRODUCED = {"m001_initial": "1.0.0", "m002_knowledge_memory": "0.0.4.18",
@@ -57,7 +58,8 @@ def package(version: str, pinned_image: str, private_key, signer: str, publisher
         "module_id": "characters",
         "version": version,
         "kind": "application",
-        "core_compatibility": {"min": ("0.0.6.41" if version == "0.0.4.28" else
+        "core_compatibility": {"min": ("0.0.6.47" if version == "0.0.4.29" else
+                                       "0.0.6.41" if version == "0.0.4.28" else
                                        "0.0.6.38" if "m005_shared_files" in MIGRATIONS[version] else "0.0.3.91")},
         "dependencies": [],
         "capabilities": ["characters_api"],
@@ -71,7 +73,8 @@ def package(version: str, pinned_image: str, private_key, signer: str, publisher
             "/characters",
             "/migrate",
             "/characters/{id}",
-            *(["/characters/{id}/versions", "/characters/{id}/usage"] if version == "0.0.4.28" else []),
+            *(["/characters/{id}/versions", "/characters/{id}/usage"] if version in {"0.0.4.28", "0.0.4.29"} else []),
+            *(["/characters/{id}/managed-files"] if version == "0.0.4.29" else []),
             "/characters/{id}/references",
             "/characters/{id}/references/{filename}",
             "/characters/{id}/collaborations",
@@ -109,7 +112,7 @@ def package(version: str, pinned_image: str, private_key, signer: str, publisher
         "secret_refs": [],
         "migrations": [{"id": migration, "version": INTRODUCED[migration]} for migration in MIGRATIONS[version]],
         "services": [{"name": "api"}],
-        "health": {"self_test": "health", "timeout_seconds": 30},
+        "health": {"self_test": "shared-storage-v1" if version == "0.0.4.29" else "health", "timeout_seconds": 30},
         "publisher": publisher,
         "provenance": {"repository": repository},
         "container": {"image": pinned_image, "port": 8080},

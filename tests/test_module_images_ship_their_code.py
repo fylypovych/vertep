@@ -39,6 +39,8 @@ def test_module_image_copies_every_local_module_it_imports(component):
             continue
         source = (context / name).read_text(encoding="utf-8")
         imported = set(re.findall(r"^\s*from \.(\w+) import", source, re.M))
+        for names in re.findall(r"^\s*from \. import ([^#\n]+)", source, re.M):
+            imported |= {item.split()[0] for item in names.strip("() ").split(",") if item.strip()}
         imported |= set(re.findall(rf"^\s*from modules\.{re.escape(context.name)}\.(\w+) import", source, re.M))
         imported |= set(re.findall(r"^\s*(?:from|import) (\w+)", source, re.M)) & local
         missing |= {f"{module}.py" for module in imported if module in local and f"{module}.py" not in copied}

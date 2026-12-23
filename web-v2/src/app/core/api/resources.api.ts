@@ -266,7 +266,7 @@ export interface WebUIMigrationResult {
 
 export interface KnowledgeSource {
   source_id?: string; title: string; source_type?: string; rights_status: string;
-  quarantine_reason?: string | null; page_count?: number;
+  quarantine_reason?: string | null; page_count?: number; linked?: boolean; file_path?: string | null;
 }
 export interface KnowledgeItem {
   item_id: string; title?: string; content?: string; status: string; provenance?: { job_id?: string } | null;
@@ -324,6 +324,9 @@ export class ResourcesApiService {
   moduleDeleteCharacterReference = (id: string, name: string, brandId?: string): Observable<unknown> => this.http.delete(`${this.base.url}/modules/characters/v1/characters/${encodeURIComponent(id)}/references/${encodeURIComponent(name)}${ownerBrand(brandId)}`, { headers: this.h() }).pipe(catchError(this.base.handleError));
   moduleCharacterReferenceUrl = (id: string, name: string): string => `${this.base.url}/modules/characters/v1/characters/${encodeURIComponent(id)}/references/${encodeURIComponent(name)}`;
   moduleCharacterKnowledgeSources = (id: string, brandId?: string): Observable<KnowledgeSource[]> => this.http.get<KnowledgeSource[]>(`${this.base.url}/modules/characters/v1/characters/${this.base.enc(id)}/knowledge/sources${ownerBrand(brandId)}`, { headers: this.h() }).pipe(catchError(this.base.handleError));
+  moduleCharacterKnowledgeAttach = (id: string, fromCharacter: string, sourceId: string, brandId?: string): Observable<unknown> => this.http.post(`${this.base.url}/modules/characters/v1/characters/${this.base.enc(id)}/knowledge/sources${ownerBrand(brandId)}`, { link_character_id: fromCharacter, link_source_id: sourceId }, { headers: this.h() }).pipe(catchError(this.characterModuleError));
+  moduleCharacterKnowledgeDetach = (id: string, sourceId: string, brandId?: string): Observable<unknown> => this.http.post(`${this.base.url}/modules/characters/v1/characters/${this.base.enc(id)}/knowledge/sources${ownerBrand(brandId)}`, { unlink_source_id: sourceId }, { headers: this.h() }).pipe(catchError(this.characterModuleError));
+  moduleCharacterKnowledgeDelete = (id: string, sourceId: string, brandId?: string): Observable<unknown> => this.http.delete(`${this.base.url}/modules/characters/v1/characters/${this.base.enc(id)}/knowledge/sources/${this.base.enc(sourceId)}${ownerBrand(brandId)}`, { headers: this.h() }).pipe(catchError(this.characterModuleError));
   characterKnowledgeUpload = (id: string, body: KnowledgeUploadBody, brandId?: string): Observable<unknown> => this.http.post(`${this.base.url}/characters/${this.base.enc(id)}/knowledge/upload${ownerBrand(brandId)}`, body, { headers: this.h() }).pipe(catchError(this.base.handleError));
   moduleCharacterCanon = (id: string, brandId?: string): Observable<KnowledgeItem[]> => this.http.get<KnowledgeItem[]>(`${this.base.url}/modules/characters/v1/characters/${this.base.enc(id)}/knowledge/items?layer=canon${brandId ? '&brand_id=' + encodeURIComponent(brandId) : ''}`, { headers: this.h() }).pipe(catchError(this.base.handleError));
   moduleCharacterKnowledgeApprove = (id: string, itemId: string, brandId?: string): Observable<unknown> => this.http.post(`${this.base.url}/modules/characters/v1/characters/${this.base.enc(id)}/knowledge/items/${this.base.enc(itemId)}/approve${ownerBrand(brandId)}`, {}, { headers: this.h() }).pipe(catchError(this.base.handleError));

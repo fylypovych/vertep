@@ -24,7 +24,8 @@ ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true
 LockPersonality=true
-ReadWritePaths=@VERTEP_ROOT@
+# An interrupted update is rolled back from here, including the #651 model rename.
+ReadWritePaths=@VERTEP_ROOT@ /vertep_share
 
 [Install]
 WantedBy=multi-user.target

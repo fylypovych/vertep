@@ -512,6 +512,9 @@ def test_setup_activates_all_selected_application_modules_only_after_the_local_w
 
     import psycopg
 
+    # No module runs behind these endpoints; the real file migration (#651) is covered by
+    # tests/test_characters_module.py and tests/test_characters_browser_rbac.py.
+    monkeypatch.setattr("core.module.gateway.migrate_character_files", lambda instance: None)
     reports = []
     for name in selected_modules:
         reports.append({**bundled_manifest(name), "ready": True, "origin": "bundled", "enabled": False,

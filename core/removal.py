@@ -318,6 +318,19 @@ def _owned_backup_service(containers, root):
     return services[0]["Id"] if len(services) == 1 else None
 
 
+
+def _backup_service_directory(host, service):
+    """The signed application's only supported backup bind destinations (#651)."""
+    mounts = [mount for mount in service.get("Mounts", [])
+              if mount.get("Destination") == "/data/backups"]
+    allowed = {host.root / "backups", host.system / "vertep_share/system/backups"}
+    if len(mounts) != 1 or mounts[0].get("Type") != "bind":
+        raise RuntimeError("Backup Service не має однозначного локального каталогу копій")
+    directory = Path(mounts[0].get("Source") or "")
+    if directory not in allowed or directory.resolve() != directory or not directory.is_dir():
+        raise RuntimeError("Каталог копій Backup Service не підтверджено")
+    return directory
+
 def _mount_records():
     """Linux mount points, including same-filesystem binds os.path.ismount misses."""
     try:
@@ -346,6 +359,16 @@ def _backup_inventory(host, result, ours):
     result["backup_files"] = {}
     result["backup_snapshots"] = {}
     result["preserve_files"] = []
+    # The target shared storage is outside the installation-owned removal tree.
+    # Never infer ownership of the shared disk from a Compose bind, even when
+    # the operator chose delete-backups. Preserve its key if any data remains.
+    shared = host.system / "vertep_share/system/backups"
+    if shared.exists() or shared.is_symlink():
+        if shared.is_symlink() or not shared.is_dir() or any(shared.iterdir()):
+            result["retained"].append("Спільний каталог копій поза installation root: " + str(shared))
+            for key in ("config/backup.key", ".update-backup.key"):
+                if (root / key).exists() or (root / key).is_symlink():
+                    result["preserve_files"].append(key)
     if not directory.exists():
         return
     if not directory.is_dir() or directory.is_symlink() or not _local_backup_directory(directory):
@@ -397,7 +420,8 @@ def _backup_inventory(host, result, ours):
         result["retained"].extend("Копія або неінвентаризований файл: " + str(item) for item in retained)
         for key in ("config/backup.key", ".update-backup.key"):
             if (root / key).exists() or (root / key).is_symlink():
-                result["preserve_files"].append(key)
+                if key not in result["preserve_files"]:
+                    result["preserve_files"].append(key)
 
 
 def _verify_backup_candidates(host, selected):
@@ -635,8 +659,9 @@ def create_backup(host, mode):
     service = [item for item in host.inventory() if owned_container(item, root)
                and ((item.get("Config") or {}).get("Labels") or {}).get("com.docker.compose.service") == "backup-service"
                and (item.get("State") or {}).get("Running")]
-    if not service:
-        raise RuntimeError("Backup Service цієї інсталяції не запущений")
+    if len(service) != 1:
+        raise RuntimeError("Backup Service цієї інсталяції не запущений однозначно")
+    directory = _backup_service_directory(host, service[0])
     output = host.command(["docker", "exec", "-e", "BACKUP_REMOTE_CMD=", service[0]["Id"], "python", "-m", "services.backup_service",
                            "removal-snapshot", "--scope", mode], timeout=BACKUP_TIMEOUT)
     receipt = json.loads((output.strip().splitlines() or ["{}"])[-1])
@@ -647,7 +672,7 @@ def create_backup(host, mode):
             or not all(isinstance(n, str) and re.fullmatch(re.escape(ident) + r"\.(vtbackup(\.part\d{4})?|json)", n)
                        for n in names)):
         raise RuntimeError("Backup Service не підтвердив перевірку копії")
-    sources = [root / "backups" / name for name in names] + [root / "config/backup.key"]
+    sources = [directory / name for name in names] + [root / "config/backup.key"]
     if any(path.is_symlink() or not path.is_file() for path in sources):
         raise RuntimeError("Файли копії або ключ шифрування відсутні")
     base.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -667,7 +692,7 @@ def create_backup(host, mode):
         raise RuntimeError("Копія поза інсталяцією не пройшла перевірку")
     # The originals leave the installation, so the confirmed inventory is unchanged.
     for name in names:
-        (root / "backups" / name).unlink()
+        (directory / name).unlink()
     return target
 
 

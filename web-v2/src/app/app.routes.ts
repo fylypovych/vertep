@@ -59,6 +59,7 @@ export const routes: Routes = [
     canActivate: [uiVersionGuard],
     canActivateChild: [AuthGuard],
     children: [
+      { path: 'files', loadComponent: () => import('./mc/pages/file-manager.component').then(m => m.FileManagerComponent), title: 'Файловий менеджер', data: { metadata: { title: 'Файловий менеджер' } } },
       { path: '', loadComponent: () => import('./dashboard/dashboard.component').then(m => m.DashboardComponent), title: 'Дашборд', data: { metadata: { title: 'Дашборд', icon: 'dashboard-icon' } } },
       { path: 'jobs', loadComponent: () => import('./jobs/jobs.component').then(m => m.JobsComponent), title: 'Завдання', data: { metadata: { title: 'Завдання', icon: 'jobs-icon' } } },
       { path: 'queue', loadComponent: () => import('./jobs/jobs.component').then(m => m.JobsComponent), title: 'Черга виконання', data: { metadata: { title: 'Черга виконання', icon: 'queue-icon', queryParams: { tab: 'queue' } } } },

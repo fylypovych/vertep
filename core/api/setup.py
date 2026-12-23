@@ -174,7 +174,7 @@ async def setup_model_pull(request: Request):
 
     Uses the same pull_executor as the runtime model API; poll
     ``GET /api/setup/operations/{operation_id}`` for progress.  Idempotent per
-    ``(node, model)``.  Free space in /vertep_share/models/ollama is checked
+    ``(node, model)``.  Free space in /vertep_share/ai/models/ollama is checked
     before the pull is admitted.
     """
     payload = await request.json()
@@ -191,7 +191,7 @@ async def setup_model_pull(request: Request):
         size_hint = next((m["download_bytes"] for m in catalog.get("models", [])
                           if m.get("name") == name), None)
         if size_hint and not has_space(size_hint, MODELS_OLLAMA):
-            raise HTTPException(507, "Не вистачає вільного місця в /vertep_share/models/ollama")
+            raise HTTPException(507, "Не вистачає вільного місця в /vertep_share/ai/models/ollama")
     except HTTPException:
         raise
     except Exception:

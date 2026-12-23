@@ -96,9 +96,9 @@ export abstract class ComfyuiCheckpointController implements OnInit, AfterViewIn
               @for (name of model.models; track name) { <option [value]="name" [selected]="model.installed && name === model.filename">{{ name }}</option> }
             </select>
           } @else {
-            <p class="text-slate-500">{{ 'У /vertep_share/models/comfyui/checkpoints ще немає моделей.' | t }}</p>
+            <p class="text-slate-500">{{ 'У /vertep_share/ai/models/comfyui/checkpoints ще немає моделей.' | t }}</p>
           }
-          <label class="block" for="comfyui-checkpoint-file">{{ 'Завантажити з комп’ютера (.safetensors) у /vertep_share/models' | t }}</label>
+          <label class="block" for="comfyui-checkpoint-file">{{ 'Завантажити з комп’ютера (.safetensors) у /vertep_share/ai/models' | t }}</label>
           <input type="file" id="comfyui-checkpoint-file" accept=".safetensors" class="block w-full text-xs"
                  [disabled]="uploading() || !policy.can('pull_model').allowed" (change)="choose($event)">
           <button type="button" class="px-3 py-1 bg-emerald-600 text-white rounded disabled:opacity-50"

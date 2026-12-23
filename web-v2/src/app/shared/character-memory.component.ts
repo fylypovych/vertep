@@ -2,8 +2,9 @@ import { ChangeDetectionStrategy, Component, Input, OnChanges, inject, signal } 
 import { FormsModule } from '@angular/forms';
 import { Observable } from 'rxjs';
 import { TPipe } from '../core/i18n/t.pipe';
-import { AcquiredMemory, KnowledgeItem, KnowledgeSource, ResourcesApiService } from '../core/api/resources.api';
+import { AcquiredMemory, KnowledgeItem, KnowledgeSource, ModuleCharacter, ResourcesApiService } from '../core/api/resources.api';
 import { ConfirmService } from '../core/services/confirm.service';
+import { PolicyService } from '../core/services/policy.service';
 
 const SOURCE_TYPES: Record<string, string> = { txt: 'text', md: 'markdown', pdf: 'pdf', docx: 'docx', html: 'html' };
 const VERIFIED = ['owned', 'licensed', 'public_domain'];
@@ -31,8 +32,20 @@ const CONTENT_LIMIT = 200;
               <div class="font-medium">{{ s.title }} <span class="text-xs text-muted-foreground">{{ s.source_type }}</span></div>
               @if (verified(s)) {
                 <div class="text-xs text-muted-foreground">{{ 'Права підтверджено' | t }} · {{ ((s.page_count ?? 0) > 0 ? 'розібрано' : 'розбирається…') | t }}</div>
+              } @else if (s.rights_status === 'revoked') {
+                <div class="text-xs text-muted-foreground">{{ (s.quarantine_reason === 'deleted: linked source detached' ? 'Від’єднано' : 'Відкликано') | t }}</div>
               } @else {
                 <div class="text-xs text-destructive">{{ 'У карантині' | t }}@if (s.quarantine_reason) { : {{ s.quarantine_reason }} }</div>
+              }
+              @if (canManageSources() && s.source_id && s.rights_status !== 'revoked') {
+                <div class="mt-1 flex items-center gap-2">
+                  @if (s.linked) {
+                    <span class="text-xs text-muted-foreground">{{ 'Спільне джерело' | t }}</span>
+                    <button type="button" class="rounded-md border border-border px-2 py-1 text-xs" [disabled]="linkBusy()" (click)="removeSource(s)" data-testid="memory-detach">{{ 'Від’єднати' | t }}</button>
+                  } @else {
+                    <button type="button" class="rounded-md border border-border px-2 py-1 text-xs text-destructive" [disabled]="linkBusy()" (click)="removeSource(s)" data-testid="memory-delete-source">{{ 'Видалити' | t }}</button>
+                  }
+                </div>
               }
             </div>
           } @empty {
@@ -52,6 +65,29 @@ const CONTENT_LIMIT = 200;
                      (change)="upload($event)" data-testid="memory-upload-file">
             </label>
           </div>
+          @if (canManageSources()) {
+          <button type="button" class="rounded-md border border-border px-3 py-1 text-sm" [disabled]="linkBusy()" (click)="showLinkPicker()" data-testid="memory-link-picker">{{ 'Підключити наявну книгу' | t }}</button>
+          @if (linkPicker()) {
+            <div class="flex flex-wrap items-end gap-2 rounded-md border border-border p-2" data-testid="memory-link-form">
+              <label class="flex flex-col gap-1 text-xs text-muted-foreground">
+                {{ 'Персонаж-джерело' | t }}
+                <select [ngModel]="fromCharacter()" (ngModelChange)="selectLinkCharacter($event)" [disabled]="linkBusy()" class="rounded-md border border-border bg-background px-2 py-1 text-sm text-foreground" data-testid="memory-link-character">
+                  <option value="">{{ 'Виберіть персонажа' | t }}</option>
+                  @for (c of linkCharacters(); track c.id) { <option [value]="c.id">{{ c.name || c.id }}</option> }
+                </select>
+              </label>
+              <label class="flex flex-col gap-1 text-xs text-muted-foreground">
+                {{ 'Джерело знань' | t }}
+                <select [ngModel]="fromSource()" (ngModelChange)="fromSource.set($event)" [disabled]="linkBusy() || !fromCharacter()" class="rounded-md border border-border bg-background px-2 py-1 text-sm text-foreground" data-testid="memory-link-source">
+                  <option value="">{{ 'Виберіть джерело' | t }}</option>
+                  @for (source of linkSources(); track source.source_id) { <option [value]="source.source_id">{{ source.title }}</option> }
+                </select>
+              </label>
+              <button type="button" class="rounded-md bg-primary px-2 py-1 text-sm text-primary-foreground disabled:opacity-50" [disabled]="linkBusy() || !fromCharacter() || !fromSource()" (click)="attachSource()" data-testid="memory-link-submit">{{ 'Підключити' | t }}</button>
+              <button type="button" class="rounded-md border border-border px-2 py-1 text-sm" [disabled]="linkBusy()" (click)="linkPicker.set(false)">{{ 'Скасувати' | t }}</button>
+            </div>
+          }
+          }
         </div>
 
         <div class="space-y-2" data-testid="memory-canon">
@@ -99,16 +135,24 @@ export class CharacterMemoryComponent implements OnChanges {
   @Input() brandId = '';
   readonly api = inject(ResourcesApiService);
   private confirm = inject(ConfirmService);
+  private policy = inject(PolicyService);
   readonly sources = signal<KnowledgeSource[]>([]);
   readonly canon = signal<KnowledgeItem[]>([]);
   readonly acquired = signal<AcquiredMemory[]>([]);
   readonly unavailable = signal(false);
   readonly message = signal('');
   readonly uploading = signal(false);
+  readonly linkPicker = signal(false);
+  readonly linkBusy = signal(false);
+  readonly linkCharacters = signal<ModuleCharacter[]>([]);
+  readonly linkSources = signal<KnowledgeSource[]>([]);
+  readonly fromCharacter = signal('');
+  readonly fromSource = signal('');
+  private pickerGeneration = 0;
   title = '';
   rights = 'owned';
 
-  ngOnChanges(): void { this.load(); }
+  ngOnChanges(): void { this.pickerGeneration++; this.linkPicker.set(false); this.linkBusy.set(false); this.load(); }
   verified = (s: KnowledgeSource): boolean => VERIFIED.includes(s.rights_status);
   short = (t?: string): string => (t ?? '').length > CONTENT_LIMIT ? (t ?? '').slice(0, CONTENT_LIMIT) + '…' : (t ?? '');
 
@@ -131,6 +175,92 @@ export class CharacterMemoryComponent implements OnChanges {
   act(req: Observable<unknown>): void {
     this.message.set('');
     req.subscribe({ next: () => this.load(), error: (e: { status?: number }) => this.fail(e) });
+  }
+
+  canManageSources(): boolean { return this.policy.userRole() === 'admin' || (this.policy.userBrands() ?? []).includes(this.brandId); }
+
+  showLinkPicker(): void {
+    if (!this.canManageSources()) return;
+    this.linkPicker.set(true);
+    this.linkBusy.set(true);
+    this.message.set('');
+    this.linkCharacters.set([]);
+    this.linkSources.set([]);
+    this.fromCharacter.set('');
+    this.fromSource.set('');
+    const generation = ++this.pickerGeneration;
+    this.api.moduleCharacters().subscribe({
+      next: items => {
+        if (generation !== this.pickerGeneration) return;
+        this.linkCharacters.set((items || []).filter(c => c.id !== this.characterId));
+        this.linkBusy.set(false);
+      },
+      error: () => { if (generation === this.pickerGeneration) { this.linkBusy.set(false); this.message.set("Не вдалося отримати список персонажів"); } },
+    });
+  }
+
+  selectLinkCharacter(id: string): void {
+    this.fromCharacter.set(id);
+    this.fromSource.set('');
+    this.linkSources.set([]);
+    this.message.set('');
+    const generation = ++this.pickerGeneration;
+    if (!id) { this.linkBusy.set(false); return; }
+    this.linkBusy.set(true);
+    this.api.moduleCharacterKnowledgeSources(id, this.brandId).subscribe({
+      next: items => {
+        if (generation !== this.pickerGeneration) return;
+        this.linkSources.set((items || []).filter(s => s.source_id && s.file_path && !s.linked && s.file_path.startsWith('knowledge/' + id + '/') && this.verified(s)));
+        this.linkBusy.set(false);
+      },
+      error: () => { if (generation === this.pickerGeneration) { this.linkBusy.set(false); this.message.set('Джерела знань цього персонажа недоступні'); } },
+    });
+  }
+
+  attachSource(): void {
+    if (!this.canManageSources() || this.linkBusy() || !this.fromCharacter() || !this.fromSource()) return;
+    this.sourceAction(this.api.moduleCharacterKnowledgeAttach(this.characterId, this.fromCharacter(), this.fromSource(), this.brandId));
+  }
+
+  removeSource(source: KnowledgeSource): void {
+    const sourceId = source.source_id;
+    if (!this.canManageSources() || !sourceId || this.linkBusy()) return;
+    const generation = this.pickerGeneration;
+    const target = this.characterId;
+    const brand = this.brandId;
+    const action = source.linked ? 'Від’єднати' : 'Видалити';
+    this.confirm.confirm({
+      title: action, message: source.linked ? 'Від’єднати спільне джерело, зберігши оригінальний файл?' : 'Видалити джерело знань?',
+      confirmText: action,
+    }).subscribe(ok => {
+      if (!ok || !this.canManageSources() || this.linkBusy() || generation !== this.pickerGeneration || target !== this.characterId) return;
+      this.sourceAction(source.linked
+        ? this.api.moduleCharacterKnowledgeDetach(target, sourceId, brand)
+        : this.api.moduleCharacterKnowledgeDelete(target, sourceId, brand));
+    });
+  }
+
+  private sourceAction(req: Observable<unknown>): void {
+    this.message.set('');
+    this.linkBusy.set(true);
+    const generation = ++this.pickerGeneration;
+    req.subscribe({
+      next: () => {
+        if (generation !== this.pickerGeneration) return;
+        this.linkBusy.set(false);
+        this.linkPicker.set(false);
+        this.load();
+      },
+      error: (e: { status?: number; message?: string }) => {
+        if (generation !== this.pickerGeneration) return;
+        this.linkBusy.set(false);
+        if (e.status === 409 && e.message?.includes('Knowledge file is linked')) {
+          this.message.set('Файл використовується іншим персонажем. Спочатку від’єднайте спільне джерело.');
+        } else {
+          this.message.set(e.message || "Не вдалося виконати дію з пам’яттю");
+        }
+      },
+    });
   }
 
   forget(m: AcquiredMemory): void {

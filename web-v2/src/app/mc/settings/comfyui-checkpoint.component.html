@@ -12,9 +12,9 @@
           @for (name of model.models; track name) { <option [value]="name" [selected]="model.installed && name === model.filename">{{ name }}</option> }
         </select>
       } @else {
-        <p class="text-muted-foreground">{{ 'У /vertep_share/models/comfyui/checkpoints ще немає моделей.' | t }}</p>
+        <p class="text-muted-foreground">{{ 'У /vertep_share/ai/models/comfyui/checkpoints ще немає моделей.' | t }}</p>
       }
-      <label class="block" for="comfyui-checkpoint-file">{{ 'Завантажити з комп’ютера (.safetensors) у /vertep_share/models' | t }}</label>
+      <label class="block" for="comfyui-checkpoint-file">{{ 'Завантажити з комп’ютера (.safetensors) у /vertep_share/ai/models' | t }}</label>
       <input type="file" id="comfyui-checkpoint-file" accept=".safetensors" class="block w-full min-w-0 text-xs"
              [disabled]="uploading() || !policy.can('pull_model').allowed" (change)="choose($event)">
       <button type="button" data-testid="mc-comfyui-upload" class="px-3 py-1 bg-primary text-primary-foreground rounded disabled:opacity-50"

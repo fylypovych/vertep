@@ -19,7 +19,7 @@ const BLOCKED_AFTER_NORMAL: SystemMode[] = ['UPDATING', 'RECOVERING', 'READ_ONLY
 const BLOCKED_CREATE_JOB: SystemMode[] = ['UPDATING', 'RECOVERING', 'READ_ONLY', 'EMERGENCY', 'UNAVAILABLE'];
 const BLOCKED_BACKUP: SystemMode[] = ['MAINTENANCE', 'UPDATING', 'RECOVERING', 'READ_ONLY', 'EMERGENCY', 'UNAVAILABLE'];
 const BLOCKED_RESTORE: SystemMode[] = ['UPDATING', 'READ_ONLY', 'EMERGENCY', 'UNAVAILABLE'];
-const BLOCKED_RECOVERY: SystemMode[] = ['NORMAL', 'MAINTENANCE', 'UPDATING', 'RECOVERING', 'READ_ONLY', 'UNAVAILABLE'];
+const BLOCKED_RECOVERY: SystemMode[] = ['NORMAL', 'MAINTENANCE', 'UPDATING', 'READ_ONLY', 'UNAVAILABLE'];
 
 const MUTATION_BLOCKED_IN: Record<string, SystemMode[]> = {
   // POST /api/jobs -> "create_job" (admitted in MAINTENANCE with WAITING_FOR_SYSTEM,
@@ -65,7 +65,7 @@ const MUTATION_BLOCKED_IN: Record<string, SystemMode[]> = {
   pull_model: BLOCKED_AFTER_NORMAL,
   cancel_pull: BLOCKED_AFTER_NORMAL,
   delete_model: BLOCKED_AFTER_NORMAL,
-  // /api/system/recovery -> "recovery" (EMERGENCY only).
+  // /api/system/recovery -> "recovery" (EMERGENCY/RECOVERING; CORE refuses while an updater runs).
   start_recovery: BLOCKED_RECOVERY,
 };
 

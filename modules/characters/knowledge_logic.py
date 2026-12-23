@@ -262,6 +262,12 @@ class CharacterKnowledgeStore:
     ) -> dict[str, Any]:
         self._require_owner_or_admin(character_id, actor_brand, actor_role)
         self._ensure_main_timeline(character_id, actor)
+        if "unlink_source_id" in payload:
+            return self.unlink_source(character_id, str(payload["unlink_source_id"]), actor=actor,
+                                      actor_brand=actor_brand, actor_role=actor_role)
+        if "link_character_id" in payload or "link_source_id" in payload:
+            return self.link_source(character_id, payload, actor=actor,
+                                    actor_brand=actor_brand, actor_role=actor_role)
 
         title = str(payload.get("title") or "").strip()
         if not title:
@@ -361,6 +367,131 @@ class CharacterKnowledgeStore:
         })
         return self.get_source(character_id, source_id, actor_brand=actor_brand, actor_role=actor_role)
 
+    @file_storage.serialized
+    def link_source(self, character_id: str, payload: dict[str, Any], *,
+                    actor: str, actor_brand: str | None, actor_role: str) -> dict[str, Any]:
+        """Register a second source row pointing to the same physical knowledge file.
+
+        The source owner may share with another character of the same brand;
+        cross-brand sharing needs the existing reciprocal knowledge policy or an
+        administrator. The file's rights cannot be upgraded by linking.
+        """
+        self._require_owner_or_admin(character_id, actor_brand, actor_role)
+        donor = str(payload.get("link_character_id") or "")
+        donor_source = str(payload.get("link_source_id") or "")
+        if not donor or not donor_source or donor == character_id:
+            raise KnowledgeError("A different character and source are required", 422)
+        if any(k in payload for k in ("data_base64", "content", "force_new_version", "sha256", "file_path")):
+            raise KnowledgeError("A link cannot modify the original source", 422)
+        other = self._character_row(donor)
+        if actor_role != "admin" and other["owner_brand_id"] != actor_brand:
+            if (not other["active"] or donor not in self.get_policy(character_id)["shared_with_characters"]
+                    or character_id not in self.get_policy(donor)["shared_with_characters"]):
+                raise KnowledgeError("Knowledge sharing is not authorized by the source character", 403)
+        source = self.get_source(donor, donor_source, actor_brand=actor_brand, actor_role=actor_role)
+        if source["rights_status"] in {"revoked", "rejected", "quarantined"}:
+            raise KnowledgeError("Blocked or revoked knowledge cannot be newly linked", 409)
+        rows = cl.query("SELECT shared_file FROM character_knowledge_sources WHERE source_id = %s",
+                        (donor_source,))
+        path = source.get("file_path")
+        if not rows or not rows[0][0] or not path:
+            raise KnowledgeError("Only a migrated shared knowledge file can be linked", 409)
+        names = path.split("/")
+        if len(names) != 3 or names[0] != "knowledge":
+            raise KnowledgeError("Invalid shared file metadata", 409)
+        if names[1] != donor:
+            raise KnowledgeError("Link the original source, not a secondary reference", 409)
+        # Verify the canonical physical file before granting the reference.
+        file_storage.read(names[1], "knowledge", names[2], source["sha256"], source["size_bytes"])
+        existing = cl.query("SELECT source_id FROM character_knowledge_sources "
+                            "WHERE character_id = %s AND file_path = %s", (character_id, path))
+        if existing:
+            return self.get_source(character_id, existing[0][0], actor_brand=actor_brand, actor_role=actor_role)
+        self._ensure_main_timeline(character_id, actor)
+        linked_id = f"src-{uuid.uuid4().hex[:12]}"
+        cl.execute(
+            "INSERT INTO character_knowledge_sources "
+            "(source_id, character_id, title, source_type, language, version, sha256, origin, "
+            "license_info, rights_status, quarantine_reason, file_path, size_bytes, page_count, metadata, "
+            "created_by, shared_file) SELECT %s, %s, title, source_type, language, version, sha256, origin, "
+            "license_info, rights_status, quarantine_reason, file_path, size_bytes, page_count, metadata, %s, TRUE "
+            "FROM character_knowledge_sources WHERE source_id = %s AND character_id = %s",
+            (linked_id, character_id, actor, donor_source, donor),
+        )
+        # Copy DB extraction, not file bytes or donor approvals. If an
+        # extraction is available, evaluate its items under the recipient's
+        # own policy; if it is still pending, ingest propagates it later.
+        try:
+            chunks = self.list_chunks(donor, donor_source, actor_brand=actor_brand, actor_role=actor_role)
+            if chunks:
+                self.ingest_chunks(character_id, linked_id, {"chunks": chunks, "page_count": source["page_count"],
+                                    "source_sha256": source["sha256"], "publish_items": True},
+                                   actor=actor, actor_brand=actor_brand, actor_role=actor_role, _linked_copy=True)
+        except Exception:
+            cl.execute("DELETE FROM character_knowledge_items WHERE source_id=%s", (linked_id,))
+            cl.execute("DELETE FROM character_knowledge_sources WHERE source_id=%s", (linked_id,))
+            self._invalidate_cache(character_id)
+            raise
+        self._audit(character_id, "knowledge_source_link", actor_brand,
+                    {"source_id": linked_id, "linked_source_id": donor_source, "actor": actor})
+        return self.get_source(character_id, linked_id, actor_brand=actor_brand, actor_role=actor_role)
+
+    @file_storage.serialized
+    def unlink_source(self, character_id: str, source_id: str, *, actor: str,
+                      actor_brand: str | None, actor_role: str) -> dict[str, Any]:
+        self._require_owner_or_admin(character_id, actor_brand, actor_role)
+        source = self.get_source(character_id, source_id, actor_brand=actor_brand, actor_role=actor_role)
+        path = source.get("file_path") or ""
+        if not source.get("linked") or not path:
+            raise KnowledgeError("Only a linked source can be detached", 409)
+        # Preserve provenance/snapshot identity; discard the linked contents.
+        cl.execute("DELETE FROM character_knowledge_chunks WHERE source_id = %s AND character_id = %s",
+                   (source_id, character_id))
+        cl.execute("UPDATE character_knowledge_items SET status = 'deleted', content = '[REDACTED]', "
+                   "revocation_reason = 'linked source detached', updated_at = NOW() "
+                   "WHERE character_id = %s AND source_id = %s", (character_id, source_id))
+        cl.execute("UPDATE character_knowledge_sources SET rights_status = 'revoked', file_path = NULL, "
+                   "shared_file = FALSE, quarantine_reason = 'deleted: linked source detached', updated_at = NOW() "
+                   "WHERE character_id = %s AND source_id = %s", (character_id, source_id))
+        self._invalidate_cache(character_id)
+        self._audit(character_id, "knowledge_source_unlink", actor_brand, {"source_id": source_id, "actor": actor})
+        return {"detached": source_id}
+
+    def _ensure_physical_source(self, character_id, source):
+        path = source.get("file_path")
+        if path and path.startswith("knowledge/") and not path.startswith(f"knowledge/{character_id}/"):
+            rows = cl.query("SELECT shared_file FROM character_knowledge_sources WHERE source_id = %s",
+                            (source["source_id"],))
+            if rows and rows[0][0]:
+                raise KnowledgeError("Rights of a linked file belong to its original source", 409)
+
+    def _sync_linked_rights(self, character_id, source, status, reason, actor_brand, actor, *,
+                            legal_block=False, critical_block=False, actor_role="moderator"):
+        path = source.get("file_path")
+        if not path or not path.startswith(f"knowledge/{character_id}/"):
+            return
+        rows = cl.query("SELECT character_id, source_id FROM character_knowledge_sources "
+                        "WHERE shared_file AND file_path = %s AND source_id <> %s", (path, source["source_id"]))
+        for other, linked_id in rows:
+            cl.execute("UPDATE character_knowledge_sources SET rights_status = %s, quarantine_reason = %s, "
+                       "updated_at = NOW() WHERE source_id = %s", (status, reason, linked_id))
+            if status not in VERIFIED_RIGHTS:
+                cl.execute("UPDATE character_knowledge_items SET status = 'blocked', legal_hold = %s, "
+                           "revoked_by = %s, revoked_at = NOW(), revocation_reason = %s, updated_at = NOW() "
+                           "WHERE source_id = %s AND status = 'approved'",
+                           (legal_block or critical_block, actor, reason, linked_id))
+            if legal_block or critical_block:
+                cl.execute("INSERT INTO character_knowledge_revocations "
+                           "(revocation_id, character_id, target_type, target_id, action, reason, legal_block, "
+                           "critical_block, actor, actor_role, cache_invalidated_at, index_rebuilt_at, created_at) "
+                           "VALUES (%s, %s, 'source', %s, 'block', %s, %s, %s, %s, %s, NOW(), NOW(), NOW())",
+                           (f"rev-{uuid.uuid4().hex[:12]}", other, linked_id, reason or "linked source blocked",
+                            legal_block, critical_block, actor, actor_role))
+            self._invalidate_cache(other)
+            self._audit(other, "knowledge_linked_rights", actor_brand,
+                        {"source_id": linked_id, "rights_status": status, "actor": actor})
+
+    @file_storage.serialized
     def update_source_rights(
         self,
         character_id: str,
@@ -378,6 +509,7 @@ class CharacterKnowledgeStore:
         if status not in ALL_RIGHTS:
             raise KnowledgeError(f"Invalid rights_status: {rights_status}", 422)
         src = self.get_source(character_id, source_id, actor_brand=actor_brand, actor_role=actor_role)
+        self._ensure_physical_source(character_id, src)
         q_reason = None if status in VERIFIED_RIGHTS else (reason or src.get("quarantine_reason") or "Quarantined")
         cl.execute(
             "UPDATE character_knowledge_sources "
@@ -389,6 +521,7 @@ class CharacterKnowledgeStore:
         self._audit(character_id, "knowledge_source_rights", actor_brand, {
             "source_id": source_id, "rights_status": status, "reason": reason, "actor": actor,
         })
+        self._sync_linked_rights(character_id, src, status, q_reason, actor_brand, actor)
         self._invalidate_cache(character_id)
         return self.get_source(character_id, source_id, actor_brand=actor_brand, actor_role=actor_role)
 
@@ -404,7 +537,7 @@ class CharacterKnowledgeStore:
         rows = cl.query(
             "SELECT source_id, character_id, title, source_type, language, version, sha256, origin, "
             "license_info, rights_status, quarantine_reason, file_path, size_bytes, page_count, "
-            "metadata, created_by, created_at, updated_at "
+            "metadata, created_by, created_at, updated_at, shared_file "
             "FROM character_knowledge_sources WHERE character_id = %s AND source_id = %s",
             (character_id, source_id),
         )
@@ -423,7 +556,7 @@ class CharacterKnowledgeStore:
         rows = cl.query(
             "SELECT source_id, character_id, title, source_type, language, version, sha256, origin, "
             "license_info, rights_status, quarantine_reason, file_path, size_bytes, page_count, "
-            "metadata, created_by, created_at, updated_at "
+            "metadata, created_by, created_at, updated_at, shared_file "
             "FROM character_knowledge_sources WHERE character_id = %s ORDER BY created_at DESC",
             (character_id,),
         )
@@ -445,6 +578,8 @@ class CharacterKnowledgeStore:
             "quarantined": r[9] not in VERIFIED_RIGHTS,
             "quarantine_reason": r[10],
             "file_path": r[11],
+            "linked": bool(len(r) > 18 and r[18] and r[11] and r[11].startswith("knowledge/")
+                           and not r[11].startswith(f"knowledge/{r[1]}/")),
             "size_bytes": int(r[12]),
             "page_count": int(r[13]),
             "metadata": _json_val(r[14], {}),
@@ -465,12 +600,19 @@ class CharacterKnowledgeStore:
         actor: str,
         actor_brand: str | None,
         actor_role: str,
+        _linked_copy: bool = False,
     ) -> dict[str, Any]:
         self._require_owner_or_admin(character_id, actor_brand, actor_role)
         source = self.get_source(character_id, source_id, actor_brand=actor_brand, actor_role=actor_role)
         if (source["rights_status"] == "revoked" and not source.get("file_path")
                 and (source.get("quarantine_reason") or "").startswith("deleted:")):
             raise KnowledgeError("Deleted source cannot receive new chunks", 409)
+        if source.get("linked") and not _linked_copy:
+            raise KnowledgeError("Extract the original shared book, not a secondary reference", 409)
+        extracted_sha = extraction.get("source_sha256")
+        if (extracted_sha is not None and extracted_sha != source["sha256"]) or (
+                source["metadata"].get("managed_replaced") and extracted_sha != source["sha256"]):
+            raise KnowledgeError("Extraction belongs to an older file", 409)
         chunks = extraction.get("chunks")
         if not isinstance(chunks, list):
             raise KnowledgeError("extraction.chunks must be a list", 422)
@@ -533,6 +675,19 @@ class CharacterKnowledgeStore:
                 character_id, source, chunks, injection_count, actor, actor_brand, actor_role,
             )
         self._invalidate_cache(character_id)
+        if not _linked_copy and source.get("file_path") and source["file_path"].startswith(f"knowledge/{character_id}/"):
+            if injection_count:
+                self._sync_linked_rights(character_id, source, "quarantined",
+                                         "Prompt injection pattern detected in extracted text", actor_brand, actor)
+            linked_rows = cl.query("SELECT character_id, source_id FROM character_knowledge_sources "
+                                   "WHERE shared_file AND file_path=%s AND source_id<>%s",
+                                   (source["file_path"], source_id))
+            for linked_character, linked_id in linked_rows:
+                # The DB record is the explicit approved file association;
+                # apply recipient-specific policies rather than donor items.
+                self.ingest_chunks(linked_character, linked_id,
+                                    {**extraction, "source_sha256": source["sha256"]},
+                                    actor=actor, actor_brand=actor_brand, actor_role="admin", _linked_copy=True)
         return {"source_id": source_id, "source_version": source["version"], "ingested": len(stored),
                 "injection_flagged": injection_count, "items_created": items_created, "chunks": stored}
 
@@ -923,8 +1078,10 @@ class CharacterKnowledgeStore:
         actor: str,
         actor_brand: str | None,
         actor_role: str,
+        _manager_authorized: bool = False,
     ) -> dict[str, Any]:
-        self._require_owner_or_admin(character_id, actor_brand, actor_role)
+        if not _manager_authorized:
+            self._require_owner_or_admin(character_id, actor_brand, actor_role)
         target_type = str(payload.get("target_type") or "").strip().lower()
         target_id = str(payload.get("target_id") or "").strip()
         action = str(payload.get("action") or "").strip().lower()
@@ -936,6 +1093,9 @@ class CharacterKnowledgeStore:
         if not reason:
             raise KnowledgeError("reason is required for revocation/restore", 422)
 
+        if _manager_authorized and (target_type != "source" or action != "delete"):
+            raise KnowledgeError("Invalid managed deletion authorization", 403)
+
         legal_block = bool(payload.get("legal_block", False))
         critical_block = bool(payload.get("critical_block", False))
 
@@ -945,6 +1105,8 @@ class CharacterKnowledgeStore:
 
         if target_type == "source":
             source = self.get_source(character_id, target_id, actor_brand=actor_brand, actor_role=actor_role)
+            if action != "delete":
+                self._ensure_physical_source(character_id, source)
             if action == "block":
                 cl.execute(
                     "UPDATE character_knowledge_sources SET rights_status = 'quarantined', "
@@ -1063,6 +1225,11 @@ class CharacterKnowledgeStore:
                     (character_id, target_id),
                 )
 
+        if target_type == "source" and action in {"block", "revoke", "restore"}:
+            status = {"block": "quarantined", "revoke": "revoked", "restore": "licensed"}[action]
+            self._sync_linked_rights(character_id, source, status, reason if action != "restore" else None,
+                                     actor_brand, actor, legal_block=legal_block, critical_block=critical_block,
+                                     actor_role=actor_role)
         # Immediate cache invalidation + record revocation and async index rebuild marker.
         self._invalidate_cache(character_id)
         revocation_id = f"rev-{uuid.uuid4().hex[:12]}"
@@ -1421,6 +1588,7 @@ class CharacterKnowledgeStore:
 
     # -- K4 / Contract 1: Context API, Hybrid Retrieval & Rights Verification ----
 
+    @file_storage.serialized
     def query_context(
         self,
         character_id: str,
@@ -1689,6 +1857,7 @@ class CharacterKnowledgeStore:
             "created_at": r[10].isoformat() if hasattr(r[10], "isoformat") else str(r[10]),
         }
 
+    @file_storage.serialized
     def verify_rights(
         self,
         character_id: str,

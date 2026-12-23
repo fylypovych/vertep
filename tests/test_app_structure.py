@@ -83,6 +83,8 @@ def test_all_method_path_contracts_match_the_before_extraction_snapshot():
         ["GET", "/api/modules/self/character-files/{character}/{kind}/{filename}"],  # #651 A1: Characters token only.
         ["POST", "/api/modules/self/character-files/{character}/{kind}/{filename}"],
         ["DELETE", "/api/modules/self/character-files/{character}/{kind}/{filename}"],
+        ["PUT", "/api/modules/self/character-files/{character}/{kind}/{filename}"],
+        ["PATCH", "/api/modules/self/character-files/{character}/{kind}/{filename}"],
         ["PUT", "/api/settings/share"],
         ["GET", "/api/settings/request-limit"],  # 0.0.5.49: request size limit (Settings → Загальне).
         ["PUT", "/api/settings/request-limit"],

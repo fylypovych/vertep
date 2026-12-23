@@ -204,6 +204,64 @@ def _caller_module(request: Request, registry):
     return instance
 
 
+# Only the lifecycle's synchronous migration window may use these two
+# Characters-owned endpoints before the application is ACTIVE. Other module
+# permissions and the public API remain gated by READY.
+_character_migration_lock = threading.Lock()
+_character_migration_candidate = None
+
+
+def migrate_character_files(instance) -> None:
+    from contextlib import contextmanager
+
+    @contextmanager
+    def migration_window():
+        global _character_migration_candidate
+        with _character_migration_lock:
+            if _character_migration_candidate is not None:
+                raise RuntimeError("Characters storage migration already running")
+            _character_migration_candidate = instance
+        try:
+            yield
+        finally:
+            with _character_migration_lock:
+                _character_migration_candidate = None
+
+    with migration_window():
+        response = httpx.post(
+            f"{instance.endpoint}/migration/shared-storage",
+            headers={"x-vertep-module-token": issue_token(instance.module_id, instance.node_id),
+                     "x-vertep-caller": "core"},
+            timeout=300,
+        )
+        if response.status_code != 200 or response.json().get("verified") is not True:
+            raise RuntimeError("Characters storage migration failed")
+
+
+def character_migration_caller(request, registry):
+    candidate = _character_migration_candidate
+    token = request.headers.get("x-vertep-module-token", "")
+    if candidate is not None and token_identity(token) == ("characters", candidate.node_id):
+        # A stale/withdrawn candidate cannot keep exercising the migration window.
+        for instance in registry.instances("characters"):
+            if (instance.node_id == candidate.node_id and
+                    instance.manifest.version == candidate.manifest.version and
+                    instance.endpoint == candidate.endpoint and instance.reported_ready and
+                    all(reason.startswith("lifecycle_") for reason in instance.reasons)):
+                return instance
+    return None
+
+
+def character_migration_profile(caller, character):
+    response = httpx.get(
+        f"{caller.endpoint}/characters/{character}",
+        headers={"x-vertep-module-token": issue_token(caller.module_id, caller.node_id),
+                 "x-vertep-caller": "core"},
+        timeout=10,
+    )
+    return response.status_code, response.json()
+
+
 def _route_matches(declared: list[str], path: str) -> bool:
     for route in declared:
         pattern = "".join(r"[^/]+" if part.startswith("{") else re.escape(part)
@@ -530,7 +588,7 @@ def module_observability(request: Request):
 def module_database(request: Request):
     """Credentials of the module's own schema/role only (#494); LAB has none (#491)."""
     registry = _registry()
-    caller = _caller_module(request, registry)
+    caller = character_migration_caller(request, registry) or _caller_module(request, registry)
     if caller is None:
         audit("module.database", "denied", reason="no_module_token")
         raise HTTPException(401, "Module token is not valid")

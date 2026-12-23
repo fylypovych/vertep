@@ -94,3 +94,55 @@ test('картка персонажа: «Перенести в канон» і �
   await expect.poll(() => calls).toEqual([`${CH}/memory/acquired/a1/canon`]);
   await expect(page.getByTestId('memory-unavailable')).toContainText('модуль Characters не працює');
 });
+
+test('shared Knowledge is attached by source ID and blocked physical deletion is explained in the UI', async ({ page }) => {
+  const cp = '/api/modules/characters/v1/characters';
+  const calls: unknown[] = [];
+  const original = {source_id:'src-own',title:'Original',source_type:'text',rights_status:'owned',page_count:1,file_path:'knowledge/hero/src-own.txt',linked:false};
+  const donor = {source_id:'src-donor',title:'Donor book',source_type:'text',rights_status:'owned',page_count:1,file_path:'knowledge/donor/src-donor.txt',linked:false};
+  let attached = false;
+  let detached = false;
+  await page.addInitScript(() => { localStorage.setItem('vertep_ui_version','mc'); });
+  await page.route('**/api/**', route => {
+    const req = route.request();
+    const url = new URL(req.url());
+    const p = url.pathname;
+    if (p === '/api/session') return route.fulfill({json:{authenticated:true,user:'admin',role:'admin'}});
+    if (p === '/api/setup') return route.fulfill({json:{configured:true}});
+    if (p === CH) return route.fulfill({json:character});
+    if (p === cp) return route.fulfill({json:[character,{id:'donor',name:'Donor',owner_brand_id:'vertep',active:true}]});
+    if (p === cp + '/donor/knowledge/sources') return route.fulfill({json:[donor]});
+    if (p === CH + '/knowledge/sources') {
+      if (req.method() === 'POST') {
+        calls.push(req.postDataJSON());
+        detached = !!req.postDataJSON().unlink_source_id;
+        attached = !detached;
+        return route.fulfill({json:{}});
+      }
+      return route.fulfill({json:attached ? [original,{...donor,source_id:'src-linked',linked:true}] : detached ?
+        [original,{...donor,source_id:'src-linked',linked:false,rights_status:'revoked',file_path:null,quarantine_reason:'deleted: linked source detached'}] : [original]});
+    }
+    if (p === CH + '/knowledge/sources/src-own' && req.method() === 'DELETE') {
+      return route.fulfill({status:409,json:{error:'Knowledge file is linked to another source or character'}});
+    }
+    return route.fulfill({json:[]});
+  });
+  await activeModules(page);
+  await page.goto('/mc/characters/hero?brand=vertep');
+  await page.getByRole('tab',{name:"Пам'ять"}).click();
+  const mem = page.getByTestId('character-memory');
+  await mem.getByTestId('memory-link-picker').click();
+  await mem.getByTestId('memory-link-character').selectOption('donor');
+  await mem.getByTestId('memory-link-source').selectOption('src-donor');
+  await mem.getByTestId('memory-link-submit').click();
+  await expect(mem.getByTestId('memory-source')).toHaveCount(2);
+  expect(calls[0]).toEqual({link_character_id:'donor',link_source_id:'src-donor'});
+  await mem.getByTestId('memory-delete-source').click();
+  await page.getByRole('dialog').getByRole('button',{name:'Видалити'}).click();
+  await expect(mem.getByTestId('memory-message')).toContainText('Файл використовується іншим персонажем');
+  await mem.getByTestId('memory-detach').click();
+  await page.getByRole('dialog').getByRole('button',{name:'Від’єднати'}).click();
+  await expect(mem.getByTestId('memory-source').filter({hasText:'Donor book'})).toContainText('Від’єднано');
+  await expect(mem.getByTestId('memory-detach')).toHaveCount(0);
+  expect(calls[1]).toEqual({unlink_source_id:'src-linked'});
+});

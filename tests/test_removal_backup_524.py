@@ -44,7 +44,7 @@ class BackupRuntime(Runtime):
         service = copy.deepcopy(self.containers["own"])
         service["Id"] = "backup"
         service["Config"]["Labels"]["com.docker.compose.service"] = "backup-service"
-        service["Mounts"] = []
+        service["Mounts"] = [{"Type": "bind", "Source": str(root / "backups"), "Destination": "/data/backups"}]
         self.containers["backup"] = service
         self.networks["private"]["Containers"]["backup"] = {}
         self.snapshot = None
@@ -210,6 +210,39 @@ def test_partial_removal_reports_what_remained_and_the_journal(install, capsys, 
     assert "Лишилося" in output and str(host.root / "operator-notes.txt") in output
     assert (host.root / "operator-notes.txt").read_text() == "not Vertep"
     assert not (host.root / "config").exists() and not (host.root / "storage").exists()
+
+
+def test_651_removal_reads_snapshot_from_new_shared_backup_mount(install, monkeypatch):
+    host, runtime = install
+    share = host.system / "vertep_share/system/backups"
+    share.mkdir(parents=True)
+    (share / "existing.vtbackup").write_bytes(b"not owned by removal")
+    runtime.containers["backup"]["Mounts"][0]["Source"] = str(share)
+    _backup_env(monkeypatch, host.root)
+    monkeypatch.setenv("BACKUP_ROOT", str(share))
+    runtime.snapshot = backup_service._removal_snapshot
+    # The helper verifies a PostgreSQL dump in a full backup; use the standard
+    # test-only deterministic command to create it without touching any DB here.
+    pg_dump = share / "test.dump"
+    monkeypatch.setenv("BACKUP_PG_DUMP_PATH", str(pg_dump))
+    command = __import__("shlex").join([sys.executable, "-c", f"from pathlib import Path; Path({str(pg_dump)!r}).write_bytes(b'dump')"])
+    monkeypatch.setenv("BACKUP_PG_DUMP_CMD", command)
+    plan = r.plan(host, True, "delete")
+    assert "config/backup.key" in plan["preserve_files"]
+    assert any(str(share) in item for item in plan["retained"])
+    saved = r.create_backup(host, "full")
+    assert (saved / "backup.key").read_text() == KEY
+    assert len(list(saved.glob("*.vtbackup"))) == 1
+    assert not list((host.root / "backups").iterdir())
+    assert [item.name for item in share.iterdir()] == ["existing.vtbackup"]
+    assert (share / "existing.vtbackup").read_bytes() == b"not owned by removal"
+
+
+def test_651_removal_refuses_unknown_backup_bind(install):
+    host, runtime = install
+    runtime.containers["backup"]["Mounts"][0]["Source"] = str(host.system / "foreign")
+    with pytest.raises(RuntimeError, match="не підтверджено"):
+        r.create_backup(host, "full")
 
 
 @pytest.mark.parametrize("scope", ["full", "db"])

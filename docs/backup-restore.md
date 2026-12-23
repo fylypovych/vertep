@@ -4,7 +4,7 @@
 
 ## Що зберігається
 
-Повний склад: PostgreSQL (обов'язковий dump — пропуск dump не може завершитися успіхом), Redis, конфігурація, encrypted secrets, потрібний runtime state, а зі спільної теки — `/vertep_share/library` і `/vertep_share/assets` (персонажі, бренди, workflow). Робочі файли job (`work/`) і моделі (`models/`) у копію не входять: перші тимчасові, другі можна завантажити знову (рішення власника 04.12.2026, #573). Inventory архіву підтверджує фактичний склад включно з БД. Порожні каталоги відновлюються як порожні.
+Повний склад: PostgreSQL (обов'язковий dump — пропуск dump не може завершитися успіхом), Redis, конфігурація й encrypted secrets (`/opt/vertep/config`), спільні файлові джерела `/vertep_share/library`, `knowledge`, `ai/workflows`, `system/storage`, `system/sprites` (#651). Metadata модулів є у PostgreSQL dump. Не копіюються `system/backups`, `system/logs`, `tmp_work`, `ai/models` та `inbox`. Inventory архіву підтверджує фактичний склад включно з БД. Порожні каталоги відновлюються як порожні. Архів ще включає legacy `assets` для сумісності зі старими імпортованими даними; нові файли Characters належать `library` та `knowledge`.
 
 Архів, який створюється перед видаленням модуля (незашифрований, лише для адміністратора), — окремий механізм і system backup не замінює ([Module Contract §16](architecture/contracts/module_contract.md)).
 
@@ -22,19 +22,25 @@
 
 Production `backup-service` отримує `BACKUP_ROOT=/data/backups` через
 `deploy/docker-compose.yml`, який входить у runtime bundle для інсталяції та
-оновлення. Bind mount `./backups:/data/backups` зберігає snapshot і receipt у
-`/opt/vertep/backups` за стандартного installation root. Root filesystem залишається
+оновлення. Bind mount `/vertep_share/system/backups:/data/backups` зберігає snapshot і receipt
+у `/vertep_share/system/backups`. Root filesystem залишається
 `read_only: true`; `/health` перевіряє фактичний запис тимчасового файла та повертає
 HTTP 503, якщо каталог неможливо створити або використати для запису.
 Ключ читається з `/run/secrets/backup_encryption_key`.
 
-Міграція наявних snapshot у host-каталозі не потрібна: штатне оновлення має
-застосувати новий Compose та пересоздати контейнер. Самого restart зі старою
-конфігурацією недостатньо. Копії з нестандартного старого `BACKUP_ROOT` потрібно
-окремо перенести зі збереженням receipt перед видаленням старого контейнера.
+До перемикання на нові mounts штатне оновлення має перевірити перенесення
+legacy snapshot і receipt в `/vertep_share/system/backups` зі збереженням
+старих даних протягом відкатного періоду, застосувати новий Compose та
+перестворити контейнер. Сам факт існування каталогу не підтверджує перенесення.
+Самого restart зі старою конфігурацією недостатньо. У старих snapshot з
+окремими мітками `storage` і `system-storage` обидва дерева відновлюються
+в канонічний `system/storage`; суперечливі файли за однаковим шляхом
+блокують відновлення до зміни БД та робочих файлів.
 
 Аудит writable paths: snapshot і тимчасові файли restore використовують
-`BACKUP_ROOT`; відновлення джерел пише в змонтовані `/data/config`, `/data/storage`, `/vertep_share/library` і `/vertep_share/assets`.
+`BACKUP_ROOT`; відновлення джерел пише в змонтовані `/data/config`, `/data/storage`
+(хост `system/storage`), `/vertep_share/library`, `/vertep_share/knowledge`,
+`/vertep_share/ai/workflows`, `/vertep_share/system/sprites` і legacy `/vertep_share/assets`.
 Backup Service має writable tmpfs `/tmp` (512 MiB) для обмежених тимчасових
 операцій. PostgreSQL dump та матеріали відновлення БД пишуться на файловий
 розділ резервних копій (`BACKUP_ROOT`), а не в tmpfs; для них потрібен вільний
@@ -56,8 +62,14 @@ mounts.
 `vertep remove` пропонує копію `full`/`db`/`none` ([removal](removal.md#резервна-копія-перед-видаленням)) і зберігає її з ключем шифрування в `/var/backups/vertep/<snapshot_id>/` поза інсталяцією. Відновлення після повторної інсталяції на тому самому сервері:
 
 1. Перед bootstrap: `install -d -m 0700 <root>/config && install -m 0600 /var/backups/vertep/<snapshot_id>/backup.key <root>/config/backup.key` — нова інсталяція використовує той самий ключ, решта стану лишається чистою (майстер першого запуску).
-2. Після майстра: скопіювати `<snapshot_id>.vtbackup*` і `<snapshot_id>.json` у `<root>/backups/`.
+2. Після майстра: скопіювати `<snapshot_id>.vtbackup*` і `<snapshot_id>.json` у `/vertep_share/system/backups/`.
 3. Адмін-панель → snapshot → відновлення з підтвердженням; post-restore health обов'язкова.
+
+CLI видалення зчитує нову копію з перевіреного mount Backup Service (legacy
+`<root>/backups` або `/vertep_share/system/backups`) і переносить її за межі
+інсталяції лише після повторної перевірки. Наявні копії на спільному диску
+не вважаються власністю installation root тільки через bind mount: вони та
+їх ключ лишаються поза автоматичним видаленням, про що повідомляється у плані.
 
 Без старого ключа копію розшифрувати неможливо. Копія «лише БД» не повертає файли сховища: зашифровані секрети БД, що залежать від файлів `config` старої інсталяції, після такого відновлення можуть бути недоступні.
 
@@ -74,17 +86,10 @@ mounts.
 - Pre-update backup — частина `update-system.md`.
 - Користувацькі `characters/brands/workflows` переносяться зі старого ephemeral root до його заміни; видалені користувачем записи seed не повертає.
 
-### Підготовчий етап #651 (до узгодженого перемикання сховища)
+### Контракт відновлення спільного сховища #651
 
-Власник погодив цільові джерела: `config`, `library`, `knowledge`,
-`ai/workflows`, `system/storage` і `system/sprites`. Не копіюються
-`system/backups`, `system/logs`, `tmp_work`, `ai/models` та `inbox`.
-
-До завершення міграції Compose додатково монтує нові джерела в backup-service,
-але зберігає старі мітки `storage` і `assets`. Модульні metadata містяться у
-схемах PostgreSQL; **файли, які ще перебувають у власних Docker volume модулів,
-не потрапляють у ці файлові джерела**. Нові shared references і Knowledge
-Characters 0.0.4.27 потрапляють у `library` та `knowledge`, а metadata —
-у PostgreSQL dump. Не вважати backup/restore всіх старих персонажів
-доведеним до автоматичного перенесення volume та перевірки відкату.
-Старі оригінали на етапі міграції не видаляються.
+Нові references і Knowledge записуються через CORE Gateway, а БД модуля містить лише metadata.
+Перевірка повної копії охоплює видалення reference, джерела Knowledge та його чанків,
+відновлення файлових джерел і реального PostgreSQL, повторне отримання контрольних SHA-256,
+створення нового завдання генерації з відновленим reference. GPU-рендер та стендове приймання
+виконуються окремо за відповідним `ir`.

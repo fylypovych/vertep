@@ -117,6 +117,9 @@ def share_root(tmp_path_factory):
     (root / "inbox").mkdir(parents=True)
     (root / ".vertep" / "tmp").mkdir(parents=True)
     (root / "system" / "storage").mkdir(parents=True)
+    (root / "knowledge" / "hero").mkdir(parents=True)
+    (root / "ai" / "models" / "ollama").mkdir(parents=True)
+    (root / "tmp_work" / "jobs" / "job1").mkdir(parents=True)
 
     # Create brand directories before writing files
     (root / "assets" / "brands" / "brand-a").mkdir(parents=True)
@@ -134,6 +137,10 @@ def share_root(tmp_path_factory):
     (root / "work" / "jobs" / "job1" / "final" / "video.mp4").write_bytes(b"work-content")
     (root / "models" / "ollama" / "model.bin").write_bytes(b"model-content")
     (root / ".vertep" / "secret.txt").write_text("secret")
+    (root / "knowledge" / "hero" / "book.txt").write_text("knowledge")
+    (root / "ai" / "models" / "ollama" / "model.bin").write_bytes(b"model")
+    (root / "tmp_work" / "jobs" / "job1" / "video.mp4").write_bytes(b"work")
+    (root / "system" / "storage" / "private.txt").write_text("private")
 
     return root
 
@@ -332,35 +339,20 @@ def test_admin_reads_entire_share(samba_container):
     assert rc == 0, f"Admin cannot list root: {err}"
     assert "library" in out
     assert "inbox" in out
-    assert "assets" in out
-    assert "work" in out
-    assert "models" in out
-    assert "system" not in out  # #651: service data never leaves through SMB
-
-    # Read from library
-    rc, out, err = smbclient(host, share, admin["login"], admin["password"],
-                             "get library/test-video.mp4 -", port)
-    assert rc == 0, f"Admin cannot read library: {err}"
-
-    # Read from assets/brands/brand-a
-    rc, out, err = smbclient(host, share, admin["login"], admin["password"],
-                             "get assets/brands/brand-a/logo.png -", port)
-    assert rc == 0, f"Admin cannot read brand-a: {err}"
-
-    # Read from assets/brands/brand-b
-    rc, out, err = smbclient(host, share, admin["login"], admin["password"],
-                             "get assets/brands/brand-b/logo.png -", port)
-    assert rc == 0, f"Admin cannot read brand-b: {err}"
-
-    # Read from work
-    rc, out, err = smbclient(host, share, admin["login"], admin["password"],
-                             "get work/jobs/job1/final/video.mp4 -", port)
-    assert rc == 0, f"Admin cannot read work: {err}"
-
-    # Read from models
-    rc, out, err = smbclient(host, share, admin["login"], admin["password"],
-                             "get models/ollama/model.bin -", port)
-    assert rc == 0, f"Admin cannot read models: {err}"
+    for allowed in ("knowledge", "ai", "tmp_work"):
+        assert allowed in out
+    for denied in ("system", "assets", "models", "work", "opt"):
+        if denied == "work":
+            continue  # tmp_work includes this substring; explicit access check below
+        assert denied not in out
+    for permitted in ("library/test-video.mp4", "knowledge/hero/book.txt",
+                      "ai/models/ollama/model.bin", "tmp_work/jobs/job1/video.mp4"):
+        rc, out, err = smbclient(host, share, admin["login"], admin["password"], f"get {permitted} -", port)
+        assert rc == 0, f"Admin cannot read {permitted}: {err}"
+    for denied in ("assets/brands/brand-a/logo.png", "work/jobs/job1/final/video.mp4",
+                   "models/ollama/model.bin", "system/storage/private.txt"):
+        rc, out, err = smbclient(host, share, admin["login"], admin["password"], f"get {denied} -", port)
+        assert rc != 0, f"Admin unexpectedly accessed {denied}"
 
     # .vertep should be hidden (veto files)
     rc, out, err = smbclient(host, share, admin["login"], admin["password"],
@@ -412,6 +404,8 @@ def test_moderator_reads_own_brands_only(samba_container):
     assert "inbox" not in out
     assert "work" not in out
     assert "models" not in out
+    for denied in ("knowledge", "ai", "tmp_work", "system"):
+        assert denied not in out
 
     # List library - should only see brand-a
     rc, out, err = smbclient(host, share, mod_a["login"], mod_a["password"], "cd library; ls", port)
@@ -535,8 +529,9 @@ def test_dynamic_access_updates_on_role_change(samba_container):
     # Now moderator (promoted to admin) should see everything
     rc, out, err = smbclient(host, share, mod_a["login"], mod_a["password"], "ls", port)
     assert rc == 0
-    assert "work" in out, "Promoted admin should see work/"
-    assert "models" in out, "Promoted admin should see models/"
+    assert "tmp_work" in out, "Promoted admin should see tmp_work/"
+    assert "ai" in out and "knowledge" in out
+    assert "models" not in out and "assets" not in out
     assert "inbox" in out, "Promoted admin should see inbox/"
 
     # And should be able to write

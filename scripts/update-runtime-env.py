@@ -7,6 +7,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -240,6 +241,79 @@ def sync_deployment_catalog(root: Path, release: Path) -> None:
     if not _catalog_valid((release / CATALOG).read_bytes(), metadata, manifest):
         raise ValueError("effective deployment catalog differs from the signed release")
 
+STORAGE_LAYOUT_MARKER = "# vertep-storage-layout: 651"
+
+
+def _target_storage_layout(release: Path) -> bool:
+    compose = release / "docker-compose.yml"
+    return compose.is_file() and STORAGE_LAYOUT_MARKER in compose.read_text(encoding="utf-8")
+
+
+def _quiesce_storage_writers(root: Path, release: Path) -> None:
+    """Stop the signed Compose project's file writers; keep DB/Redis and update lease."""
+    compose = ["docker", "compose", "--env-file", str(root / ".env"), "-f",
+               str(release / "docker-compose.yml")]
+    _, values = read_env(root / ".env")
+    gpu = values.get("GPU_VENDOR")
+    if gpu in {"amd", "nvidia"} and (release / f"docker-compose.{gpu}.yml").is_file():
+        compose += ["-f", str(release / f"docker-compose.{gpu}.yml")]
+    result = subprocess.run(compose + ["ps", "--status", "running", "--services"],
+                            capture_output=True, text=True, timeout=120, check=True)
+    writers = sorted(set(result.stdout.split()) - {"postgres", "redis"})
+    if writers:
+        subprocess.run(compose + ["stop", *writers], timeout=600, check=True)
+    remaining = subprocess.run(compose + ["ps", "--status", "running", "--services"],
+                               capture_output=True, text=True, timeout=120, check=True)
+    if set(remaining.stdout.split()) - {"postgres", "redis"}:
+        raise RuntimeError("Shared storage writers did not stop")
+
+
+def sync_host_storage_layout(root: Path, release: Path, *, bootstrapping: bool = False) -> None:
+    """Bridge from installed pre-cutover launchers via their signed updater hook.
+
+    Their rollback also invokes this installed updater before replacing it with
+    the old version, so the model rename can always be reversed first.
+    """
+    state_path = root / "config" / "storage-layout-651.json"
+    target = _target_storage_layout(release)
+    if not target and not state_path.exists():
+        return
+    state = json.loads(state_path.read_text()) if state_path.exists() else {}
+    if target and state.get("phase") == "verified":
+        return
+    if not target and state.get("phase") not in {"copying", "verified"}:
+        return
+    # The migration helpers travel in the signed runtime; during rollback use
+    # the installed copy from this release, not the pre-651 target's code.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from core.storage_migration import migrate_host_layout, rollback_host_layout
+    share = Path(os.getenv("VERTEP_SHARE_ROOT", "/vertep_share"))
+    if target:
+        prior = root
+        activation = root / ".activation.json"
+        if activation.is_file():
+            previous = json.loads(activation.read_text(encoding="utf-8")).get("previous")
+            if previous:
+                prior = (root / previous).resolve(strict=True)
+                if prior.parent != root.resolve() / "releases":
+                    raise ValueError("Invalid previous release for storage migration")
+        source_version = prior.name if prior != root else "flat"
+        # Bootstrap copies the signed files before calling this hook. The old
+        # Compose project still has the same service names and no writers can
+        # restart until bootstrap starts it again.
+        if bootstrapping and not (prior / "docker-compose.yml").is_file():
+            prior = release
+        migrate_host_layout(root, share, source_version=source_version, target_version=release.name,
+                            quiesce=lambda: _quiesce_storage_writers(root, prior))
+    else:
+        running_release = root / "releases" / state["target"]
+        if running_release.resolve().parent != root.resolve() / "releases":
+            raise ValueError("Invalid migration release")
+        if not (running_release / "docker-compose.yml").is_file():
+            running_release = root
+        rollback_host_layout(root, share, quiesce=lambda: _quiesce_storage_writers(root, running_release))
+
+
 def sync_active_host_worker(root_env: Path, manifest_path: Path, version: str) -> None:
     """Bridge from older launchers, which run the incoming updater but don't sync Worker."""
     root = root_env.absolute().parent
@@ -280,8 +354,18 @@ def sync_active_host_worker(root_env: Path, manifest_path: Path, version: str) -
     # restart. Make its rollback entry point catalog-aware before replacing
     # shared data, including if this apply fails before host runtime sync.
     if updater is not None:
+        if _target_storage_layout(release):
+            helper_path = release / "core/storage_migration.py"
+            helper = helper_path.read_bytes()
+            entry = manifest["files"].get("core/storage_migration.py") or {}
+            if (helper_path.is_symlink() or entry.get("size") != len(helper)
+                    or entry.get("sha256") != hashlib.sha256(helper).hexdigest()
+                    or (root / "core").is_symlink()):
+                raise ValueError("incoming storage migration helper does not match signed release")
+            _write_host_file(root / "core/storage_migration.py", helper)
         _write_host_file(root / "scripts/update-runtime-env.py", updater, mode=0o750)
     sync_deployment_catalog(root, release)
+    sync_host_storage_layout(root, release)
 
 
 def update(root_env: Path, manifest_path: Path, version: str) -> None:
@@ -337,6 +421,12 @@ def update(root_env: Path, manifest_path: Path, version: str) -> None:
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["--bootstrap-storage-layout"]:
+        parser = argparse.ArgumentParser()
+        parser.add_argument("--bootstrap-storage-layout", nargs=2, required=True, type=Path)
+        args = parser.parse_args()
+        sync_host_storage_layout(*args.bootstrap_storage_layout, bootstrapping=True)
+        return
     if sys.argv[1:2] == ["--sync-host-worker"]:
         parser = argparse.ArgumentParser()
         parser.add_argument("--sync-host-worker", nargs=2, required=True, type=Path,
@@ -344,6 +434,7 @@ def main() -> None:
         args = parser.parse_args()
         # Also invoked by the installed launcher during rollback, before it
         # reinstalls the old updater from the selected release.
+        sync_host_storage_layout(*args.sync_host_worker)
         sync_deployment_catalog(*args.sync_host_worker)
         sync_host_worker(*args.sync_host_worker)
         return

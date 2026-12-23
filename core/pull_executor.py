@@ -401,7 +401,7 @@ def _check_local_disk_space(model: str = "") -> None:
             Path("/usr/share/ollama/.ollama/models"),
             Path("/root/.ollama/models"),
             Path.home() / ".ollama" / "models",
-            Path("/vertep_share/models/ollama"),
+            Path("/vertep_share/ai/models/ollama"),
         ]
         check_path = candidates[0]
         for candidate in candidates:

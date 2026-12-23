@@ -1302,11 +1302,16 @@ def test_concealed_knowledge_never_leaks_through_sharing(knowledge_env):
 
 
 def test_shared_files_encrypted_backup_restore_and_reference_consumer(knowledge_env, tmp_path, monkeypatch):
-    """Actual Backup Service archive + PostgreSQL dump/restore, not a file-only mock."""
-    import os
+    """#651 AC5: encrypted roundtrip of target filesystem + real PostgreSQL + generation inputs."""
     import shutil
+    import tarfile
+    import yaml
     from fastapi.testclient import TestClient
-    from modules.characters import characters_logic as cl, file_storage
+    from core import character_references, configuration
+    from core.api.job_helpers.scene_tasks import reference_task_fields
+    from core.pipeline import JobStore
+    from core.repository import MemoryRepository
+    from modules.characters import file_storage
     from modules.characters.knowledge_logic import CharacterKnowledgeStore
     from services import backup_service
 
@@ -1320,15 +1325,45 @@ def test_shared_files_encrypted_backup_restore_and_reference_consumer(knowledge_
     ref = module.upload_reference(hero, "brand-a", png)
     book = b"knowledge restored exactly"
     kstore = CharacterKnowledgeStore(module.characters_root)
-    source = kstore.register_source(hero, {"title": "book", "content": book.decode(), "rights_status": "owned"},
-                                    actor="admin", actor_brand="brand-a", actor_role="admin")
-    config = tmp_path / "backup-config"
-    config.mkdir()
+    who = {"actor": "admin", "actor_brand": "brand-a", "actor_role": "admin"}
+    source = kstore.register_source(hero, {"title": "book", "content": book.decode(), "rights_status": "owned"}, **who)
+    # Exercise the actual extraction and stored chunks; deletion removes data from
+    # the live schema, so the restore must recover both metadata and chunk rows.
+    extraction = extract_document(data=book, source_type="text")
+    assert kstore.ingest_chunks(hero, source["source_id"], extraction, **who)["ingested"] >= 1
+    before_chunks = kstore.list_chunks(hero, source["source_id"], actor_brand="brand-a", actor_role="admin")
+    assert before_chunks
+    share = env["shared_root"]
+    config = Path(__import__("os").environ["CONFIG_ROOT"])
+    targets = {
+        "/data/config": config, "/data/storage": share / "system/storage",
+        "/vertep_share/library": share / "library", "/vertep_share/assets": share / "assets",
+        "/vertep_share/knowledge": share / "knowledge", "/vertep_share/ai/workflows": share / "ai/workflows",
+        "/vertep_share/system/storage": share / "system/storage",
+        "/vertep_share/system/sprites": share / "system/sprites",
+    }
+    compose = yaml.safe_load((Path(__file__).parents[1] / "deploy/docker-compose.yml").read_text())
+    configured = compose["services"]["backup-service"]["environment"]["BACKUP_SOURCES"]
+    sources = {label: targets[container_path] for label, container_path in
+               (entry.split(":", 1) for entry in configured.split(","))}
+    assert len(set(sources.values())) == len(sources), "do not archive the new system storage twice"
+    included = {}
+    for label, folder in sources.items():
+        folder.mkdir(parents=True, exist_ok=True)
+        sentinel = folder / "ac5-example.bin"
+        payload = label.encode()
+        sentinel.write_bytes(payload)
+        included[sentinel] = payload
+    excluded = [share / suffix / "excluded.bin" for suffix in
+                ("system/backups", "system/logs", "tmp_work", "ai/models", "inbox")]
+    for sentinel in excluded:
+        sentinel.parent.mkdir(parents=True, exist_ok=True)
+        sentinel.write_bytes(b"not part of backup")
     dsn = urlparse(env["dsn"])
     for key, value in {
-        "BACKUP_ROOT": str(tmp_path / "backups"),
-        "BACKUP_SOURCES": f"config:{config},library:{env['shared_root'] / 'library'},knowledge:{env['shared_root'] / 'knowledge'}",
-        "BACKUP_ENCRYPTION_KEY": base64.b64encode(b"k"*32).decode(),
+        "BACKUP_ROOT": str(share / "system/backups"),
+        "BACKUP_SOURCES": ",".join(f"{label}:{folder}" for label, folder in sources.items()),
+        "BACKUP_ENCRYPTION_KEY": base64.b64encode(b"k" * 32).decode(),
         "BACKUP_PG_DUMP_PATH": str(tmp_path / "pg.dump"),
         "BACKUP_REMOTE_CMD": "", "BACKUP_REDIS_DUMP_CMD": "", "BACKUP_CORE_URL": "", "CORE_ADDRESS": "",
         "POSTGRES_HOST": dsn.hostname, "POSTGRES_PORT": str(dsn.port), "POSTGRES_DB": unquote(dsn.path[1:]),
@@ -1339,25 +1374,61 @@ def test_shared_files_encrypted_backup_restore_and_reference_consumer(knowledge_
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("BACKUP_ADMISSION_CONFIG_ROOT", str(config))
     backup = TestClient(backup_service.app)
-    snap = backup.post("/snapshots", json={"job_id":"shared-files-test"})
+    snap = backup.post("/snapshots", json={"job_id": "shared-files-test"})
     assert snap.status_code == 200, snap.text
     sid = snap.json()["snapshot_id"]
+    assert backup_service.verify_snapshot(sid, "full")["verified"]
+    # Check decrypted inventory against each actual mount, including excluded roots.
+    snapfile = share / "system/backups" / snap.json()["file"]
+    archive_path = tmp_path / "inventory.tar.gz"
+    backup_service._decrypt(snapfile, archive_path, backup_service._key())
+    with tarfile.open(archive_path) as archive:
+        assert set(sources) | {"db"} >= {item.split("/", 1)[0] for item in archive.getnames()}
+        assert "db/postgres.dump" in archive.getnames()
+        assert all(f"{label}/ac5-example.bin" in archive.getnames() for label in sources)
+        assert not any(name.endswith("excluded.bin") for name in archive.getnames())
+    for sentinel in included:
+        sentinel.unlink()
+    for sentinel in excluded:
+        sentinel.write_bytes(b"post-snapshot data")
     module.delete_reference(hero, "brand-a", ref["filename"])
-    kstore.apply_revocation(hero, {"target_type":"source","target_id":source["source_id"],"action":"delete","reason":"test"},
-                            actor="admin", actor_brand="brand-a", actor_role="admin")
+    kstore.apply_revocation(hero, {"target_type": "source", "target_id": source["source_id"],
+                                   "action": "delete", "reason": "test"}, **who)
     assert module.read_reference(hero, ref["filename"]) is None
-    assert not (env["shared_root"] / source["file_path"]).exists()
+    assert not (share / source["file_path"]).exists()
+    assert not kstore.list_chunks(hero, source["source_id"], actor_brand="brand-a", actor_role="admin")
     challenge = backup.post(f"/snapshots/{sid}/restore")
     assert challenge.status_code == 200, challenge.text
-    restored = backup.post(f"/snapshots/{sid}/restore/confirm", params={"token":challenge.json()["confirmation_token"]})
+    restored = backup.post(f"/snapshots/{sid}/restore/confirm", params={"token": challenge.json()["confirmation_token"]})
     assert restored.status_code == 200, restored.text
     assert restored.json()["status"] == "done"
-    # This is the same module read consumed by CORE's generation reference path.
-    assert module.read_reference(hero, ref["filename"]) == png
+    assert all(path.read_bytes() == payload for path, payload in included.items())
+    assert all(path.read_bytes() == b"post-snapshot data" for path in excluded)
     metadata = kstore.get_source(hero, source["source_id"], actor_brand="brand-a", actor_role="admin")
     assert metadata["sha256"] == hashlib.sha256(book).hexdigest()
     assert file_storage.read(hero, "knowledge", metadata["file_path"].split("/")[-1],
                              metadata["sha256"], metadata["size_bytes"]) == book
+    assert kstore.list_chunks(hero, source["source_id"], actor_brand="brand-a", actor_role="admin") == before_chunks
+    # Create a NEW generation job after restore: production CORE captures verified
+    # bytes via the live Characters Gateway, pins those inputs, and dispatches the
+    # image workflow. This isn't a direct module read or a fixture of the old bytes.
+    profile = configuration.load_character(None, hero)
+    store = JobStore(str(tmp_path / "generation-jobs"), MemoryRepository())
+    job = store.create("restored generation", hero, 5, brand_id="brand-a", profile=profile)
+    fields = reference_task_fields(hero, "workflows/image/demo.json", "image", job=job)
+    assert fields["character_references"] == [{"filename": ref["filename"], "sha256": ref["sha256"]}]
+    assert character_references.job_reference_bytes(job, ref["filename"]) == png
+    from core.state import store as core_store
+    from tests.media_harness import node_worker_headers
+    monkeypatch.setitem(core_store.jobs, job.job_id, job)
+    worker = core_store.workers["gpu-node"]
+    monkeypatch.setitem(worker, "current_job", job.job_id)
+    monkeypatch.setitem(worker, "current_task", "restore-ac5-image")
+    response = env["api"].get(f"/api/tasks/restore-ac5-image/character-references/{ref['filename']}",
+                              headers={**node_worker_headers("gpu-node"), "x-vertep-node": "gpu-node"})
+    assert response.status_code == 200, response.text
+    assert hashlib.sha256(response.content).hexdigest() == ref["sha256"]
+    assert response.content == png
 
 
 def test_old_knowledge_volume_migration_checks_bytes_and_preserves_original(knowledge_env):
@@ -1403,3 +1474,123 @@ def test_deleting_a_character_removes_its_shared_files_so_the_id_can_be_reused(k
             store.register_source(hero, {"title": "empty", "content": ""}, **who)
         module.delete_character(hero, "brand-a")
         assert not [p for p in env["shared_root"].rglob("*") if p.is_file() and hero in p.parts]
+
+
+def test_651_link_existing_book_and_block_physical_deletion(knowledge_env):
+    env = knowledge_env
+    for hero in ("book-owner", "book-user"):
+        assert _mod_call(env, "POST", "/characters?brand_id=brand-a",
+                         body=complete_profile(hero))[0] == 201
+    route = "/characters/book-owner/knowledge/sources"
+    status, original = _mod_call(env, "POST", route+"?brand_id=brand-a",
+                                 body={"title": "book", "content": "shared document", "rights_status": "owned"})
+    assert status == 201, original
+    before = list((env["shared_root"] / "knowledge").rglob("*.txt"))
+    target = "/characters/book-user/knowledge/sources"
+    status, linked = _mod_call(env, "POST", target+"?brand_id=brand-a",
+                               body={"link_character_id": "book-owner", "link_source_id": original["source_id"]})
+    assert status == 201, linked
+    assert linked["linked"] and linked["file_path"] == original["file_path"]
+    assert linked["sha256"] == original["sha256"]
+    assert list((env["shared_root"] / "knowledge").rglob("*.txt")) == before
+    # Worker extraction arriving after the link is registered is shared only
+    # as chunks. The two character rows retain independent item approvals.
+    assert _mod_call(env, "POST", f"{route}/{original['source_id']}/chunks?brand_id=brand-a",
+                     body={"chunks": [{"content": "shared document"}],
+                           "source_sha256": original["sha256"]})[0] == 201
+    status, shared_chunks = _mod_call(env, "GET", f"{target}/{linked['source_id']}/chunks?brand_id=brand-a")
+    assert status == 200 and len(shared_chunks) == 1
+    assert shared_chunks[0]["content"] == "shared document"
+    assert shared_chunks[0]["source_id"] == linked["source_id"]
+    # A linked recipient must not independently upgrade the physical owner's rights.
+    assert _mod_call(env, "POST", f"{target}/{linked['source_id']}/rights?brand_id=brand-a",
+                     body={"rights_status": "public_domain"})[0] == 409
+    status, _ = _mod_call(env, "POST", "/characters/book-owner/knowledge/revocations?brand_id=brand-a",
+                          body={"target_type": "source", "target_id": original["source_id"], "action": "block",
+                                "reason": "legal hold test", "legal_block": True})
+    assert status == 201
+    status, linked_status = _mod_call(env, "GET", f"{target}/{linked['source_id']}?brand_id=brand-a")
+    assert status == 200 and linked_status["rights_status"] == "quarantined"
+    status, rights = _mod_call(env, "POST", "/characters/book-user/knowledge/verify-rights?brand_id=brand-a",
+                               body={"source_ids": [linked["source_id"]], "purpose": "publish"})
+    assert status == 200 and rights["allowed"] is False
+    for uri, sid in ((route, original["source_id"]), (target, linked["source_id"])):
+        status, _ = _mod_call(env, "DELETE", f"{uri}/{sid}?brand_id=brand-a")
+        assert status == 409
+    assert before[0].read_text() == "shared document"
+    assert _mod_call(env, "POST", target+"?brand_id=brand-a",
+                     body={"unlink_source_id": linked["source_id"]})[0] == 201
+    assert _mod_call(env, "DELETE", f"{route}/{original['source_id']}?brand_id=brand-a")[0] == 200
+    assert not before[0].exists()
+
+
+def test_651_managed_book_update_clears_chunks_and_rejects_stale_extract(knowledge_env):
+    env = knowledge_env
+    assert _mod_call(env, "POST", "/characters?brand_id=brand-a", body=complete_profile("editor"))[0] == 201
+    root = "/characters/editor"
+    api = env["api"]
+    def put(data):
+        response = api.post("/api/files/upload", params={"path": "knowledge/editor/book.txt"},
+                            files={"file": ("book.txt", data)})
+        return response.status_code, response.json()
+    status, first = put(b"older text")
+    assert status == 200, first
+    source_path = root + "/knowledge/sources/" + first["source_id"]
+    status, _ = _mod_call(env, "POST", source_path+"/chunks?brand_id=brand-a",
+                          body={"chunks": [{"content": "older text"}], "source_sha256": first["sha256"]})
+    assert status == 201
+    status, second = put(b"newer text")
+    assert status == 200, second
+    assert (env["shared_root"] / "knowledge/editor/book.txt").read_bytes() == b"newer text"
+    status, registered = _mod_call(env, "GET", source_path+"?brand_id=brand-a")
+    assert status == 200 and registered["sha256"] == hashlib.sha256(b"newer text").hexdigest()
+    assert registered["size_bytes"] == 10 and registered["rights_status"] == "unverified"
+    assert _mod_call(env, "GET", source_path+"/chunks?brand_id=brand-a") == (200, [])
+    assert _mod_call(env, "POST", source_path+"/chunks?brand_id=brand-a",
+                     body={"chunks": [{"content": "older text"}], "source_sha256": first["sha256"]})[0] == 409
+    response = api.post("/api/files/rename", json={"path": "knowledge/editor/book.txt", "name": "new-book.txt"})
+    assert response.status_code == 200, response.text
+    assert not (env["shared_root"] / "knowledge/editor/book.txt").exists()
+    assert _mod_call(env, "GET", source_path+"?brand_id=brand-a")[1]["file_path"] == "knowledge/editor/new-book.txt"
+    response = api.post("/api/files/delete", json={"path": "knowledge/editor/new-book.txt"})
+    assert response.status_code == 200, response.text
+    assert not (env["shared_root"] / "knowledge/editor/new-book.txt").exists()
+
+
+def test_651_managed_reference_renamed_keeps_logical_identity(knowledge_env):
+    env = knowledge_env
+    hero = "reference-manager"
+    assert _mod_call(env, "POST", "/characters?brand_id=brand-a", body=complete_profile(hero))[0] == 201
+    base = f"/characters/{hero}/managed-files?brand_id=brand-a"
+    png = b"\x89PNG\r\n\x1a\n" + b"example"
+    result = env["module"].upload_reference(hero, "brand-a", png)
+    status, receipt = _mod_call(env, "POST", base, body={"kind": "references", "action": "rename",
+                         "filename": result["filename"], "name": "picture.png"})
+    assert status == 200, receipt
+    assert env["module"].read_reference(hero, result["filename"]) == png
+    assert (env["shared_root"] / f"library/brand-a/{hero}/references/picture.png").read_bytes() == png
+    assert env["module"].upload_reference(hero, "brand-a", png) == result
+    assert len(list((env["shared_root"] / f"library/brand-a/{hero}/references").glob("*.png"))) == 1
+    assert _mod_call(env, "POST", base, body={"kind": "references", "action": "delete", "filename": "picture.png"})[0] == 200
+    assert env["module"].read_reference(hero, result["filename"]) is None
+
+
+def test_651_cross_brand_managed_knowledge_requires_reciprocal_policy(knowledge_env):
+    env = knowledge_env
+    assert _mod_call(env, "POST", "/characters?brand_id=brand-a", body=complete_profile("owner"))[0] == 201
+    assert _mod_call(env, "POST", "/characters?brand_id=brand-b", body=complete_profile("partner"))[0] == 201
+    assert _mod_call(env, "POST", "/characters/owner/activate?brand_id=brand-a", body={})[0] == 200
+    defend = lambda: _mod_call(env, "POST", "/characters/owner/managed-files?brand_id=brand-b",
+                                role="moderator", brands="brand-b",
+                                body={"kind": "knowledge", "action": "access"})
+    assert defend()[0] == 403
+    from modules.characters.knowledge_logic import CharacterKnowledgeStore
+    db = CharacterKnowledgeStore(env["files"])
+    db.update_policy("owner", {"shared_with_characters": ["partner"]},
+                     actor="admin", actor_brand="brand-a", actor_role="admin")
+    assert defend()[0] == 403
+    db.update_policy("partner", {"shared_with_characters": ["owner"]},
+                     actor="admin", actor_brand="brand-b", actor_role="admin")
+    assert defend() == (200, {"allowed": True})
+    assert _mod_call(env, "POST", "/characters/owner/managed-files?brand_id=brand-b",
+                     role="moderator", brands="brand-b", body={"kind": "references", "action": "access"})[0] == 403

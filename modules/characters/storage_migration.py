@@ -44,7 +44,7 @@ def _reference_name(data: bytes, digest: str) -> str:
 
 
 @file_storage.serialized
-def migrate_character(root: Path, character: str) -> dict:
+def migrate_character(root: Path, character: str, *, lifecycle: bool = False) -> dict:
     refs = cl.query("SELECT filename, sha256, size FROM character_references "
                     "WHERE character_id = %s AND storage_filename IS NULL ORDER BY filename", (character,))
     books = cl.query("SELECT source_id, file_path, sha256, size_bytes FROM character_knowledge_sources "
@@ -72,6 +72,10 @@ def migrate_character(root: Path, character: str) -> dict:
         conn.autocommit = False
         cursor = conn.cursor()
         try:
+            if lifecycle:
+                # The lifecycle role defaults to read-only while inactive. Only
+                # this verified metadata transaction opts back into writes.
+                cursor.execute("SET TRANSACTION READ WRITE")
             for args in copied_refs:
                 cursor.execute("UPDATE character_references SET storage_filename = %s "
                                "WHERE character_id = %s AND filename = %s AND sha256 = %s AND size = %s "
@@ -92,3 +96,17 @@ def migrate_character(root: Path, character: str) -> dict:
             cursor.close()
             conn.autocommit = old_autocommit
     return {"references": len(copied_refs), "knowledge": len(copied_books)}
+
+@file_storage.serialized
+def migrate_all(root: Path) -> dict:
+    """Fenced lifecycle migration: require every character's verified receipt.
+
+    Old file bytes stay in their volume; the lifecycle's database snapshot
+    restores legacy metadata if any character fails.
+    """
+    refs = books = 0
+    for (character,) in cl.query("SELECT id FROM characters ORDER BY id"):
+        result = migrate_character(root, character, lifecycle=True)
+        refs += result["references"]
+        books += result["knowledge"]
+    return {"verified": True, "references": refs, "knowledge": books}

@@ -2440,7 +2440,7 @@ def test_update_critical_mutations_install_and_canary():
             page.locator("[data-testid='update-rollback-canary']").click()
             page.get_by_role("dialog", name="Відкотити canary").get_by_role("button", name="Підтвердити").click()
 
-        # Issue #362: recovery is admitted only in EMERGENCY, and the UI mirrors
+        # Issue #362: recovery is admitted only in EMERGENCY and RECOVERING, and the UI mirrors
         # the server STATE_OPERATION_POLICY. In NORMAL the control must be
         # disabled; the click wiring is proven in the state that allows it.
         recovery = page.locator("[data-testid='update-recover-normal']")

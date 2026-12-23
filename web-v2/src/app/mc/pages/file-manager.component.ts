@@ -9,7 +9,7 @@ import { I18nService } from '../../core/i18n/i18n.service';
 import { VertepDatePipe } from '../../shared/vertep-date.pipe';
 
 interface Entry { name: string; directory: boolean; size: number; modified: number; writable: boolean; }
-interface Listing { entries: Entry[]; writable: boolean; scopes: string[]; }
+interface Listing { entries: Entry[]; writable: boolean; mkdir_allowed?: boolean; scopes: string[]; }
 type SortKey = 'name' | 'size' | 'modified';
 
 @Component({
@@ -42,15 +42,19 @@ type SortKey = 'name' | 'size' | 'modified';
           }
           @if (busy()) { <span role="status" class="ml-2 text-xs text-muted-foreground">{{ 'Завантаження…' | t }}</span> }
         </nav>
-        @if (writable()) {
+        @if (writable() || mkdirAllowed()) {
           <div class="flex flex-wrap gap-2">
-            <button type="button" class="rounded-lg border border-border px-3 py-1.5 hover:bg-accent disabled:opacity-50"
-                    [disabled]="busy()" (click)="creating.set(true)">{{ 'Створити теку' | t }}</button>
+            @if (mkdirAllowed()) {
+              <button type="button" class="rounded-lg border border-border px-3 py-1.5 hover:bg-accent disabled:opacity-50"
+                      [disabled]="busy()" (click)="creating.set(true)">{{ 'Створити теку' | t }}</button>
+            }
+            @if (writable()) {
             <label class="cursor-pointer rounded-lg bg-primary px-3 py-1.5 font-medium text-primary-foreground focus-within:outline-2 focus-within:outline-offset-2 hover:opacity-90"
                    [class.opacity-50]="busy()">
               {{ 'Завантажити файл' | t }}
               <input type="file" class="sr-only" [disabled]="busy()" (change)="upload($event)" />
             </label>
+            }
           </div>
         }
       </div>
@@ -174,6 +178,7 @@ export class FileManagerComponent implements OnInit {
     return rows;
   });
   readonly writable = signal(false);
+  readonly mkdirAllowed = signal(false);
   readonly busy = signal(false);
   readonly error = signal('');
   readonly pendingDelete = signal<Entry | null>(null);
@@ -209,28 +214,35 @@ export class FileManagerComponent implements OnInit {
       this.scopes.set(result.scopes);
       this.entries.set(result.entries);
       this.writable.set(result.writable);
+      this.mkdirAllowed.set(result.mkdir_allowed ?? result.writable);
       this.pendingDelete.set(null);
       this.renaming.set(null);
       this.creating.set(false);
     } catch (error) {
-      this.error.set((error as Error).message);
+      this.error.set(this.messageFor(error));
     } finally { this.busy.set(false); }
   }
 
-  private async mutate(action: string, body: object, params?: { path: string }) {
+  private messageFor(error: unknown): string {
+    const message = (error as Error).message;
+    return message?.includes('Knowledge file is linked')
+      ? 'Файл використовується іншим персонажем. Спочатку від’єднайте спільне джерело.' : message;
+  }
+
+  private async mutate(action: string, body: object, params?: { path: string; scope: string }) {
     if (this.busy()) return;
     this.busy.set(true);
     this.error.set('');
     try {
       await firstValueFrom(this.http.post('/api/files/' + action, body, { params }));
     } catch (error) {
-      this.error.set((error as Error).message);
+      this.error.set(this.messageFor(error));
       return;
     } finally { this.busy.set(false); }
     await this.navigate(this.scope(), this.path());
   }
   async createFolder() {
-    await this.mutate('mkdir', { path: this.child(this.folderName) });
+    await this.mutate('mkdir', { path: this.child(this.folderName), scope: this.scope() });
     if (!this.error()) this.folderName = '';
   }
   size(bytes: number) {
@@ -238,17 +250,17 @@ export class FileManagerComponent implements OnInit {
     return `${+(bytes / 1024 ** unit).toFixed(1)} ${['B', 'KB', 'MB', 'GB'][unit]}`;
   }
   date(seconds: number) { return seconds ? new Date(seconds * 1000) : null; }
-  rootName(root: string) { return root === 'share' ? '/vertep_share' : '/opt/vertep/' + root; }
+  rootName(root: string) { return root === 'share' ? '/vertep_share' : root === 'opt' ? '/opt/vertep' : '/opt/vertep/' + root; }
   sortBy(key: SortKey) { this.sort.update(sort => ({ key, down: sort.key === key && !sort.down })); }
   startRename(entry: Entry) { this.pendingDelete.set(null); this.renaming.set(entry); this.newName = entry.name; }
   startDelete(entry: Entry) { this.renaming.set(null); this.pendingDelete.set(entry); }
   async confirmRename() {
     const entry = this.renaming();
-    if (entry) await this.mutate('rename', { path: this.child(entry.name), name: this.newName });
+    if (entry) await this.mutate('rename', { path: this.child(entry.name), name: this.newName, scope: this.scope() });
   }
   async confirmDelete() {
     const entry = this.pendingDelete();
-    if (entry) await this.mutate('delete', { path: this.child(entry.name) });
+    if (entry) await this.mutate('delete', { path: this.child(entry.name), scope: this.scope() });
   }
   async upload(event: Event) {
     const input = event.target as HTMLInputElement;
@@ -258,7 +270,7 @@ export class FileManagerComponent implements OnInit {
         !window.confirm(this.i18n.t('Замінити наявний файл?'))) { input.value = ''; return; }
     const form = new FormData();
     form.append('file', file);
-    await this.mutate('upload', form, { path: this.child(file.name) });
+    await this.mutate('upload', form, { path: this.child(file.name), scope: this.scope() });
     input.value = '';
   }
   async download(entry: Entry) {
@@ -275,7 +287,7 @@ export class FileManagerComponent implements OnInit {
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (error) {
-      this.error.set((error as Error).message);
+      this.error.set(this.messageFor(error));
     } finally { this.busy.set(false); }
   }
 }

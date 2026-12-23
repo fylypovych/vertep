@@ -288,6 +288,79 @@ def test_a_failing_migration_rolls_core_back_with_the_database_restored(
         "storage not preserved after rollback"
 
 
+@pytest.mark.parametrize("broken", [False, True], ids=["healthy", "broken-migration"])
+def test_storage_cutover_moves_data_with_the_update_and_back_with_the_rollback(
+        core_installation, signed_update_server, tmp_path, monkeypatch, broken):
+    """#651: CORE of the new release reads the shared layout; a rollback returns the models."""
+    root, state_dir, share = core_installation.root, tmp_path / "update-state", tmp_path / "share"
+    _environment(monkeypatch, root, state_dir)
+    monkeypatch.setenv("VERTEP_SHARE_ROOT", str(share))
+    model = share / "models" / "ollama" / "model.bin"
+    model.parent.mkdir(parents=True)
+    model.write_bytes(b"model")
+    inode = model.stat().st_ino
+    records = (root / "storage" / "records.json").read_bytes()
+    # The container runs as root and this host user does not; production runs both as root.
+    core_installation.compose("exec", "-T", "core", "chmod", "-R", "a+rX", "/data/storage")
+    payload = _core_payload(tmp_path / "release", "0.0.0.2", _release_images(),
+                            {"900_ci_broken.sql": "THIS IS NOT SQL;\n"} if broken else None)
+    (payload / "docker-compose.yml").write_text("# vertep-storage-layout: 651\n" + CORE_COMPOSE.replace(
+        "./storage:/data/storage", "${VERTEP_SHARE_ROOT}/system/storage:/data/storage"), encoding="utf-8")
+    # A signed release also installs its helper for the rollback; this manifest has no file inventory.
+    for target in (payload, root):
+        for name in ("storage_migration.py", "shared_storage.py"):
+            shutil.copyfile(ROOT / "core" / name, target / "core" / name)
+    signed_update_server.publish("0.0.0.2", _archive(payload))
+    assert _agent().process_request(root, state_dir, _request(state_dir, "c" * 32, "update", "0.0.0.2"),
+                                    skip_drain=True) is not broken, _explain(state_dir, core_installation)
+    assert _status(state_dir)["state"] == ("ROLLED_BACK" if broken else "SUCCEEDED"), \
+        _explain(state_dir, core_installation)
+    assert core_installation.healthy() == 200
+    layout = json.loads((root / "config" / "storage-layout-651.json").read_text(encoding="utf-8"))
+    assert layout["phase"] == ("rolled_back" if broken else "verified")
+    moved = share / "ai" / "models" / "ollama" / "model.bin"
+    present, absent = (model, moved) if broken else (moved, model)
+    assert present.stat().st_ino == inode and not absent.exists()
+    assert (root / "storage" / "records.json").read_bytes() == records, "the old copy must stay"
+    mounts = json.loads(_run("docker", "inspect", "--format", "{{json .Mounts}}", core_installation.core_container()))
+    source, = [item["Source"] for item in mounts if item["Destination"] == "/data/storage"]
+    assert Path(source).joinpath("records.json").read_bytes() == records
+    assert Path(source).is_relative_to(root if broken else share)
+
+
+@pytest.mark.parametrize("release", ["healthy", "broken-migration", "broken-postgres"])
+def test_replacing_the_fence_database_keeps_the_update_lease(
+        core_installation, signed_update_server, tmp_path, monkeypatch, release):
+    """The distributed fence lives in the PostgreSQL container that this release recreates."""
+    import sys
+
+    root, state_dir = core_installation.root, tmp_path / "update-state"
+    _environment(monkeypatch, root, state_dir)
+    monkeypatch.setenv("UPDATE_REQUIRE_DISTRIBUTED_FENCE", "true")
+    monkeypatch.setenv("UPDATE_DATABASE_URL",
+                       "postgresql://vertep:ci-consumer-postgres@127.0.0.1:5432/vertep")
+    monkeypatch.setenv("UPDATE_FENCE_CHECK_SECONDS", "0.2")
+    changed = "    command: [\"false\"]\n" if release == "broken-postgres" else "    labels: {ci.changed: \"1\"}\n"
+    monkeypatch.setattr(sys.modules[__name__], "CORE_COMPOSE", CORE_COMPOSE.replace(
+        "    image: ${VERTEP_POSTGRES_IMAGE}\n", "    image: ${VERTEP_POSTGRES_IMAGE}\n" + changed))
+    database = core_installation.compose("ps", "-q", "postgres")
+    migrations = {"900_ci_release_marker.sql": "CREATE TABLE ci_release_marker(version text);\n"}
+    if release == "broken-migration":
+        migrations["901_ci_broken.sql"] = "THIS IS NOT SQL;\n"
+    signed_update_server.publish("0.0.0.2", _archive(_core_payload(
+        tmp_path / "release", "0.0.0.2", _release_images(), migrations)))
+    done = _agent().process_request(
+        root, state_dir, _request(state_dir, "2" * 32, "update", "0.0.0.2"), skip_drain=True)
+    status = _status(state_dir)
+    assert done is (release == "healthy"), _explain(state_dir, core_installation)
+    assert status["state"] == ("SUCCEEDED" if done else "ROLLED_BACK"), _explain(state_dir, core_installation)
+    assert core_installation.compose("ps", "-q", "postgres") != database, "PostgreSQL was not replaced"
+    assert core_installation.healthy() == 200
+    assert core_installation.psql("SELECT value FROM ci_data") == "before-update"
+    assert core_installation.psql("SELECT operation_id FROM update_fences") == "2" * 32
+    assert not (state_dir / "database-handover").exists()
+
+
 def test_a_rollback_safe_release_keeps_the_database_on_rollback(
         core_installation, signed_update_server, tmp_path, monkeypatch):
     """i.0.0.4.27: the same failure as above, but the signed manifest promises rollback safety."""

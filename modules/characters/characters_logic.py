@@ -266,6 +266,10 @@ class CharactersModule:
         try:
             with _SCHEMA_LOCK, _connection_from_pool() as connection:
                 cursor = connection.cursor()
+                # CORE holds the role read-only during a module update and applies the schema itself (#513).
+                cursor.execute("SHOW transaction_read_only")
+                if cursor.fetchone()[0] == "on":
+                    return
                 # Characters table with ownership
                 cursor.execute("""
                     CREATE TABLE IF NOT EXISTS characters (
@@ -627,13 +631,28 @@ class CharactersModule:
         else:
             raise ValueError("Only PNG, JPEG, WebP supported")
         digest = hashlib.sha256(data).hexdigest()
-        filename = f"{digest[:16]}{suffix}"
-        refs = query("SELECT filename FROM character_references WHERE character_id = %s", (character_id,))
-        if filename not in [r[0] for r in refs] and len(refs) >= 5:
+        canonical = f"{digest[:16]}{suffix}"
+        refs = query("SELECT filename, sha256, size, storage_filename FROM character_references "
+                     "WHERE character_id = %s", (character_id,))
+        # A manager rename keeps the logical reference ID. Re-uploading the
+        # same bytes must not recreate its old physical name or orphan the
+        # renamed file.
+        for logical, sha, size, stored in refs:
+            if sha == digest and stored:
+                file_storage.read(character_id, "references", stored, sha, size)
+                return {"filename": logical, "sha256": sha, "size": size}
+        legacy = next((row for row in refs if row[0] == canonical and row[1] == digest and not row[3]), None)
+        if legacy is None and len(refs) >= 5:
             raise ValueError("Maximum 5 references allowed")
-        # New uploads use the shared store. Never fall back to a volume on
-        # transport failure. Commit metadata only after a verified receipt.
-        file_storage.put(character_id, "references", filename, data)
+        filename = canonical
+        # A replaced reference may retain the old logical id; allocate a new
+        # logical and storage identity rather than overwriting that reference.
+        if legacy is None and any(row[0] == canonical or row[3] == canonical for row in refs):
+            import uuid
+            filename = f"{digest[:16]}-{uuid.uuid4().hex[:12]}{suffix}"
+            file_storage.replace(character_id, "references", filename, data, None)
+        else:
+            file_storage.put(character_id, "references", filename, data)
         execute("""
             INSERT INTO character_references (character_id, filename, sha256, size, storage_filename)
             VALUES (%s, %s, %s, %s, %s)

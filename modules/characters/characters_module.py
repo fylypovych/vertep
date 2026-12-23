@@ -476,6 +476,16 @@ class Handler(BaseHTTPRequestHandler):
         if not self._from_core():
             return self._send(403, {"error": "only through the CORE gateway"})
 
+        if path_ == "/migration/shared-storage":
+            if _caller_role(self.headers) != "core":
+                return self._send(403, {"error": "CORE migration required"})
+            try:
+                from .storage_migration import migrate_all
+                result = migrate_all(CharactersModule().characters_root)
+                return self._send(200, result)
+            except Exception:
+                return self._send(503, {"error": "Shared storage migration failed"})
+
         from . import conversation_memory as memory
         if self.path == memory.PATH:
             lengths = self.headers.get_all("content-length", [])
@@ -527,6 +537,17 @@ class Handler(BaseHTTPRequestHandler):
             body = {}
         else:
             body = self._read_body()
+
+        if len(parts) == 3 and parts[0] == "characters" and parts[2] == "managed-files":
+            from . import managed_files
+            try:
+                result = managed_files.execute(CharactersModule(), parts[1], body,
+                    actor=_caller_actor(self.headers), actor_brand=brand_id, actor_role=_caller_role(self.headers))
+                return self._send(200, result)
+            except KnowledgeError as error:
+                return self._send(error.status, {"error": str(error)})
+            except Exception:
+                return self._send(503, {"error": "Managed file operation unavailable"})
 
         if len(parts) >= 3 and parts[0] == "characters" and parts[2] in ("knowledge", "timelines", "canon", "memory"):
             return self._handle_knowledge_post(parts, brand_id, body)

@@ -20,7 +20,7 @@ _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.safetensors")
 
 
 def checkpoint_dir() -> Path | None:
-    """The shared ComfyUI checkpoints folder (/vertep_share/models/comfyui/checkpoints)."""
+    """The shared ComfyUI checkpoints folder (/vertep_share/ai/models/comfyui/checkpoints)."""
     root = os.getenv("VERTEP_COMFYUI_CHECKPOINT_ROOT")
     plan = _read("deployment-plan.json")
     enabled = (plan.get("schema") == 2 and "core" in plan.get("system_components", [])

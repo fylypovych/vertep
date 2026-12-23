@@ -52,7 +52,7 @@ def _write_atomic(target: Path, data: bytes) -> None:
 
 
 def _copy_atomic(source: Path, target: Path) -> None:
-    """Copy through .vertep/tmp so a network reader never sees a partial video."""
+    """Copy through tmp_work/tmp so a network reader never sees a partial video."""
     shared_storage.VERT_EP_TMP.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(dir=shared_storage.VERT_EP_TMP)
     os.close(fd)

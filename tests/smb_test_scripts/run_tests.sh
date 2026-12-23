@@ -32,9 +32,9 @@ echo
 echo "Test 1: Admin reads entire share"
 smbclient_cmd "${ADMIN_USER}" "${ADMIN_PASS}" "ls" | grep -q "library" && echo "  PASS: library visible" || { echo "  FAIL: library not visible"; exit 1; }
 smbclient_cmd "${ADMIN_USER}" "${ADMIN_PASS}" "ls" | grep -q "inbox" && echo "  PASS: inbox visible" || { echo "  FAIL: inbox not visible"; exit 1; }
-smbclient_cmd "${ADMIN_USER}" "${ADMIN_PASS}" "ls" | grep -q "assets" && echo "  PASS: assets visible" || { echo "  FAIL: assets not visible"; exit 1; }
-smbclient_cmd "${ADMIN_USER}" "${ADMIN_PASS}" "ls" | grep -q "work" && echo "  PASS: work visible" || { echo "  FAIL: work not visible"; exit 1; }
-smbclient_cmd "${ADMIN_USER}" "${ADMIN_PASS}" "ls" | grep -q "models" && echo "  PASS: models visible" || { echo "  FAIL: models not visible"; exit 1; }
+smbclient_cmd "${ADMIN_USER}" "${ADMIN_PASS}" "ls" | grep -q "knowledge" && echo "  PASS: knowledge visible" || { echo "  FAIL: knowledge not visible"; exit 1; }
+smbclient_cmd "${ADMIN_USER}" "${ADMIN_PASS}" "ls" | grep -q "tmp_work" && echo "  PASS: tmp_work visible" || { echo "  FAIL: tmp_work not visible"; exit 1; }
+smbclient_cmd "${ADMIN_USER}" "${ADMIN_PASS}" "ls" | grep -q "ai" && echo "  PASS: ai visible" || { echo "  FAIL: ai not visible"; exit 1; }
 
 # Test 2: Admin writes to inbox
 echo "Test 2: Admin writes to inbox"
@@ -45,16 +45,16 @@ smbclient_cmd "${ADMIN_USER}" "${ADMIN_PASS}" "get inbox/test-write.txt -" | gre
 # Test 3: Moderator reads only own brands
 echo "Test 3: Moderator reads only own brands"
 smbclient_cmd "${MOD_A_USER}" "${MOD_A_PASS}" "ls" | grep -q "library" && echo "  PASS: library visible" || { echo "  FAIL: library not visible"; exit 1; }
-smbclient_cmd "${MOD_A_USER}" "${MOD_A_PASS}" "ls" | grep -q "brands" && echo "  PASS: brands visible" || { echo "  FAIL: brands not visible"; exit 1; }
+! smbclient_cmd "${MOD_A_USER}" "${MOD_A_PASS}" "ls" | grep -q "brands" && echo "  PASS: brands hidden" || { echo "  FAIL: brands visible"; exit 1; }
 ! smbclient_cmd "${MOD_A_USER}" "${MOD_A_PASS}" "ls" | grep -q "inbox" && echo "  PASS: inbox hidden" || { echo "  FAIL: inbox should be hidden"; exit 1; }
 ! smbclient_cmd "${MOD_A_USER}" "${MOD_A_PASS}" "ls" | grep -q "work" && echo "  PASS: work hidden" || { echo "  FAIL: work should be hidden"; exit 1; }
 ! smbclient_cmd "${MOD_A_USER}" "${MOD_A_PASS}" "ls" | grep -q "models" && echo "  PASS: models hidden" || { echo "  FAIL: models should be hidden"; exit 1; }
 
-smbclient_cmd "${MOD_A_USER}" "${MOD_A_PASS}" "ls brands" | grep -q "brand-a" && echo "  PASS: brand-a visible" || { echo "  FAIL: brand-a not visible"; exit 1; }
-! smbclient_cmd "${MOD_A_USER}" "${MOD_A_PASS}" "ls brands" | grep -q "brand-b" && echo "  PASS: brand-b hidden" || { echo "  FAIL: brand-b should be hidden"; exit 1; }
+smbclient_cmd "${MOD_A_USER}" "${MOD_A_PASS}" "ls library" | grep -q "brand-a" && echo "  PASS: brand-a visible" || { echo "  FAIL: brand-a not visible"; exit 1; }
+! smbclient_cmd "${MOD_A_USER}" "${MOD_A_PASS}" "ls library" | grep -q "brand-b" && echo "  PASS: brand-b hidden" || { echo "  FAIL: brand-b should be hidden"; exit 1; }
 
-smbclient_cmd "${MOD_A_USER}" "${MOD_A_PASS}" "get assets/brands/brand-a/logo.png -" >/dev/null && echo "  PASS: can read own brand assets" || { echo "  FAIL: cannot read own brand assets"; exit 1; }
-! smbclient_cmd "${MOD_A_USER}" "${MOD_A_PASS}" "get assets/brands/brand-b/logo.png -" >/dev/null 2>&1 && echo "  PASS: cannot read foreign brand" || { echo "  FAIL: should not read foreign brand"; exit 1; }
+smbclient_cmd "${MOD_A_USER}" "${MOD_A_PASS}" "get library/brand-a/test-video.mp4 -" >/dev/null && echo "  PASS: can read own brand assets" || { echo "  FAIL: cannot read own brand assets"; exit 1; }
+! smbclient_cmd "${MOD_A_USER}" "${MOD_A_PASS}" "get library/brand-b/test-video.mp4 -" >/dev/null 2>&1 && echo "  PASS: cannot read foreign brand" || { echo "  FAIL: should not read foreign brand"; exit 1; }
 
 # Test 4: Moderator cannot write
 echo "Test 4: Moderator cannot write"
@@ -64,7 +64,7 @@ echo "mod-write" > /tmp/mod-write.txt
 
 # Test 5: Deny foreign brands, work, models, .vertep, anonymous
 echo "Test 5: Deny access"
-! smbclient_cmd "${MOD_A_USER}" "${MOD_A_PASS}" "get assets/brands/brand-b/logo.png -" >/dev/null 2>&1 && echo "  PASS: foreign brand denied" || { echo "  FAIL: foreign brand should be denied"; exit 1; }
+! smbclient_cmd "${MOD_A_USER}" "${MOD_A_PASS}" "get library/brand-b/test-video.mp4 -" >/dev/null 2>&1 && echo "  PASS: foreign brand denied" || { echo "  FAIL: foreign brand should be denied"; exit 1; }
 ! smbclient_cmd "${MOD_A_USER}" "${MOD_A_PASS}" "ls work" >/dev/null 2>&1 && echo "  PASS: work denied" || { echo "  FAIL: work should be denied"; exit 1; }
 ! smbclient_cmd "${MOD_A_USER}" "${MOD_A_PASS}" "ls models" >/dev/null 2>&1 && echo "  PASS: models denied" || { echo "  FAIL: models should be denied"; exit 1; }
 ! smbclient_cmd "${MOD_A_USER}" "${MOD_A_PASS}" "ls .vertep" >/dev/null 2>&1 && echo "  PASS: .vertep hidden" || { echo "  FAIL: .vertep should be hidden"; exit 1; }
