@@ -205,6 +205,28 @@ def test_new_releases_rollback_from_independent_signed_copy(tmp_path, appliance)
     assert _check(base).returncode == 0
 
 
+def test_release_adopted_without_its_runtime_copy_updates_and_rolls_back(tmp_path, appliance):
+    """A flat bootstrap install of 0.0.6.41-0.0.6.44 enters releases/ without runtime/."""
+    base, signed, _ = appliance
+    flat = _payload(tmp_path, "0.0.6.44", signed, immutable=True)
+    (flat / IMMUTABLE).unlink()
+    _prepare(base, flat, "0.0.6.44")
+    (base / CATALOG).write_bytes(signed)
+    # bootstrap rerun: scripts/update-runtime-env.py of the incoming release
+    subprocess.run([sys.executable, str(ROOT / "scripts/update-runtime-env.py"), "--preserve-deployment-catalog",
+                    str(base), str(base / "current")], check=True)
+    assert (base / "config/update/deployment-catalogs/0.0.6.44.json").read_bytes() == signed
+
+    _prepare(base, _payload(tmp_path, "0.0.6.46", signed + b"\n", immutable=True), "0.0.6.46")
+    subprocess.run([sys.executable, str(base / "current/scripts/update-runtime-env.py"),
+                    str(base / ".env"), str(base / "current/manifest.json"), "0.0.6.46"], check=True)
+    assert (base / CATALOG).read_bytes() == signed + b"\n"
+    _layout("rollback", base)
+    subprocess.run([sys.executable, str(base / "scripts/update-runtime-env.py"), "--sync-host-worker",
+                    str(base), str(base / "current")], check=True)
+    assert (base / CATALOG).read_bytes() == signed
+
+
 def test_builder_carries_identical_signed_immutable_catalog(tmp_path):
     spec = importlib.util.spec_from_file_location("runtime_builder_660", ROOT / "scripts/build-runtime-bundle.py")
     builder = importlib.util.module_from_spec(spec)

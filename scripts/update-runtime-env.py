@@ -140,7 +140,9 @@ def _recover_catalog(root: Path, release: Path, manifest: dict, metadata: dict) 
     if not isinstance(version, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}", version):
         raise ValueError("invalid deployment catalog version")
     immutable = release / IMMUTABLE_CATALOG
-    if IMMUTABLE_CATALOG in manifest["files"]:
+    # A flat bootstrap install adopted into releases/ by an older launcher lost its runtime/
+    # copy: recover it like a legacy one, still only bytes matching the signed hash.
+    if IMMUTABLE_CATALOG in manifest["files"] and (immutable.exists() or immutable.is_symlink()):
         if (manifest["files"][IMMUTABLE_CATALOG] != metadata or immutable.is_symlink()
                 or not immutable.is_file()):
             raise ValueError("signed immutable deployment catalog is missing or invalid")
@@ -217,7 +219,7 @@ def preserve_deployment_catalog(root: Path, release: Path) -> None:
     if metadata is None:
         return
     data = _recover_catalog(root, release, manifest, metadata)
-    if IMMUTABLE_CATALOG in manifest["files"]:
+    if (release / IMMUTABLE_CATALOG).is_file():
         return  # already verified an independent rollback source
     cached = _cached_catalog(root, manifest["version"])
     if any(path.is_symlink() for path in (root / "config", root / "config/update", cached.parent)):

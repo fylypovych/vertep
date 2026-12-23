@@ -32,6 +32,7 @@ import json
 import os
 import platform
 import re
+import shutil
 import signal
 import socket
 import ssl
@@ -136,6 +137,10 @@ def adopt_release_layout() -> dict:
             "--exclude=./releases --exclude=./current --exclude=./models --exclude=./storage "
             "--exclude=./data --exclude=./logs --exclude='*.pyc' -cf - -C \"$1\" . "
             "| tar -xf - -C \"$2\"", "_", str(INSTALL_ROOT), staging)
+        catalog = INSTALL_ROOT / "runtime" / "deployment-services.json"
+        if catalog.is_file():
+            (Path(staging) / "runtime").mkdir()
+            shutil.copy2(catalog, Path(staging) / "runtime" / catalog.name)
         version = (Path(staging) / "VERSION").read_text(encoding="utf-8").strip()
         layout = str(INSTALL_ROOT / "scripts" / "release-layout.py")
         run("python3", layout, "prepare", str(INSTALL_ROOT), f"{staging}::{version}")

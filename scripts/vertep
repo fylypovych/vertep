@@ -672,6 +672,10 @@ print("\x1f".join(str(s.get(k, "")) for k in ("request_id", "state", "progress",
       open_update_backup "$backup" "$legacy_open"
       tar -xzf "$legacy_open/application.tar.gz" -C "$legacy_staging"
       rm -rf "$legacy_open"
+      # The backup leaves runtime/ out, but the signed release needs its catalog copy.
+      if [[ -f "$ROOT/runtime/deployment-services.json" ]]; then
+        install -D -m 0640 "$ROOT/runtime/deployment-services.json" "$legacy_staging/runtime/deployment-services.json"
+      fi
       legacy_version=$(tr -d '[:space:]' < "$legacy_staging/VERSION")
       # An attempt interrupted between prepare and activate leaves this tree behind.
       python3 "$ROOT/scripts/release-layout.py" discard "$ROOT" "$legacy_version" >/dev/null

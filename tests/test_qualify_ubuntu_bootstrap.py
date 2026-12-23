@@ -197,3 +197,14 @@ def test_upgrade_expects_the_plan_the_installed_updater_writes(tmp_path):
     assert verify_plan(upgraded)
     assert upgraded["version"] == "0.0.6.43"
     assert {**upgraded, "version": 0, "sha256": 0} == {**saved, "version": 0, "sha256": 0}
+
+
+def test_adopted_release_keeps_its_signed_catalog_copy(tmp_path, monkeypatch):
+    target = module()
+    monkeypatch.setattr(target, "INSTALL_ROOT", tmp_path)
+    for name, text in (("VERSION", "0.0.6.44\n"), ("runtime/deployment-services.json", "{}"),
+                       ("scripts/release-layout.py", (Path(target.__file__).parent / "release-layout.py").read_text(encoding="utf-8"))):
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    assert target.adopt_release_layout() == {"migrated": True, "release": "0.0.6.44"}
+    assert (tmp_path / "releases/0.0.6.44/runtime/deployment-services.json").read_text() == "{}"
