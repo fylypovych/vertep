@@ -23,7 +23,8 @@ from adapters.providers import providers
 from adapters.providers.base import ComputeProvider
 from core.gpu_profiles import gpu_profile
 from core.logging_config import configure_logging
-from worker.model_memory import TASK_ENGINES, make_room
+from worker.model_memory import (TASK_ENGINES, idle_comfyui_cleanup_applicable, make_room,
+                                 release_idle_comfyui)
 from worker.photo_posts import poll_photo_batch
 from worker.role_executor import execute_role_task
 from worker.node_role import (  # noqa: F401
@@ -852,6 +853,8 @@ def worker_status(metrics: dict, require_gpu: bool, busy: bool = False) -> str:
     return "BUSY" if busy else "READY"
 
 def execute_task(adapter: ComputeProvider, task: dict, node_name: str) -> dict:
+    if task.get("cancelled") or task.get("lease_lost"):
+        return _fence_task_result({"node_name": node_name}, task)
     make_room(TASK_ENGINES.get(task.get("task")))
     if task.get("architecture_workflow") and task.get("private_character_text") is True:
         from worker.private_character_text import execute
@@ -864,11 +867,22 @@ def execute_task(adapter: ComputeProvider, task: dict, node_name: str) -> dict:
     try:
         if task.get("architecture_workflow"):
             from worker.workflow_inputs import prepare_workflow_task, require_published
-            artifacts = execute_role_task(prepare_workflow_task(task))
+            prepared = prepare_workflow_task(task)
+            if task.get("task") in {"image", "video"}:
+                # The default preparer copies the task; preserve the live
+                # cancellation flags that the heartbeat updates in the executor.
+                task.update({key: value for key, value in prepared.items()
+                             if key not in {"cancelled", "lease_lost"}})
+                prepared = task
+            artifacts = execute_role_task(prepared)
+            if task.get("cancelled") or task.get("lease_lost"):
+                return _fence_task_result({"node_name": node_name}, task)
             require_published(task, artifacts)
             return {"job_id": task["job_id"], "task_id": task["task_id"], "node_name": node_name,
                     "success": True, "artifacts": artifacts}
         artifacts = execute_role_task(task)
+        if task.get("cancelled") or task.get("lease_lost"):
+            return _fence_task_result({"node_name": node_name}, task)
         images = [{"filename": item["filename"], "image_base64": item["data_base64"]}
                   for item in artifacts if item["kind"] == "image"]
         return {"job_id": task["job_id"], "task_id": task["task_id"], "node_name": node_name, "success": True,
@@ -1027,6 +1041,15 @@ def _sync_node_config(control: dict, synced_path: Path, payload: dict, detected:
 
 
 def _renew_running_task(client, core: str, node_name: str, adapter, task: dict) -> None:
+    if task.get("cancelled"):
+        # Cancellation may arrive while the provider submits its prompt and
+        # before it has a prompt_id. Retry the *scoped* cancel until it appears.
+        if task.get("task") in {"image", "video"}:
+            adapter.cancel()
+        if task.get("lease_lost"):
+            return
+        renew_active_task(client, core, node_name, task)
+        return
     if task.get("lease_lost"):
         return
     cancellations = renew_active_task(client, core, node_name, task)
@@ -1045,6 +1068,37 @@ def _renew_running_task(client, core: str, node_name: str, adapter, task: dict) 
                                     task_id=task["task_id"])
             else:
                 adapter.cancel()
+
+
+def _cancelled_compute_drained(adapter, task: dict | None) -> bool:
+    if (not task or not (task.get("cancelled") or task.get("lease_lost"))
+            or task.get("task") not in {"image", "video"}):
+        return True
+    drained = getattr(adapter, "cancelled_work_finished", None)
+    return not callable(drained) or drained()
+
+
+def _fence_task_result(result: dict, task: dict | None) -> dict:
+    """Drop even a completed output if CORE cancelled/disowned its attempt."""
+    if task and (task.get("cancelled") or task.get("lease_lost")):
+        return {"job_id": task["job_id"], "task_id": task["task_id"],
+                "node_name": result["node_name"], "success": False,
+                "cancelled": True, "error": "Task cancelled by CORE or lease lost"}
+    return result
+
+
+def _cleanup_comfyui_metrics(metrics: dict, expected_free_mb: int) -> tuple[dict, bool]:
+    """An accepted /free is not proof of reclamation; keep retrying if needed."""
+    if not idle_comfyui_cleanup_applicable():
+        return metrics, True
+    if not release_idle_comfyui():
+        return metrics, False
+    measured = gpu_info()
+    if not measured.get("gpu_available"):
+        measured.update(gpu_count=0, vram_mb=0, free_vram_mb=0, gpus=[])
+    # Do not advertise capacity until the backend actually reports it. If /free
+    # was queued but slow (or external work resumed), retry on a later idle tick.
+    return measured, (measured.get("free_vram_mb") or 0) >= expected_free_mb
 
 
 def main() -> None:
@@ -1115,6 +1169,8 @@ def main() -> None:
         self_test_future = None
         self_test_request = None
         next_self_test = 0.0
+        comfyui_cleanup_pending = False
+        comfyui_expected_free_mb = 0
         while True:
             try:
                 if pin_path and (current_pin := pin_path.read_bytes()) != pinned_certificate:
@@ -1176,6 +1232,9 @@ def main() -> None:
                                    "module_results": {}, "evidence": {},
                                    "error": secret_redact(str(error))[:500]}
                     payload["self_test"] = bind_self_test(receipt, self_test_request, payload.get("version"))
+                    # Readiness workflows also load models before the first job.
+                    comfyui_cleanup_pending |= ("image" in module_probe_names()
+                                                and idle_comfyui_cleanup_applicable())
                     next_self_test = time.monotonic() + (15 if payload["self_test"]["status"] not in USABLE_SELF_TEST
                                                          else float(os.getenv("SELF_TEST_INTERVAL_SECONDS", "300")))
                 if (self_test_future is None and _no_work_running(future, photo_claimed)
@@ -1183,6 +1242,9 @@ def main() -> None:
                     self_test_request = active_self_test_request
                     # The last receipt stays valid until this probe finishes: dropping it would
                     # take a healthy node out of health checks and dispatch at every interval.
+                    if "image" in module_probe_names() and idle_comfyui_cleanup_applicable():
+                        comfyui_expected_free_mb = max(comfyui_expected_free_mb,
+                                                       metrics.get("free_vram_mb") or 0)
                     self_test_future = pool.submit(worker_self_test, dict(metrics), adapter)
                 # Package health is observed live, not inferred from a manifest
                 # or a successful probe preceding replacement of the module.
@@ -1201,7 +1263,11 @@ def main() -> None:
                     payload.update({"status": probe_status, "current_job": None, "current_task": None})
                 elif future is None:
                     payload["status"] = worker_status(metrics, False, busy=self_test_future is not None)
-                if future and future.done():
+                # Poll cancellation before the completion callback as well as
+                # while a task runs; the last heartbeat can race its result.
+                if future is not None and active_task:
+                    _renew_running_task(client, core, payload["node_name"], adapter, active_task)
+                if future and future.done() and _cancelled_compute_drained(adapter, active_task):
                     if photo_claimed is not None:
                         try:
                             future.result()
@@ -1209,7 +1275,10 @@ def main() -> None:
                             # Do not log the task body, credentials or signed URL.
                             logger.warning("Photo delivery did not finish cleanly", extra={"node_name": payload["node_name"]})
                     else:
-                        result = future.result()
+                        result = _fence_task_result(future.result(), active_task)
+                        if (active_task and active_task.get("task") in {"image", "video"}
+                                and idle_comfyui_cleanup_applicable()):
+                            comfyui_cleanup_pending = True
                         if active_task and active_task.get("architecture_workflow"):
                             result.update(architecture_workflow=True, lease_id=active_task["lease_id"])
                         submit_result(client, core, result)
@@ -1221,10 +1290,15 @@ def main() -> None:
                     photo_claimed = None
                 if photo_claimed is not None and photo_claimed.is_set():
                     payload.update({"current_job": None, "current_task": None, "status": "BUSY"})
-                # Keep renewal independent of heartbeat acceptance for the
-                # already-running attempt; only new admissions move below it.
-                if future is not None and active_task:
-                    _renew_running_task(client, core, payload["node_name"], adapter, active_task)
+                # No GPU cleanup while our executor/self-test is running.
+                # A nonempty shared queue defers /free; a failed request is
+                # retried on a later idle tick, without inflating free_vram_mb.
+                if comfyui_cleanup_pending and future is None and self_test_future is None:
+                    metrics, complete = _cleanup_comfyui_metrics(metrics, comfyui_expected_free_mb)
+                    payload.update(metrics)
+                    if complete:
+                        comfyui_cleanup_pending = False
+                        comfyui_expected_free_mb = 0
                 heartbeat_response = client.post(f"{core}/api/workers/heartbeat", json=payload)
                 if heartbeat_response.status_code == 409:
                     detail = None
@@ -1334,6 +1408,13 @@ def main() -> None:
                             logger.info("Task claimed", extra={"job_id": task["job_id"], "node_name": payload["node_name"]})
                             payload.update({"current_job": task["job_id"], "current_task": task["task_id"], "status": "BUSY"})
                             active_task = task
+                            if (task.get("task") in {"image", "video"}
+                                    and idle_comfyui_cleanup_applicable()):
+                                # Restore the capacity the scheduler actually used,
+                                # not a hardcoded VRAM target for every workflow.
+                                comfyui_expected_free_mb = max(
+                                    comfyui_expected_free_mb, task.get("min_vram_mb") or 0,
+                                    metrics.get("free_vram_mb") or 0)
                             if _authorized_task(task, set(payload["capabilities"]), payload["module_inventory"]):
                                 future = pool.submit(execute_task, adapter, task, payload["node_name"])
                             else:

@@ -433,6 +433,9 @@ class Job(BaseModel):
     video_revision_upstream: str | None = None
     image_storyboard_task_ids: dict[str, str] = Field(default_factory=dict)
     image_storyboard_task_versions: dict[str, dict[str, int]] = Field(default_factory=dict)
+    # Cancelled preview attempts awaiting the exact owning Worker's final reply.
+    # They are not active leases and cannot accept assets, even after resume.
+    image_storyboard_cancelled_task_owners: dict[str, list[str]] = Field(default_factory=dict)
     image_storyboard_error: str | None = None
     storyboard_task_id: str | None = None
     script_task_id: str | None = None

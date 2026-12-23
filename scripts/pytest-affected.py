@@ -15,8 +15,8 @@ and the Vertep Release workflow (``--base``: the changes since the last green co
   the full suite.
 
 A local run (no ``--base``) is shorter by ``local_tests`` of the registry: a listed shared file
-runs its own tests instead of the full suite, and the sequential Docker update tests run only
-when their area changed. CI runs both without these limits.
+runs its own tests instead of the full suite, and the sequential Docker update tests (about an
+hour) always stay for CI, which runs both without these limits.
 
 Extra arguments are passed to pytest. Exit code is pytest's; "no tests selected" is success.
 """
@@ -85,11 +85,7 @@ def local_tests(paths: list[str]) -> tuple[set[str], set[str], list[str]]:
     rules = components.load_registry()["local_tests"]
     mapped = rules["path_tests"].keys() & set(paths)
     tests = {test for path in mapped for test in rules["path_tests"][path]}
-    update = rules["standard_update"]
-    if any(components._matches(path, update["paths"]) for path in paths):
-        # testmon does not see code executed inside containers: name the tests explicitly.
-        return mapped, tests | set(update["tests"]), []
-    return mapped, tests, update["tests"]
+    return mapped, tests, rules["left_to_ci"]
 
 
 def main(argv: list[str]) -> int:
@@ -109,7 +105,7 @@ def main(argv: list[str]) -> int:
         return subprocess.run(pytest + ["--testmon-noselect"] + pytest_args).returncode
     mapped, added, left_to_ci = local_tests(paths) if args.base is None else (set(), set(), [])
     if left_to_ci:
-        print("Left to CI, their area did not change: " + " ".join(left_to_ci), flush=True)
+        print("Left to CI: " + " ".join(left_to_ci), flush=True)
         pytest_args += [f"--ignore={test}" for test in left_to_ci]
     untracked = [path for path in needs_full_suite(paths) if path not in mapped]
     impact = non_python_impact(untracked) if untracked else None

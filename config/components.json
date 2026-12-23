@@ -143,19 +143,15 @@
         "tests/test_web_ui_contracts.py"],
       "config/module-permission-profiles.json": [
         "tests/test_issue_553_block_c.py", "tests/test_module_recommendations_snapshot.py", "tests/test_module_sources.py",
-        "tests/test_module_updates_browser_e2e.py"]
+        "tests/test_module_updates_browser_e2e.py"],
+      "AGENTS.md": ["tests/test_agent_rules.py", "tests/test_core_generation_gate.py"],
+      "AGENTS-GPU.md": ["tests/test_agent_rules.py"],
+      "AGENTS-NOGPU.md": ["tests/test_agent_rules.py"],
+      ".github/workflows/oci-ghcr-benchmark.yml": ["tests/test_oci_ghcr_runner.py"],
+      "scripts/test-oci-ghcr-runner.sh": ["tests/test_oci_ghcr_runner.py"],
+      "scripts/test-oci-incremental.sh": ["tests/test_oci_incremental_protocol.py"]
     },
-    "standard_update": {
-      "tests": ["tests/test_standard_host_consumer_docker.py", "tests/test_standard_core_consumer_docker.py"],
-      "paths": ["scripts/vertep", "scripts/release-layout.py", "scripts/safe-extract.py", "scripts/update-runtime-env.py",
-                "scripts/update-agent.py", "scripts/core-rollout-coordinator.py", "bootstrap.sh", "deploy/docker-compose.yml",
-                "config/deployment-services.json", "db/**", "core/migration/**", "core/deployment_*.py", "core/operations.py",
-                "core/rolling_update.py", "core/update_*.py", "core/release_*.py", "core/node_registry.py",
-                "core/api/nodes.py", "core/api/operations.py", "core/api/workers.py", "core/telegram/**",
-                "worker/service.py", "worker/enrollment.py", "worker/protocol/**",
-                "tests/test_standard_host_consumer_docker.py", "tests/test_standard_core_consumer_docker.py",
-                "tests/test_mpt_process_lifecycle.py"]
-    }
+    "left_to_ci": ["tests/test_standard_host_consumer_docker.py", "tests/test_standard_core_consumer_docker.py"]
   },
   "shared_contracts": [
     "core/module/**",
@@ -189,7 +185,9 @@
     "releases/**",
     "audit/**",
     "docs/*.md",
-    "docs/issues/**"
+    "docs/assets/**",
+    "docs/issues/**",
+    "reports/**"
   ],
   "external_test_paths": ["tests/test_browser_e2e.py"],
   "components": {

@@ -20,7 +20,7 @@ from ..models import (JobStatus, StageName, StageStatus, TaskClaim, TaskRenew,
                       TaskResult, utc_now)
 from ..orchestration import start_scene, transition_stage
 from ..security import _valid_worker_request
-from ..state import logger, store, task_queue
+from ..state import logger, result_locks, store, task_queue
 from ..version import worker_incompatibility
 from .. import knowledge_dispatch, voice_dispatch
 from ..turns import may_claim_now, record_claim
@@ -40,6 +40,7 @@ from .task_results import (
     _text_task_lease,
     assembly_result,
     image_storyboard_result,
+    reject_cancelled_image_storyboard_result,
     publish_result,
     scene_result,
     script_result,
@@ -134,7 +135,7 @@ def _claim_task(payload: TaskClaim):
     held_tasks = []
     scan_limit = max(1, task_queue.depth())
     for _ in range(scan_limit):
-        task = task_queue.claim()
+        task = task_queue.claim(node_name=payload.node_name)
         if not task:
             break
         if voice_dispatch.is_preview_task(task):
@@ -213,31 +214,58 @@ def _claim_task(payload: TaskClaim):
             return {"task": delivery}
         if task.get("kind") == "image_storyboard":
             sb_version = task.get("storyboard_version")
-            if job.status not in {JobStatus.STORYBOARD_PENDING_APPROVAL,
-                                  JobStatus.STORYBOARD_READY} \
-                    or job.active_storyboard_version != sb_version:
-                task_queue.ack(task["task_id"])
-                continue
             worker = _select_worker(
                 [worker_data],
                 job,
                 task_type="image",
-                min_vram_mb=task.get("min_vram_mb")) if job else None
-            if not worker:
-                held_tasks.append(task["task_id"])
-                continue
-            for held_task_id in held_tasks:
-                task_queue.release(held_task_id)
-            held_tasks.clear()
-            store.workers[payload.node_name] = worker_data
-            store.workers[payload.node_name]["status"] = "BUSY"
-            store.workers[payload.node_name]["current_job"] = job.job_id
-            store.workers[payload.node_name]["current_task"] = task["task_id"]
-            store.save_worker(store.workers[payload.node_name])
-            store.event(
-                job, f"{payload.node_name} IMAGE STORYBOARD CLAIMED {task.get('scene_id')}")
-            store.repository.record_task(task, "CLAIMED", payload.node_name)
-            return {"task": task}
+                min_vram_mb=task.get("min_vram_mb"))
+            # Claim and cancellation must serialize against the Job result
+            # lock. Otherwise cancel can discard the task between the status
+            # check and persisting the Worker binding, and miss that Worker.
+            with result_locks[job.job_id]:
+                if (store.jobs.get(job.job_id) is not job
+                        or job.status not in {JobStatus.STORYBOARD_PENDING_APPROVAL,
+                                              JobStatus.STORYBOARD_READY}
+                        or job.active_storyboard_version != sb_version
+                        or task["task_id"] not in job.image_storyboard_task_ids):
+                    task_queue.ack(task["task_id"])
+                    continue
+                if not task_queue.inflight_active(task["task_id"], preview_owner=payload.node_name):
+                    # A superseding claim owns the ID; don't ack its lease.
+                    continue
+                if not worker:
+                    held_tasks.append(task["task_id"])
+                    continue
+                for held_task_id in held_tasks:
+                    task_queue.release(held_task_id)
+                held_tasks.clear()
+                # A formerly retired Worker may claim this same ID after its
+                # heartbeat/restart has cleared the previous execution. Its
+                # old cancel must not cancel the fresh lease.
+                retired = job.image_storyboard_cancelled_task_owners.get(task["task_id"], [])
+                if payload.node_name in retired and not worker_data.get("current_task"):
+                    task_queue.forget_cancellation(payload.node_name, task["task_id"])
+                    retired.remove(payload.node_name)
+                    if not retired:
+                        job.image_storyboard_cancelled_task_owners.pop(task["task_id"], None)
+                # The queue atomically identifies the new owner when it claims
+                # an expired ID. Keep old Workers BUSY until those exact
+                # executions return, and stop their upstream compute.
+                for previous in list(store.workers.values()):
+                    if (previous.get("node_name") != payload.node_name
+                            and previous.get("current_job") == job.job_id
+                            and previous.get("current_task") == task["task_id"]):
+                        previous_node = previous["node_name"]
+                        owners = job.image_storyboard_cancelled_task_owners.setdefault(task["task_id"], [])
+                        if previous_node not in owners:
+                            owners.append(previous_node)
+                            task_queue.request_cancel(previous_node, task["task_id"])
+                worker_data.update(status="BUSY", current_job=job.job_id,
+                                   current_task=task["task_id"])
+                store.save_worker(worker_data)
+                store.event(job, f"{payload.node_name} IMAGE STORYBOARD CLAIMED {task.get('scene_id')}")
+                store.repository.record_task(task, "CLAIMED", payload.node_name)
+                return {"task": task}
         if task.get("task") == "storyboard":
             if job.status != JobStatus.STORYBOARD_QUEUED or job.storyboard_task_id != task.get(
                     "task_id"):
@@ -509,6 +537,24 @@ def renew_task(payload: TaskRenew, request: Request):
             raise HTTPException(
                 409, "Task is no longer assigned to this worker")
         return {"renewed": task_queue.renew(payload.task_id)}
+    # Preview lease/retired ownership must be checked before the generic
+    # job-less extraction owner check, which also matches a Worker current_task.
+    image_job = next((job for job in store.jobs.values()
+                      if payload.task_id in job.image_storyboard_task_ids
+                      or payload.task_id in job.image_storyboard_cancelled_task_owners), None)
+    if image_job is not None:
+        with result_locks[image_job.job_id]:
+            worker = store.workers.get(payload.node_name)
+            if (image_job.status in {JobStatus.CANCELLED, JobStatus.PAUSED}
+                    or payload.task_id not in image_job.image_storyboard_task_ids
+                    or not worker or worker.get("current_task") != payload.task_id
+                    or worker.get("current_job") != image_job.job_id):
+                raise HTTPException(409, "Task is no longer assigned to this worker")
+            # A newly reissued lease becomes active before the new Worker
+            # record is bound. The queue's atomic owner fence closes that gap.
+            if not task_queue.renew(payload.task_id, active_only=True, preview_owner=payload.node_name):
+                raise HTTPException(409, "Task is no longer assigned to this worker")
+            return {"renewed": True}
     if knowledge_dispatch.owned_by(payload.task_id, payload.node_name):
         return {"renewed": task_queue.renew(payload.task_id)}
     text_job = next((job for job in store.jobs.values() if payload.task_id in job.media_operations
@@ -541,10 +587,8 @@ def renew_task(payload: TaskRenew, request: Request):
     # Issue #122 P6: an assembly attempt is long-running, so its lease must be
     # renewable too. Ownership is fenced on the Job mapping and the worker
     # record.
-    # Image storyboard scenes are claimed like assembly: the worker record holds the lease.
     assembly_job = next((job for job in store.jobs.values()
-                         if payload.task_id in job.assembly_task_ids
-                         or payload.task_id in job.image_storyboard_task_ids), None)
+                         if payload.task_id in job.assembly_task_ids), None)
     if assembly_job is not None:
         worker = store.workers.get(payload.node_name)
         if not worker or worker.get("current_task") != payload.task_id \
@@ -930,9 +974,18 @@ def task_result(result: TaskResult, request: Request):
         raise HTTPException(404, "Job not found")
     if result.task_id in job.media_operations:
         return operation_result(job, result)
-    _report_gpu_outcome(job, result)
+    retired = job.image_storyboard_cancelled_task_owners.get(result.task_id, [])
+    if retired and (result.node_name in retired
+                    or result.task_id not in job.image_storyboard_task_ids):
+        return reject_cancelled_image_storyboard_result(job, result)
     if result.task_id in job.image_storyboard_task_ids:
+        if (job.status not in {JobStatus.CANCELLED, JobStatus.PAUSED}
+                and not result.cancelled
+                and _text_task_lease(job, result.task_id, result.node_name)[0]
+                and task_queue.inflight_active(result.task_id, preview_owner=result.node_name)):
+            _report_gpu_outcome(job, result)
         return image_storyboard_result(job, result)
+    _report_gpu_outcome(job, result)
     if job.storyboard_task_id == result.task_id:
         return storyboard_result(job, result)
     if job.script_task_id == result.task_id:

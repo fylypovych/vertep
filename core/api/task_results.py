@@ -65,25 +65,80 @@ def _text_task_lease(
     return True, None
 
 
+def _release_image_storyboard_worker(job, result: TaskResult) -> bool:
+    """Release only the exact matching Worker claim, never a new task."""
+    worker = store.workers.get(result.node_name)
+    if (worker is None or worker.get("current_task") != result.task_id
+            or worker.get("current_job") != job.job_id):
+        return False
+    desired_status = worker.get("desired_state")
+    next_status = desired_status if desired_status in {
+        "DRAINING", "QUARANTINED"} else "READY"
+    worker.update(status=next_status, current_job=None, current_task=None,
+                  last_seen=utc_now())
+    store.save_worker(worker)
+    return True
+
+
+def reject_cancelled_image_storyboard_result(job, result: TaskResult):
+    """Fence a retired attempt, including one arriving after pause/resume."""
+    owners = job.image_storyboard_cancelled_task_owners.get(result.task_id)
+    if owners is not None and result.node_name in owners:
+        _release_image_storyboard_worker(job, result)
+        owners.remove(result.node_name)
+        if not owners:
+            job.image_storyboard_cancelled_task_owners.pop(result.task_id, None)
+        store.event(job, f"IMAGE STORYBOARD RESULT {result.task_id} DISCARDED AFTER CANCEL",
+                    node=result.node_name, task_id=result.task_id)
+    # No ack or history update: the cancelled task has already been retired.
+    raise HTTPException(409, "Image storyboard result belongs to a cancelled or paused attempt")
+
+
 def image_storyboard_result(job, result: TaskResult):
     """Result of an image-storyboard task."""
     from ..image_storyboard import handle_image_result
+    # The API cancellation and result routes hold the same Job result lock.
+    # Also fence Jobs cancelled by older versions that left active preview IDs.
+    if job.status in {JobStatus.CANCELLED, JobStatus.PAUSED}:
+        worker = store.workers.get(result.node_name)
+        if (worker and worker.get("current_task") == result.task_id
+                and worker.get("current_job") == job.job_id):
+            task_queue.discard(result.task_id)
+            job.image_storyboard_task_ids.pop(result.task_id, None)
+            job.image_storyboard_task_versions.pop(result.task_id, None)
+            _release_image_storyboard_worker(job, result)
+            store.repository.record_task(
+                {"job_id": job.job_id, "task_id": result.task_id, "task": "image",
+                 "kind": "image_storyboard"}, job.status.value, result.node_name)
+            store.event(job, f"IMAGE STORYBOARD RESULT {result.task_id} DISCARDED")
+        raise HTTPException(409, f"Job is {job.status.value}")
     # #538: fence before freeing the worker or changing the storyboard.
     owned, reason = _text_task_lease(job, result.task_id, result.node_name)
     if not owned:
+        if reason == "task lease is no longer active":
+            _release_image_storyboard_worker(job, result)
         store.event(job, f"IMAGE STORYBOARD RESULT {result.task_id} REJECTED: "
                          f"{reason} (node={result.node_name})")
         raise HTTPException(409, "Image storyboard result does not match the active task lease")
-    worker = store.workers.get(result.node_name)
-    if worker:
-        desired_status = worker.get("desired_state")
-        next_status = desired_status if desired_status in {
-            "DRAINING", "QUARANTINED"} else "READY"
-        worker.update({"status": next_status,
-                       "current_job": None,
-                       "current_task": None,
-                       "last_seen": utc_now()})
-        store.save_worker(worker)
+    if not task_queue.inflight_active(result.task_id, preview_owner=result.node_name):
+        # The expired ID is now claimed by another Worker, whose binding
+        # may not yet be published. Never import or acknowledge its lease.
+        _release_image_storyboard_worker(job, result)
+        raise HTTPException(409, "Image storyboard lease belongs to another worker")
+    _release_image_storyboard_worker(job, result)
+    if result.cancelled:
+        # Worker confirmed the attempt ended; no artefact or FAILED history
+        # from a stopped generation is allowed.
+        job.image_storyboard_task_ids.pop(result.task_id, None)
+        job.image_storyboard_task_versions.pop(result.task_id, None)
+        task_queue.ack(result.task_id)
+        store.repository.record_task(
+            {"job_id": job.job_id, "task_id": result.task_id, "task": "image",
+             "kind": "image_storyboard"}, "CANCELLED", result.node_name)
+        for storyboard in job.storyboards:
+            if storyboard.version == job.active_storyboard_version and storyboard.image_status == "generating":
+                storyboard.image_status = "pending"
+        return store.event(job, f"IMAGE STORYBOARD RESULT {result.task_id} CANCELLED")
     try:
         handle_image_result(
             store,

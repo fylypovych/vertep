@@ -59,11 +59,11 @@ cleanup() {
     exit "$rc"
 }
 trap cleanup EXIT
-mkdir "$scratch/base"
-git -C "$root" archive "$commit" | tar -xf - -C "$scratch/base"
-sed -i "s|^FROM python:3.12-slim |FROM $python_pin |" "$scratch/base/Dockerfile"
-sed -i "s|^FROM python:3.12-slim$|FROM $python_pin|" "$scratch/base/modules/publisher/app/Dockerfile"
-sed -i "s|^FROM node:24-slim |FROM $node_pin |; s|^FROM nginx:1.27-alpine$|FROM $nginx_a|" "$scratch/base/docker/web-ui/Dockerfile"
+mkdir "$scratch/baseline"
+git -C "$root" archive "$commit" | tar -xf - -C "$scratch/baseline"
+sed -i "s|^FROM python:3.12-slim |FROM $python_pin |" "$scratch/baseline/Dockerfile"
+sed -i "s|^FROM python:3.12-slim$|FROM $python_pin|" "$scratch/baseline/modules/publisher/app/Dockerfile"
+sed -i "s|^FROM node:24-slim |FROM $node_pin |; s|^FROM nginx:1.27-alpine$|FROM $nginx_a|" "$scratch/baseline/docker/web-ui/Dockerfile"
 printf 'source=%s\nversion=%s\npython=%s\nnode=%s\nnginx_a=%s\nnginx_b=%s\n' "$commit" "$version" "$python_pin" "$node_pin" "$nginx_a" "$nginx_b" > "$report/environment.txt"
 "${d[@]}" version >> "$report/environment.txt"
 "${d[@]}" buildx version >> "$report/environment.txt"
@@ -141,10 +141,10 @@ measure_pair() {
     pull "$variant" "$component" "$stem-cold"
     release_store "$cold"
 }
-for component in core web publisher; do build baseline "$component" "$a" "$scratch/base" "$version" "$commit"; done
+for component in core web publisher; do build baseline "$component" "$a" "$scratch/baseline" "$version" "$commit"; done
 for variant in identity web-code dependency shared-contract base; do
     src="$scratch/$variant"
-    cp -a "$scratch/base" "$src"
+    cp -a "$scratch/baseline" "$src"
     test_version=$version; test_commit=$commit
     case "$variant" in
       identity) test_version=0.0.0-oci; test_commit=$(printf '%040d' 0);;
@@ -154,7 +154,7 @@ for variant in identity web-code dependency shared-contract base; do
       shared-contract) printf '\n# OCI shared-contract probe\n' >> "$src/core/logging_config.py" ;;
       base) sed -i "s|^FROM $nginx_a$|FROM $nginx_b|" "$src/docker/web-ui/Dockerfile" ;;
     esac
-    diff -qr "$scratch/base" "$src" > "$report/$variant.inputs.diff" || [[ $? == 1 ]]
+    diff -qr "$scratch/baseline" "$src" > "$report/$variant.inputs.diff" || [[ $? == 1 ]]
     # Each candidate receives a fresh builder; it has no local state from its siblings.
     for component in core web publisher; do build "$variant" "$component" "$b" "$src" "$test_version" "$test_commit"; done
     if [[ $variant != base ]]; then
@@ -199,13 +199,14 @@ def registered_bytes(stem, repository, tag, digest):
     manifest_seen = False
     total = 0
     for line in lines:
-        if not re.search(r"\bhttp\.request\.method=GET(?:\s|$)", line):
+        method = re.search(r"\bhttp\.request\.method=(GET|HEAD)(?:\s|$)", line)
+        if not method:
             continue
         uri = re.search(r'\bhttp\.request\.uri=(?:"([^"]+)"|([^\s]+))', line)
         if not uri:
             continue
         path = (uri[1] or uri[2]).split("?", 1)[0]
-        if path not in manifest_paths and not path.startswith(blob_prefix):
+        if path not in manifest_paths and (method[1] != "GET" or not path.startswith(blob_prefix)):
             continue
         status = re.search(r"\bhttp\.response\.status=(\d{3})\b", line)
         if not status:

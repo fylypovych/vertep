@@ -528,3 +528,36 @@ def test_dashboard_jobs_queue_http_consistency_through_loss_and_core_restart(
         assert queue.dead_letters() == []
 
 
+
+
+def test_image_storyboard_lease_records_current_owner_atomically(redis_queue):
+    queue = redis_queue
+    # Use an exactly representable timestamp; Redis cjson rounds floating
+    # numbers on reserialization independently of lease ownership.
+    task = queue.enqueue({"job_id": "preview", "kind": "image_storyboard", "enqueued_at": 123.0})
+    task_id = task["task_id"]
+    assert queue.claim(lease_seconds=1, node_name="gpu-1") == task
+    assert queue.inflight_active(task_id, preview_owner="gpu-1")
+    assert not queue.inflight_active(task_id, preview_owner="gpu-2")
+    assert queue.renew(task_id, lease_seconds=1, active_only=True, preview_owner="gpu-1")
+    assert queue.requeue_expired(now=time.time() + 5) == [task]
+    assert queue.claim(node_name="gpu-2") == task
+    assert not queue.inflight_active(task_id, preview_owner="gpu-1")
+    assert not queue.renew(task_id, active_only=True, preview_owner="gpu-1")
+    assert queue.inflight_active(task_id, preview_owner="gpu-2")
+    assert queue.renew(task_id, active_only=True, preview_owner="gpu-2")
+    # Release also strips the private owner marker from the ready payload.
+    assert queue.release(task_id) == task
+    assert queue.claim(node_name="gpu-3") == task
+    assert not queue.inflight_active(task_id, preview_owner="gpu-2")
+    assert queue.inflight_active(task_id, preview_owner="gpu-3")
+
+
+def test_forget_cancellation_removes_only_the_specified_preview(redis_queue):
+    redis_queue.request_cancel("gpu-1", "retired")
+    redis_queue.request_cancel("gpu-1", "other")
+    redis_queue.request_cancel("gpu-1", "retired")
+    redis_queue.request_cancel("gpu-2", "retired")
+    redis_queue.forget_cancellation("gpu-1", "retired")
+    assert [row["task_id"] for row in redis_queue.pop_cancellations("gpu-1")] == ["other"]
+    assert [row["task_id"] for row in redis_queue.pop_cancellations("gpu-2")] == ["retired"]

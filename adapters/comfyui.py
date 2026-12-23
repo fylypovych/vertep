@@ -104,6 +104,22 @@ def apply_references(workflow: dict, names: list[str]) -> dict:
     return workflow
 
 
+def queue_prompt_ids(state: dict) -> tuple[set[str], set[str]]:
+    """Parse complete queue evidence; a malformed row can hide active work."""
+    groups = []
+    for name in ("queue_running", "queue_pending"):
+        entries = state[name]
+        if not isinstance(entries, list):
+            raise ValueError(f"Invalid ComfyUI {name} list")
+        ids = set()
+        for entry in entries:
+            if not isinstance(entry, (list, tuple)) or len(entry) < 2 or not isinstance(entry[1], str):
+                raise ValueError(f"Invalid ComfyUI {name} entry")
+            ids.add(entry[1])
+        groups.append(ids)
+    return groups[0], groups[1]
+
+
 class ComfyUIAdapter:
     def __init__(self) -> None:
         self.current_prompt_id: str | None = None
@@ -227,6 +243,25 @@ class ComfyUIAdapter:
                     return response.content, Path(artifact["filename"]).name, task_type
         raise RuntimeError(f"ComfyUI completed without a {task_type} output")
 
+    def cancelled_work_finished(self) -> bool:
+        """Check that the abandoned prompt(s) left the real backend queue.
+
+        No global interrupt: the next Worker lease must wait until our own
+        running prompt drains. A failed/malformed queue probe is not evidence
+        of completion.
+        """
+        if not self._abandoned_prompts:
+            return True
+        try:
+            response = httpx.get(
+                f"{os.getenv('COMFYUI_URL', 'http://localhost:8188').rstrip('/')}/queue", timeout=10)
+            response.raise_for_status()
+            running, pending = queue_prompt_ids(response.json())
+            self._abandoned_prompts.intersection_update(running | pending)
+            return not self._abandoned_prompts
+        except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
+            return False
+
     def cancel(self) -> bool:
         """Cancel *only* this adapter's prompt.
 
@@ -248,9 +283,7 @@ class ComfyUIAdapter:
         def queue_ids():
             response = httpx.get(url, timeout=10)
             response.raise_for_status()
-            state = response.json()
-            return tuple({entry[1] for entry in state[name] if len(entry) > 1}
-                         for name in ("queue_running", "queue_pending"))
+            return queue_prompt_ids(response.json())
 
         try:
             running, pending = queue_ids()

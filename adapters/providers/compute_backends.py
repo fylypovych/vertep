@@ -26,7 +26,8 @@ from pathlib import Path
 
 from .base import ComputeProvider
 from ._http import check_response as _check
-from ..comfyui import PromptCancelledError, _substitute_placeholders, placeholder_values
+from ..comfyui import (PromptCancelledError, _substitute_placeholders, placeholder_values,
+                       queue_prompt_ids)
 from publishers.transport import HttpTransport
 
 class ComfyUIDistributedProvider(ComputeProvider):
@@ -182,6 +183,19 @@ class ComfyUIDistributedProvider(ComputeProvider):
                 return history[prompt_id]
             time.sleep(self._poll_interval)
         raise TimeoutError(f"ComfyUI prompt timed out: {prompt_id}")
+
+    def cancelled_work_finished(self) -> bool:
+        """A successful DELETE does not prove a running prompt was stopped."""
+        if not self._abandoned_prompts:
+            return True
+        try:
+            response = self._transport.get(f"{self._url}/queue", headers=self._headers(), timeout=10)
+            _check(response)
+            running, pending = queue_prompt_ids(response.json())
+            self._abandoned_prompts.intersection_update(running | pending)
+            return not self._abandoned_prompts
+        except Exception:  # noqa: BLE001 - malformed/unavailable proxy evidence fails closed
+            return False
 
     def cancel(self) -> bool:
         """Cancel only this provider's own prompt; never the whole backend.

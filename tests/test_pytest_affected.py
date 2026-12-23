@@ -153,15 +153,16 @@ def _local(monkeypatch, changed, codes=(0, 0)):
     return calls
 
 
-def test_a_local_run_leaves_the_update_tests_to_ci_unless_their_area_changed(monkeypatch):
-    for changed in (["core/api/jobs.py"], ["config/unknown.json"]):  # testmon; full suite
-        calls = _local(monkeypatch, changed)
-        assert len(calls) == 1 and all(f"--ignore={test}" in calls[0] for test in UPDATE)
-    # testmon cannot see code executed in containers: the tests are named explicitly, once.
-    calls = _local(monkeypatch, ["core/rolling_update.py"])
-    assert all(f"--ignore={test}" in calls[0] for test in UPDATE)
-    assert calls[1][-2:] == sorted(UPDATE)
-    assert not any("--ignore" in arg for arg in _local(monkeypatch, ["db/new.sql", "config/unknown.json"])[0])
+def test_a_local_run_always_leaves_the_update_tests_to_ci(monkeypatch):
+    for changed in (["core/rolling_update.py"], ["config/unknown.json"], ["deploy/docker-compose.yml"]):
+        for call in _local(monkeypatch, changed):
+            assert not set(UPDATE) & set(call)
+            assert all(f"--ignore={test}" in call for test in UPDATE)
+
+
+def test_pictures_and_reports_run_no_full_suite(monkeypatch):
+    calls = _local(monkeypatch, ["docs/assets/banner.svg", "reports/x.md"])
+    assert len(calls) == 1 and "--testmon" in calls[0]
 
 
 def test_a_listed_shared_file_runs_its_tests_locally_and_everything_in_ci(monkeypatch):
@@ -177,20 +178,14 @@ def test_a_listed_shared_file_runs_its_tests_locally_and_everything_in_ci(monkey
         assert len(ci) == 1 and ci[0][-1] == "--testmon-noselect"
 
 
-def test_every_local_rule_names_existing_files_and_covers_the_deployment_paths():
+def test_every_local_rule_names_existing_files():
     from core import components
 
     registry = components.load_registry()
     rules = registry["local_tests"]
-    update = rules["standard_update"]
-    assert update["tests"] == UPDATE
+    assert rules["left_to_ci"] == UPDATE
     for path, tests in rules["path_tests"].items():
         assert (ROOT / path).is_file() and tests and all((ROOT / test).is_file() for test in tests)
-    for pattern in update["paths"]:
-        assert any(ROOT.glob(pattern)), pattern
-    for path, tests in registry["deployment_path_tests"].items():
-        if set(tests) & set(UPDATE):
-            assert components._matches(path, update["paths"]), path
 
 
 def test_ci_runs_every_test_that_a_local_run_leaves_out():

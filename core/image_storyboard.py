@@ -30,6 +30,16 @@ def _image_task_for(job: Job, storyboard_version: int, scene, image_version: int
 
 
 def queue_image_storyboard(store, job: Job, storyboard_version: int, scene_indexes: list[int] | None = None) -> Job:
+    from .models import JobStatus
+    from .state import result_locks
+    with result_locks[job.job_id]:
+        if job.status in {JobStatus.PAUSED, JobStatus.CANCELLED}:
+            return job
+        return _queue_image_storyboard(store, job, storyboard_version, scene_indexes)
+
+
+def _queue_image_storyboard(store, job: Job, storyboard_version: int,
+                            scene_indexes: list[int] | None = None) -> Job:
     from .state import task_queue
     storyboard = next((s for s in job.storyboards if s.version == storyboard_version), None)
     if not storyboard:
@@ -63,6 +73,16 @@ def queue_image_storyboard(store, job: Job, storyboard_version: int, scene_index
 
 def handle_image_result(store, job: Job, task_id: str, success: bool, image_base64: str | None = None,
                         error: str | None = None, artifacts: list[dict] | None = None) -> Job:
+    from .models import JobStatus
+    from .state import result_locks
+    with result_locks[job.job_id]:
+        if job.status in {JobStatus.PAUSED, JobStatus.CANCELLED}:
+            return job
+        return _handle_image_result(store, job, task_id, success, image_base64, error, artifacts)
+
+
+def _handle_image_result(store, job: Job, task_id: str, success: bool, image_base64: str | None,
+                         error: str | None, artifacts: list[dict] | None) -> Job:
     from .artifacts import register_artifact
     from .file_validation import validate_media_contract, validate_media_integrity
     scene_id = job.image_storyboard_task_ids.get(task_id)

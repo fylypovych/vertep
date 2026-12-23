@@ -21,7 +21,9 @@ def calls(monkeypatch):
         return httpx.Response(200, request=httpx.Request("POST", url))
 
     def get(url, **_kwargs):
-        return httpx.Response(200, json={"models": [{"name": "aya-expanse:8b"}]}, request=httpx.Request("GET", url))
+        payload = ({"queue_running": [], "queue_pending": []} if url.endswith("/queue")
+                   else {"models": [{"name": "aya-expanse:8b"}]})
+        return httpx.Response(200, json=payload, request=httpx.Request("GET", url))
 
     monkeypatch.setattr(model_memory.httpx, "post", post)
     monkeypatch.setattr(model_memory.httpx, "get", get)

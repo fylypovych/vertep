@@ -241,6 +241,9 @@ class DefaultComputeProvider(ComputeProvider):
     def cancel(self) -> bool:
         return self._adapter.cancel()
 
+    def cancelled_work_finished(self) -> bool:
+        return self._adapter.cancelled_work_finished()
+
     def missing_model(self, name: str) -> bool:
         return self._adapter.missing_checkpoint(name)
 

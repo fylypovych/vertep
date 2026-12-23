@@ -18,10 +18,56 @@ COMFYUI_RELEASE_SECONDS = 3
 _comfyui_loaded = True
 
 
-def _release_comfyui() -> None:
-    httpx.post(f"{os.getenv('COMFYUI_URL', 'http://comfyui:8188').rstrip('/')}/free",
-               json={"unload_models": True, "free_memory": True}, timeout=10).raise_for_status()
+def _local_comfyui() -> bool:
+    from urllib.parse import urlsplit
+    origin = os.getenv("COMFYUI_URL", "http://localhost:8188").rstrip("/")
+    return (os.getenv("VERTEP_COMPUTE_PROVIDER", "").strip().lower() != "comfyui-distributed"
+            and urlsplit(origin).hostname in
+            {"localhost", "127.0.0.1", "::1", "comfyui", "host.docker.internal"})
+
+
+def _release_comfyui() -> bool:
+    """Ask the local, idle engine to unload models; never interrupt prompts."""
+    if not _local_comfyui():
+        return False
+    origin = os.getenv("COMFYUI_URL", "http://localhost:8188").rstrip("/")
+    queue = httpx.get(f"{origin}/queue", timeout=3)
+    queue.raise_for_status()
+    state = queue.json()
+    if not isinstance(state, dict) or any(
+        not isinstance(state.get(key), list) or state[key]
+        for key in ("queue_running", "queue_pending")
+    ):
+        return False
+    # The pinned ComfyUI handles /free as a queue flag, between prompt
+    # executions. It does not interrupt an executing prompt.
+    httpx.post(f"{origin}/free", json={"unload_models": True, "free_memory": True},
+               timeout=3).raise_for_status()
     time.sleep(COMFYUI_RELEASE_SECONDS)
+    return True
+
+
+def idle_comfyui_cleanup_applicable() -> bool:
+    return (os.getenv("DEMO_MODE", "false").lower() != "true"
+            and "image" in effective_modules() and _local_comfyui())
+
+
+def release_idle_comfyui() -> bool:
+    """Retry a pending cache release only while the Worker has no active work.
+
+    Return False if the queue was not empty or release could not be verified
+    as requested. The caller must retain measured rather than assumed VRAM.
+    """
+    global _comfyui_loaded
+    if not idle_comfyui_cleanup_applicable():
+        return True
+    try:
+        if _release_comfyui():
+            _comfyui_loaded = False
+            return True
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as error:
+        logger.warning("Idle ComfyUI memory release failed: %s", type(error).__name__)
+    return False
 
 
 def _release_ollama() -> None:
@@ -49,7 +95,7 @@ def make_room(engine: str | None) -> None:
             _comfyui_loaded = True
             _release_ollama()
         elif _comfyui_loaded and (os.getenv("VERTEP_LLM_PROVIDER") or "ollama").strip().lower() == "ollama":
-            _release_comfyui()
-            _comfyui_loaded = False
+            if _release_comfyui():
+                _comfyui_loaded = False
     except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as error:
         logger.warning("Model memory was not released before %s: %s", engine, type(error).__name__)

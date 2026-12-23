@@ -1535,8 +1535,11 @@ def test_image_storyboard_scene_lease_is_renewable(assembly_state):
     worker = _register_worker(store)
     job.image_storyboard_task_ids["sb-task-1"] = "sb-1-1"
     worker.update(current_task="sb-task-1", current_job=job.job_id)
+    queue = assembly_state["queue"]
+    queue.enqueue({"task_id": "sb-task-1", "job_id": job.job_id, "kind": "image_storyboard"})
+    queue.claim(node_name="gpu-01")
 
-    assert "renewed" in tasks_api.renew_task(TaskRenew(node_name="gpu-01", task_id="sb-task-1"), _Request())
+    assert tasks_api.renew_task(TaskRenew(node_name="gpu-01", task_id="sb-task-1"), _Request()) == {"renewed": True}
     with pytest.raises(HTTPException) as refusal:
         tasks_api.renew_task(TaskRenew(node_name="gpu-02", task_id="sb-task-1"), _Request())
     assert refusal.value.status_code == 409

@@ -217,3 +217,23 @@ def test_registry_compute_is_swappable():
     reg = get_providers()
     reg.replace("compute", ComfyUIDistributedProvider(url="http://p:8188"))
     assert isinstance(reg.compute(), ComfyUIDistributedProvider)
+
+
+def test_distributed_cancel_holds_worker_until_proxy_confirms_own_prompt_gone():
+    fake = FakeTransport([
+        httpx.Response(200, json={}),
+        httpx.Response(200, json={"queue_running": [[0, "mine"]],
+                                  "queue_pending": [[1, "other"]]}),
+        httpx.Response(503, json={}),
+        httpx.Response(200, json={"queue_running": [],
+                                  "queue_pending": [[1, "other"]]}),
+    ])
+    provider = ComfyUIDistributedProvider(url="http://proxy:8188", token="test-token", transport=fake)
+    provider.current_prompt_id = "mine"
+    assert provider.cancel()
+    assert not provider.cancelled_work_finished()
+    assert not provider.cancelled_work_finished()
+    assert provider.cancelled_work_finished()
+    assert [entry[0] for entry in fake.requests] == ["DELETE", "GET", "GET", "GET"]
+    assert all(entry[1].endswith("/queue") for entry in fake.requests)
+    assert all(entry[2]["headers"]["Authorization"] == "Bearer test-token" for entry in fake.requests)

@@ -263,7 +263,17 @@ def _image_storyboard_gate(store, job) -> bool:
         if sb.image_status != "approved":
             from ...image_storyboard import queue_image_storyboard
             if not all(s.image_artifact_id for s in sb.scenes):
-                queue_image_storyboard(store, job, sb.version)
+                # Resume/retry resets the Job to NEW; preview claims belong
+                # to STORYBOARD_PENDING_APPROVAL. Queue only unfinished scenes.
+                from ...state import result_locks
+                with result_locks[job.job_id]:
+                    if job.status in {JobStatus.PAUSED, JobStatus.CANCELLED}:
+                        return True
+                    if job.status == JobStatus.NEW:
+                        store.update(job, JobStatus.STORYBOARD_PENDING_APPROVAL,
+                                     "IMAGE STORYBOARD RESUMED")
+                    queue_image_storyboard(store, job, sb.version,
+                                           [s.index for s in sb.scenes if not s.image_artifact_id])
                 from ...local_fallback import local_fallback_allowed
                 if local_fallback_allowed():
                     from ...image_storyboard import handle_image_result as _handle

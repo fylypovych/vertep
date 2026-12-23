@@ -434,7 +434,14 @@ def _fetch_character_references(task: dict) -> list[tuple[str, bytes]]:
     return fetched
 
 
+def _check_compute_cancelled(task: dict) -> None:
+    if task.get("cancelled") or task.get("lease_lost"):
+        from adapters.comfyui import PromptCancelledError
+        raise PromptCancelledError("GPU task cancelled by CORE or lease lost")
+
+
 def execute_image(task: dict) -> list[dict]:
+    _check_compute_cancelled(task)
     adapter = providers.compute()
     references = _fetch_character_references(task)
     if references:
@@ -451,20 +458,25 @@ def execute_image(task: dict) -> list[dict]:
     if scenes:
         artifacts = []
         for index, scene in enumerate(scenes, 1):
+            _check_compute_cancelled(task)
             prompt = scene.get("prompt") or topic
             data, filename, kind = migration_external(("compute", workflow, prompt, "image"), lambda: adapter.generate_output(workflow, prompt, "image"))
+            _check_compute_cancelled(task)
             if kind != "image":
                 raise RuntimeError(f"ComfyUI workflow returned unexpected kind: {kind}")
             artifacts.append(_media_artifact(f"scene-{index:03d}{Path(filename).suffix or '.png'}",
                                             "image", data, workflow=workflow, task_type="image"))
         return artifacts
+    _check_compute_cancelled(task)
     data, filename, kind = migration_external(("compute", workflow, topic, "image"), lambda: adapter.generate_output(workflow, topic, "image"))
+    _check_compute_cancelled(task)
     if kind != "image":
         raise RuntimeError(f"ComfyUI workflow returned unexpected kind: {kind}")
     return [_media_artifact(filename, "image", data, workflow=workflow, task_type="image")]
 
 
 def execute_video(task: dict) -> list[dict]:
+    _check_compute_cancelled(task)
     adapter = providers.compute()
     workflow = task.get("workflow") or os.getenv("COMFYUI_DEFAULT_VIDEO_WORKFLOW", "")
     topic = task.get("topic") or task.get("prompt") or ""
@@ -472,6 +484,7 @@ def execute_video(task: dict) -> list[dict]:
         # CORE accepts only real video here, so still frames could never pass.
         raise RuntimeError("Відео-workflow не налаштовано: задайте workflow або COMFYUI_DEFAULT_VIDEO_WORKFLOW")
     data, filename, kind = migration_external(("compute", workflow, topic, "video"), lambda: adapter.generate_output(workflow, topic, "video"))
+    _check_compute_cancelled(task)
     if kind == "image":
         # AGENTS.md §14: ComfyUI returned a frame instead of a video, so the
         # node assembles the video from it with FFmpeg (CORE accepts only video).

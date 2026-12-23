@@ -22,6 +22,56 @@ class OciProtocolTest(unittest.TestCase):
             self.assertIn(f"{scenario}:", plan)
         self.assertIn("isolated warm A→B and isolated cold B Docker stores", plan)
 
+    def test_base_variant_has_independent_source_tree(self):
+        script = SCRIPT.read_text()
+        # Execute the actual archive and variant preparation with builds stubbed.
+        archive = script[script.index('mkdir "$scratch/'):script.index("printf 'source=")]
+        variants = script[script.index('for component in core web publisher; do build baseline'):script.index('for variant in identity web-code dependency shared-contract base; do\n    for component in')]
+        with tempfile.TemporaryDirectory() as work:
+            scratch = Path(work)
+            source = scratch / "source"
+            source.mkdir()
+            for path, contents in {
+                "Dockerfile": "FROM python:3.12-slim AS build\n",
+                "modules/publisher/app/Dockerfile": "FROM python:3.12-slim\n",
+                "docker/web-ui/Dockerfile": "FROM node:24-slim AS build\nFROM nginx:1.27-alpine\n",
+                "web-v2/src/index.html": "<title>Panel</title>\n",
+                "requirements.txt": "httpx==0.28.1\n",
+                "core/logging_config.py": "# logging\n",
+            }.items():
+                file = source / path
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text(contents)
+            # The fixture is a tar stream rather than a new repository/commit.
+            report = scratch / "report"
+            report.mkdir()
+            setup = r'''set -euo pipefail
+scratch=$1
+root=$scratch/source
+report=$scratch/report
+commit=sha
+version=0.0.0
+python_pin=python-test
+node_pin=node-test
+nginx_a=nginx-a
+nginx_b=nginx-b
+a=builder-a
+b=builder-b
+function git() { tar -C "$root" -cf - .; }
+function build() { :; }
+function new_builder() { :; }
+function docker() { :; }
+d=(docker)
+'''
+            subprocess.run(["bash", "-c", setup + archive + variants, "bash", work], check=True)
+            original = (scratch / "baseline/docker/web-ui/Dockerfile").read_text()
+            candidate = (scratch / "base/docker/web-ui/Dockerfile").read_text()
+            self.assertIn("FROM nginx-a", original)
+            self.assertIn("FROM nginx-b", candidate)
+            self.assertNotIn("FROM nginx-b", original)
+            self.assertFalse((scratch / "base/baseline").exists())
+            self.assertIn("Dockerfile", (report / "base.inputs.diff").read_text())
+
     def test_result_summary_separates_predicted_and_observed_and_fails_mismatch(self):
         parser = SCRIPT.read_text().split('python3 - "$report" <<\'PY\'\n', 1)[1]
         parser = parser.rsplit("\nPY\n", 1)[0]
@@ -62,6 +112,40 @@ class OciProtocolTest(unittest.TestCase):
             self.assertEqual(row["predicted_new_compressed_layer_bytes"], 29)
             self.assertEqual(row["observed_warm_b_blob_payload_bytes"], 11)
             self.assertEqual(row["observed_cold_b_blob_payload_bytes"], 30)
+            # Containerd warm cache validation may be HEAD-only for the exact
+            # requested manifest. HEAD blob probes must not count payload bytes.
+            warm = scratch / "publisher-identity-warm.registry.log"
+            original_warm = warm.read_text()
+            head_manifest = ('http.request.method=HEAD http.request.uri="/v2/publisher/manifests/identity" '
+                             'http.response.status=200\n')
+            warm.write_text(head_manifest +
+                'http.request.method=HEAD http.request.uri=/v2/publisher/blobs/b '
+                'http.response.status=200 http.response.written=999\n')
+            subprocess.run(command, check=True)
+            row = next(r for r in json.loads((scratch / "result.json").read_text())["rows"]
+                       if r["scenario"] == "identity" and r["component"] == "publisher")
+            self.assertEqual(row["observed_warm_b_blob_payload_bytes"], 0)
+            # HEAD manifest can establish the pull, but only blob GET 200/206
+            # supplies observed payload. A failed manifest is not evidence.
+            warm.write_text(head_manifest +
+                'http.request.method=GET http.request.uri=/v2/publisher/blobs/b '
+                'http.response.status=206 http.response.written=7\n')
+            subprocess.run(command, check=True)
+            row = next(r for r in json.loads((scratch / "result.json").read_text())["rows"]
+                       if r["scenario"] == "identity" and r["component"] == "publisher")
+            self.assertEqual(row["observed_warm_b_blob_payload_bytes"], 7)
+            for invalid in (head_manifest.replace("status=200", "status=404"),
+                            head_manifest.replace("/identity", "/different"),
+                            head_manifest.replace("/publisher/", "/web/")):
+                warm.write_text(invalid)
+                self.assertEqual(subprocess.run(command, check=False).returncode, 2)
+            warm.write_text(original_warm)
+            # HEAD alone cannot establish bytes transferred for an independent cold store.
+            cold = scratch / "publisher-identity-cold.registry.log"
+            original_cold = cold.read_text()
+            cold.write_text(head_manifest)
+            self.assertEqual(subprocess.run(command, check=False).returncode, 2)
+            cold.write_text(original_cold)
             # Traffic from another repository cannot turn an unobserved cold pull green.
             (scratch / "web-web-code-cold.registry.log").write_text(
                 'http.request.method=GET http.request.uri=/v2/core/manifests/web-code http.response.status=200\n'

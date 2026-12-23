@@ -19,6 +19,9 @@ for i=1,100 do
     table.insert(deferred, {raw=row[1], score=row[2]})
   else
     for _,held in ipairs(deferred) do redis.call('ZADD', KEYS[1], held['score'], held['raw']) end
+    if item['kind'] == 'image_storyboard' and ARGV[3] ~= '' then
+      item['_preview_claim_owner'] = ARGV[3]
+    end
     redis.call('HSET', KEYS[2], item['task_id'], cjson.encode({lease_until=tonumber(ARGV[2]), task=item}))
     return row[1]
   end
@@ -31,6 +34,7 @@ local raw = redis.call('HGET', KEYS[1], ARGV[1])
 if not raw then return 0 end
 local record = cjson.decode(raw)
 if ARGV[3] ~= '' and tonumber(record['lease_until']) <= tonumber(ARGV[3]) then return 0 end
+if ARGV[4] ~= '' and record['task']['_preview_claim_owner'] ~= ARGV[4] then return 0 end
 record['lease_until'] = tonumber(ARGV[2])
 redis.call('HSET', KEYS[1], ARGV[1], cjson.encode(record))
 return 1
@@ -42,6 +46,7 @@ for index=1,#rows,2 do
   local record = cjson.decode(rows[index+1])
   if tonumber(record['lease_until']) <= tonumber(ARGV[1]) then
     local task = record['task']
+    task['_preview_claim_owner'] = nil
     local score = -tonumber(task['priority'] or 5) * 10000000000 + tonumber(task['enqueued_at'] or ARGV[1])
     redis.call('HDEL', KEYS[2], rows[index])
     redis.call('ZADD', KEYS[1], score, cjson.encode(task))
@@ -55,6 +60,7 @@ local raw = redis.call('HGET', KEYS[2], ARGV[1])
 if not raw then return nil end
 local record = cjson.decode(raw)
 local task = record['task']
+task['_preview_claim_owner'] = nil
 local score = -tonumber(task['priority'] or 5) * 10000000000 + tonumber(task['enqueued_at'] or ARGV[2])
 redis.call('HDEL', KEYS[2], ARGV[1])
 redis.call('ZADD', KEYS[1], score, cjson.encode(task))
@@ -127,7 +133,8 @@ return cjson.encode(task)
         with self._lock:
             return task_id in self._inflight
 
-    def inflight_active(self, task_id: str, now: float | None = None) -> bool:
+    def inflight_active(self, task_id: str, now: float | None = None, *,
+                        preview_owner: str | None = None) -> bool:
         """Lease liveness across ready/inflight, read-only (Issue i.0.0.1.61).
 
         True only while the task is in flight AND its lease deadline has not
@@ -141,13 +148,18 @@ return cjson.encode(task)
             if raw is None:
                 return False
             try:
-                lease_until = float(json.loads(raw).get("lease_until", 0))
+                record = json.loads(raw)
+                lease_until = float(record.get("lease_until", 0))
+                if preview_owner is not None and record.get("task", {}).get("_preview_claim_owner") != preview_owner:
+                    return False
             except (ValueError, TypeError):
                 return False
             return lease_until > current
         with self._lock:
             record = self._inflight.get(task_id)
             if record is None:
+                return False
+            if preview_owner is not None and record[1].get("_preview_claim_owner") != preview_owner:
                 return False
             return float(record[0]) > current
 
@@ -201,12 +213,12 @@ return cjson.encode(task)
     def inflight_depth(self) -> int:
         return int(self._redis.hlen("vertep:tasks:inflight")) if self._redis else len(self._inflight)
 
-    def claim(self, lease_seconds: int | None = None) -> dict | None:
+    def claim(self, lease_seconds: int | None = None, *, node_name: str | None = None) -> dict | None:
         lease = lease_seconds or int(os.getenv("TASK_LEASE_SECONDS", "90"))
         if self._redis:
             now = time.time()
             raw = self._redis.eval(self.CLAIM_LUA, 2, "vertep:tasks:ready", "vertep:tasks:inflight",
-                                   now, now + lease)
+                                   now, now + lease, node_name or "")
             if not raw:
                 return None
             self._bump()
@@ -226,7 +238,10 @@ return cjson.encode(task)
                 heapq.heappush(self._local, row)
             if item is None:
                 return None
-            self._inflight[item["task_id"]] = (time.time() + lease, item)
+            leased_item = dict(item)
+            if item.get("kind") == "image_storyboard" and node_name:
+                leased_item["_preview_claim_owner"] = node_name
+            self._inflight[item["task_id"]] = (time.time() + lease, leased_item)
             self._bump()
             return item
 
@@ -238,15 +253,17 @@ return cjson.encode(task)
             with self._lock:
                 self._inflight.pop(task_id, None)
 
-    def renew(self, task_id: str, lease_seconds: int | None = None, *, active_only: bool = False) -> bool:
+    def renew(self, task_id: str, lease_seconds: int | None = None, *, active_only: bool = False,
+              preview_owner: str | None = None) -> bool:
         now = time.time()
         deadline = now + (lease_seconds or int(os.getenv("TASK_LEASE_SECONDS", "90")))
         if self._redis:
             return bool(self._redis.eval(self.RENEW_LUA, 1, "vertep:tasks:inflight",
-                                         task_id, deadline, now if active_only else ""))
+                                         task_id, deadline, now if active_only else "", preview_owner or ""))
         with self._lock:
             record = self._inflight.get(task_id)
-            if not record or (active_only and record[0] <= time.time()):
+            if (not record or (active_only and record[0] <= time.time())
+                    or (preview_owner is not None and record[1].get("_preview_claim_owner") != preview_owner)):
                 return False
             self._inflight[task_id] = (deadline, record[1])
             return True
@@ -262,7 +279,25 @@ return cjson.encode(task)
             self._redis.rpush(f"vertep:cancellations:{node_name}", json.dumps(item))
             self._redis.expire(f"vertep:cancellations:{node_name}", 3600)
         else:
-            self._cancellations.setdefault(node_name, []).append(item)
+            with self._lock:
+                self._cancellations.setdefault(node_name, []).append(item)
+
+    def forget_cancellation(self, node_name: str, task_id: str) -> None:
+        """Remove only a retired owner's cancellation of a reissued preview ID."""
+        if self._redis:
+            self._redis.eval("""
+local rows = redis.call('LRANGE', KEYS[1], 0, -1)
+for _, raw in ipairs(rows) do
+  if cjson.decode(raw)['task_id'] == ARGV[1] then
+    redis.call('LREM', KEYS[1], 0, raw)
+  end
+end
+""", 1, f"vertep:cancellations:{node_name}", task_id)
+        else:
+            with self._lock:
+                pending = self._cancellations.get(node_name, [])
+                self._cancellations[node_name] = [row for row in pending
+                                                  if row.get("task_id") != task_id]
 
     def pop_cancellations(self, node_name: str) -> list[dict]:
         if self._redis:
@@ -272,7 +307,8 @@ return cjson.encode(task)
             pipe.delete(key)
             rows, _ = pipe.execute()
             return [json.loads(row) for row in rows]
-        return self._cancellations.pop(node_name, [])
+        with self._lock:
+            return self._cancellations.pop(node_name, [])
 
     def discard(self, task_id: str) -> None:
         self.ack(task_id)
@@ -295,6 +331,7 @@ return cjson.encode(task)
             return json.loads(raw) if raw else None
         item = self._take_inflight(task_id)
         if item:
+            item.pop("_preview_claim_owner", None)
             self._bump()
         return self.enqueue(item) if item else None
 
@@ -317,6 +354,7 @@ return cjson.encode(task)
         # Deterministic: oldest lease first, then higher priority, then stable id.
         records.sort(key=lambda pair: (pair[1][0], -int(pair[1][1].get("priority", 5)), str(pair[0])))
         for task_id, (_, item) in records:
+            item.pop("_preview_claim_owner", None)
             enqueued = self.enqueue(item)
             expired.append(enqueued)
         return expired

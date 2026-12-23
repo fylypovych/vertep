@@ -27,6 +27,16 @@ def _job_action(job_id: str, status: JobStatus, event: str):
         raise HTTPException(404, "Job not found")
     if status in {JobStatus.PAUSED, JobStatus.CANCELLED}:
         task_status = "CANCELLED" if status == JobStatus.CANCELLED else "PAUSED"
+        # Keep only outstanding acknowledgements. A Worker that has already
+        # switched claims or disappeared cannot need release for the old task.
+        for retired_id, owners in list(job.image_storyboard_cancelled_task_owners.items()):
+            remaining = [owner for owner in owners
+                         if store.workers.get(owner, {}).get("current_job") == job.job_id
+                         and store.workers.get(owner, {}).get("current_task") == retired_id]
+            if remaining:
+                job.image_storyboard_cancelled_task_owners[retired_id] = remaining
+            else:
+                job.image_storyboard_cancelled_task_owners.pop(retired_id, None)
         for task_id, scene_id in list(job.active_task_ids.items()):
             scene = next(
                 (item for item in job.scenes if item.scene_id == scene_id), None)
@@ -61,6 +71,33 @@ def _job_action(job_id: str, status: JobStatus, event: str):
                 worker)
             if scene:
                 scene.task_id = None
+        # Preview scenes are assigned individually via the Worker record, not
+        # job.assigned_worker or the asset scene's assigned_worker. Retire queued
+        # and claimed tasks, but hold a busy Worker until its matching result
+        # confirms execution has ended.
+        image_tasks = dict.fromkeys((*job.image_storyboard_task_ids,
+                                      *job.image_storyboard_task_versions))
+        for task_id in image_tasks:
+            owners = [worker["node_name"] for worker in store.workers.values()
+                      if worker.get("current_job") == job.job_id
+                      and worker.get("current_task") == task_id]
+            for owner in owners:
+                task_queue.request_cancel(owner, task_id)
+            if owners:
+                job.image_storyboard_cancelled_task_owners[task_id] = owners
+            task_queue.discard(task_id)
+            store.repository.record_task(
+                {"job_id": job.job_id, "task_id": task_id, "task": "image",
+                 "kind": "image_storyboard",
+                 "scene_id": job.image_storyboard_task_ids.get(task_id),
+                 **job.image_storyboard_task_versions.get(task_id, {})},
+                task_status, owners[0] if owners else None)
+        job.image_storyboard_task_ids.clear()
+        job.image_storyboard_task_versions.clear()
+        if image_tasks:
+            for storyboard in job.storyboards:
+                if storyboard.version == job.active_storyboard_version and storyboard.image_status == "generating":
+                    storyboard.image_status = "pending"
         if job.storyboard_task_id:
             task_id = job.storyboard_task_id
             worker = job.assigned_worker
