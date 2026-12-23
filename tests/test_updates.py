@@ -629,3 +629,23 @@ def test_a_check_from_before_the_install_does_not_offer_an_older_version(monkeyp
     (tmp_path / "status.json").write_text(json.dumps({"state": "SUCCEEDED", "available_version": "0.0.4.32"}))
     status = update_manager.update_status()
     assert status["available_version"] == "0.0.4.32" and status["update_available"] is True
+
+
+def test_update_keeps_the_database_image_reference_while_its_digest_is_unchanged(tmp_path):
+    """A new tag of the same image would recreate PostgreSQL and drop the update lease."""
+    spec = importlib.util.spec_from_file_location(
+        "update_runtime_env_tags", Path(__file__).parents[1] / "scripts/update-runtime-env.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    same, changed = "sha256:" + "a" * 64, "sha256:" + "b" * 64
+    images = {name: {"reference": f"registry/{name}:2", "digest": same} for name in ("postgres", "core", "comfyui")}
+    images["redis"] = {"reference": "registry/redis:2", "digest": changed}
+    (tmp_path / "manifest.json").write_text(json.dumps({"version": "2", "images": images}), encoding="utf-8")
+    env = tmp_path / ".env"
+    env.write_text("".join(f"VERTEP_{name}_IMAGE=registry/{name.lower()}:1@{same}\n"
+                           for name in ("POSTGRES", "REDIS", "CORE")), encoding="utf-8")
+    module.update(env, tmp_path / "manifest.json", "2")
+    values = module.read_env(env)[1]
+    assert values["VERTEP_POSTGRES_IMAGE"] == f"registry/postgres:1@{same}"
+    assert values["VERTEP_REDIS_IMAGE"] == f"registry/redis:2@{changed}"
+    assert values["VERTEP_CORE_IMAGE"] == f"registry/core:2@{same}"

@@ -308,6 +308,10 @@ def update(root_env: Path, manifest_path: Path, version: str) -> None:
         reference, digest = image.get("reference"), image.get("digest")
         if not isinstance(reference, str) or not isinstance(digest, str):
             raise ValueError(f"invalid signed image metadata for {service}")
+        # A new tag of the same image would recreate the database under the running update,
+        # whose lease lives in a PostgreSQL connection.
+        if service in {"postgres", "redis"} and existing.get(key, "").endswith(f"@{digest}"):
+            continue
         updates[key] = f"{reference}@{digest}"
     obsolete = {"NODE_ADDITIONAL_ROLES", "NODE_ROLE"}
     output, seen = [], set()
