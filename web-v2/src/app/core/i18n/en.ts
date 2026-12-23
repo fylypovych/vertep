@@ -1872,6 +1872,7 @@ export const EN: Record<string, string> = {
   "Провайдери конвеєра": "Pipeline providers",
   "Прострочено:": "Expired:",
   "Розмір": "Size",
+  "Змінено": "Modified",
   "Розподіл задач і LAB": "Dispatch and LAB",
   "Сертифікати:": "Certificates:",
   "Синтез мовлення (TTS)": "Speech synthesis (TTS)",

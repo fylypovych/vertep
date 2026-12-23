@@ -456,6 +456,19 @@ def validate_candidate(package: Path, update_manifest: Path, baseline: str, expe
     return version, payload
 
 
+def plan_after_upgrade(saved: dict, payload: Path, version: str, updater: str) -> dict:
+    """The applied plan the installed updater must leave behind.
+
+    Since 0.0.6.37 it refreshes the plan's release metadata; older updaters leave it untouched.
+    """
+    if "sync_plan_for_release" not in updater:
+        return saved
+    from core.deployment_plan import sync_plan_for_release
+
+    inventory = json.loads((payload / "config" / "deployment-services.json").read_text(encoding="utf-8"))
+    return sync_plan_for_release(saved, inventory, version)
+
+
 def legacy_compose_regression(payload: Path, plan_services: set[str], evidence_dir: Path) -> None:
     """Prove Compose rejects explicit legacy service selection against a mutated temp copy.
 
@@ -529,7 +542,8 @@ def qualify_upgrade(args, report: dict, evidence_dir: Path) -> None:
         services = prepare_upgrade_plan(baseline)
         steps["bootstrap_applied"] = bootstrap(evidence_dir / "bootstrap-old-applied.log", overrides)
         plan = INSTALL_ROOT / "config" / "deployment-plan.json"
-        saved_plan = plan.read_bytes()
+        expected_plan = plan_after_upgrade(json.loads(plan.read_bytes()), payload, version,
+                                           (INSTALL_ROOT / "scripts" / "vertep").read_text(encoding="utf-8"))
         steps["baseline_health"] = check_upgrade_health(services)
         write_markers()
         if baseline == "0.0.6.19":
@@ -545,7 +559,7 @@ def qualify_upgrade(args, report: dict, evidence_dir: Path) -> None:
             (evidence_dir / f"{action}.log").write_text(result.stdout + result.stderr, encoding="utf-8")
             if result.returncode:
                 raise RuntimeError(f"installed {baseline} updater failed {action}; see evidence")
-        if active_release() != version or plan.read_bytes() != saved_plan:
+        if active_release() != version or json.loads(plan.read_bytes()) != expected_plan:
             raise RuntimeError("upgrade did not activate candidate with the saved deployment plan")
         steps["upgrade_health"] = check_upgrade_health(services, retired=True)
         steps["upgrade_markers"] = markers_present()

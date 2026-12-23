@@ -1306,3 +1306,8 @@ app-setup.mc-public > div > main {
 .mc-shell .mc-health-error-surface { background-color: hsl(var(--destructive) / 0.12); }
 .mc-shell .mc-health-fill-success { background-color: hsl(var(--success)); }
 .mc-shell .mc-health-fill-warning { background-color: hsl(var(--warning)); }
+
+/* File manager row menu: the overlay has no Material theme of its own. */
+.mat-mdc-menu-panel.file-actions { background: hsl(var(--popover)); border: 1px solid hsl(var(--border)); border-radius: 0.5rem; }
+.file-actions .mat-mdc-menu-item { min-height: 2.25rem; font-size: 0.875rem; color: hsl(var(--popover-foreground)); }
+.file-actions .mat-mdc-menu-item:is(:hover, :focus-visible) { background: hsl(var(--accent)); }

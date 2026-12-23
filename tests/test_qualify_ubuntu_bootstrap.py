@@ -1,3 +1,4 @@
+import json
 import importlib.util
 from pathlib import Path
 
@@ -179,3 +180,20 @@ def test_services_retired_by_the_checkout_keep_the_published_image():
     current = module().current_core_services()
     assert {"core", "certificate-manager"} <= current
     assert not {"scheduler", "dispatcher"} & current
+
+
+def test_upgrade_expects_the_plan_the_installed_updater_writes(tmp_path):
+    from core.deployment_plan import create_modular_plan, verify_plan
+
+    target = module()
+    inventory = json.loads((target.ROOT / "config/deployment-services.json").read_text(encoding="utf-8"))
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/deployment-services.json").write_text(json.dumps(inventory), encoding="utf-8")
+    saved = create_modular_plan(inventory, "core", "0.0.6.39", [])
+
+    assert target.plan_after_upgrade(saved, tmp_path, "0.0.6.43", "legacy updater") == saved
+    current = (target.ROOT / "scripts/vertep").read_text(encoding="utf-8")
+    upgraded = target.plan_after_upgrade(saved, tmp_path, "0.0.6.43", current)
+    assert verify_plan(upgraded)
+    assert upgraded["version"] == "0.0.6.43"
+    assert {**upgraded, "version": 0, "sha256": 0} == {**saved, "version": 0, "sha256": 0}
