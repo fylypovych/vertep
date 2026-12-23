@@ -27,7 +27,7 @@ CHARACTERS = Path(__file__).resolve().parents[1] / "modules/characters"
 characters_package = run_path(str(CHARACTERS / "build.py"))["package"]
 from modules.character_engine.packaging.release_input import unsigned_package
 
-CORE_RUNTIME = "0.0.6.38"  # any CORE inside the package range [CORE_MIN, CORE_MAX]
+CORE_RUNTIME = "0.0.6.41"  # any CORE inside the package range [CORE_MIN, CORE_MAX]
 
 pytest_plugins = ("tests.module_postgres",)
 

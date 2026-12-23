@@ -296,7 +296,7 @@ def test_characters_source_pair_is_compatible_with_the_engine_core_range():
         {"api": {**original["api"], "version": "2.0"}},
         {"api": None},
         {"migrations": [m for m in original["migrations"] if m["id"] != "m004_conversation_memory"]},
-        {"core_compatibility": {"min": "0.0.6.39", "max": "0.0.9.99"}},
+        {"core_compatibility": {"min": "0.0.6.42", "max": "0.0.9.99"}},
     ):
         paired = yaml.safe_dump({**original, **changes}).encode()
         with pytest.raises(ValueError, match="unified memory requires"):

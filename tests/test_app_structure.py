@@ -79,6 +79,7 @@ def test_all_method_path_contracts_match_the_before_extraction_snapshot():
         ["POST", "/api/files/mkdir"],
         ["POST", "/api/files/delete"],
         ["POST", "/api/files/rename"],
+        ["GET", "/api/modules/self/characters/{character_id}/usage"],  # 0.0.6.41: Characters token, owner brand only.
         ["GET", "/api/modules/self/character-files/{character}/{kind}/{filename}"],  # #651 A1: Characters token only.
         ["POST", "/api/modules/self/character-files/{character}/{kind}/{filename}"],
         ["DELETE", "/api/modules/self/character-files/{character}/{kind}/{filename}"],

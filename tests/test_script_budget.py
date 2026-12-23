@@ -191,7 +191,7 @@ def test_worker_loop_marks_the_running_task_cancelled():
     """The Worker loop flags the task dict the executor holds (source contract)."""
     source = (role_executor.__file__.replace("role_executor.py", "service.py"))
     text = open(source, encoding="utf-8").read()
-    assert 'active_task["cancelled"] = True' in text
+    assert 'task["cancelled"] = True' in text
     assert 'task["lease_lost"] = True' in text
 
 

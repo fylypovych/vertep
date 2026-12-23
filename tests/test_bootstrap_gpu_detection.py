@@ -222,6 +222,7 @@ DOWNLOAD_ORIGIN=https://mirror.example
 version=0.0.4.99
 curl(){ cp "$mirror_source/${2#*/v1/runtime/$version/}" "$4"; }
 snapshot_installed_system(){ :; }
+preserve_installed_deployment_catalog(){ :; }
 activate_installed_release(){ :; }
 bootstrap_exit(){ :; }
 fail(){ echo "$*" >&2; exit 1; }

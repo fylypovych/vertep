@@ -27,7 +27,7 @@ def test_character_engine_release_uses_complete_paired_package():
     assert manifest["version"] == (ROOT / "modules/character_engine/VERSION").read_text().strip()
     assert manifest["container"]["image"] == image and manifest["provenance"]["revision"] == commit
     # An independent module like Brands: one package serves a CORE range, not one CORE build.
-    assert manifest["core_compatibility"] == {"min": "0.0.6.38", "max": "0.0.9.99"}
+    assert manifest["core_compatibility"] == {"min": "0.0.6.41", "max": "0.0.9.99"}
     assert set(package["files"]) == {"index.html", *release_input.SQL_PATHS}
     assert [entry["name"] for entry in manifest["requires"]] == ["text_generation", "characters_conversation_memory"]
     assert manifest["dependencies"] == [{"name": "characters", "min_version": "0.0.4.24"}]
@@ -90,7 +90,7 @@ def test_package_signature_binds_ui_and_exact_source(monkeypatch, tmp_path):
     with pytest.raises(ValueError, match="exact sources"):
         release_input.verify_candidate(package, trust, image.replace("1", "3"), commit)
     narrower = copy.deepcopy(candidate)
-    narrower["manifest"]["core_compatibility"]["max"] = "0.0.6.38"
+    narrower["manifest"]["core_compatibility"]["max"] = "0.0.6.41"
     with pytest.raises(ValueError, match="exact sources"):
         release_input.verify_candidate(sign_package(narrower, private, release_input.KEY_ID), trust, image, commit)
     candidate_ui = tmp_path / "extension/index.html"
