@@ -212,4 +212,13 @@ export class BackupSectionComponent extends BackupSectionController {}
   imports: [TPipe, CommonModule, RouterLink, VertepDatePipe, LoadingStateComponent, ErrorStateComponent],
   templateUrl: '../../mc/settings/backup.component.html',
 })
-export class McBackupSectionComponent extends BackupSectionController {}
+export class McBackupSectionComponent extends BackupSectionController {
+  totalArchiveBytes(): number | null {
+    const snapshots = this.list.data();
+    return snapshots.some(s => s.size_bytes == null) ? null : snapshots.reduce((sum, s) => sum + (s.size_bytes ?? 0), 0);
+  }
+  latestArchive(): string | undefined {
+    return this.list.data().map(s => s.created_at).filter((value): value is string => !!value && Number.isFinite(Date.parse(value)))
+      .sort((a,b) => Date.parse(b) - Date.parse(a))[0];
+  }
+}

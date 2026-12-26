@@ -30,8 +30,8 @@ test('Логи: курсор "старіші" довантажує сторін�
   await expect(page.getByText('newest', { exact: true })).toBeVisible();
   await expect(page.getByTestId('logs-load-older')).toBeVisible();
 
-  await expect(page.getByRole('link', { name: 'gpu-1' }).first()).toHaveAttribute('href', '/workers/gpu-1');
-  await expect(page.getByRole('link', { name: 'Job job-1' }).first()).toHaveAttribute('href', '/jobs/job-1');
+  await expect(page.getByRole('link', { name: 'gpu-1' }).first()).toHaveAttribute('href', '/mc/workers/gpu-1');
+  await expect(page.getByRole('link', { name: 'Job job-1' }).first()).toHaveAttribute('href', '/mc/jobs/job-1');
 
   await page.getByTestId('logs-load-older').click();
   await expect(page.getByText('older', { exact: true })).toBeVisible();

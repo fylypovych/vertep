@@ -9,7 +9,7 @@ export const MC_SETTINGS_LAYOUT = `
   :host([data-settings-layout="mc"]) .mc-settings-surface {
     padding: clamp(.85rem, 2vw, 1.25rem);
     border: 1px solid hsl(var(--border));
-    border-radius: .75rem;
+    border-radius: var(--vertep-surface-radius, .75rem);
     color: hsl(var(--foreground));
     background: hsl(var(--card));
   }

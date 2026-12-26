@@ -28,12 +28,12 @@ import { PhotoPostsComponent } from '../../published/photo-posts.component';
         <button (click)="loadPublished()" class="text-sm text-primary hover:underline font-medium">{{ 'Оновити' | t }}</button>
       </div>
 
-      <details class="rounded-lg border p-2" (toggle)="photoPanelOpened = $any($event.target).open">
+      <details class="rounded-xl border border-border bg-card p-3" (toggle)="photoPanelOpened = $any($event.target).open">
         <summary class="cursor-pointer font-medium" data-testid="open-photo-posts">{{ 'Фотодописи й планування' | t }}</summary>
         @if (photoPanelOpened) { <app-photo-posts /> }
       </details>
 
-      <div class="panel-page-filters flex gap-4 mb-4">
+      <div class="panel-page-filters flex flex-wrap gap-3 mb-4 rounded-lg border border-border bg-card p-3">
         <select [(ngModel)]="filterChannel" (change)="applyFilter()" class="px-3 py-2 border border-border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary">
           <option value="">{{ 'Усі канали' | t }}</option>
           @for (ch of distinctChannels(); track ch) {
@@ -52,7 +52,7 @@ import { PhotoPostsComponent } from '../../published/photo-posts.component';
         <div class="space-y-3">
           @for (job of filteredJobs(); track job.job_id) {
             <div class="bg-card rounded-xl border border-border p-4">
-              <div class="flex items-start justify-between mb-3">
+              <div class="flex flex-wrap items-start justify-between gap-2 mb-3">
                 <div>
                   <p class="text-sm font-medium text-foreground">{{ job.topic }}</p>
                   <p class="text-xs text-muted-foreground">ID: {{ job.job_id }} · {{ job.created_at | vertepDate }}</p>
@@ -64,11 +64,11 @@ import { PhotoPostsComponent } from '../../published/photo-posts.component';
 
               <div class="space-y-2">
                 @for (result of publicationResults(job); track result.channel) {
-                  <div class="bg-secondary rounded-lg p-3 flex items-center justify-between">
+                  <div class="bg-secondary rounded-lg p-3 flex flex-wrap items-center justify-between gap-2 min-w-0">
                     <div>
                       <span class="text-sm font-medium text-foreground">{{ (channelLabel(result.channel)) | t }}</span>
                       @if (result.url) {
-                        <a [href]="result.url" target="_blank" class="text-xs text-primary hover:underline ml-2">{{ result.url }}</a>
+                        <a [href]="result.url" target="_blank" rel="noopener noreferrer" class="text-xs text-primary hover:underline ml-2 break-all">{{ result.url }}</a>
                       }
                       @if (result.error) {
                         <p class="text-xs text-destructive mt-0.5">{{ result.error }}</p>
@@ -79,7 +79,7 @@ import { PhotoPostsComponent } from '../../published/photo-posts.component';
                             [class.bg-accent]="result.status === 'PUBLISHED'"
                             [class.text-success]="result.status === 'PUBLISHED'"
                             [class.bg-destructive/10]="result.status === 'FAILED' || result.status === 'NOT_CONFIGURED'"
-                            [class.text-red-700]="result.status === 'FAILED' || result.status === 'NOT_CONFIGURED'"
+                            [class.text-destructive]="result.status === 'FAILED' || result.status === 'NOT_CONFIGURED'"
                             [class.bg-accent]="result.status !== 'PUBLISHED' && result.status !== 'FAILED' && result.status !== 'NOT_CONFIGURED'"
                             [class.text-warning]="result.status !== 'PUBLISHED' && result.status !== 'FAILED' && result.status !== 'NOT_CONFIGURED'">
                         {{ (result.status) | t }}

@@ -80,8 +80,14 @@
       </div>
       <p *ngIf="!loading() && !error() && (localStatus() === 'not_configured' || localStatus() === 'not_selected')" class="text-sm text-muted-foreground" data-testid="installed-not-local">{{ 'Локальна Ollama на CORE не використовується; моделі Text-вузлів показано в розподілі по вузлах.' | t }}</p>
       <p *ngIf="!loading() && !error() && localStatus() === 'ok' && !models().length" class="text-sm text-muted-foreground" data-testid="installed-empty">{{ 'Моделей ще не встановлено' | t }}</p>
+      @if (!loading() && !error() && localStatus() === 'ok' && models().length) {
+        <div class="mc-settings-inline-actions mb-3">
+          <span class="rounded-full bg-secondary px-3 py-1 text-xs">{{ 'Встановлені' | t }} · {{ models().length }}</span>
+          <input type="search" [ngModel]="installedSearch()" (ngModelChange)="installedSearch.set($event)" [attr.aria-label]="'Пошук' | t" [placeholder]="'Пошук' | t" class="px-3 py-2 text-sm w-full max-w-sm">
+        </div>
+      }
       <div *ngIf="!loading() && !error()" class="mc-settings-adaptive-grid grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-      <div *ngFor="let model of models()" class="mc-settings-subcard flex min-w-0 flex-wrap justify-between gap-2" [attr.data-testid]="'model-row-' + model.name">
+      <div *ngFor="let model of matchingModels()" class="mc-settings-subcard flex min-w-0 flex-wrap justify-between gap-2" [attr.data-testid]="'model-row-' + model.name">
         <span class="mc-settings-detail">{{ model.name }}
           @if (model.name === activeModel()) {
             <span class="ml-1 text-xs text-primary font-medium" [attr.data-testid]="'model-active-' + model.name">{{ 'Активна' | t }}</span>

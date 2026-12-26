@@ -30,7 +30,7 @@ import { CharacterDetailController } from '../../v3/pages/character-detail.contr
         <a [routerLink]="panel + '/characters'" class="inline-flex items-center gap-1.5 text-sm font-medium hover:underline" style="color: hsl(var(--primary))">
           ← {{ 'Назад до персонажів' | t }}
         </a>
-        <div class="flex items-center gap-3">
+        <div class="flex flex-wrap items-center gap-3">
           @if (isEdit()) {
             <button type="button" (click)="deleteCharacter()"
                     [disabled]="!canDelete" [title]="(deleteReason || 'Видалити') | t"
@@ -55,20 +55,20 @@ import { CharacterDetailController } from '../../v3/pages/character-detail.contr
         <app-error-state [message]="error()!" (retry)="reload()" />
       } @else {
         @if (isEdit() && formId) {
-          <div class="flex gap-2 border-b border-border" role="tablist">
+          <div class="flex flex-wrap gap-2 rounded-xl border border-border bg-card p-1.5" role="tablist">
             @for (item of visibleTabs(); track item.id) {
               <button type="button" role="tab" [attr.aria-selected]="tab() === item.id" (click)="tab.set(item.id)"
-                      [attr.data-testid]="tid('character-tab-' + item.id)" [class]="tab() === item.id ? 'border-b-2 border-primary px-3 py-2 text-sm font-medium text-foreground' : 'border-b-2 border-transparent px-3 py-2 text-sm text-muted-foreground hover:text-foreground'">{{ item.label | t }}</button>
+                      [attr.data-testid]="tid('character-tab-' + item.id)" [class]="tab() === item.id ? 'rounded-lg bg-accent px-3 py-2 text-sm font-semibold text-foreground' : 'rounded-lg px-3 py-2 text-sm text-muted-foreground hover:bg-secondary hover:text-foreground'">{{ item.label | t }}</button>
             }
           </div>
           @if (tab() === 'memory') { <app-character-memory [characterId]="formId" [brandId]="ownerBrandId" /> }
           @if (tab() === 'history' && canReadHistory) { <app-character-history [characterId]="formId" /> }
         }
-        <div class="grid min-w-0 items-start gap-3 lg:grid-cols-12" [hidden]="tab() !== 'profile'" [attr.data-testid]="tid('character-profile')">
-          <aside class="min-w-0 space-y-3 lg:col-span-4">
-            <section class="rounded-xl border border-border bg-card p-3 md:p-4" data-testid="v3-profile-identity-card">
-              <div class="flex flex-wrap items-center gap-3">
-                <div class="flex size-14 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-border bg-secondary text-lg font-semibold">
+        <div class="grid min-w-0 items-start gap-3 lg:grid-cols-12" [hidden]="tab() !== 'profile' && tab() !== 'references'" [attr.data-testid]="tid('character-profile')">
+          <aside class="min-w-0 space-y-3" [ngClass]="tab() === 'references' ? 'lg:col-span-12' : 'lg:col-span-4'">
+            <section class="rounded-xl border border-border bg-card p-3 md:p-4" data-testid="v3-profile-identity-card" [hidden]="tab() === 'references'">
+              <div class="flex min-w-0 flex-col gap-3">
+                <div class="flex aspect-[4/3] w-full items-center justify-center overflow-hidden rounded-xl border border-border bg-secondary text-4xl font-semibold">
                   @if (primaryAvatarUrl(); as url) {
                     @if (failedAvatarUrl() !== url) {
                       <img [src]="url" [alt]="name" (error)="failedAvatarUrl.set(url)" class="size-full object-cover" data-testid="v3-profile-avatar-img">
@@ -117,7 +117,7 @@ import { CharacterDetailController } from '../../v3/pages/character-detail.contr
             </header>
             @if (isEdit()) {
               @if (references().length > 0) {
-                <div class="grid grid-cols-3 gap-2 pt-1 mb-3">
+                <div class="grid grid-cols-3 gap-2 pt-3 mb-3" [ngClass]="tab() === 'references' ? 'md:grid-cols-4 xl:grid-cols-5' : ''">
                   @for (ref of references(); track ref.filename) {
                     <div class="min-w-0">
                       <div class="relative aspect-square rounded-lg overflow-hidden border" style="border-color: hsl(var(--border))" [attr.data-testid]="tid('character-ref-thumb')">
@@ -167,7 +167,7 @@ import { CharacterDetailController } from '../../v3/pages/character-detail.contr
           </section>
 
           </aside>
-          <div class="min-w-0 space-y-3 lg:col-span-8">
+          <div class="min-w-0 space-y-3 lg:col-span-8" [hidden]="tab() === 'references'">
           <!-- Right column: Structured configuration sections -->
           <section class="min-w-0 rounded-xl border border-border bg-card p-3 md:p-4">
             <header class="border-b border-border pb-2">
@@ -401,6 +401,9 @@ import { CharacterDetailController } from '../../v3/pages/character-detail.contr
 })
 export class McCharacterDetailComponent extends CharacterDetailController {
   readonly failedAvatarUrl = signal<string | null>(null);
+  override visibleTabs() {
+    return this.tabs.filter(item => item.id !== 'history' || (this.useModuleApi() && this.canReadHistory));
+  }
 
   protected readonly studioSprites = STUDIO_SPRITES;
 

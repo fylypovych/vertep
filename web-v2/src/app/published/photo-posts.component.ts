@@ -1,11 +1,12 @@
 import { HttpClient } from '@angular/common/http';
-import { ChangeDetectionStrategy, Component, inject, OnInit, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, OnInit, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { catchError, firstValueFrom } from 'rxjs';
 import { BaseApiService } from '../core/api/base-api.service';
 import { ResourcesApiService } from '../core/api/resources.api';
 import { Brand, Channel } from '../core/models';
 import { TPipe } from '../core/i18n/t.pipe';
+import { I18nService } from '../core/i18n/i18n.service';
 
 interface PreviewRow {
   key: string;
@@ -48,9 +49,17 @@ interface PhotoPost {
   imports: [FormsModule, TPipe],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './photo-posts.component.html',
+  styles: [`
+    :host { display:block; min-width:0; }
+    .photo-calendar { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:.5rem; }
+    .photo-calendar-day { min-width:0; min-height:7rem; }
+    .photo-calendar-entry { overflow-wrap:anywhere; }
+    @media(max-width:900px) { .photo-calendar { grid-template-columns:1fr; } .photo-calendar-day { min-height:0; } }
+  `],
 })
 export class PhotoPostsComponent implements OnInit {
   private readonly base = inject(BaseApiService);
+  private readonly i18n = inject(I18nService);
   private readonly resources = inject(ResourcesApiService);
   private readonly http = inject(HttpClient);
   private readonly api = this.base.url + '/publisher/photo-posts';
@@ -59,6 +68,48 @@ export class PhotoPostsComponent implements OnInit {
   protected readonly channels = signal<Channel[]>([]);
   protected readonly posts = signal<PhotoPost[]>([]);
   protected readonly schedulingAvailable = signal(false);
+  protected readonly weekStart = signal(this.monday(new Date()));
+  protected readonly calendarDays = computed(() => {
+    const start = this.weekStart();
+    const groups = Array.from({ length: 7 }, (_, index) => {
+      const date = new Date(start);
+      date.setDate(start.getDate() + index);
+      const next = new Date(date);
+      next.setDate(date.getDate() + 1);
+      const posts = this.posts().filter(post => {
+        if (!post.scheduled_at) return false;
+        const timestamp = Date.parse(post.scheduled_at);
+        return timestamp >= date.getTime() && timestamp < next.getTime();
+      }).sort((a, b) => Date.parse(a.scheduled_at!) - Date.parse(b.scheduled_at!));
+      return { date, posts };
+    });
+    return groups;
+  });
+  protected readonly weekScheduled = computed(() => this.calendarDays().reduce((sum, day) => sum + day.posts.filter(post => post.state === 'scheduled').length, 0));
+
+  protected moveWeek(days: number): void {
+    const date = new Date(this.weekStart());
+    date.setDate(date.getDate() + days);
+    this.weekStart.set(date);
+  }
+
+  protected resetWeek(): void { this.weekStart.set(this.monday(new Date())); }
+
+  protected calendarDate(date: Date, options: Intl.DateTimeFormatOptions): string {
+    return date.toLocaleDateString(this.i18n.locale, options);
+  }
+
+  protected calendarTime(instant: string): string {
+    return new Date(instant).toLocaleTimeString(this.i18n.locale, { hour: '2-digit', minute: '2-digit' });
+  }
+
+  private monday(date: Date): Date {
+    const local = new Date(date);
+    local.setHours(0, 0, 0, 0);
+    local.setDate(local.getDate() - ((local.getDay() + 6) % 7));
+    return local;
+  }
+
   protected readonly selected = signal<ReadonlySet<string>>(new Set());
   protected readonly selectedChannels = signal<ReadonlySet<string>>(new Set());
   protected readonly preview = signal<ImportResult | null>(null);

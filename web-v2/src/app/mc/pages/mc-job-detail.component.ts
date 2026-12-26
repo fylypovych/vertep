@@ -24,4 +24,10 @@ import { JobDetailController } from '../../jobs/job-detail.controller';
     }
   `],
 })
-export class McJobDetailComponent extends JobDetailController {}
+export class McJobDetailComponent extends JobDetailController {
+  stageSummary(): { done: number; total: number } | null {
+    if (!this.job()) return null;
+    const stages = this.timelineStages();
+    return stages.length ? { done: stages.filter(stage => stage.status === 'READY').length, total: stages.length } : null;
+  }
+}

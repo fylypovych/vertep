@@ -8,6 +8,11 @@ export interface McSection {
 /** Admin sections of the MC sidebar; each page is one `/mc/settings?tab=<id>` screen. */
 export const MC_SECTIONS: McSection[] = [
   {
+    label: 'Налаштування', group: 'settings',
+    iconPath: 'M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0-6V4',
+    pages: [{ id: 'overview', label: 'Системні параметри' }, { id: 'system-info', label: 'Системний стан' }],
+  },
+  {
     label: 'Оновлення', group: 'system',
     iconPath: 'M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15',
     pages: [
@@ -71,6 +76,7 @@ export const MC_SECTIONS: McSection[] = [
     label: 'Інтеграції', group: 'settings',
     iconPath: 'M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z',
     pages: [
+      { id: 'connection-status', label: 'Стан підключень' },
       { id: 'telegram', label: 'Telegram-бот' },
       { id: 'secrets', label: 'Ключі' },
     ],

@@ -104,6 +104,8 @@ export class PolicyService {
   // every guarded mutation instead of optimistically granting it.
   readonly systemState = signal<SystemMode>('UNAVAILABLE');
   readonly userRole = signal<UserRole>('moderator');
+  /** Display name of the last server-validated identity; never a source of permissions. */
+  readonly userName = signal<string | null>(null);
   /** Brands of a moderator (null: administrator, every brand). */
   readonly userBrands = signal<string[] | null>([]);
   readonly systemReason = signal<string | null>('Стан системи ще не визначено');
@@ -123,31 +125,35 @@ export class PolicyService {
 
   refresh(): void {
     this.systemApi.status().subscribe({
-      next: (s: SystemStatus) => {
-        // Issue #168.3/#114: a missing or unknown state is never treated as
-        // NORMAL. The server is the only authority; if it does not name a known
-        // mode the policy fails closed as UNAVAILABLE.
-        const raw = s.system?.state;
-        if (!raw) {
-          this.systemState.set('UNAVAILABLE');
-          this.systemReason.set('Стан системи невідомий');
-        } else if (!KNOWN_MODES.includes(raw as SystemMode)) {
-          this.systemState.set('UNAVAILABLE');
-          this.systemReason.set('Невідомий стан системи');
-        } else {
-          this.systemState.set(raw as SystemMode);
-          this.systemReason.set(s.system?.reason || null);
-        }
-        const operation = s.system?.operation_id || '';
-        this.updateInProgress.set(raw === 'MAINTENANCE' && !!operation && !operation.startsWith('restore:'));
-        this.stateLoaded.set(true);
-      },
-      error: () => {
-        this.systemState.set('UNAVAILABLE');
-        this.systemReason.set('Неможливо отримати стан системи');
-        this.stateLoaded.set(true);
-      },
+      next: (status) => this.applyStatus(status),
+      error: () => this.applyStatusError(),
     });
+  }
+
+  /** Reuse the shell's existing authoritative status poll, rather than issuing
+   * another status request solely to keep mutation policy up to date. */
+  applyStatus(s: SystemStatus): void {
+    // Issue #168.3/#114: missing or unknown states fail closed as UNAVAILABLE.
+    const raw = s.system?.state;
+    if (!raw) {
+      this.systemState.set('UNAVAILABLE');
+      this.systemReason.set('Стан системи невідомий');
+    } else if (!KNOWN_MODES.includes(raw as SystemMode)) {
+      this.systemState.set('UNAVAILABLE');
+      this.systemReason.set('Невідомий стан системи');
+    } else {
+      this.systemState.set(raw as SystemMode);
+      this.systemReason.set(s.system?.reason || null);
+    }
+    const operation = s.system?.operation_id || '';
+    this.updateInProgress.set(raw === 'MAINTENANCE' && !!operation && !operation.startsWith('restore:'));
+    this.stateLoaded.set(true);
+  }
+
+  applyStatusError(): void {
+    this.systemState.set('UNAVAILABLE');
+    this.systemReason.set('Неможливо отримати стан системи');
+    this.stateLoaded.set(true);
   }
 
   can(action: string, brandId?: string | null): PolicyDecision {

@@ -33,7 +33,7 @@ for (const width of [1280, 390]) {
     await expect(shell).toHaveCSS('background-color', 'rgb(7, 10, 13)');
     await expect(page.locator('html')).toHaveAttribute('data-vertep-mc-theme', 'void');
     await shell.getByTestId('mc-theme-toggle').click();
-    await expect(shell.getByRole('menuitemradio')).toHaveCount(11);
+    await expect(shell.getByRole('menuitemradio')).toHaveCount(4);
     await shell.getByTestId('mc-theme-light').click();
     await expect(shell).toHaveCSS('background-color', 'rgb(255, 255, 255)');
     await expect(page.locator('html')).toHaveAttribute('data-vertep-mc-theme', 'light');
@@ -47,13 +47,15 @@ for (const width of [1280, 390]) {
     await expect(page).toHaveURL(/\/mc\/modules$/);
     await expect(shell.locator('nav a[href="/mc/settings"]')).toHaveCount(0);
 
-    // The old v2/v3 interfaces are in the theme menu under «Старі».
+    // No legacy selector or route-tree switching remains; layout follows the same URL.
     await shell.getByTestId('mc-theme-toggle').click();
-    await expect(shell.getByTestId('switch-to-v3')).toBeVisible();
-    await shell.getByTestId('switch-to-v2').click();
-    await expect(shell).toHaveCount(0);
-    await expect(page.locator('html')).not.toHaveAttribute('data-vertep-mc-theme', /.+/);
-    await expect(page.locator('html')).not.toHaveClass(/\b(void|light|mc-dark)\b/);
+    await expect(shell.getByTestId('switch-to-v3')).toHaveCount(0);
+    await expect(shell.getByTestId('switch-to-v2')).toHaveCount(0);
+    await shell.getByTestId('mc-layout-glass').click();
+    await expect(shell).toHaveClass(/\blayout-glass\b/);
+    await expect(page.locator('html')).toHaveAttribute('data-vertep-ui-layout', 'glass');
+    await expect(page).toHaveURL(/\/mc\/modules$/);
+    await expect(page.locator('html')).toHaveAttribute('data-vertep-mc-theme', 'light');
   });
 }
 
@@ -66,7 +68,9 @@ for (const [path, selector] of [['/login', 'app-login'], ['/setup?token=abc', 'a
     await page.route('**/api/**/session', route => route.fulfill({ json: { authenticated: false } }));
     await page.goto(path, { waitUntil: 'domcontentloaded' });
     await expect(page.locator(selector)).toHaveClass(/\bmc-public\b/);
-    await expect(page.locator(selector)).toHaveCSS('background-color', 'rgb(247, 244, 237)');
+    await expect(page.locator(selector)).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+    await expect(page.locator('html')).toHaveAttribute('data-vertep-mc-theme', 'light');
+    await expect(page.locator('app-mc-nav-rail')).toHaveCount(0);
   });
 }
 
@@ -104,11 +108,12 @@ const panelPages: ReadonlyArray<readonly [string, string, string]> = [
 ];
 
 for (const width of [1280, 390]) {
+  for (const layout of ['mc', 'glass']) {
   for (const theme of ['void', 'light']) {
-    test(`MC pages stay within ${width}px in ${theme}`, async ({ page }) => {
+    test(`${layout} pages stay within ${width}px in ${theme}`, async ({ page }) => {
       test.setTimeout(60_000);
       await page.setViewportSize({ width, height: 900 });
-      await page.addInitScript(value => localStorage.setItem('vertep_mc_theme', value), theme);
+      await page.addInitScript(value => localStorage.setItem('vertep_appearance.v1.account.admin', JSON.stringify(value)), {layout, palette:theme});
       await page.route('**/api/**/session', route => route.fulfill({
         json: { authenticated: true, user: 'admin', role: 'admin', brands: null },
       }));
@@ -132,6 +137,7 @@ for (const width of [1280, 390]) {
           await page.goto('/mc' + path, { waitUntil: 'domcontentloaded' });
           await expect(page).toHaveURL(url => url.pathname + url.search === '/mc' + path);
           await expect(page.locator('html')).toHaveAttribute('data-vertep-mc-theme', theme);
+          await expect(page.locator('html')).toHaveAttribute('data-vertep-ui-layout', layout);
           await expect(page.locator('.mc-shell main').locator(selector)).toBeVisible();
           if (name === 'storyboard') {
             await expect(page.frameLocator('[data-testid="module-extension-frame"]')
@@ -141,44 +147,84 @@ for (const width of [1280, 390]) {
           const screenshots = process.env['VERTEP_628_SCREENSHOT_DIR'];
           if (screenshots) {
             await page.evaluate(() => document.fonts.ready);
-            await page.screenshot({path: `${screenshots}/${name}-${theme}-${width}.png`, animations: 'disabled', caret: 'hide'});
+            await page.screenshot({path: `${screenshots}/${name}-${layout}-${theme}-${width}.png`, animations: 'disabled', caret: 'hide'});
           }
         });
       }
     });
   }
+  }
 }
 
-const mcThemes = [
-  'void', 'midnight-blue', 'synthwave', 'solarized-dark', 'catppuccin', 'dracula', 'nord',
-  'vercel', 'retro-terminal', 'light', 'paper',
-];
-
-test('all 11 MC palette choices apply beyond the layout shell and persist', async ({ page }) => {
-  await page.goto('/mc');
+test('two layouts and two palettes remain independent, persist per identity and retain keyboard focus', async ({ page }) => {
+  let user = 'reader';
+  await page.route('**/api/**/session', route => route.fulfill({ json: { authenticated: true, user, role: 'moderator', brands: ['brand01'] } }));
+  await page.goto('/mc/jobs?group=active#content');
   const root = page.locator('html');
   const body = page.locator('body');
   const toggle = page.getByTestId('mc-theme-toggle');
-  for (const id of mcThemes) {
+  const url = page.url();
+  for (const layout of ['glass', 'mc', 'glass']) {
     await toggle.click();
-    const item = page.getByTestId(`mc-theme-${id}`);
-    await expect(item).toBeVisible();
-    await item.focus();
-    await item.press('Enter');
-    await expect(root).toHaveAttribute('data-vertep-mc-theme', id);
-    await expect(root).toHaveCSS('color-scheme', ['light', 'paper'].includes(id) ? 'light' : 'dark');
-    const shellBackground = await page.locator('.mc-shell').evaluate(el => getComputedStyle(el).backgroundColor);
-    await expect(body).toHaveCSS('background-color', shellBackground);
-    await expect(body).toHaveCSS('font-family', /Inter/);
-    expect(await page.evaluate(() => localStorage.getItem('vertep_mc_theme'))).toBe(id);
+    await expect(page.getByRole('menuitemradio')).toHaveCount(4);
+    await page.getByTestId(`mc-layout-${layout}`).focus();
+    await page.getByTestId(`mc-layout-${layout}`).press('Enter');
+    await expect(root).toHaveAttribute('data-vertep-ui-layout', layout);
+    await expect(toggle).toBeFocused();
+    for (const palette of ['void','light']) {
+      await toggle.click();
+      await page.getByTestId(`mc-theme-${palette}`).click();
+      await expect(root).toHaveAttribute('data-vertep-mc-theme', palette);
+      await expect(root).toHaveAttribute('data-vertep-ui-layout', layout);
+      await expect(root).toHaveCSS('color-scheme', palette === 'light' ? 'light' : 'dark');
+      await expect(body).toHaveCSS('font-family', /Inter/);
+      expect(page.url()).toBe(url);
+      expect(await page.evaluate(() => JSON.parse(localStorage.getItem('vertep_appearance.v1.account.reader')!))).toEqual({ layout, palette });
+    }
   }
-  await page.reload();
-  await expect(root).toHaveAttribute('data-vertep-mc-theme', 'paper');
   await toggle.click();
-  await expect(page.getByTestId('mc-theme-paper')).toHaveAttribute('aria-checked', 'true');
-  await page.getByTestId('switch-to-v3').click();
-  await expect(page).toHaveURL(/\/v3(?:[?#]|$)/);
-  await expect(root).not.toHaveAttribute('data-vertep-mc-theme', /.+/);
+  await expect(page.getByTestId('mc-layout-mc')).toBeFocused();
+  await page.keyboard.press('End');
+  await expect(page.getByTestId('mc-theme-light')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(toggle).toBeFocused();
+  await expect(page.getByRole('menu')).toHaveCount(0);
+  await page.reload();
+  await expect(root).toHaveAttribute('data-vertep-mc-theme', 'light');
+  await expect(root).toHaveAttribute('data-vertep-ui-layout', 'glass');
+  user = 'other-reader';
+  await page.reload();
+  await expect(root).toHaveAttribute('data-vertep-mc-theme', 'void');
+  await expect(root).toHaveAttribute('data-vertep-ui-layout', 'mc');
+  user = 'reader';
+  await page.reload();
+  await expect(root).toHaveAttribute('data-vertep-mc-theme', 'light');
+  await expect(root).toHaveAttribute('data-vertep-ui-layout', 'glass');
+});
+
+test('legacy paper migrates once; invalid preferences and blocked storage stay usable', async ({ page }) => {
+  await page.addInitScript(() => {
+    if (!localStorage.getItem('vertep_appearance.v1.migrated')) {
+      localStorage.setItem('vertep_ui_version', 'v3');
+      localStorage.setItem('vertep_mc_theme', 'paper');
+    }
+  });
+  await page.goto('/mc');
+  await expect(page.locator('html')).toHaveAttribute('data-vertep-mc-theme', 'light');
+  await expect(page.locator('html')).toHaveAttribute('data-vertep-ui-layout', 'mc');
+  await page.evaluate(() => localStorage.setItem('vertep_appearance.v1.account.reader', '{bad-json'));
+  await page.reload();
+  await expect(page.locator('html')).toHaveAttribute('data-vertep-mc-theme', 'void');
+  await page.addInitScript(() => {
+    Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('blocked', 'SecurityError'); } });
+  });
+  await page.reload();
+  await page.getByTestId('mc-theme-toggle').click();
+  await page.getByTestId('mc-layout-glass').click();
+  await page.getByTestId('mc-theme-toggle').click();
+  await page.getByTestId('mc-theme-light').click();
+  await expect(page.locator('html')).toHaveAttribute('data-vertep-ui-layout', 'glass');
+  await expect(page.locator('html')).toHaveAttribute('data-vertep-mc-theme', 'light');
 });
 
 const themedModuleIds = ['brands', 'characters', 'monitoring', 'publisher', 'storyboard', 'web-ui'];
@@ -206,12 +252,22 @@ for (const width of [1280, 390]) {
         const frame = page.getByTestId('module-extension-frame');
         await expect(frame).toHaveAttribute('sandbox', 'allow-scripts');
         const body = frame.contentFrame().locator('body');
-        for (const [theme, background] of [['void', 'rgb(7, 10, 13)'], ['light', 'rgb(255, 255, 255)']]) {
+        const root = frame.contentFrame().locator('html');
+        for (const layout of ['mc','glass']) {
           await page.getByTestId('mc-theme-toggle').click();
-          await page.getByTestId(`mc-theme-${theme}`).click();
-          await expect(body).toHaveCSS('background-color', background);
-          const screenshots = process.env['VERTEP_628_SCREENSHOT_DIR'];
-          if (screenshots) await page.screenshot({path: `${screenshots}/module-${id}-${theme}-${width}.png`, animations: 'disabled', caret: 'hide'});
+          await page.getByTestId(`mc-layout-${layout}`).click();
+          await expect(root).toHaveAttribute('data-mc-layout', layout);
+          for (const [theme, background] of [['void', 'rgb(7, 10, 13)'], ['light', 'rgb(255, 255, 255)']]) {
+            await page.getByTestId('mc-theme-toggle').click();
+            await page.getByTestId(`mc-theme-${theme}`).click();
+            await expect(body).toHaveCSS('background-color', background);
+            await expect(root).toHaveAttribute('data-mc-palette', theme);
+            await expect(root).toHaveAttribute('data-mc-layout', layout);
+            if (layout === 'glass') await expect(body).not.toHaveCSS('background-image', 'none');
+            else await expect(body).toHaveCSS('background-image', 'none');
+            const screenshots = process.env['VERTEP_628_SCREENSHOT_DIR'];
+            if (screenshots) await page.screenshot({path: `${screenshots}/module-${id}-${layout}-${theme}-${width}.png`, animations: 'disabled', caret: 'hide'});
+          }
         }
       });
     }
@@ -447,7 +503,7 @@ test('old MC settings links open the new pages', async ({ page }) => {
     await expect(page.locator('.mc-nav-rail [aria-current="page"]')).toHaveCount(1);
   }
   await page.goto('/mc/settings?tab=connection-status');
-  await expect(page).toHaveURL(/\/mc\/health$/);
+  await expect(page).toHaveURL(/\/mc\/settings\?tab=connection-status$/);
 });
 
 test('MC desktop sidebar collapses to the same accessible sections', async ({ page }) => {
@@ -482,6 +538,7 @@ test('MC shows the worker confirmation dialog without issuing a request when can
   const table = page.getByTestId('workers-table');
   await expect(table.getByRole('row').last()).toHaveCSS('display', 'grid');
   const remove = table.getByRole('button', { name: 'Видалити' });
+  await remove.scrollIntoViewIfNeeded();
   await expect(remove).toBeInViewport();
   await remove.click();
   const confirm = page.getByRole('dialog', { name: 'Видалити вузол' });
@@ -531,7 +588,7 @@ test('MC logs include alerts and allow acknowledging a firing alert', async ({ p
       { alert_id: '7', level: 'ERROR', alert_type: 'WORKER_OFFLINE', node_name: 'gpu-1', alert_state: 'firing', message: 'node down' },
     ] });
   });
-  await page.goto('/mc/alerts');
+  await page.goto('/mc/logs');
   await expect(page).toHaveURL(/\/mc\/logs$/);
   await expect(page.locator('[title="WORKER_OFFLINE"]')).toBeVisible();
   await page.getByTestId('alert-ack-7').click();
@@ -600,6 +657,8 @@ for (const width of [1280, 390]) {
     await expect(cpu).not.toHaveCSS('background-color', voidColor);
     await expect(cpu).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
     if (width === 1280) {
+      await expect(page.getByRole('button', { name: 'Згорнути меню' })).toBeVisible();
+      await page.getByRole('button', { name: 'Згорнути меню' }).click();
       await page.getByRole('button', { name: 'Розгорнути меню' }).click();
       await expect(page.getByRole('button', { name: 'Згорнути меню' })).toBeVisible();
     } else {

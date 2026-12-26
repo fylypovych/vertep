@@ -124,7 +124,7 @@ def test_browser_role_state_resource_matrix(access_backend, tmp_path, monkeypatc
         page.goto(ctx["url"] + view)
         expect(page.get_by_role("button", name="Меню користувача", exact=True)).to_be_visible()
         label = {"NORMAL": "Нормальний", "READ_ONLY": "Тільки читання", "RECOVERING": "Відновлення"}[mode]
-        expect(page.locator("app-header")).to_contain_text(label, timeout=15000)
+        expect(page.locator(".mc-header")).to_contain_text(label, timeout=15000)
         if resource == "models" and page.get_by_test_id("pull-model-input").count():
             page.get_by_test_id("pull-model-input").fill("matrix-model")
         control = page.get_by_test_id(VIEWS[resource][1])
@@ -177,8 +177,8 @@ def test_unknown_backend_record_is_visible_and_does_not_grant_writes(access_back
     try:
         page.goto(access_backend["url"] + "/brands")
         expect(page.get_by_test_id("create-brand-button")).to_be_disabled()
-        expect(page.locator("app-header")).to_contain_text("Аварія", timeout=15000)
-        expect(page.locator("app-header")).to_contain_text("Невідомий або пошкоджений")
+        expect(page.locator(".mc-header")).to_contain_text("Аварія", timeout=15000)
+        expect(page.locator(".mc-header")).to_contain_text("Невідомий або пошкоджений")
         before = resources(access_backend)
         result = browser_request(page, "POST", "/api/brands", {"id": "must_not_exist", "name": "Denied"})
         assert result["status"] == 423
@@ -355,14 +355,14 @@ def test_browser_status_transport_fault_and_recovery(access_backend, fault, tmp_
             page.goto(base + "/brands", wait_until="domcontentloaded")
             assert intercepted.wait(10)
             expect(page.get_by_test_id("create-brand-button")).to_be_disabled()
-            expect(page.locator("app-header")).to_contain_text("Невизначений" if fault == "loading" else "Недоступний")
+            expect(page.locator(".mc-header")).to_contain_text("Невизначений" if fault == "loading" else "Недоступний")
             assert mutations == ["/api/session"]
             assert resources(access_backend) == before
             page.screenshot(path=str(tmp_path / f"status-{fault}.png"), full_page=True)
             release.set()
             page.reload(wait_until="domcontentloaded")
             expect(page.get_by_test_id("create-brand-button")).to_be_enabled()
-            expect(page.locator("app-header")).to_contain_text("Нормальний")
+            expect(page.locator(".mc-header")).to_contain_text("Нормальний")
             result = browser_request(page, "POST", "/api/brands", {"id": "transport_recovered", "name": "Відновлений зв’язок"})
             assert result["status"] == 200, result
             assert (access_backend["brands"] / "transport_recovered").exists()

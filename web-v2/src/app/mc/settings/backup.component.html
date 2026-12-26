@@ -1,10 +1,10 @@
 <div class="mc-settings-surface rounded-xl border border-border bg-card" data-testid="settings-backup">
   @if (moduleActive() === false) {
-    <h3 class="text-sm font-semibold text-foreground mb-2">{{ 'Резервні копії' | t }}</h3>
+
     <p class="text-sm text-muted-foreground" data-testid="backup-module-missing">{{ 'Служба резервних копій не запущена: модуль «Резервні копії» не встановлено або не активовано. Встановіть його в розділі' | t }} <a [routerLink]="[routePrefix + '/modules']" class="text-primary underline">{{ 'Модулі' | t }}</a>.</p>
   } @else {
     <div class="mc-settings-inline-actions flex flex-wrap items-center justify-between gap-2 mb-4">
-      <h3 class="text-sm font-semibold text-foreground">{{ 'Резервні копії' | t }}</h3>
+      <p class="text-sm text-muted-foreground">{{ 'Архіви · Відновлення' | t }}</p>
       <button (click)="createBackup()" [disabled]="creating.pending()" data-testid="backup-create-button" class="px-3 py-1.5 text-sm bg-primary text-primary-foreground rounded-lg hover:bg-primary/85 disabled:opacity-50">{{ (creating.pending() ? 'Створення...' : 'Створити') | t }}</button>
     </div>
     @if (creating.error()) {
@@ -26,6 +26,11 @@
     } @else if (list.data().length === 0) {
       <p class="text-sm text-muted-foreground">{{ 'Резервних копій немає' | t }}</p>
     } @else {
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4" data-testid="backup-summary">
+        <div class="mc-settings-subcard"><p class="text-xs text-muted-foreground">{{ 'Архіви' | t }}</p><p class="text-xl font-bold mt-1">{{ list.data().length }}</p></div>
+        <div class="mc-settings-subcard"><p class="text-xs text-muted-foreground">{{ 'Обсяг архівів' | t }}</p><p class="text-xl font-bold mt-1">{{ totalArchiveBytes() !== null ? ((totalArchiveBytes()! / 1048576 | number:'1.0-1') + ' MiB') : '—' }}</p></div>
+        <div class="mc-settings-subcard"><p class="text-xs text-muted-foreground">{{ 'Остання резервна копія' | t }}</p><p class="font-semibold mt-1">{{ latestArchive() | vertepDate }}</p></div>
+      </div>
       <p class="text-sm text-warning mb-2" data-testid="backup-key-reminder">{{ 'Копія зашифрована, ключа в ній немає. Збережіть ключ шифрування окремо від файла: без нього копію не відновити.' | t }}</p>
       <div class="mb-3 flex flex-wrap items-center gap-2 text-sm" data-testid="backup-key-export">
         @if (!keyFormOpen()) {
@@ -45,6 +50,7 @@
             <div>
               <span class="mc-settings-detail break-all text-sm font-medium text-foreground">{{ backup.snapshot_id }}</span>
               <span class="text-xs text-muted-foreground ml-2">{{ backup.created_at | vertepDate }}</span>
+              @if (backup.size_bytes != null) { <span class="text-xs text-muted-foreground ml-2">{{ backup.size_bytes / 1048576 | number:'1.0-1' }} MiB</span> }
             </div>
             <a [href]="'/api/system/backups/' + backup.snapshot_id + '/download'" [attr.download]="backup.snapshot_id + '.vtbackup'" data-testid="backup-download-link"
                [title]="'SHA-256: ' + (backup['sha256'] || '')" class="px-3 py-1 text-sm border border-border rounded-lg mr-2">{{ 'Завантажити' | t }}</a>

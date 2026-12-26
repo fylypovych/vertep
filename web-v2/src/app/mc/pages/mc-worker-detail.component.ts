@@ -12,10 +12,13 @@ import { WorkerDetailController } from '../../worker-detail/worker-detail.contro
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="grid gap-3" data-testid="worker-detail-page">
-      <div class="flex items-center gap-4">
+      <div class="flex flex-wrap items-center justify-between gap-3">
         <a [routerLink]="[routePrefix + '/workers']" class="text-success hover:underline text-sm font-medium">{{ '&larr; Назад до воркерів' | t }}</a>
         @if (node()) {
-          <h2 class="text-base font-semibold text-foreground">{{ node()!.node_name }}</h2>
+          <div class="text-right min-w-0">
+            <h2 class="text-base font-semibold text-foreground break-words">{{ node()!.node_name }}</h2>
+            <p class="text-xs text-muted-foreground break-all">{{ node()!.node_id }} · {{ statusLabel() | t }}</p>
+          </div>
         }
       </div>
 
@@ -26,10 +29,29 @@ import { WorkerDetailController } from '../../worker-detail/worker-detail.contro
           <div class="h-64 bg-secondary rounded"></div>
         </div>
       } @else if (error()) {
-        <div class="bg-destructive/10 border border-red-200 rounded-xl p-4">
+        <div class="bg-destructive/10 border border-destructive rounded-xl p-4">
           <p class="text-destructive">{{ error() }}</p>
         </div>
       } @else if (node()) {
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3" data-testid="node-resource-summary">
+          @for (stat of resourceSummary(); track stat.label) {
+            <section class="bg-card rounded-xl border border-border p-3">
+              <p class="text-xs text-muted-foreground">{{ stat.label }}</p>
+              <p class="text-2xl font-bold mt-1">{{ percent(stat.value) }}</p>
+              @if (stat.value !== null) {
+                <div class="h-2 rounded-full bg-secondary overflow-hidden mt-2" role="progressbar" [attr.aria-label]="stat.label"
+                     aria-valuemin="0" aria-valuemax="100" [attr.aria-valuenow]="stat.value">
+                  <div class="bg-primary h-full rounded-full" [style.width.%]="stat.value"></div>
+                </div>
+              }
+            </section>
+          }
+        </div>
+        <nav [attr.aria-label]="'Інформація про вузол' | t" class="flex flex-wrap gap-2">
+          @for (item of sections; track item.id) {
+            <button type="button" class="px-3 py-1.5 rounded-lg border border-border bg-card hover:bg-secondary text-sm" (click)="goSection(item.id)">{{ item.label | t }}</button>
+          }
+        </nav>
         <div class="grid grid-cols-1 lg:grid-cols-3 gap-3">
           <div class="lg:col-span-2 grid gap-3">
             @if (!node()!.revoked_at) {
@@ -55,9 +77,9 @@ import { WorkerDetailController } from '../../worker-detail/worker-detail.contro
               </div>
             }
 
-            <div class="bg-card rounded-xl border border-border p-3 md:p-4">
+            <div id="node-overview" tabindex="-1" class="bg-card rounded-xl border border-border p-3 md:p-4 scroll-mt-24">
               <h3 class="text-sm font-medium text-muted-foreground mb-3">{{ 'Інформація про вузол' | t }}</h3>
-              <dl class="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
+              <dl class="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2 text-sm break-words">
                 <div><dt class="text-muted-foreground">ID</dt><dd class="font-mono text-xs">{{ node()!.node_id }}</dd></div>
                 <div><dt class="text-muted-foreground">{{ 'Тип вузла' | t }}</dt><dd>{{ (nodeTypeLabel(node()!.is_core_local)) | t }}</dd></div>
                 <div><dt class="text-muted-foreground">{{ 'Статус' | t }}</dt><dd>{{ (nodeStatus(node()!.status)) | t }}</dd></div>
@@ -75,9 +97,9 @@ import { WorkerDetailController } from '../../worker-detail/worker-detail.contro
               </dl>
             </div>
 
-            <div class="bg-card rounded-xl border border-border p-3 md:p-4">
+            <div id="node-certificates" tabindex="-1" class="bg-card rounded-xl border border-border p-3 md:p-4 scroll-mt-24">
               <h3 class="text-sm font-medium text-muted-foreground mb-3">{{ 'Можливості та сертифікати' | t }}</h3>
-              <dl class="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
+              <dl class="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2 text-sm break-words">
                 <div><dt class="text-muted-foreground">{{ 'Можливості' | t }}</dt><dd class="text-xs">{{ (node()!.capabilities || []).length ? node()!.capabilities.join(', ') : '—' }}</dd></div>
                 <div><dt class="text-muted-foreground">{{ 'Перевірені можливості' | t }}</dt><dd class="text-xs">{{ (node()!.tested_capabilities || []).length ? (node()!.tested_capabilities || []).join(', ') : '—' }}</dd></div>
                 <div><dt class="text-muted-foreground">{{ 'Підтримувані workflow' | t }}</dt><dd class="text-xs">{{ (node()!.supported_workflows || []).length ? (node()!.supported_workflows || []).join(', ') : '—' }}</dd></div>
@@ -91,14 +113,14 @@ import { WorkerDetailController } from '../../worker-detail/worker-detail.contro
               </dl>
             </div>
 
-            <div class="bg-card rounded-xl border border-border p-3 md:p-4" data-testid="node-backends">
+            <div class="bg-card rounded-xl border border-border p-3 md:p-4" data-testid="node-backends" id="node-backends" tabindex="-1" >
               <h3 class="text-sm font-medium text-muted-foreground mb-3">{{ 'Движки можливостей' | t }}</h3>
               @for (entry of capabilityBackends(); track entry.capability) {
                 <div class="flex justify-between gap-4 py-1 text-sm"><span>{{ entry.capability }}</span><span class="font-medium">{{ entry.backend }}</span></div>
               } @empty { <p class="text-sm text-muted-foreground">{{ 'Немає даних' | t }}</p> }
             </div>
 
-            <div class="bg-card rounded-xl border border-border p-3 md:p-4">
+            <div id="node-selftest" tabindex="-1" class="bg-card rounded-xl border border-border p-3 md:p-4 scroll-mt-24">
               <h3 class="text-sm font-medium text-muted-foreground mb-3">{{ 'Самодіагностика (self-test)' | t }}</h3>
               @if (selfTestReport(); as report) {
                 <div class="space-y-2 text-sm" data-testid="node-self-test-report">
@@ -146,7 +168,7 @@ import { WorkerDetailController } from '../../worker-detail/worker-detail.contro
               <h3 class="text-sm font-medium text-muted-foreground mb-3">{{ 'Статус онлайну' | t }}</h3>
               <div class="flex items-center gap-2 mb-2">
                 <span class="w-2.5 h-2.5 rounded-full"
-                      [class.bg-emerald-500]="isOnline()"
+                      [class.bg-accent0]="isOnline()"
                       [class.bg-secondary]="!isOnline()"></span>
                 <span class="text-sm font-medium">{{ (statusLabel()) | t }}</span>
               </div>
@@ -156,12 +178,12 @@ import { WorkerDetailController } from '../../worker-detail/worker-detail.contro
               <button (click)="runAction({action: 'self-test'})"
                       [disabled]="actioning() || isBusy()"
                       data-testid="self-test-button"
-                      class="mt-3 w-full px-3 py-2 text-sm bg-blue-600 text-primary-foreground rounded-lg hover:bg-blue-700 disabled:opacity-50">
+                      class="mt-3 w-full px-3 py-2 text-sm bg-primary text-primary-foreground rounded-lg hover:opacity-90 disabled:opacity-50">
                     {{ 'Самодіагностика' | t }}
               </button>
             </div>
 
-            <div class="bg-card rounded-xl border border-border p-3 md:p-4">
+            <div id="node-update" tabindex="-1" class="bg-card rounded-xl border border-border p-3 md:p-4 scroll-mt-24">
               <h3 class="text-sm font-medium text-muted-foreground mb-3">{{ 'Стан оновлення' | t }}</h3>
               @let state = node()?.update_state;
               @let desired = state?.desired_state;
@@ -187,5 +209,22 @@ import { WorkerDetailController } from '../../worker-detail/worker-detail.contro
   `,
 })
 export class McWorkerDetailComponent extends WorkerDetailController {
-
+  readonly sections = [
+    {id:'node-overview',label:'Огляд'}, {id:'node-certificates',label:'Сертифікати'},
+    {id:'node-backends',label:'Движки можливостей'}, {id:'node-selftest',label:'Самодіагностика'},
+    {id:'node-update',label:'Стан оновлення'},
+  ];
+  goSection(id: string): void {
+    const element = document.getElementById(id);
+    element?.focus({preventScroll:true});
+    element?.scrollIntoView({block:'start'});
+  }
+  resourceSummary() {
+    const node = this.node();
+    const limit = (value: number | null | undefined) => value != null && Number.isFinite(value) ? Math.min(100, Math.max(0, value)) : null;
+    const vram = node?.vram_mb && node.free_vram_mb != null ? (1 - node.free_vram_mb / node.vram_mb) * 100 : null;
+    return [
+      {label:'CPU',value:limit(node?.cpu_load)}, {label:'GPU',value:limit(node?.gpu_load)}, {label:'VRAM',value:limit(vram)},
+    ];
+  }
 }

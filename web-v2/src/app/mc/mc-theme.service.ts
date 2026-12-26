@@ -1,36 +1,27 @@
 import { DOCUMENT } from '@angular/common';
-import { Injectable, signal, computed, effect, inject } from '@angular/core';
+import { Injectable, effect, inject } from '@angular/core';
+import { ThemeService, UiLayout, UiPalette } from '../core/services/theme.service';
 
-export type McTheme = 'void' | 'midnight-blue' | 'synthwave' | 'solarized-dark' | 'catppuccin' | 'dracula' | 'nord' | 'vercel' | 'retro-terminal' | 'light' | 'paper';
+export type McTheme = UiPalette;
+export type McLayout = UiLayout;
 
-const STORAGE_KEY = 'vertep_mc_theme';
-const THEME_IDS: McTheme[] = ['void','midnight-blue','synthwave','solarized-dark','catppuccin','dracula','nord','vercel','retro-terminal','light','paper'];
-
+/** Thin compatibility adapter for existing MC components. All persisted and
+ * reactive appearance state lives in ThemeService, not in a second registry. */
 @Injectable({ providedIn: 'root' })
 export class McThemeService {
-  readonly theme = signal<McTheme>(this.readStored());
+  private readonly appearance = inject(ThemeService);
+  readonly theme = this.appearance.palette;
+  readonly isDark = this.appearance.dark;
+  readonly layout = this.appearance.layout;
 
-  readonly isDark = computed(() => !['light', 'paper'].includes(this.theme()));
-
-  setTheme(t: McTheme): void {
-    this.theme.set(t);
-    try { localStorage.setItem(STORAGE_KEY, t); } catch { /* private mode */ }
-  }
-
-  private readStored(): McTheme {
-    try {
-      const v = localStorage.getItem(STORAGE_KEY) as McTheme | null;
-      return v && THEME_IDS.includes(v) ? v : 'void';
-    } catch {
-      return 'void';
-    }
-  }
+  setTheme(t: McTheme): void { this.appearance.setPalette(t); }
+  setLayout(layout: McLayout): void { this.appearance.setLayout(layout); }
 }
-
 
 const rootThemeOwners = new WeakMap<HTMLElement, symbol>();
 
-/** Apply one MC view's palette to overlays/body; a departing view cannot clear its successor's theme. */
+/** One token contract for the dashboard, public screens and shell-external
+ * overlays. A departing view must never clear its successor's preference. */
 export function bindMcRootTheme(enabled: () => boolean = () => true): void {
   const { documentElement: root } = inject(DOCUMENT);
   const theme = inject(McThemeService);
@@ -40,11 +31,15 @@ export function bindMcRootTheme(enabled: () => boolean = () => true): void {
     rootThemeOwners.set(root, owner);
     root.setAttribute('data-vertep-mc-theme', theme.theme());
     root.toggleAttribute('data-vertep-mc-dark', theme.isDark());
+    root.setAttribute('data-vertep-ui-layout', theme.layout());
+    root.setAttribute('data-vertep-mc-layout', theme.layout());
     onCleanup(() => {
       if (rootThemeOwners.get(root) !== owner) return;
       rootThemeOwners.delete(root);
       root.removeAttribute('data-vertep-mc-theme');
       root.removeAttribute('data-vertep-mc-dark');
+      root.removeAttribute('data-vertep-ui-layout');
+      root.removeAttribute('data-vertep-mc-layout');
     });
   });
 }

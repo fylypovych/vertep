@@ -1,27 +1,49 @@
 import { NgTemplateOutlet } from '@angular/common';
 import { HttpClient } from '@angular/common/http';
-import { Component, computed, inject, OnInit, signal } from '@angular/core';
+import { Component, computed, DestroyRef, inject, OnDestroy, OnInit, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { MatMenuModule } from '@angular/material/menu';
 import { firstValueFrom } from 'rxjs';
+import { ActivatedRoute, Router } from '@angular/router';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { I18nService } from '../../core/i18n/i18n.service';
 import { VertepDatePipe } from '../../shared/vertep-date.pipe';
+import { MediaThumbnailComponent } from './media-thumbnail.component';
+import { KnowledgeCatalogComponent } from './knowledge-catalog.component';
 
 interface Entry { name: string; directory: boolean; size: number; modified: number; writable: boolean; }
 interface Listing { entries: Entry[]; writable: boolean; mkdir_allowed?: boolean; scopes: string[]; }
 type SortKey = 'name' | 'size' | 'modified';
+type MediaView = 'files' | 'gallery' | 'library' | 'knowledge';
+const MEDIA_MIME: Readonly<Record<string, string>> = {
+  jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp',
+  gif: 'image/gif', avif: 'image/avif', mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime',
+};
+const DOCUMENT_EXTENSIONS = new Set(['pdf', 'epub', 'mobi', 'azw3', 'djvu', 'doc', 'docx', 'odt', 'rtf', 'txt', 'md', 'html', 'xlsx', 'csv', 'pptx']);
+const PREVIEW_LIMIT = 25 * 1024 * 1024;
 
 @Component({
   standalone: true,
-  imports: [FormsModule, MatMenuModule, NgTemplateOutlet, TPipe, VertepDatePipe],
+  imports: [FormsModule, MatMenuModule, NgTemplateOutlet, TPipe, VertepDatePipe, MediaThumbnailComponent, KnowledgeCatalogComponent],
   template: `
-    <section class="overflow-hidden rounded-xl border border-border bg-card text-sm" data-testid="file-manager">
+    <div class="panel-page">
+      <h1 class="text-xl font-semibold text-foreground">{{ (view() === 'knowledge' ? 'Знання' : 'Медіатека') | t }}</h1>
+    <section class="panel-page-card overflow-hidden rounded-xl border border-border bg-card text-sm" data-testid="file-manager">
       <ng-template #folderIcon>
         <svg class="h-5 w-5 shrink-0 text-warning" fill="currentColor" viewBox="0 0 20 20" aria-hidden="true"><path d="M2 5.5A1.5 1.5 0 0 1 3.5 4h4l2 2h7A1.5 1.5 0 0 1 18 7.5v7a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 2 14.5z"/></svg>
       </ng-template>
       <header class="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3">
-        <h1 class="font-semibold text-foreground">{{ 'Файловий менеджер' | t }}</h1>
+        <nav class="flex flex-wrap gap-1 rounded-lg bg-secondary/60 p-1" [attr.aria-label]="'Медіатека' | t">
+          @for (item of mediaViews; track item.id) {
+            <button type="button" class="rounded-md px-3 py-1.5 font-medium transition-colors disabled:opacity-50"
+                    [class.bg-card]="activeView() === item.id" [class.text-foreground]="activeView() === item.id"
+                    [class.text-muted-foreground]="activeView() !== item.id"
+                    [disabled]="busy()" [attr.aria-pressed]="activeView() === item.id"
+                    [attr.data-testid]="'media-view-' + item.id" (click)="selectView(item.id)">{{ item.label | t }}</button>
+          }
+        </nav>
+        @if (view() === 'files') {
         <div class="flex flex-wrap gap-1 rounded-lg bg-accent p-1">
           @for (root of scopes(); track root) {
             <button type="button" class="rounded-md px-3 py-1 text-xs font-medium" [disabled]="busy()"
@@ -30,19 +52,38 @@ type SortKey = 'name' | 'size' | 'modified';
                     (click)="navigate(root, '')">{{ rootName(root) }}</button>
           }
         </div>
+        } @else if (activeView() === 'library') {
+          <div class="flex flex-wrap gap-1" [attr.aria-label]="'Джерела' | t">
+            <button type="button" class="rounded-md border border-border px-3 py-1.5"
+                    [class.bg-accent]="view() === 'library'" [attr.aria-pressed]="view() === 'library'"
+                    [disabled]="busy()" (click)="selectView('library')">{{ 'Сховище матеріалів' | t }}</button>
+            <button type="button" class="rounded-md border border-border px-3 py-1.5"
+                    [class.bg-accent]="view() === 'knowledge'" [attr.aria-pressed]="view() === 'knowledge'"
+                    [disabled]="busy()" data-testid="media-knowledge" (click)="selectView('knowledge')">{{ 'Знання' | t }}</button>
+          </div>
+        }
       </header>
       <div class="flex min-h-[3.25rem] flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2">
         <nav class="flex min-w-0 flex-wrap items-center gap-1.5" [attr.aria-label]="'Шлях' | t">
           <button type="button" class="hover:text-foreground" [class.text-muted-foreground]="path()" [class.font-medium]="!path()"
-                  [disabled]="busy()" (click)="navigate(scope(), '')">{{ 'Корінь' | t }}</button>
-          @for (part of path().split('/').filter(nonEmpty); track $index; let last = $last) {
+                  [disabled]="busy()" (click)="navigate(scope(), rootPath())">{{ 'Корінь' | t }}</button>
+          @for (part of crumbs(); track $index; let last = $last) {
             <span class="text-muted-foreground" aria-hidden="true">/</span>
             <button type="button" class="break-all hover:text-foreground" [class.text-muted-foreground]="!last" [class.font-medium]="last"
-                    [disabled]="busy()" (click)="navigate(scope(), path().split('/').slice(0, $index + 1).join('/'))">{{ part }}</button>
+                    [disabled]="busy()" (click)="navigate(scope(), pathAtCrumb($index))">{{ part }}</button>
           }
           @if (busy()) { <span role="status" class="ml-2 text-xs text-muted-foreground">{{ 'Завантаження…' | t }}</span> }
         </nav>
-        @if (writable() || mkdirAllowed()) {
+        @if (view() !== 'files') {
+          <div class="flex flex-wrap items-center gap-2">
+            <input type="search" class="w-48 max-w-full rounded-lg border border-border bg-card px-3 py-1.5"
+                   [attr.aria-label]="'Пошук' | t" [placeholder]="'Пошук' | t"
+                   [ngModel]="search()" (ngModelChange)="search.set($event)" data-testid="media-search"/>
+            <button type="button" class="rounded-lg border border-border px-3 py-1.5 hover:bg-accent disabled:opacity-50"
+                    [disabled]="busy()" (click)="navigate(scope(), path())">{{ 'Оновити' | t }}</button>
+          </div>
+        }
+        @if (view() === 'files' && (writable() || mkdirAllowed())) {
           <div class="flex flex-wrap gap-2">
             @if (mkdirAllowed()) {
               <button type="button" class="rounded-lg border border-border px-3 py-1.5 hover:bg-accent disabled:opacity-50"
@@ -59,6 +100,63 @@ type SortKey = 'name' | 'size' | 'modified';
         }
       </div>
       @if (error()) { <p role="alert" class="border-b border-border px-4 py-2 text-destructive">{{ error() | t }}</p> }
+      @if (view() !== 'files') {
+        <div class="grid min-w-0 gap-4 p-4 xl:grid-cols-[minmax(0,1fr)_16rem]" data-testid="media-browser">
+          <div class="min-w-0">
+            @if (mediaEntries().length) {
+              <div class="grid grid-cols-2 gap-3 md:grid-cols-3 2xl:grid-cols-4">
+                @for (entry of mediaEntries(); track entry.name) {
+                  <button type="button" class="min-w-0 rounded-xl border border-border bg-card p-3 text-left hover:bg-accent/40"
+                          [class.ring-2]="selected() === entry" [class.ring-primary]="selected() === entry"
+                          [disabled]="busy()" (click)="entry.directory ? navigate(scope(), child(entry.name)) : selectEntry(entry)"
+                          [attr.aria-pressed]="entry.directory ? null : selected() === entry" [attr.data-testid]="'media-entry-' + entry.name">
+                    <div class="mb-2 flex aspect-video items-center justify-center rounded-lg border border-border bg-secondary/60 text-primary">
+                      @if (entry.directory) {
+                        <ng-container [ngTemplateOutlet]="folderIcon"/>
+                      } @else {
+                        <app-media-thumbnail [scope]="scope()" [path]="child(entry.name)" [name]="entry.name"
+                                             [mime]="view() === 'gallery' ? mediaMime(entry.name) : ''" [bytes]="entry.size" />
+                      }
+                    </div>
+                    <span class="block break-all font-medium text-foreground">{{ entry.name }}</span>
+                    <span class="mt-1 block text-xs text-muted-foreground">{{ entry.directory ? ('Тека' | t) : size(entry.size) }}</span>
+                  </button>
+                }
+              </div>
+            } @else if (!busy() && !error()) {
+              <p class="py-10 text-center text-sm text-muted-foreground" data-testid="media-empty">{{ 'Немає відповідних матеріалів' | t }}</p>
+            }
+          </div>
+          <aside class="min-w-0 space-y-3 rounded-xl border border-border bg-card p-3" [attr.aria-label]="'Деталі' | t">
+            <h2 class="text-sm font-semibold text-foreground">{{ 'Деталі' | t }}</h2>
+            @if (selected(); as entry) {
+              @if (previewUrl(); as url) {
+                @if (previewKind() === 'image') {
+                  <img class="w-full rounded-lg border border-border object-contain" [src]="url" [alt]="entry.name" data-testid="media-image-preview"/>
+                } @else {
+                  <video class="w-full rounded-lg" [src]="url" controls preload="metadata" playsinline data-testid="media-video-preview"></video>
+                }
+              }
+              @if (previewLoading()) { <p role="status" class="text-xs text-muted-foreground">{{ 'Завантаження…' | t }}</p> }
+              @if (previewError()) { <p role="status" class="text-xs text-muted-foreground">{{ previewError() | t }}</p> }
+              <h3 class="break-all font-medium">{{ entry.name }}</h3>
+              <dl class="space-y-2 border-t border-border pt-3 text-xs">
+                <div class="flex justify-between gap-2"><dt>{{ 'Розмір' | t }}</dt><dd>{{ size(entry.size) }}</dd></div>
+                <div class="flex justify-between gap-2"><dt>{{ 'Змінено' | t }}</dt><dd>{{ date(entry.modified) | vertepDate }}</dd></div>
+              </dl>
+              <button type="button" class="w-full rounded-lg bg-primary px-3 py-1.5 font-medium text-primary-foreground disabled:opacity-50"
+                      [disabled]="busy()" (click)="download(entry)">{{ 'Скачати' | t }}</button>
+              @if (entry.writable) {
+                <p class="text-xs text-muted-foreground">{{ 'Для змін скористайтеся файловим менеджером' | t }}</p>
+                <button type="button" class="w-full rounded-lg border border-border px-3 py-1.5 disabled:opacity-50"
+                        [disabled]="busy()" data-testid="media-open-files" (click)="openFilesHere()">{{ 'Файли' | t }}</button>
+              }
+            } @else {
+              <p class="text-xs text-muted-foreground">{{ 'Виберіть матеріал для перегляду' | t }}</p>
+            }
+          </aside>
+        </div>
+      } @else {
       <div class="grid md:grid-cols-[15rem_minmax(0,1fr)]">
         <aside class="hidden border-r border-border p-2 md:block" [attr.aria-label]="'Теки' | t">
           <div role="tree" class="flex flex-col gap-0.5">
@@ -152,12 +250,45 @@ type SortKey = 'name' | 'size' | 'modified';
           </tbody>
         </table>
       </div>
+      }
     </section>
+    @if (view() === 'knowledge') { <app-knowledge-catalog /> }
+    </div>
   `
 })
-export class FileManagerComponent implements OnInit {
+export class FileManagerComponent implements OnInit, OnDestroy {
   private http = inject(HttpClient);
   private i18n = inject(I18nService);
+  private route = inject(ActivatedRoute);
+  private router = inject(Router);
+  private destroyRef = inject(DestroyRef);
+  private destroyed = false;
+  private previewGeneration = 0;
+  private resumeFolder: string | null = null;
+  private pendingView: MediaView | null = null;
+  private viewInitialized = false;
+  readonly view = signal<MediaView>('files');
+  readonly mediaViews: {id: 'files' | 'gallery' | 'library'; label: string}[] = [
+    {id: 'files', label: 'Файли'}, {id: 'gallery', label: 'Галерея'}, {id: 'library', label: 'Бібліотека'},
+  ];
+  readonly activeView = computed(() => this.view() === 'knowledge' ? 'library' : this.view());
+  readonly rootPath = computed(() => this.view() === 'files' ? '' : this.view() === 'knowledge' ? 'knowledge' : 'library');
+  readonly crumbs = computed(() => this.path().split('/').filter(Boolean).slice(this.rootPath() ? 1 : 0));
+  readonly search = signal('');
+  readonly selected = signal<Entry | null>(null);
+  readonly previewUrl = signal<string | null>(null);
+  readonly previewKind = signal<'image' | 'video'>('image');
+  readonly previewLoading = signal(false);
+  readonly previewError = signal('');
+  readonly mediaEntries = computed(() => {
+    const query = this.search().trim().toLowerCase();
+    return this.sorted().filter(entry => {
+      if (query && !entry.name.toLowerCase().includes(query)) return false;
+      if (entry.directory) return true;
+      const ext = this.extension(entry.name);
+      return this.view() === 'gallery' ? Object.prototype.hasOwnProperty.call(MEDIA_MIME, ext) : DOCUMENT_EXTENSIONS.has(ext);
+    });
+  });
   readonly scope = signal('share');
   readonly scopes = signal(['share']);
   readonly path = signal('');
@@ -198,11 +329,100 @@ export class FileManagerComponent implements OnInit {
   folderName = '';
   newName = '';
   nonEmpty = (value: string) => !!value;
-  ngOnInit() { void this.navigate('share', ''); }
+  ngOnInit() {
+    this.route.queryParamMap.pipe(takeUntilDestroyed(this.destroyRef)).subscribe(params => {
+      const requested = params.get('view');
+      const view: MediaView = requested === 'gallery' || requested === 'library' || requested === 'knowledge' ? requested : 'files';
+      if (this.viewInitialized && this.view() === view) return;
+      if (this.busy()) { this.pendingView = view; return; }
+      void this.changeView(view);
+    });
+  }
+  ngOnDestroy() { this.destroyed = true; this.clearPreview(); }
+  extension(name: string) { return name.includes('.') ? name.split('.').pop()!.toLowerCase() : ''; }
+  mediaMime(name: string) {
+    const ext = this.extension(name);
+    return Object.prototype.hasOwnProperty.call(MEDIA_MIME, ext) ? MEDIA_MIME[ext] : '';
+  }
+  pathAtCrumb(index: number) { return [this.rootPath(), ...this.crumbs().slice(0, index + 1)].filter(Boolean).join('/'); }
+  selectView(view: MediaView) {
+    if (view === this.view()) return;
+    void this.router.navigate([], { relativeTo: this.route, queryParams: { view: view === 'files' ? null : view }, queryParamsHandling: 'merge' });
+  }
+  openFilesHere() {
+    this.resumeFolder = this.path();
+    this.selectView('files');
+  }
+  private async changeView(view: MediaView) {
+    this.viewInitialized = true;
+    this.clearPreview();
+    this.view.set(view);
+    this.search.set('');
+    this.tree.set({});
+    // Do not display files or write controls from another source while switching.
+    this.entries.set([]);
+    this.writable.set(false);
+    this.mkdirAllowed.set(false);
+    const root = view === 'files' && this.resumeFolder !== null ? this.resumeFolder : this.rootPath();
+    this.resumeFolder = null;
+    this.scope.set('share');
+    this.path.set(root);
+    this.creating.set(false);
+    this.pendingDelete.set(null);
+    this.renaming.set(null);
+    await this.navigate('share', root);
+  }
+  private finishOperation() {
+    this.busy.set(false);
+    if (!this.destroyed && this.pendingView !== null) {
+      const view = this.pendingView;
+      this.pendingView = null;
+      void this.changeView(view);
+    }
+  }
+  private clearPreview() {
+    ++this.previewGeneration;
+    const url = this.previewUrl();
+    if (url) URL.revokeObjectURL(url);
+    this.previewUrl.set(null);
+    this.selected.set(null);
+    this.previewLoading.set(false);
+    this.previewError.set('');
+  }
+  async selectEntry(entry: Entry) {
+    this.clearPreview();
+    this.selected.set(entry);
+    const ext = this.extension(entry.name);
+    const mime = Object.prototype.hasOwnProperty.call(MEDIA_MIME, ext) ? MEDIA_MIME[ext] : undefined;
+    if (!mime || this.view() !== 'gallery') return; // Documents are never embedded/executed.
+    if (entry.size > PREVIEW_LIMIT) {
+      this.previewError.set('Файл завеликий для попереднього перегляду. Скористайтеся завантаженням.');
+      return;
+    }
+    const generation = this.previewGeneration;
+    this.previewLoading.set(true);
+    try {
+      const blob = await firstValueFrom(this.http.get('/api/files/download', {
+        params: { scope: this.scope(), path: this.child(entry.name) }, responseType: 'blob'
+      }));
+      if (this.destroyed || generation !== this.previewGeneration) return;
+      if (blob.size > PREVIEW_LIMIT) {
+        this.previewError.set('Файл завеликий для попереднього перегляду. Скористайтеся завантаженням.');
+        return;
+      }
+      this.previewKind.set(mime.startsWith('image/') ? 'image' : 'video');
+      this.previewUrl.set(URL.createObjectURL(new Blob([blob], { type: mime })));
+    } catch (error) {
+      if (!this.destroyed && generation === this.previewGeneration) this.previewError.set(this.messageFor(error));
+    } finally {
+      if (!this.destroyed && generation === this.previewGeneration) this.previewLoading.set(false);
+    }
+  }
   child(name: string) { return [this.path(), name].filter(Boolean).join('/'); }
 
   async navigate(scope: string, path: string) {
     if (this.busy()) return;
+    this.clearPreview();
     this.busy.set(true);
     this.error.set('');
     try {
@@ -220,7 +440,7 @@ export class FileManagerComponent implements OnInit {
       this.creating.set(false);
     } catch (error) {
       this.error.set(this.messageFor(error));
-    } finally { this.busy.set(false); }
+    } finally { this.finishOperation(); }
   }
 
   private messageFor(error: unknown): string {
@@ -238,7 +458,7 @@ export class FileManagerComponent implements OnInit {
     } catch (error) {
       this.error.set(this.messageFor(error));
       return;
-    } finally { this.busy.set(false); }
+    } finally { this.finishOperation(); }
     await this.navigate(this.scope(), this.path());
   }
   async createFolder() {
@@ -288,6 +508,6 @@ export class FileManagerComponent implements OnInit {
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (error) {
       this.error.set(this.messageFor(error));
-    } finally { this.busy.set(false); }
+    } finally { this.finishOperation(); }
   }
 }

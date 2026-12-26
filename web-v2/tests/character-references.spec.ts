@@ -87,3 +87,29 @@ for (const root of ['', '/mc']) {
     expect(body.owner_brand_id).toBe('vertep_brand');
   });
 }
+
+test('dedicated References tab shares profile state and does not save edits on tab switch', async ({ page }) => {
+  const uploads: string[] = [];
+  await mockApi(page, uploads);
+  await activeModules(page);
+  await page.goto('/mc/characters/old_one');
+  const name = page.getByTestId('character-name');
+  await name.fill('Незбережене ім’я');
+  await page.getByRole('tab', { name: 'Референси', exact: true }).click();
+  await expect(name).toBeHidden();
+  await page.getByTestId('character-reference-input').setInputFiles(file);
+  await expect(page.getByTestId('character-ref-thumb')).toHaveCount(1);
+  expect(uploads).toEqual(['/api/characters/old_one/references']);
+  await page.getByRole('tab', { name: 'Профіль', exact: true }).click();
+  await expect(name).toHaveValue('Незбережене ім’я');
+  await expect(page.getByTestId('character-ref-thumb')).toHaveCount(1);
+});
+
+test('character Memory deep link opens the existing memory panel', async ({ page }) => {
+  await mockApi(page, []);
+  await activeModules(page);
+  await page.goto('/mc/characters/old_one?tab=memory');
+  await expect(page.getByTestId('character-memory')).toBeVisible();
+  await expect(page.getByRole('tab', { name: "Пам'ять", exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByTestId('character-profile')).toBeHidden();
+});

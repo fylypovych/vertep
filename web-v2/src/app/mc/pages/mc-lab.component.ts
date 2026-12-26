@@ -24,6 +24,7 @@ import { LabEntryController } from '../../lab/lab-entry.controller';
         <p class="p-6" data-testid="lab-entry-missing">{{ 'Лабораторію не налаштовано: вкажіть адресу панелі LAB у «Налаштування → Загальне».' | t }}</p>
       } @else if (frame(); as src) {
         <div class="flex flex-wrap items-center gap-3 px-4 py-2 border-b border-border  text-xs text-muted-foreground">
+          <span class="rounded-full bg-secondary px-2 py-1 font-semibold">{{ 'Окреме ізольоване середовище' | t }}</span>
           <span>{{ 'Якщо панель нижче порожня, браузер ще не довіряє сертифікату лабораторії — відкрийте її окремо й прийміть сертифікат один раз.' | t }}</span>
           <a class="underline text-success" [href]="separate()" target="_blank" rel="noopener" data-testid="lab-open-separately">{{ 'Відкрити окремо' | t }}</a>
         </div>

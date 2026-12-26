@@ -17,18 +17,24 @@ const CONTENT_LIMIT = 200;
   imports: [FormsModule, TPipe],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <section class="space-y-3 rounded-xl border border-border bg-card p-3 md:p-4" data-testid="character-memory">
-      <h3 class="text-sm font-semibold text-foreground">{{ 'Пам\\'ять' | t }}</h3>
+    <section class="space-y-4" data-testid="character-memory">
+      <h3 class="text-lg font-semibold text-foreground">{{ 'Пам\\'ять' | t }}</h3>
       @if (unavailable()) {
         <p class="text-sm text-muted-foreground" data-testid="memory-unavailable">{{ 'Пам\\'ять недоступна: модуль Characters не працює' | t }}</p>
       } @else {
         @if (message()) { <p class="text-sm text-destructive" role="status" data-testid="memory-message">{{ message() | t }}</p> }
 
-        <div class="space-y-2" data-testid="memory-knowledge">
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div class="rounded-xl border border-border bg-card p-4"><p class="text-xs text-muted-foreground">{{ 'Знання' | t }}</p><strong class="mt-1 block text-2xl font-semibold">{{ sources().length }}</strong></div>
+          <div class="rounded-xl border border-border bg-card p-4"><p class="text-xs text-muted-foreground">{{ 'Канон' | t }}</p><strong class="mt-1 block text-2xl font-semibold">{{ canon().length }}</strong></div>
+          <div class="rounded-xl border border-border bg-card p-4"><p class="text-xs text-muted-foreground">{{ 'Набута з розмов' | t }}</p><strong class="mt-1 block text-2xl font-semibold">{{ acquired().length }}</strong></div>
+        </div>
+        <div class="grid min-w-0 gap-4 xl:grid-cols-2">
+        <div class="min-w-0 space-y-3 rounded-xl border border-border bg-card p-4 xl:col-span-2" data-testid="memory-knowledge">
           <h4 class="text-sm font-medium">{{ 'Знання' | t }}</h4>
           <p class="text-xs text-muted-foreground">{{ 'Книги й документи, якими персонаж користується як довідкою. Це не факти.' | t }}</p>
           @for (s of sources(); track $index) {
-            <div class="rounded-md border border-border p-2 text-sm" data-testid="memory-source">
+            <div class="break-words rounded-lg border border-border bg-secondary/30 p-3 text-sm" data-testid="memory-source">
               <div class="font-medium">{{ s.title }} <span class="text-xs text-muted-foreground">{{ s.source_type }}</span></div>
               @if (verified(s)) {
                 <div class="text-xs text-muted-foreground">{{ 'Права підтверджено' | t }} · {{ ((s.page_count ?? 0) > 0 ? 'розібрано' : 'розбирається…') | t }}</div>
@@ -38,7 +44,7 @@ const CONTENT_LIMIT = 200;
                 <div class="text-xs text-destructive">{{ 'У карантині' | t }}@if (s.quarantine_reason) { : {{ s.quarantine_reason }} }</div>
               }
               @if (canManageSources() && s.source_id && s.rights_status !== 'revoked') {
-                <div class="mt-1 flex items-center gap-2">
+                <div class="mt-2 flex flex-wrap items-center gap-2">
                   @if (s.linked) {
                     <span class="text-xs text-muted-foreground">{{ 'Спільне джерело' | t }}</span>
                     <button type="button" class="rounded-md border border-border px-2 py-1 text-xs" [disabled]="linkBusy()" (click)="removeSource(s)" data-testid="memory-detach">{{ 'Від’єднати' | t }}</button>
@@ -90,17 +96,17 @@ const CONTENT_LIMIT = 200;
           }
         </div>
 
-        <div class="space-y-2" data-testid="memory-canon">
+        <div class="min-w-0 space-y-3 rounded-xl border border-border bg-card p-4" data-testid="memory-canon">
           <h4 class="text-sm font-medium">{{ 'Канон' | t }}</h4>
           @for (i of canon(); track i.item_id) {
-            <div class="rounded-md border border-border p-2 text-sm" data-testid="memory-canon-item">
+            <div class="break-words rounded-lg border border-border bg-secondary/30 p-3 text-sm" data-testid="memory-canon-item">
               <div class="font-medium">{{ i.title }}</div>
               <div class="text-muted-foreground">{{ short(i.content) }}</div>
               <div class="text-xs text-muted-foreground">
                 {{ (i.status === 'approved' ? 'у каноні' : 'на погодженні') | t }}@if (i.provenance?.job_id) { · {{ 'з ролика' | t }} }
               </div>
               @if (i.status !== 'approved') {
-                <div class="mt-1 flex gap-2">
+                <div class="mt-2 flex flex-wrap gap-2">
                   <button type="button" class="rounded-md bg-primary px-2 py-1 text-xs text-primary-foreground" (click)="act(api.moduleCharacterKnowledgeApprove(characterId, i.item_id, brandId))" data-testid="memory-approve">{{ 'Погодити' | t }}</button>
                   <button type="button" class="rounded-md border border-border px-2 py-1 text-xs" (click)="act(api.moduleCharacterKnowledgeReject(characterId, i.item_id, brandId))" data-testid="memory-reject">{{ 'Відхилити' | t }}</button>
                 </div>
@@ -111,13 +117,13 @@ const CONTENT_LIMIT = 200;
           }
         </div>
 
-        <div class="space-y-2" data-testid="memory-acquired">
+        <div class="min-w-0 space-y-3 rounded-xl border border-border bg-card p-4" data-testid="memory-acquired">
           <h4 class="text-sm font-medium">{{ 'Набута з розмов' | t }}</h4>
           @for (m of acquired(); track m.item_id) {
-            <div class="rounded-md border border-border p-2 text-sm" data-testid="memory-acquired-item">
+            <div class="break-words rounded-lg border border-border bg-secondary/30 p-3 text-sm" data-testid="memory-acquired-item">
               <div class="text-xs text-muted-foreground">{{ m.occurred_at }}</div>
               <div>{{ m.body }}</div>
-              <div class="mt-1 flex gap-2">
+              <div class="mt-2 flex flex-wrap gap-2">
                 <button type="button" class="rounded-md border border-border px-2 py-1 text-xs" (click)="forget(m)" data-testid="memory-forget">{{ 'Забути' | t }}</button>
                 <button type="button" class="rounded-md bg-primary px-2 py-1 text-xs text-primary-foreground" (click)="act(api.moduleCharacterAcquiredToCanon(characterId, m.item_id, brandId))" data-testid="memory-to-canon">{{ 'Перенести в канон' | t }}</button>
               </div>
@@ -125,6 +131,7 @@ const CONTENT_LIMIT = 200;
           } @empty {
             <p class="text-sm text-muted-foreground">{{ 'Набутої пам\\'яті ще немає' | t }}</p>
           }
+        </div>
         </div>
       }
     </section>

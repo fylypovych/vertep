@@ -41,6 +41,49 @@
   :root[data-mc-theme] :is(input, select, textarea, .btn) { color: hsl(var(--mc-foreground)); background: hsl(var(--mc-card)); border-color: hsl(var(--mc-border)); }
   :root[data-mc-theme] :is(.btn-primary, .bg-emerald-600) { color: hsl(var(--mc-primary-foreground)); background: hsl(var(--mc-primary)); border-color: hsl(var(--mc-primary)); }
   :root[data-mc-theme] :is(input, select, textarea, button, a):focus-visible { outline: 2px solid hsl(var(--mc-ring)); outline-offset: 2px; }
+  /* Shared Glass material for sandboxed extensions; values are fixed design
+     tokens, never CSS supplied by postMessage. Old hosts still render MC. */
+  :root[data-mc-layout="glass"] {
+    --mc-glass-fill: rgba(255,255,255,.52);
+    --mc-glass-edge: rgba(255,255,255,.84);
+    --mc-glass-shadow: 0 8px 24px rgba(48,76,108,.14), inset 0 1px 0 rgba(255,255,255,.84);
+    --mc-glass-wallpaper: radial-gradient(ellipse at 12% 4%,#def8fc,transparent 52%), radial-gradient(ellipse at 95% 16%,#b5dce7,transparent 55%), radial-gradient(ellipse at 72% 95%,#d1caef,transparent 50%), linear-gradient(135deg,#d9e8f4,#c2d4e5);
+  }
+  :root[data-mc-layout="glass"][data-mc-palette="void"] {
+    --mc-glass-fill: rgba(18,34,52,.56);
+    --mc-glass-edge: rgba(195,235,255,.35);
+    --mc-glass-shadow: 0 8px 24px rgba(0,8,18,.38), inset 0 1px 0 rgba(211,246,255,.23);
+    --mc-glass-wallpaper: radial-gradient(ellipse at 10% 12%,#144e65,transparent 52%), radial-gradient(ellipse at 94% 10%,#103849,transparent 54%), radial-gradient(ellipse at 68% 96%,#3b2b65,transparent 55%), linear-gradient(145deg,#0b2031,#101326);
+  }
+  :root[data-mc-theme] :is(.brand,.character-card,.modal-content) {
+    background: hsl(var(--mc-card)); color: hsl(var(--mc-foreground)); border-color: hsl(var(--mc-border));
+  }
+  :root[data-mc-theme] :is(.field label,.character-card .meta) { color: hsl(var(--mc-muted-foreground)); }
+  :root[data-mc-theme] .btn-danger { background: #991b29; border-color: #991b29; color: white; }
+  @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+    :root[data-mc-layout="glass"] body {
+      background-image: var(--mc-glass-wallpaper); background-size: cover; background-attachment: scroll;
+    }
+    :root[data-mc-layout="glass"] :is(.card,.scene-row,.brand,.character-card,.bg-white):not(.modal-content) {
+      background: var(--mc-glass-fill); border: 1px solid var(--mc-glass-edge);
+      border-radius: .95rem; box-shadow: var(--mc-glass-shadow);
+    }
+    @media (min-width: 768px) {
+      :root[data-mc-layout="glass"] :is(.card,.brand,.character-card,.bg-white):not(.modal-content):not(:has(.modal,.fixed)) {
+        -webkit-backdrop-filter: blur(14px) saturate(140%); backdrop-filter: blur(14px) saturate(140%);
+      }
+    }
+  }
+  @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+    :root[data-mc-layout="glass"] body { background-image: none; }
+    :root[data-mc-layout="glass"] :is(.card,.scene-row,.brand,.character-card,.bg-white):not(.modal-content) {
+      background: hsl(var(--mc-card)); border-color: hsl(var(--mc-border)); box-shadow: none;
+      -webkit-backdrop-filter: none; backdrop-filter: none;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    :root[data-mc-theme] :is(button,a,input,select,textarea,.card,.bg-white) { transition-duration: .01ms !important; animation-duration: .01ms !important; }
+  }
 </style>
 <script>
   window.addEventListener('message', (event) => {
@@ -53,6 +96,10 @@
     const root = document.documentElement;
     for (const name of names) root.style.setProperty('--mc-' + name, tokens[name]);
     root.setAttribute('data-mc-theme', '');
+    root.setAttribute('data-mc-layout', event.data.layout === 'glass' ? 'glass' : 'mc');
+    const palette = parseFloat(tokens.background.split(' ')[2]) < 50 ? 'void' : 'light';
+    root.setAttribute('data-mc-palette', palette);
+    root.style.colorScheme = palette === 'void' ? 'dark' : 'light';
   });
 </script>
 </head>

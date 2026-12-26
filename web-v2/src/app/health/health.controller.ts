@@ -33,8 +33,6 @@ export abstract class HealthController implements OnInit, OnDestroy {
       next: ({ url }) => this.grafanaUrl.set(url || null),
       error: () => this.grafanaUrl.set(null),
     });
-    this.loadHealth();
-    this.loadHistory();
     this.pollTimer = timer(0, 10000).subscribe(() => {
       this.loadHealth();
       this.loadHistory();

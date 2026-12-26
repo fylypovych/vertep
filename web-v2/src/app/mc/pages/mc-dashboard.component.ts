@@ -1,18 +1,20 @@
 import { panelRoutePrefix } from '../../core/services/ui-version.service';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { I18nService } from '../../core/i18n/i18n.service';
-import { ChangeDetectorRef, Component, inject, OnInit, signal } from '@angular/core';
+import { ChangeDetectorRef, Component, inject, OnInit } from '@angular/core';
+import { firstValueFrom } from 'rxjs';
 import { CommonModule } from '@angular/common';
 import { Router, RouterModule } from '@angular/router';
 import { SystemApiService } from '../../core/api/system.api';
 import { WorkersApiService } from '../../core/api/workers.api';
 import { JobsApiService } from '../../core/api/jobs.api';
 import { Worker, Job } from '../../core/models';
-import { nodePlacementLabel, computeJobStatistics } from '../../core/presentation';
+import { nodePlacementLabel, computeJobStatistics, inStatusGroup, statusLabel } from '../../core/presentation';
 import { LoadingStateComponent } from '../../shared/loading-state.component';
 import { ErrorStateComponent } from '../../shared/error-state.component';
 import { RemoteState } from '../../core/state/remote-state';
-import { McThemeService } from '../mc-theme.service';
+import { serviceChecks } from '../../health/health.presentation';
+import { VertepDatePipe } from '../../shared/vertep-date.pipe';
 
 const ONLINE: string[] = ['READY', 'BUSY', 'ONLINE', 'FREE', 'SELF_TESTING'];
 
@@ -57,10 +59,11 @@ interface StatusCounts {
 @Component({
   selector: 'app-mc-dashboard',
   standalone: true,
-  imports: [TPipe, CommonModule, RouterModule, LoadingStateComponent, ErrorStateComponent],
+  imports: [TPipe, CommonModule, RouterModule, LoadingStateComponent, ErrorStateComponent, VertepDatePipe],
   template: `
     <div class="dashboard-content" data-testid="dashboard">
-      @if (dashboardState.loading() && !dashboardState.data()) {
+      <header><h1 class="text-xl sm:text-2xl font-semibold text-foreground">{{ 'Головна панель' | t }}</h1></header>
+      @if (dashboardState.loading() && !dashboardState.ready()) {
         <app-loading-state />
       } @else if (dashboardState.failed()) {
         <app-error-state [message]="dashboardState.error()!" (retry)="loadData()" />
@@ -108,13 +111,104 @@ interface StatusCounts {
               <div>
                 <p class="text-sm text-muted-foreground">{{ 'Стан системи' | t }}</p>
                 <p class="text-2xl font-semibold text-foreground mt-1">{{ systemStateLabel | t }}</p>
-                <p class="text-xs text-muted-foreground mt-1">{{ systemReason | t }}</p>
+                <p class="text-xs text-muted-foreground mt-1">{{ displaySystemReason | t }}</p>
               </div>
               <div class="dashboard-metric-icon w-12 h-12 dashboard-metric-icon-bg-destructive rounded-lg flex items-center justify-center">
                 <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
               </div>
             </div>
           </div>
+        </div>
+
+
+        <!-- The central production overview uses the authenticated jobs response, never demo data. -->
+        <div class="grid grid-cols-1 xl:grid-cols-12 gap-4 min-w-0" data-testid="dashboard-production">
+          <section class="bg-card rounded-xl border border-border p-4 min-w-0 xl:col-span-7">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <h2 class="text-base font-semibold">{{ 'Активні завдання' | t }}</h2>
+              <a [routerLink]="jobsPath" [queryParams]="{group: 'active'}" class="text-sm text-primary hover:underline">{{ 'Усі завдання' | t }}</a>
+            </div>
+            @if (jobsState.loading()) {
+              <app-loading-state />
+            } @else if (jobsState.failed()) {
+              <app-error-state [message]="jobsState.error()!" (retry)="loadJobs()" />
+            } @else {
+              <div class="space-y-2">
+                @for (job of productionJobs; track job.job_id) {
+                  <a [routerLink]="[jobsPath, job.job_id]" class="block rounded-lg border border-border p-3 hover:border-primary focus-visible:ring-2 focus-visible:ring-primary">
+                    <div class="flex flex-wrap items-start justify-between gap-2">
+                      <div class="min-w-0">
+                        <p class="font-medium break-words">{{ job.topic || job.job_id }}</p>
+                        <p class="text-xs text-muted-foreground break-words">{{ job.job_id }} · {{ job.brand_id }}</p>
+                      </div>
+                      <span class="rounded-md bg-muted text-xs text-foreground px-2 py-1">{{ jobStatus(job) | t }}</span>
+                    </div>
+                    @if (stageProgress(job); as progress) {
+                      <div class="mt-3 flex items-center justify-between gap-2 text-xs">
+                        <span class="text-muted-foreground">{{ 'Етапи виконання' | t }}</span>
+                        <span>{{ progress.done }}/{{ progress.total }}</span>
+                      </div>
+                      <div role="progressbar" [attr.aria-label]="'Етапи виконання' | t"
+                           [attr.aria-valuenow]="progress.done" [attr.aria-valuemax]="progress.total"
+                           class="mt-1 h-2 rounded-full bg-muted overflow-hidden">
+                        <div class="h-full rounded-full bg-primary" [style.width.%]="progress.percent"></div>
+                      </div>
+                    }
+                  </a>
+                } @empty {
+                  <p class="text-sm text-muted-foreground py-3">{{ 'Завдань не знайдено' | t }}</p>
+                }
+              </div>
+            }
+          </section>
+          <section class="bg-card rounded-xl border border-border p-4 min-w-0 xl:col-span-5">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <h2 class="text-base font-semibold">{{ 'На погодженні' | t }}</h2>
+              <a [routerLink]="jobsPath" [queryParams]="{group: 'waiting'}" class="text-sm text-primary hover:underline">{{ 'Переглянути' | t }}</a>
+            </div>
+            @if (jobsState.ready()) {
+              @for (job of approvalJobs; track job.job_id) {
+                <a class="flex flex-wrap justify-between gap-2 border-b border-border py-3 last:border-0 hover:text-primary" [routerLink]="[jobsPath, job.job_id]">
+                  <div class="min-w-0">
+                    <p class="font-medium break-words">{{ job.topic || job.job_id }}</p>
+                    <p class="text-xs text-muted-foreground">{{ jobStatus(job) | t }}</p>
+                  </div>
+                </a>
+              } @empty {
+                <p class="text-sm text-muted-foreground py-3">{{ 'Немає даних' | t }}</p>
+              }
+            } @else {
+              <p class="text-sm text-muted-foreground">{{ 'Немає даних' | t }}</p>
+            }
+          </section>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 min-w-0">
+          <section class="bg-card rounded-xl border border-border p-4 min-w-0" data-testid="dashboard-scheduled-jobs">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <h2 class="text-base font-semibold">{{ 'Заплановані завдання' | t }}</h2>
+              <a [routerLink]="jobsPath" [queryParams]="{group: 'queued'}" class="text-sm text-primary hover:underline">{{ 'Завдання' | t }}</a>
+            </div>
+            @for (job of scheduledJobs; track job.job_id) {
+              <a [routerLink]="[jobsPath, job.job_id]" class="block border-b border-border py-3 last:border-0 hover:text-primary">
+                <p class="font-medium break-words">{{ job.topic || job.job_id }}</p>
+                <time class="text-xs text-muted-foreground" [attr.datetime]="job.scheduled_for">{{ job.scheduled_for | vertepDate }}</time>
+              </a>
+            } @empty {
+              <p class="text-sm text-muted-foreground">{{ 'Немає даних' | t }}</p>
+            }
+          </section>
+          <section class="bg-card rounded-xl border border-border p-4 min-w-0" data-testid="dashboard-recent-artifacts">
+            <h2 class="text-base font-semibold mb-3">{{ 'Останні матеріали' | t }}</h2>
+            @for (entry of recentArtifacts; track entry.job.job_id + '/' + entry.artifact.artifact_id) {
+              <a [routerLink]="[jobsPath, entry.job.job_id]" class="block border-b border-border py-3 last:border-0 hover:text-primary">
+                <p class="font-medium break-words">{{ entry.artifact.filename || entry.artifact.name }}</p>
+                <p class="text-xs text-muted-foreground">{{ entry.job.topic || entry.job.job_id }}</p>
+              </a>
+            } @empty {
+              <p class="text-sm text-muted-foreground">{{ 'Немає даних' | t }}</p>
+            }
+          </section>
         </div>
 
         <!-- Architecture & Job Status Panels -->
@@ -220,13 +314,24 @@ interface StatusCounts {
 export class McDashboardComponent implements OnInit {
   dashboardState = new RemoteState<any>({});
   onlineWorkers: number | null = null;
-  activeJobs: number | null = null;
-  queuedJobs: number | null = null;
+  get activeJobs(): number | null { return this.jobsState.ready() ? computeJobStatistics(this.jobsState.data()).active : null; }
+  get queuedJobs(): number | null { return this.jobsState.ready() ? computeJobStatistics(this.jobsState.data()).queued : null; }
   systemState = 'NORMAL';
   systemReason = 'Штатний режим';
+  private healthProblem = false;
+  private missingComfyuiCheckpoint = false;
+  get displaySystemReason(): string {
+    return this.systemState === 'NORMAL' && this.healthProblem
+      ? this.missingComfyuiCheckpoint ? 'Потрібна модель зображень для ComfyUI' : 'Відкрити системні перевірки'
+      : this.systemReason;
+  }
   coreModules: string[] = [];
   architectureItems: ArchitectureItem[] = [];
-  statusCounts: StatusCounts = { inProgress: null, queued: null, completed: null, failed: null, paused: null, cancelled: null, waiting: null };
+  get statusCounts(): StatusCounts {
+    if (!this.jobsState.ready()) return { inProgress: null, queued: null, completed: null, failed: null, paused: null, cancelled: null, waiting: null };
+    const stats = computeJobStatistics(this.jobsState.data());
+    return { inProgress: stats.active, queued: stats.queued, completed: stats.completed, failed: stats.failed, paused: stats.paused, cancelled: stats.cancelled, waiting: stats.waiting };
+  }
   resources: { label: string; value: number | null; color: string; detail: string | null }[] = [];
   workers: Worker[] = [];
 
@@ -236,7 +341,7 @@ export class McDashboardComponent implements OnInit {
   private readonly workersApi: WorkersApiService = inject(WorkersApiService);
   private readonly jobsApi: JobsApiService = inject(JobsApiService);
   private readonly cdr = inject(ChangeDetectorRef);
-  private readonly theme = inject(McThemeService);
+  readonly jobsState = new RemoteState<Job[]>([]);
 
   protected get jobsPath(): string {
     return panelRoutePrefix(this.router.url) + '/jobs';
@@ -248,12 +353,22 @@ export class McDashboardComponent implements OnInit {
 
   loadData(): void {
     this.dashboardState.run(() => Promise.all([
-      this.systemApi.status().toPromise(),
-      this.workersApi.list().toPromise()
+      firstValueFrom(this.systemApi.status()).then(status => this.applySystemStatus(status)),
+      firstValueFrom(this.workersApi.list()).then(workers => this.applyWorkers(workers)),
     ]), 'Не вдалося завантажити панель');
+    this.loadJobs();
+    this.systemApi.health().subscribe({
+      next: report => {
+        this.healthProblem = report.status === 'UNHEALTHY';
+        const failures = serviceChecks(report.checks || {}).filter(check => check.required !== false && check.value[0] === false);
+        this.missingComfyuiCheckpoint = failures.length === 1 && failures[0].value[1] === 'health_gpu_model_missing';
+        this.cdr.markForCheck();
+      },
+      error: () => {},
+    });
+  }
 
-    this.systemApi.status().subscribe({
-      next: (status: any) => {
+  private applySystemStatus(status: any): void {
         this.systemState = status.system?.state || 'NORMAL';
         this.systemReason = status.system?.reason || 'Штатний режим';
         if (status.providers) {
@@ -272,17 +387,11 @@ export class McDashboardComponent implements OnInit {
             { label: 'RAM', value: status.resources.ram ?? null, color: 'progress-void-mint', detail: usedOfBytes(this.i18n.locale, status.resources.ram_used_bytes, status.resources.ram_total_bytes) },
             { label: 'Диск', value: status.resources.disk ?? null, color: 'progress-void-amber', detail: usedOfBytes(this.i18n.locale, status.resources.disk_used_bytes, status.resources.disk_total_bytes) },
           ];
-          this.resourceRows.set(this.resourceRowsComputed);
         }
         this.cdr.markForCheck();
-      },
-      error: (err: any) => {
-        this.cdr.markForCheck();
-      },
-    });
+  }
 
-    this.workersApi.list().subscribe({
-      next: (workers: any) => {
+  private applyWorkers(workers: Worker[]): void {
         this.workers = workers;
         this.onlineWorkers = workers.filter((w: any) => ONLINE.includes(w.status)).length;
         const groups: Record<string, { count: number; capabilities: Set<string> }> = {};
@@ -300,35 +409,44 @@ export class McDashboardComponent implements OnInit {
           count: data.count,
           capabilities: Array.from(data.capabilities),
         }));
-        this.resourceRows.set(this.resourceRowsComputed);
         this.cdr.markForCheck();
-      },
-      error: (err: any) => {
-        this.cdr.markForCheck();
-      },
-    });
+  }
 
-    this.jobsApi.list().subscribe({
-      next: (jobs: any) => {
-        const stats = computeJobStatistics(jobs);
-        this.activeJobs = stats.active;
-        this.queuedJobs = stats.queued;
-        this.statusCounts = {
-          inProgress: stats.active,
-          queued: stats.queued,
-          completed: stats.completed,
-          failed: stats.failed,
-          paused: stats.paused,
-          cancelled: stats.cancelled,
-          waiting: stats.waiting,
-        };
-        this.cdr.markForCheck();
-      },
-      error: () => {},
-    });
+  loadJobs(): void {
+    this.jobsState.run(() => this.jobsApi.list(), 'Не вдалося завантажити завдання');
+  }
+
+  get productionJobs(): Job[] {
+    return this.jobsState.data().filter(job => inStatusGroup(job.status, 'active') || inStatusGroup(job.status, 'queued') || job.status === 'TTS_GENERATING')
+      .sort((a, b) => Number(inStatusGroup(b.status, 'active')) - Number(inStatusGroup(a.status, 'active')) || (b.created_at || "").localeCompare(a.created_at || "")).slice(0, 4);
+  }
+
+  get approvalJobs(): Job[] {
+    return this.jobsState.data().filter(job => ['PENDING_APPROVAL', 'SCRIPT_PENDING_APPROVAL', 'STORYBOARD_PENDING_APPROVAL', 'STORYBOARD_READY', 'VIDEO_PENDING_APPROVAL'].includes(job.status))
+      .sort((a, b) => (b.created_at || "").localeCompare(a.created_at || "")).slice(0, 4);
+  }
+
+  get scheduledJobs(): Job[] {
+    return (this.jobsState.ready() ? this.jobsState.data() : []).filter(job => job.scheduled_for && Date.parse(job.scheduled_for) > Date.now() && inStatusGroup(job.status, 'queued'))
+      .sort((a, b) => a.scheduled_for!.localeCompare(b.scheduled_for!)).slice(0, 4);
+  }
+
+  get recentArtifacts() {
+    return (this.jobsState.ready() ? this.jobsState.data() : []).flatMap(job => (job.artifacts || []).filter(artifact => artifact.valid && artifact.created_at).map(artifact => ({ job, artifact })))
+      .sort((a, b) => b.artifact.created_at!.localeCompare(a.artifact.created_at!)).slice(0, 4);
+  }
+
+  jobStatus(job: Job): string { return statusLabel(job.status); }
+
+  stageProgress(job: Job): { done: number; total: number; percent: number } | null {
+    const stages = Object.values(job.stages || {});
+    if (!stages.length) return null;
+    const done = stages.filter(stage => stage.status === 'READY').length;
+    return { done, total: stages.length, percent: Math.round(done / stages.length * 100) };
   }
 
   get systemStateLabel(): string {
+    if (this.systemState === 'NORMAL' && this.healthProblem) return 'Система має проблеми';
     const labels: Record<string, string> = {
       'OK': 'Працює',
       'HEALTHY': 'Працює',
@@ -342,9 +460,6 @@ export class McDashboardComponent implements OnInit {
     };
     return labels[this.systemState.toUpperCase()] || this.systemState;
   }
-
-  /** CORE sees only its own host; GPUs are reported by online nodes in heartbeats. */
-  resourceRows = signal<ResourceRow[]>([]);
 
   /** Computed resource rows including GPU when available */
   get resourceRowsComputed(): ResourceRow[] {
@@ -365,5 +480,5 @@ export class McDashboardComponent implements OnInit {
     return [...base, { label: 'GPU', value, colorClass: 'progress-void-violet', detail }];
   }
 
-  metric(value: number | null): string { return value == null ? 'Немає даних' : value.toLocaleString(this.i18n.locale); }
+  metric(value: number | null): string { return value == null ? this.i18n.t('Немає даних') : value.toLocaleString(this.i18n.locale); }
 }

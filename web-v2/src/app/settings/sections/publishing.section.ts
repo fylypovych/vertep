@@ -20,6 +20,11 @@ export abstract class PublishingSectionController implements OnInit {
   private readonly router = inject(Router);
   get routePrefix(): string { return panelRoutePrefix(this.router.url); }
   publicUrl = signal('');
+  private dirty = false;
+  setDraft(value: string): void {
+    this.dirty = true;
+    this.publicUrl.set(value);
+  }
   saving = signal(false);
   error = signal<string | null>(null);
   readonly canEdit = computed(() => this.policy.can('update_settings').allowed);
@@ -28,22 +33,23 @@ export abstract class PublishingSectionController implements OnInit {
 
   ngOnInit(): void {
     this.settingsApi.publishingSettings().subscribe({
-      next: (value) => this.publicUrl.set(value.public_url),
+      next: (value) => { if (!this.dirty) this.publicUrl.set(value.public_url); },
       error: (err) => this.error.set(err.message),
     });
   }
 
   save(): void {
-    if (this.saving()) return;
+    if (this.saving() || !this.canEdit()) return;
+    const submitted = this.publicUrl();
     this.saving.set(true);
     this.error.set(null);
-    this.settingsApi.savePublishingSettings({ public_url: this.publicUrl() })
+    this.settingsApi.savePublishingSettings({ public_url: submitted })
       // A hung save ends with a local, honest state instead of an endless "saving" (#464).
       // timeout() unsubscribes, which cancels the request: a late answer cannot replace the form.
       .pipe(timeout(PUBLISHING_SAVE_TIMEOUT_MS)).subscribe({
       next: (value) => {
         this.saving.set(false);
-        this.publicUrl.set(value.public_url);
+        if (this.publicUrl() === submitted) { this.publicUrl.set(value.public_url); this.dirty = false; }
         this.toast.show('Налаштування публікації збережено', 'success');
       },
       error: (err) => {
@@ -69,7 +75,7 @@ export abstract class PublishingSectionController implements OnInit {
       <a [routerLink]="[routePrefix + '/brands']" class="text-blue-700">«{{ 'Бренди → Канали' | t }}»</a>.</p>
     <div *ngIf="error()" class="text-red-600 text-sm mb-2" data-testid="publishing-error">{{ error()! | t }}</div>
     <label class="block text-sm font-medium text-slate-700 mb-1" for="publishing-public-url">{{ 'Публічна адреса Vertep' | t }}</label>
-    <input id="publishing-public-url" data-testid="publishing-public-url" [ngModel]="publicUrl()" (ngModelChange)="publicUrl.set($event)" [disabled]="!canEdit()"
+    <input id="publishing-public-url" data-testid="publishing-public-url" [ngModel]="publicUrl()" (ngModelChange)="setDraft($event)" [disabled]="!canEdit()"
            placeholder="https://vertep.example.com" class="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm">
     <p class="text-xs text-slate-500 mt-1 mb-4">{{ 'Потрібна для Threads: платформа сама завантажує відео за посиланням, тому адреса має відкриватися з інтернету. Внутрішня адреса не підійде.' | t }}</p>
     <button class="px-3 py-1 bg-emerald-600 text-white rounded text-sm disabled:opacity-50" data-testid="publishing-save"

@@ -4,6 +4,13 @@
     <p>{{ 'Керуйте завданнями за доступними діями.' | t }}</p>
   </header>
 
+  @if (board(); as snapshot) {
+    <div class="board-overview" data-testid="board-overview">
+      @for (lane of snapshot.lanes; track lane.id) {
+        <div class="board-overview-card"><span>{{ lanes[lane.id] | t }}</span><strong>{{ lane.total }}</strong></div>
+      }
+    </div>
+  }
   <div class="board-filters" role="group" [attr.aria-label]="'Фільтри виробничої дошки' | t">
     <label>{{ 'Бренд' | t }}
       <select (change)="setFilter('brand_id', $any($event.target).value)">
@@ -97,6 +104,9 @@
               }
               @if (progress.total_scenes !== undefined) {
                 <div>{{ 'Готові сцени:' | t }} {{ progress.ready_scenes }}/{{ progress.total_scenes }}</div>
+                @if (progress.total_scenes > 0) {
+                  <progress class="w-full accent-primary" [attr.aria-label]="'Готові сцени:' | t" [value]="progress.ready_scenes || 0" [max]="progress.total_scenes"></progress>
+                }
               }
             </div>
           }

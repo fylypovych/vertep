@@ -125,7 +125,7 @@ test('managed Knowledge writes, shared-file conflict and read-only opt scope res
   await expect(page.getByRole('menuitem',{name:'Перейменувати'})).toHaveCount(0);
 });
 
-test('moderator file manager is accessible from v2/v3 panel navigation with English labels', async ({ page }) => {
+test('moderator file manager is accessible from legacy V2/V3 links in the common navigation with English labels', async ({ page }) => {
   await page.addInitScript(() => { localStorage.setItem('vertep_language','en'); });
   await page.route('**/api/**', route => {
     const url = new URL(route.request().url());
@@ -135,11 +135,13 @@ test('moderator file manager is accessible from v2/v3 panel navigation with Engl
     return route.fulfill({json:[]});
   });
   await page.goto('/files');
-  await expect(page.getByTestId('sidebar-nav').getByText('File manager',{exact:true})).toBeVisible();
+  await expect(page).toHaveURL(/\/mc\/files$/);
+  await expect(page.locator('#mc-navigation').getByRole('link',{name:'File manager',exact:true})).toBeVisible();
   const panel = page.getByTestId('file-manager');
   await expect(panel.getByText('Folder is empty')).toBeVisible();
   await expect(panel.getByRole('button',{name:'/opt/vertep'})).toHaveCount(0);
   await page.goto('/v3/files');
-  await expect(page.getByTestId('v3-nav-files')).toHaveText('File manager');
+  await expect(page).toHaveURL(/\/mc\/files$/);
+  await expect(page.locator('#mc-navigation').getByRole('link',{name:'File manager',exact:true})).toBeVisible();
   await expect(panel.getByText('Folder is empty')).toBeVisible();
 });

@@ -48,6 +48,8 @@ export abstract class LabConnectionController implements OnInit {
       next: (saved) => {
         this.labPanelUrl.set(saved.url || '');
         this.navState.refreshLab();
+        // Refresh authoritative connection state after changing the panel address.
+        this.loadConnection();
         this.toast.show('Збережено', 'success');
       },
       error: (err) => this.toast.show(err.message, 'error'),

@@ -66,7 +66,7 @@ async function setupApiMocks(page: any, opts: MockOptions = {}) {
     { node_id: 'gpu-1', node_name: 'gpu-node-01', is_core_local: false, status: 'READY', capabilities: ['image', 'video'], gpu_name: 'RTX 4090', gpu_load: 42, temperature: 61 },
   ];
   const jobs = opts.jobs ?? [
-    { job_id: 'job-001', topic: 'Історія Карпат', status: 'IN_PROGRESS', character_id: 'narrator-1', priority: 5, created_at: '2026-11-26T09:00:00Z' },
+    { job_id: 'job-001', topic: 'Історія Карпат', status: 'SCRIPT_GENERATING', character_id: 'narrator-1', priority: 5, created_at: '2026-11-26T09:00:00Z' },
   ];
 
   await page.route('**/api/**', async (route: any) => {
@@ -157,214 +157,183 @@ async function setupApiMocks(page: any, opts: MockOptions = {}) {
     if (url.endsWith('/health')) {
       return route.fulfill({ json: { status: 'ok', service: 'core', jobs: {}, checks: {} } });
     }
+    if (url.endsWith('/health/history')) return route.fulfill({ json: { history: [] } });
+    if (url.endsWith('/system/models')) return route.fulfill({ json: { models: [], active: null, nodes: [] } });
+    if (url.endsWith('/system/models/catalog')) return route.fulfill({ json: { models: [] } });
+    if (url.endsWith('/system/models/nodes')) return route.fulfill({ json: { nodes: [] } });
+    if (url.endsWith('/system/backups')) return route.fulfill({ json: { snapshots: [] } });
+    if (url.endsWith('/settings/integrations')) return route.fulfill({ json: { ollama: { status: 'ONLINE' }, comfyui: { status: 'OFFLINE' } } });
+    if (url.endsWith('/nodes/module-catalog')) return route.fulfill({ json: { modules: [], nodes: [] } });
+    if (url.endsWith('/modules/ui-extensions')) return route.fulfill({ json: { extensions: [] } });
+    if (/\/jobs\/[^/]+$/.test(url)) {
+      return route.fulfill({ json: { job_id: decodeURIComponent(url.split('/').pop() || ''), topic: 'Деталі завдання', status: 'FAILED', events: [], event_log: [], scenes: [], artifacts: [], published_to: [], publication_results: {}, stages: {} } });
+    }
     return route.fulfill({ json: req.method() === 'GET' ? [] : {} });
   });
 
   await activeModules(page, opts.modules, opts.catalog);
 }
 
-test('#536: перемикач v2 ↔ v3 зберігає стан у localStorage і коректно мапить маршрути та deep-links', async ({ page }) => {
+test('#536/#673: V2 і V3 deep-links відкривають один MC layout із збереженням параметрів', async ({ page }) => {
+  test.setTimeout(180_000);
   await setupApiMocks(page, { role: 'admin' });
-  await page.goto('/alerts');
-  await expect(page).toHaveURL(/\/logs$/);
-  await expect(page.getByTestId('switch-to-v3')).toBeVisible({ timeout: 20000 });
-
-  await page.getByTestId('switch-to-v3').click();
-  await expect(page).toHaveURL(/\/v3\/monitor\?tab=logs$/);
-  await expect(page.getByTestId('v3-layout')).toBeVisible();
-  await expect(page.getByTestId('v3-tab-logs')).toHaveAttribute('aria-selected', 'true');
-  expect(await page.evaluate(() => localStorage.getItem('vertep_ui_version'))).toBe('v3');
-
-  // Switch back to v2 from v3 navbar
-  await page.getByTestId('switch-to-v2').click();
-  await expect(page).toHaveURL(/\/logs$/);
-  expect(await page.evaluate(() => localStorage.getItem('vertep_ui_version'))).toBe('v2');
-
-  await page.goto('/v3/settings?tab=integrations');
-  await expect(page.getByTestId('v3-settings-workspace')).toBeVisible({ timeout: 20000 });
-  await expect(page.getByTestId('settings-publishing')).toHaveCount(0);
-  await page.goto('/v3/settings?tab=general');
-  const address = page.locator('[data-testid="settings-publishing"][data-part="address"]');
-  await expect(address.getByTestId('publishing-public-url')).toBeVisible();
-  await expect(address.getByTestId('publishing-credentials')).toHaveCount(0);
-
-  // Direct v3 deep links map to the proper tabbed workspaces
-  await page.goto('/v3/settings?tab=models');
-  await expect(page).toHaveURL(/\/v3\/pipeline\?tab=models$/);
-  await expect(page.getByTestId('v3-tab-models')).toHaveAttribute('aria-selected', 'true');
-
-  await page.goto('/v3/queue');
-  await expect(page.getByTestId('v3-jobs-workspace')).toBeVisible();
-  await expect(page.getByTestId('v3-tab-queue')).toHaveAttribute('aria-selected', 'true');
-
-  // Switching tabs inside /v3/jobs must stay inside v3 (never bounce to v2 /queue or /jobs)
-  await page.goto('/v3/jobs');
-  await expect(page.getByTestId('v3-jobs-workspace')).toBeVisible();
-  await page.getByTestId('v3-tab-queue').click();
-  await expect(page).toHaveURL(/\/v3\/jobs\?tab=queue$/);
-  await expect(page.getByTestId('v3-layout')).toBeVisible();
-  await expect(page.getByTestId('v3-tab-queue')).toHaveAttribute('aria-selected', 'true');
-  await page.getByTestId('v3-tab-list').click();
-  await expect(page).toHaveURL(/\/v3\/jobs\?tab=list$/);
-  await expect(page.getByTestId('v3-layout')).toBeVisible();
+  await page.addInitScript(() => localStorage.setItem('vertep_ui_version', 'v3'));
+  const cases: ReadonlyArray<readonly [string, string, string, string]> = [
+    ['/alerts?level=ERROR#historical', '/mc/logs', 'level=ERROR', 'historical'],
+    ['/v3/monitor?tab=logs&level=WARNING&tag=a&tag=b#event', '/mc/logs', 'tab=logs&level=WARNING&tag=a&tag=b', 'event'],
+    ['/v3/monitor?tab=alerts#firing', '/mc/alerts', 'tab=alerts', 'firing'],
+    ['/v3/monitor?tab=integrations&source=legacy#status', '/mc/settings', 'tab=connection-status&source=legacy', 'status'],
+    ['/v3/settings?tab=integrations&section=secrets#keys', '/mc/settings', 'tab=secrets&section=secrets', 'keys'],
+    ['/v3/settings?tab=general#system', '/mc/settings', 'tab=overview', 'system'],
+    ['/settings?tab=system#backends', '/mc/settings', 'tab=system-info', 'backends'],
+    ['/settings?tab=integrations#status', '/mc/settings', 'tab=connection-status', 'status'],
+    ['/v3/settings?tab=models', '/mc/settings', 'tab=models', ''],
+    ['/v3/pipeline?tab=video-engine&source=old#config', '/mc/settings', 'tab=video-engine&source=old', 'config'],
+    ['/v3/modules?tab=backup', '/mc/settings', 'tab=backup', ''],
+    ['/v3/modules?tab=update', '/mc/settings', 'tab=update', ''],
+    ['/v3/jobs?tab=queue&group=active#tasks', '/mc/queue', 'tab=queue&group=active', 'tasks'],
+    ['/v3/queue', '/mc/queue', '', ''],
+    ['/v3/jobs?tab=list', '/mc/jobs', 'tab=list', ''],
+    ['/jobs/job%2F001?edit=1#script', '/mc/jobs/job%2F001', 'edit=1', 'script'],
+    ['/v3/characters/narrator-1?tab=profile#visual', '/mc/characters/narrator-1', 'tab=profile', 'visual'],
+    ['/v3/workers/gpu-1?tab=health#metrics', '/mc/workers/gpu-1', 'tab=health', 'metrics'],
+    ['/v3/modules/storyboard?view=list#library', '/mc/modules/storyboard', 'view=list', 'library'],
+    ['/mc/storyboard?view=list#library', '/mc/modules/storyboard', 'view=list', 'library'],
+    ['/v3/pipeline?tab=workflows#templates', '/mc/workflows', 'tab=workflows', 'templates'],
+  ];
+  for (const [legacy, canonical, query, fragment] of cases) {
+    await test.step(legacy, async () => {
+      await page.goto(legacy);
+      await expect(page.locator('.mc-shell'), legacy).toBeVisible({ timeout: 15_000 });
+      await expect(page, legacy).toHaveURL(url => url.pathname === canonical && url.searchParams.toString() === query && url.hash.slice(1) === fragment);
+      await expect(page.getByTestId('v3-layout')).toHaveCount(0);
+    });
+  }
+  await expect(page.getByTestId('switch-to-v2')).toHaveCount(0);
+  await expect(page.getByTestId('switch-to-v3')).toHaveCount(0);
 });
 
-test('#536: реорганізоване меню V3Layout враховує RBAC, динамічні модулі, Лабораторію та офлайн-ресурси', async ({ page }) => {
+test('#536: спільне меню враховує RBAC, динамічні модулі, LAB та офлайн-ресурси', async ({ page }) => {
   const externalUrls: string[] = [];
   page.on('request', req => {
-    const url = req.url();
-    if (!url.startsWith('http://localhost:4200') && !url.startsWith('http://127.0.0.1:4200') && !url.startsWith('data:')) {
-      externalUrls.push(url);
-    }
+    const url = new URL(req.url());
+    if (!['localhost', '127.0.0.1'].includes(url.hostname) && url.protocol !== 'data:') externalUrls.push(req.url());
   });
-
   await setupApiMocks(page, { role: 'admin', labUrl: 'https://lab.local' });
-  await page.goto('/v3');
-  const nav = page.getByTestId('v3-sidebar-nav');
-  await expect(nav.getByText('Налаштування', { exact: true })).toBeVisible({ timeout: 20000 });
-
-  const adminGroups = await nav.evaluate((el: HTMLElement) => {
-    const result: Record<string, string[]> = { '': [] };
-    let current = '';
-    for (const node of Array.from(el.querySelectorAll('[data-testid^="v3-nav-group-"], a'))) {
-      const h = node as HTMLElement;
-      if (h.dataset['testid']?.startsWith('v3-nav-group-')) { current = (h.textContent || '').trim(); result[current] = []; }
-      else result[current].push((h.textContent || '').trim());
-    }
-    return result;
-  });
-
-  expect(Object.keys(adminGroups)).toEqual(['', 'Студія', 'Інфраструктура', 'Керування']);
-  expect(adminGroups['']).toEqual(['Дашборд']);
-  expect(adminGroups['Студія']).toEqual(['Завдання і черга', 'Файловий менеджер', 'Бренди', 'Персонажі', 'Опубліковане']);
-  expect(adminGroups['Інфраструктура']).toEqual(['Вузли', 'Моніторинг', 'Модулі та обслуговування', 'Лабораторія']);
-  expect(adminGroups['Керування']).toEqual(['Конвеєр', 'Налаштування']);
-
-  // Verify light paper background and zero external CDN requests
-  const bg = await page.getByTestId('v3-layout').evaluate(el => getComputedStyle(el).backgroundColor);
-  expect(bg).toBe('rgb(244, 243, 239)');
+  await page.goto('/v3/jobs');
+  const nav = page.locator('#mc-navigation');
+  await expect(nav.locator('a[href="/mc/brands"]')).toBeVisible({ timeout: 20000 });
+  await expect(nav.locator('a[href="/mc/characters"]')).toBeVisible();
+  await expect(nav.locator('a[href="/mc/published"]')).toBeVisible();
+  await expect(nav.locator('a[href="/mc/lab"]')).toBeVisible();
+  await expect(nav.locator('a[href="/mc/workers"]')).toBeVisible();
+  await expect(page.locator('app-mc-nav-rail')).toContainText('Налаштування');
   expect(externalUrls).toEqual([]);
 
-  // Moderator sees only non-admin groups & items
   await setupApiMocks(page, { role: 'moderator', labUrl: 'https://lab.local' });
-  await page.goto('/v3');
-  await expect(nav.getByText('Вузли', { exact: true })).toBeVisible({ timeout: 20000 });
-  await expect(nav.getByText('Керування', { exact: true })).toHaveCount(0);
-  await expect(nav.getByText('Налаштування', { exact: true })).toHaveCount(0);
-  await expect(nav.getByText('Модулі та обслуговування', { exact: true })).toHaveCount(0);
-  await expect(nav.getByText('Лабораторія', { exact: true })).toHaveCount(0);
+  await page.goto('/v3/jobs');
+  await expect(nav.locator('a[href="/mc/workers"]')).toBeVisible();
+  await expect(nav.locator('a[href="/mc/lab"]')).toHaveCount(0);
+  await expect(nav.locator('a[href^="/mc/settings"]')).toHaveCount(0);
+  await expect(page.locator('app-mc-nav-rail')).not.toContainText('Налаштування');
 });
 
-test('#536: MVP-сторінки v3 — Dashboard, Profile, Brands (Персонажі та Модератори бренду), Characters і Character Detail', async ({ page }) => {
+test('#536: успадковані сторінки через MC aliases — Dashboard, Profile, Brands (Персонажі та Модератори бренду), Characters і Character Detail', async ({ page }) => {
   await setupApiMocks(page, { role: 'admin' });
 
   // 1. Dashboard: KPI cards + Workers MembersListCard + Jobs table
   await page.goto('/v3');
-  await expect(page.getByTestId('v3-dashboard')).toBeVisible({ timeout: 20000 });
-  await expect(page.getByTestId('v3-stat-workers')).toContainText('1');
-  await expect(page.getByTestId('v3-dashboard-workers')).toContainText('gpu-node-01');
-  await expect(page.getByTestId('v3-dashboard-jobs')).toContainText('Історія Карпат');
+  await expect(page.getByTestId('dashboard')).toBeVisible({ timeout: 20000 });
+  await expect(page.getByTestId('stat-workers')).toContainText('1');
+  await expect(page.getByTestId('dashboard-production')).toContainText('Історія Карпат');
+  await page.goto('/v3/workers');
+  await expect(page.getByTestId('workers-page')).toContainText('gpu-node-01');
+  await page.goto('/v3/jobs');
+  await expect(page.getByTestId('jobs-page')).toContainText('Історія Карпат');
 
   // 2. Profile (EntityProfileLayout)
   await page.goto('/v3/profile');
-  await expect(page.getByTestId('v3-profile-page')).toBeVisible({ timeout: 20000 });
+  await expect(page.getByTestId('profile-page')).toBeVisible({ timeout: 20000 });
   await expect(page.getByTestId('v3-profile-title')).toHaveText('Головний Адмін');
-  await expect(page.getByTestId('v3-profile-permissions')).toBeVisible();
-  await page.getByTestId('v3-display-name-input').fill('Оновлений Адмін');
-  await page.getByTestId('v3-account-save').click();
+  await expect(page.getByTestId('profile-permissions')).toBeVisible();
+  await page.getByTestId('display-name-input').fill('Оновлений Адмін');
+  await page.getByTestId('account-save').click();
   await expect(page.getByTestId('v3-profile-title')).toHaveText('Оновлений Адмін');
 
   // 3. Brands: Team Members blocks (Brand Characters + Brand Moderators)
   await page.goto('/v3/brands');
-  await expect(page.getByTestId('v3-brands-page')).toBeVisible({ timeout: 20000 });
-  const brandChars = page.getByTestId('v3-brand-characters-vertep');
+  await expect(page.getByTestId('brands-page')).toBeVisible({ timeout: 20000 });
+  const brandChars = page.getByTestId('brand-characters-vertep');
   await expect(brandChars).toContainText('Дід Оповідач');
   await expect(brandChars).toContainText('Козак Мамай');
-  const brandMods = page.getByTestId('v3-brand-moderators-vertep');
+  const brandMods = page.getByTestId('brand-moderators-vertep');
   await expect(brandMods).toContainText('Олена Модератор');
   await expect(page.getByTestId('brand-channels-vertep')).toBeVisible();
   await expect(page.getByTestId('publishing-credentials')).toHaveCount(0);
 
   // Navigate directly from Brand -> Character Profile (EntityProfileLayout)
   await brandChars.getByText('Дід Оповідач').click();
-  await expect(page).toHaveURL(/\/v3\/characters\/narrator-1$/);
-  await expect(page.getByTestId('v3-character-profile')).toBeVisible({ timeout: 20000 });
+  await expect(page).toHaveURL(/\/mc\/characters\/narrator-1$/);
+  await expect(page.getByTestId('character-profile')).toBeVisible({ timeout: 20000 });
   await expect(page.getByTestId('v3-profile-title')).toHaveText('Дід Оповідач');
   await expect(page.getByTestId('v3-profile-avatar-img')).toBeVisible();
-  await page.getByTestId('v3-character-name').fill('Дід Оповідач Оновлений');
-  await page.getByTestId('v3-character-save-btn').click();
+  await page.getByTestId('character-name').fill('Дід Оповідач Оновлений');
+  await page.getByTestId('character-save-btn').click();
   await expect(page.getByTestId('v3-profile-title')).toHaveText('Дід Оповідач Оновлений');
 
   // 4. Characters catalog with brand filter
   await page.goto('/v3/characters');
-  await expect(page.getByTestId('v3-characters-page')).toBeVisible({ timeout: 20000 });
-  await expect(page.getByTestId('v3-character-card-narrator-1')).toBeVisible();
-  await expect(page.getByTestId('v3-character-card-hero-2')).toBeVisible();
+  await expect(page.getByTestId('characters-page')).toBeVisible({ timeout: 20000 });
+  await expect(page.getByTestId('character-card-narrator-1')).toBeVisible();
+  await expect(page.getByTestId('character-card-hero-2')).toBeVisible();
 });
 
-test('#554: модератор бачить «Шаблони обробки» у v3, перемикається v2 ↔ v3 без AdminGuard і не бачить адмінських вкладок', async ({ page }) => {
+test('#554: модератор бачить workflow і не отримує адмінські екрани через legacy-адреси', async ({ page }) => {
   await setupApiMocks(page, { role: 'moderator' });
-  await page.goto('/workflows');
-  await expect(page.getByTestId('switch-to-v3')).toBeVisible({ timeout: 20000 });
-
-  await page.getByTestId('switch-to-v3').click();
-  await expect(page).toHaveURL(/\/v3\/pipeline\?tab=workflows$/);
-  await expect(page.getByTestId('v3-pipeline-workspace')).toBeVisible();
-  await expect(page.getByTestId('v3-tab-workflows')).toBeVisible();
-  await expect(page.getByTestId('v3-tab-models')).toHaveCount(0);
-  await expect(page.getByTestId('v3-tab-video-engine')).toHaveCount(0);
-  await expect(page.getByTestId('v3-tab-workflow-mode')).toHaveCount(0);
-
-  const nav = page.getByTestId('v3-sidebar-nav');
-  await expect(nav.getByTestId('v3-nav-workflows')).toBeVisible();
-  await expect(nav.getByTestId('v3-nav-workflows')).toHaveAttribute('aria-current', 'page');
-  await expect(nav.getByText('Керування', { exact: true })).toHaveCount(0);
-
-  // Moderator attempting an admin tab stays on workflows.
-  await page.goto('/v3/pipeline?tab=models');
-  await expect(page.getByTestId('v3-tab-workflows')).toHaveAttribute('aria-selected', 'true');
-  await expect(page.getByTestId('v3-tab-models')).toHaveCount(0);
-
-  // Switch back to v2 returns to /workflows.
-  await page.getByTestId('switch-to-v2').click();
-  await expect(page).toHaveURL(/\/workflows$/);
+  for (const path of ['/workflows', '/v3/pipeline?tab=workflows', '/v3/workflows']) {
+    await page.goto(path);
+    await expect(page.locator('app-mc-workflows')).toBeVisible();
+    await expect(page.locator('.mc-shell nav').locator('a[href^="/mc/settings"]')).toHaveCount(0);
+  }
+  // V3's public workspaces fall back to their public tab when requested
+  // admin-only content was never permitted.
+  await page.goto('/v3/pipeline?tab=models&source=old#legacy');
+  await expect(page).toHaveURL(/\/mc\/workflows\?tab=workflows&source=old#legacy$/);
+  await expect(page.locator('app-mc-workflows')).toBeVisible();
+  await page.goto('/v3/monitor?tab=integrations');
+  await expect(page).toHaveURL(/\/mc\/health\?tab=health$/);
+  await expect(page.locator('app-mc-health')).toBeVisible();
+  // Direct admin settings and LAB stay guarded.
+  for (const path of ['/v3/settings?tab=users', '/v3/lab']) {
+    await page.goto(path);
+    await expect(page.locator('app-mc-settings')).toHaveCount(0);
+    await expect(page.locator('app-mc-lab')).toHaveCount(0);
+  }
 });
 
-test('#554: deep-links publishing/integrations працюють у v2 ↔ v3', async ({ page }) => {
-  // The publishing link opens the public address in Settings.
+test('#554: deep-links publishing/integrations і неактивний модуль', async ({ page }) => {
   await setupApiMocks(page, { role: 'admin' });
   await page.goto('/settings?tab=publishing');
-  await expect(page.getByTestId('switch-to-v3')).toBeVisible({ timeout: 20000 });
-  await page.getByTestId('switch-to-v3').click();
-  await expect(page).toHaveURL(/\/v3\/settings\?tab=publishing$/);
-  await expect(page.getByTestId('v3-tab-general')).toHaveAttribute('aria-selected', 'true');
+  await expect(page).toHaveURL(/\/mc\/settings\?tab=publishing$/);
   await expect(page.getByTestId('publishing-public-url')).toBeVisible();
 
-  // Brand moderators link opens /v3/settings?tab=users directly.
   await page.goto('/v3/brands');
-  await page.getByTestId('v3-brand-moderators-vertep').getByText('Олена Модератор').click();
-  await expect(page).toHaveURL(/\/v3\/settings\?tab=users$/);
-  await expect(page.getByTestId('v3-tab-users')).toHaveAttribute('aria-selected', 'true');
+  await page.getByTestId('brand-moderators-vertep').getByText('Олена Модератор').click();
+  await expect(page).toHaveURL(/\/mc\/settings\?tab=users$/);
+  await expect(page.locator('app-mc-settings-users')).toBeVisible();
 
-  // Integrations tab in v3 maps back to telegram in v2 (not publishing).
   await page.goto('/v3/settings?tab=integrations');
-  await expect(page.getByTestId('v3-tab-integrations')).toHaveAttribute('aria-selected', 'true');
-  await page.getByTestId('switch-to-v2').click();
-  await expect(page).toHaveURL(/\/settings\?tab=telegram$/);
+  await expect(page).toHaveURL(/\/mc\/settings\?tab=telegram$/);
+  await expect(page.locator('app-mc-settings-telegram')).toBeVisible();
+  await expect(page.getByTestId('publishing-public-url')).toHaveCount(0);
 
-  // Inactive brands: /v3/brands is guarded -> /v3, and the public address stays accessible in Settings.
   await setupApiMocks(page, { role: 'admin', modules: [] });
   await page.goto('/v3/brands');
-  await expect(page).toHaveURL(/\/v3$/);
-
+  await expect(page).toHaveURL(/\/mc$/);
+  await expect(page.locator('app-mc-brands')).toHaveCount(0);
   await page.goto('/v3/settings?tab=publishing');
-  await expect(page.getByTestId('v3-tab-general')).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByTestId('publishing-public-url')).toBeVisible();
   await expect(page.getByTestId('publishing-credentials')).toHaveCount(0);
-
-  // Reverse switch from /v3/settings?tab=publishing back to v2 preserves tab=publishing when brands is inactive.
-  await page.getByTestId('switch-to-v2').click();
-  await expect(page).toHaveURL(/\/settings\?tab=publishing$/);
 });
 
 test('#554: миттєве оновлення меню при зміні модулів/LAB, без колізії monitoring, заголовки модулів і підсвічування вкладок/аліасів', async ({ page }) => {
@@ -460,82 +429,65 @@ test('#554: миттєве оновлення меню при зміні мод�
   });
 
   await page.goto('/v3/modules');
-  const nav = page.getByTestId('v3-sidebar-nav');
-  await expect(nav.getByText('Бренди', { exact: true })).toBeVisible({ timeout: 20000 });
-  await expect(page.getByTestId('v3-tab-backup')).toBeVisible();
+  const nav = page.locator('#mc-navigation');
+  await expect(nav.locator('a[href="/mc/brands"]')).toBeVisible({ timeout: 20000 });
+  await expect(nav.locator('a[href="/mc/modules"]')).toHaveAttribute('aria-current', 'page');
 
-  // Active highlight stays on «Модулі та обслуговування» when switching tabs (?tab=update).
-  await page.getByTestId('v3-tab-update').click();
-  await expect(page).toHaveURL(/\/v3\/modules\?tab=update$/);
-  await expect(nav.getByTestId('v3-nav-modules')).toHaveAttribute('aria-current', 'page');
-  await page.getByTestId('v3-tab-catalog').click();
-
-  // Deactivate brands & backup -> sidebar and «Бекапи» tab update immediately without reload.
+  // Dynamic lifecycle controls are the real shared MC controls.
   await page.getByTestId('deactivate-brands').click();
-  await expect(nav.getByText('Бренди', { exact: true })).toHaveCount(0);
+  await expect(nav.locator('a[href="/mc/brands"]')).toHaveCount(0);
   await page.getByTestId('deactivate-backup').click();
-  await expect(page.getByTestId('v3-tab-backup')).toHaveCount(0);
-
-  // Activate monitoring & storyboard -> immediate update, no duplicate «Моніторинг» label.
+  await expect(nav.locator('a[href="/mc/settings?tab=backup"]')).toHaveCount(0);
   await page.getByTestId('activate-monitoring').click();
   await page.getByTestId('activate-storyboard').click();
-  await expect(nav.getByText('Моніторинг (модуль)', { exact: true })).toBeVisible();
-  await expect(nav.getByText('Сторіборд', { exact: true })).toBeVisible();
+  await expect(nav.locator('a[href="/mc/modules/monitoring"]')).toBeVisible();
+  await expect(nav.locator('a[href="/mc/modules/storyboard"]')).toBeVisible();
 
-  const allLabels = await nav.locator('a').allTextContents();
-  const trimmed = allLabels.map(s => s.trim());
-  expect(new Set(trimmed).size).toBe(trimmed.length);
+  const allLinks = await nav.locator('a').evaluateAll(anchors => anchors.map(a => a.getAttribute('href')));
+  expect(new Set(allLinks).size).toBe(allLinks.length);
 
-  // Clicking module extension shows module title in header and does NOT highlight «Модулі та обслуговування».
-  await nav.getByText('Сторіборд', { exact: true }).click();
-  await expect(page).toHaveURL(/\/v3\/modules\/storyboard$/);
-  await expect(page.getByTestId('v3-header-title')).toHaveText('Сторіборд');
-  await expect(page.getByTestId('v3-header-subtitle')).toHaveText('Розширення модуля');
-  await expect(nav.getByTestId('v3-nav-modules')).not.toHaveAttribute('aria-current', 'page');
+  // The actual module host uses the canonical route, not a catalog alias.
+  await nav.locator('a[href="/mc/modules/storyboard"]').click();
+  await expect(page).toHaveURL(/\/mc\/modules\/storyboard$/);
+  await expect(page.getByTestId('module-extension')).toBeVisible();
+  await expect(nav.locator('a[href="/mc/modules"]')).not.toHaveAttribute('aria-current', 'page');
 
-  // Alias routes highlight their parent nav item.
   await page.goto('/v3/queue');
-  await expect(nav.getByTestId('v3-nav-jobs')).toHaveAttribute('aria-current', 'page', { timeout: 20000 });
+  await expect(page).toHaveURL(/\/mc\/queue$/);
+  await expect(page.getByTestId('queue-page')).toBeVisible();
   await page.goto('/v3/alerts');
-  await expect(nav.getByTestId('v3-nav-monitor')).toHaveAttribute('aria-current', 'page', { timeout: 20000 });
+  await expect(page).toHaveURL(/\/mc\/alerts$/);
+  await expect(page.getByTestId('alerts-page')).toBeVisible();
   await page.goto('/v3/workflows');
-  await expect(nav.getByTestId('v3-nav-pipeline')).toHaveAttribute('aria-current', 'page', { timeout: 20000 });
+  await expect(nav.locator('a[href="/mc/workflows"]')).toHaveAttribute('aria-current', 'page');
 
-  // Saving LAB URL updates «Лабораторія» item immediately without reload.
-  await page.goto('/v3/settings?tab=general');
-  await expect(nav).toBeVisible({ timeout: 20000 });
-  await expect(nav.getByTestId('v3-nav-lab')).toHaveCount(0);
+  // LAB nav is updated immediately on saved/disconnected settings.
+  await page.goto('/v3/settings?tab=lab');
+  await expect(nav.locator('a[href="/mc/lab"]')).toHaveCount(0);
   await page.getByTestId('lab-panel-url').fill('https://lab.local');
   await page.getByTestId('lab-panel-save').click();
-  await expect(nav.getByTestId('v3-nav-lab')).toBeVisible({ timeout: 20000 });
-
-  // Disconnecting LAB removes «Лабораторія» item immediately without reload.
-  await page.getByTestId('v3-tab-users').click();
-  await page.getByTestId('v3-tab-general').click();
-  await expect(page.getByTestId('lab-disconnect')).toBeVisible({ timeout: 20000 });
+  await expect(nav.locator('a[href="/mc/lab"]')).toBeVisible();
+  await expect(page.getByTestId('lab-disconnect')).toBeVisible();
   await page.getByTestId('lab-disconnect').click();
-  await expect(nav.getByTestId('v3-nav-lab')).toHaveCount(0, { timeout: 20000 });
+  await expect(nav.locator('a[href="/mc/lab"]')).toHaveCount(0);
 });
 
-test.describe('MC (Void) — панель за замовчуванням', () => {
-  test.use({ storageState: { cookies: [], origins: [] } });
-
-  test('без вибору користувача v2-маршрути відкриваються в MC з темою Void, явний вибір v2 зберігається', async ({ page }) => {
-    await setupApiMocks(page, { role: 'admin' });
-    await page.goto('/logs');
-    await expect(page).toHaveURL(/\/mc\/logs$/);
-    await expect(page.locator('.mc-shell.void')).toBeVisible({ timeout: 20000 });
-    await page.goto('/settings?tab=system');
-    await expect(page).toHaveURL(/\/mc\/settings\?tab=publishing$/);
-
-    // MC -> v3 -> v2: the v3 navbar keeps its own v2 switch.
-    await page.goto('/v3/monitor?tab=logs');
-    await page.getByTestId('switch-to-v2').click();
-    await expect(page).toHaveURL(/\/logs$/);
-    await page.goto('/');
-    await expect(page).toHaveURL(/\/$/);
-    await expect(page.getByTestId('switch-to-v3')).toBeVisible({ timeout: 20000 });
-  });
+test.describe('MC — єдиний маршрут за замовчуванням', () => {
+  for (const value of ['', 'v2', 'v3', 'unknown']) {
+    test(`legacy preference "${value}" never reopens a retired panel`, async ({ page }) => {
+      await setupApiMocks(page, { role: 'admin' });
+      await page.addInitScript(value => {
+        if (value) localStorage.setItem('vertep_ui_version', value);
+        else localStorage.removeItem('vertep_ui_version');
+      }, value);
+      await page.goto('/');
+      await expect(page).toHaveURL(/\/mc$/);
+      await expect(page.locator('.mc-shell')).toBeVisible();
+      await page.goto('/logs');
+      await expect(page).toHaveURL(/\/mc\/logs$/);
+      await expect(page.locator('app-mc-logs')).toBeVisible();
+    });
+  }
 });
 
 test('головний референс зберігається для профілю і каталогу персонажів', async ({ page }) => {
@@ -553,18 +505,18 @@ test('головний референс зберігається для проф
   await page.goto('/v3/characters/hero');
   const avatar = page.getByTestId('v3-profile-avatar-img');
   await expect(avatar).toHaveAttribute('src', /\/first\.png$/);
-  await page.getByTestId('v3-character-primary-second.png').click();
+  await page.getByTestId('character-primary-second.png').click();
   await expect(avatar).toHaveAttribute('src', /\/second\.png$/);
   expect(character.visual.primary_reference).toBeUndefined();
 
-  await page.getByTestId('v3-character-save-btn').click();
+  await page.getByTestId('character-save-btn').click();
   await expect.poll(() => character.visual.primary_reference).toBe('second.png');
   expect(character.visual.style).toBe('documentary');
   expect(character.references.map(ref => ref.filename)).toEqual(['first.png', 'second.png']);
   await page.reload();
   await expect(avatar).toHaveAttribute('src', /\/second\.png$/);
   await page.goto('/v3/characters');
-  const cardAvatar = page.getByTestId('v3-character-card-hero').getByRole('img');
+  const cardAvatar = page.getByTestId('character-card-hero').getByRole('img');
   await expect(cardAvatar).toHaveAttribute('src', /\/second\.png$/);
 
   character.references.pop();
@@ -580,12 +532,12 @@ test('дашборд показує проблему ComfyUI навіть у ш�
       gpu_worker: [false, 'health_gpu_model_missing'] },
   } }));
   await page.goto('/v3');
-  const system = page.getByTestId('v3-stat-system-state');
+  const system = page.getByTestId('stat-system-state');
   await expect(system).toContainText('Система має проблеми');
   await expect(system).toContainText('Потрібна модель зображень для ComfyUI');
   await page.goto('/v3/monitor?tab=health');
   await expect(page.getByTestId('health-page')).toContainText('Потрібна модель');
-  await expect(page.getByTestId('health-comfyui-settings')).toHaveAttribute('href', '/v3/settings#comfyui-checkpoint');
+  await expect(page.getByTestId('health-comfyui-settings')).toHaveAttribute('href', '/mc/settings?tab=models#comfyui-checkpoint');
 });
 
 test('character card has no Character Engine mode: one module-wide mode lives on the module page', async ({ page }) => {
@@ -598,7 +550,7 @@ test('character card has no Character Engine mode: one module-wide mode lives on
     return route.fulfill({ json: { mode: 'simple', epoch: 1 } });
   });
   await page.goto('/v3/characters/hero');
-  await expect(page.getByTestId('v3-character-profile')).toBeVisible();
+  await expect(page.getByTestId('character-profile')).toBeVisible();
   await expect(page.getByTestId('character-engine-mode')).toHaveCount(0);
   expect(queried).toBe(false);
 });

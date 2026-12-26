@@ -23,8 +23,8 @@ test.describe('Workers', () => {
     await mockApi(page);
     await page.goto('/workers');
     await expect(page.getByTestId('workers-page')).toBeVisible();
-    await expect(page.getByText('gpu-worker-1')).toBeVisible();
-    await expect(page.getByText('text-worker-1')).toBeVisible();
+    await expect(page.getByTestId('workers-table').getByText('gpu-worker-1')).toBeVisible();
+    await expect(page.getByTestId('workers-table').getByText('text-worker-1')).toBeVisible();
   });
 
   for (const prefix of ['', '/v3']) {
@@ -101,7 +101,7 @@ test.describe('Workers', () => {
     expect(tokenBody).toEqual([{}]);
     await page.getByTestId('refresh-workers-after-enrollment').click();
     await expect(page.getByTestId('worker-wizard-modal')).toHaveCount(0);
-    await expect(page.getByText('Concurrent join')).toBeVisible();
+    await expect(page.getByTestId('workers-table').getByText('Concurrent join')).toBeVisible();
     await expect(page.getByText('Вузол зареєстровано', { exact: true })).toHaveCount(0);
   });
 
@@ -109,6 +109,6 @@ test.describe('Workers', () => {
     await mockApi(page);
     await page.goto('/workers');
     await page.getByTestId('workers-search').fill('gpu');
-    await expect(page.getByText('gpu-worker-1')).toBeVisible();
+    await expect(page.getByTestId('workers-table').getByText('gpu-worker-1')).toBeVisible();
   });
 });

@@ -79,8 +79,10 @@ for (const [tab, panel, control] of screens) {
     }
     await page.screenshot({ path: testInfo.outputPath(`${tab}-void-1280.png`) });
     await page.setViewportSize({ width: 390, height: 850 });
-    await page.evaluate(() => localStorage.setItem('vertep_mc_theme', 'light'));
+    await page.getByTestId('mc-theme-toggle').click();
+    await page.getByTestId('mc-theme-light').click();
     await page.reload();
+    await expect(page.locator('html')).toHaveAttribute('data-vertep-mc-theme', 'light');
     await expect(page.getByTestId(control)).toBeVisible();
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(391);
     await page.screenshot({ path: testInfo.outputPath(`${tab}-light-390.png`) });

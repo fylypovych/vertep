@@ -22,30 +22,30 @@ const normal = () => ({ state: 'NORMAL', reason: null });
 for (const status of [403, 404, 409, 500, 503]) {
   test(`сесія з відповіддю ${status} не викидає на login`, async ({ page }) => {
     await mockApi(page, () => status, normal);
-    await page.goto('/jobs');
+    await page.goto('/mc/jobs');
     await page.waitForLoadState('networkidle').catch(() => {});
-    expect(new URL(page.url()).pathname).toBe('/jobs');
+    expect(new URL(page.url()).pathname).toBe('/mc/jobs');
   });
 }
 
 test('сесія з 401 веде на login', async ({ page }) => {
   await mockApi(page, () => 401, normal);
-  await page.goto('/jobs');
+  await page.goto('/mc/jobs');
   await expect(page).toHaveURL(/\/login/, { timeout: 20000 });
 });
 
 test('обрив зʼєднання не викидає на login', async ({ page }) => {
   await mockApi(page, () => 200, normal);
   await page.route('**/api/session', (route: any) => route.abort());
-  await page.goto('/jobs');
+  await page.goto('/mc/jobs');
   await page.waitForLoadState('networkidle').catch(() => {});
-  expect(new URL(page.url()).pathname).toBe('/jobs');
+  expect(new URL(page.url()).pathname).toBe('/mc/jobs');
 });
 
 test('під час оновлення створити job не можна, а в MAINTENANCE без оновлення можна', async ({ page }) => {
   let system: Record<string, unknown> = { state: 'MAINTENANCE', reason: 'drain', operation_id: 'a'.repeat(32) };
   await mockApi(page, () => 200, () => system);
-  await page.goto('/jobs');
+  await page.goto('/mc/jobs');
   await expect(page.getByTestId('create-job-button')).toBeDisabled({ timeout: 20000 });
   system = { state: 'MAINTENANCE', reason: 'drain', operation_id: 'restore:snap' };
   await page.reload();

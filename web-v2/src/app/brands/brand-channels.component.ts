@@ -20,38 +20,38 @@ interface ChannelCredentials { channel_id: string; mode: 'own' | 'missing'; conf
   imports: [TPipe, CommonModule, FormsModule, LoadingStateComponent, ErrorStateComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <div class="mt-3 pt-3 border-t border-slate-100" [attr.data-testid]="'brand-channels-' + brandId">
+    <div class="mt-3 pt-3 border-t border-border" [attr.data-testid]="'brand-channels-' + brandId">
       <div class="flex items-center justify-between mb-2">
-        <h4 class="text-xs font-medium text-slate-500">{{ 'Канали бренду' | t }}</h4>
-        <button (click)="showCreate = true" [disabled]="!canCreateChannel" [title]="(createChannelReason || 'Додати канал') | t" class="text-xs text-emerald-600 hover:text-emerald-700 font-medium disabled:opacity-40">{{ 'Додати канал' | t }}</button>
+        <h4 class="text-xs font-medium text-muted-foreground">{{ 'Канали бренду' | t }}</h4>
+        <button (click)="showCreate = true" [disabled]="!canCreateChannel" [title]="(createChannelReason || 'Додати канал') | t" class="text-xs text-success hover:text-success font-medium disabled:opacity-40">{{ 'Додати канал' | t }}</button>
       </div>
       @if (loading) {
         <app-loading-state />
       } @else if (error) {
         <app-error-state [message]="error" (retry)="retry.emit()" />
       } @else if (channels.length === 0) {
-        <p class="text-xs text-slate-400">{{ 'Каналів не налаштовано' | t }}</p>
+        <p class="text-xs text-muted-foreground">{{ 'Каналів не налаштовано' | t }}</p>
       } @else {
         <div class="space-y-1">
           @for (ch of channels; track ch.channel_id) {
-            <div class="flex items-center justify-between text-sm py-1">
+            <div class="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-secondary/30 p-2 text-sm">
               <span>{{ ch.channel_type }}: {{ ch.target }}</span>
-              <div class="flex items-center gap-2">
-                <span class="text-xs" [class.text-emerald-600]="ch.enabled" [class.text-slate-400]="!ch.enabled">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="text-xs" [class.text-success]="ch.enabled" [class.text-muted-foreground]="!ch.enabled">
                   {{ (ch.enabled ? 'Активний' : 'Неактивний') | t }}
                 </span>
-                <button (click)="toggleChannel(ch)" [disabled]="!canUpdateChannel" [title]="(updateChannelReason || (ch.enabled ? 'Вимкнути' : 'Увімкнути')) | t" class="text-xs text-blue-600 hover:text-blue-700 disabled:opacity-40" data-testid="channel-toggle">{{ (ch.enabled ? 'Вимкнути' : 'Увімкнути') | t }}</button>
-                <button (click)="deleteChannel(ch)" [disabled]="!canDeleteChannel" [title]="(deleteChannelReason || 'Видалити') | t" class="text-xs text-red-600 hover:text-red-700 disabled:opacity-40" data-testid="channel-delete">{{ 'Видалити' | t }}</button>
-                <button (click)="openCredentials(ch)" [disabled]="!canUpdateChannel" class="text-xs text-indigo-700 disabled:opacity-40" [attr.data-testid]="'channel-credentials-' + ch.channel_id">{{ 'Облікові дані' | t }}</button>
+                <button (click)="toggleChannel(ch)" [disabled]="!canUpdateChannel" [title]="(updateChannelReason || (ch.enabled ? 'Вимкнути' : 'Увімкнути')) | t" class="text-xs text-primary hover:text-primary disabled:opacity-40" data-testid="channel-toggle">{{ (ch.enabled ? 'Вимкнути' : 'Увімкнути') | t }}</button>
+                <button (click)="deleteChannel(ch)" [disabled]="!canDeleteChannel" [title]="(deleteChannelReason || 'Видалити') | t" class="text-xs text-destructive hover:text-destructive disabled:opacity-40" data-testid="channel-delete">{{ 'Видалити' | t }}</button>
+                <button (click)="openCredentials(ch)" [disabled]="!canUpdateChannel" class="text-xs text-primary disabled:opacity-40" [attr.data-testid]="'channel-credentials-' + ch.channel_id">{{ 'Облікові дані' | t }}</button>
               </div>
             </div>
             @if (credentialsFor() === ch.channel_id) {
-              <div class="text-xs bg-slate-50 rounded p-2 space-y-2" [attr.data-testid]="'channel-credentials-panel-' + ch.channel_id">
+              <div class="text-xs bg-secondary rounded p-2 space-y-2" [attr.data-testid]="'channel-credentials-panel-' + ch.channel_id">
                 <div [attr.data-testid]="'channel-credentials-state-' + ch.channel_id">{{ credentialsText() | t }}</div>
-                @if (credentials()?.warning) { <div class="text-amber-700">{{ credentials()!.warning! | t }}</div> }
+                @if (credentials()?.warning) { <div class="text-warning">{{ credentials()!.warning! | t }}</div> }
                 <div class="flex gap-2">
-                  <input type="password" class="border rounded px-2 py-1 grow" placeholder="{{ 'Токен каналу' | t }}" [(ngModel)]="channelToken" [attr.data-testid]="'channel-token-' + ch.channel_id">
-                  <button class="px-2 py-1 bg-emerald-600 text-white rounded" (click)="saveToken(ch)" [attr.data-testid]="'channel-token-save-' + ch.channel_id">{{ 'Зберегти токен' | t }}</button>
+                  <input type="password" class="min-w-0 grow rounded-md border border-border bg-card px-2 py-1" placeholder="{{ 'Токен каналу' | t }}" [(ngModel)]="channelToken" [attr.data-testid]="'channel-token-' + ch.channel_id">
+                  <button class="px-2 py-1 bg-primary text-primary-foreground rounded" (click)="saveToken(ch)" [attr.data-testid]="'channel-token-save-' + ch.channel_id">{{ 'Зберегти токен' | t }}</button>
                 </div>
               </div>
             }
@@ -60,25 +60,25 @@ interface ChannelCredentials { channel_id: string; mode: 'own' | 'missing'; conf
       }
 
       <div *ngIf="showCreate" class="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-        <div class="bg-white rounded-xl p-6 w-full max-w-md mx-4">
-          <h4 class="text-lg font-semibold text-slate-900 mb-4">{{ 'Новий канал' | t }}</h4>
+        <div class="bg-card rounded-xl border border-border p-6 w-full max-w-md mx-4">
+          <h4 class="text-lg font-semibold text-foreground mb-4">{{ 'Новий канал' | t }}</h4>
           <div class="space-y-4">
             <div>
-              <label class="block text-sm font-medium text-slate-700 mb-1">{{ 'Тип каналу' | t }}</label>
-              <select [(ngModel)]="newChannel.channel_type" class="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm">
+              <label class="block text-sm font-medium text-foreground mb-1">{{ 'Тип каналу' | t }}</label>
+              <select [(ngModel)]="newChannel.channel_type" class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-ring text-sm">
                 @for (type of channelTypes; track type) {
                   <option [value]="type">{{ type }}</option>
                 }
               </select>
             </div>
             <div>
-              <label class="block text-sm font-medium text-slate-700 mb-1">{{ 'Ціль' | t }}</label>
-              <input [(ngModel)]="newChannel.target" placeholder="{{ 'наприклад, @mychannel або channel_id' | t }}" class="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-sm">
+              <label class="block text-sm font-medium text-foreground mb-1">{{ 'Ціль' | t }}</label>
+              <input [(ngModel)]="newChannel.target" placeholder="{{ 'наприклад, @mychannel або channel_id' | t }}" class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-ring text-sm">
             </div>
           </div>
           <div class="flex justify-end gap-2 mt-6">
-            <button (click)="showCreate = false" class="px-4 py-2 text-slate-600 hover:text-slate-800 text-sm font-medium">{{ 'Скасувати' | t }}</button>
-            <button (click)="createChannel()" [disabled]="!canCreateChannel" [title]="(createChannelReason || 'Створити') | t" class="px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 text-sm font-medium disabled:opacity-50">{{ 'Створити' | t }}</button>
+            <button (click)="showCreate = false" class="px-4 py-2 text-muted-foreground hover:text-foreground text-sm font-medium">{{ 'Скасувати' | t }}</button>
+            <button (click)="createChannel()" [disabled]="!canCreateChannel" [title]="(createChannelReason || 'Створити') | t" class="px-4 py-2 bg-primary text-primary-foreground rounded-lg hover:opacity-90 text-sm font-medium disabled:opacity-50">{{ 'Створити' | t }}</button>
           </div>
         </div>
       </div>

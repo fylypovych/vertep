@@ -22,8 +22,8 @@ test('Алерти: порожній стан, помилка та підтве�
   let body: unknown = [];
   await mockCommon(page, () => body);
 
-  await page.goto('/alerts');
-  await expect(page).toHaveURL(/\/logs$/);
+  await page.goto('/mc/logs');
+  await expect(page).toHaveURL(/\/mc\/logs$/);
   await expect(page.getByTestId('empty-state')).toBeVisible();
 
   // Failure surfaces as a firing alert bound to the node entity.

@@ -20,15 +20,22 @@ export class AuthGuard implements CanActivate, CanActivateChild {
       // this point means the server confirmed a complete identity. Меню отримує
       // перевірену роль до створення layout, незалежно від запиту header.
       tap((profile) => {
-        this.policy.userRole.set(profile.role); this.policy.userBrands.set((profile as { brands?: string[] | null }).brands ?? []);
+        this.policy.userRole.set(profile.role); this.policy.userName.set(profile.display_name || profile.user); this.policy.userBrands.set((profile as { brands?: string[] | null }).brands ?? []);
         this.policy.refresh();
       }),
       map(() => true),
       // Лише підтверджена відсутність сесії веде на login: 401 або відповідь без
       // коректної identity (помилка без HTTP-статусу). За інших помилок користувач
       // лишається в системі, а policy блокує дії (fail-closed).
-      catchError((error) => of(error?.status === 401 || error?.status === undefined
-        ? this.router.createUrlTree(['/login']) : true))
+      catchError((error) => {
+        if (error?.status === 401 || error?.status === undefined) {
+          this.policy.userName.set(null);
+          this.policy.userRole.set('moderator');
+          this.policy.userBrands.set([]);
+          return of(this.router.createUrlTree(['/login']));
+        }
+        return of(true);
+      })
     );
   }
 

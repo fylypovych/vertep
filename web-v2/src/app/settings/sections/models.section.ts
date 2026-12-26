@@ -472,4 +472,10 @@ export class ModelsSectionComponent extends ModelsSectionController {}
   imports: [TPipe, CommonModule, FormsModule, RouterLink, LoadingStateComponent, ErrorStateComponent],
   templateUrl: '../../mc/settings/models.component.html',
 })
-export class McModelsSectionComponent extends ModelsSectionController {}
+export class McModelsSectionComponent extends ModelsSectionController {
+  readonly installedSearch = signal('');
+  matchingModels(): ModelInfo[] {
+    const term = this.installedSearch().trim().toLocaleLowerCase();
+    return this.models().filter(model => !term || model.name.toLocaleLowerCase().includes(term));
+  }
+}

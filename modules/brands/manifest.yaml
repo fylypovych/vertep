@@ -1,7 +1,7 @@
 schema_version: "2.0"
 name: brands
 module_id: brands
-version: "0.0.4.20"
+version: "0.0.4.21"
 kind: application
 label: Бренди
 core_compatibility: {min: "0.0.4.11"}
@@ -37,7 +37,7 @@ ui:
   navigation:
     - {id: brands, label: "Бренди", route: "/brands", group: content}
   files:
-    index.html: "21b510109d999121ceede2838854f1cf0a2f5f7d8b3c3ebd97d744fbae67f6a7"
+    index.html: "f65672d192eee7cc7796dd939725d6d79c985002dfb25eb3fa95fd61caa31342"
 permissions: []
 secret_refs: []
 migrations:

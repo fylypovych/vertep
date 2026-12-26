@@ -29,17 +29,17 @@ const ACTIONS: [string, string, (page: any) => any][] = [
 for (const [action, status, button] of ACTIONS) {
   test(`${action}: admin у NORMAL може`, async ({ page }) => {
     await mockApi(page, 'admin', 'NORMAL', { '/jobs/j1': { ...JOB, status } });
-    await page.goto('/jobs/j1');
+    await page.goto('/mc/jobs/j1');
     await expect(button(page)).toBeEnabled({ timeout: 20000 });
   });
   test(`${action}: модератор не може`, async ({ page }) => {
     await mockApi(page, 'moderator', 'NORMAL', { '/jobs/j1': { ...JOB, status } });
-    await page.goto('/jobs/j1');
+    await page.goto('/mc/jobs/j1');
     await expect(button(page)).toBeDisabled({ timeout: 20000 });
   });
   test(`${action}: admin у READ_ONLY не може`, async ({ page }) => {
     await mockApi(page, 'admin', 'READ_ONLY', { '/jobs/j1': { ...JOB, status } });
-    await page.goto('/jobs/j1');
+    await page.goto('/mc/jobs/j1');
     await expect(button(page)).toBeDisabled({ timeout: 20000 });
   });
 }
@@ -83,7 +83,7 @@ for (const [language, text] of [['uk', 'Перевірте введені дан
     await page.addInitScript((value: string) => localStorage.setItem('vertep_language', value), language);
     await mockApi(page, 'admin', 'NORMAL', { '/jobs/j1': { ...JOB, status: 'FAILED' } });
     await page.route('**/api/jobs/j1/retry', (route: any) => route.fulfill({ status: 422, json: { detail: [{ loc: ['body'], msg: 'bad', type: 'value_error' }], code: 'validation_error' } }));
-    await page.goto('/jobs/j1');
+    await page.goto('/mc/jobs/j1');
     await page.locator('button', { hasText: language === 'en' ? 'Retry' : 'Повторити' }).first().click({ timeout: 20000 });
     await page.locator('app-confirm-dialog button').last().click();
     await expect(page.getByText(text).first()).toBeVisible({ timeout: 10000 });

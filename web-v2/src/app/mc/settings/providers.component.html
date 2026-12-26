@@ -6,8 +6,13 @@
   <app-error-state *ngIf="error()" [message]="error()!" (retry)="load()" />
 
   @if (!loading() && !error()) {
+    <div class="mc-settings-inline-actions mb-3">
+      <input type="search" [ngModel]="providerSearch()" (ngModelChange)="providerSearch.set($event)" [attr.aria-label]="'Пошук' | t" [placeholder]="'Пошук' | t" class="px-3 py-2 text-sm w-full max-w-xs">
+      <button type="button" class="border border-border rounded-lg px-3 py-2 text-sm" (click)="load()" [disabled]="switching()">{{ 'Оновити' | t }}</button>
+      <a routerLink="/mc/settings" [queryParams]="{tab:'secrets'}" class="px-3 py-2 text-sm border border-border rounded-lg hover:text-primary">{{ 'Ключі' | t }}</a>
+    </div>
     <div class="mc-settings-adaptive-grid grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4" data-testid="providers-matrix">
-      @for (entry of entries(); track entry[0]) {
+      @for (entry of matchingProviders(); track entry[0]) {
         <section class="mc-settings-subcard border border-border rounded-xl p-4" [attr.data-testid]="'provider-slot-' + entry[0]">
           <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
             <h4 class="font-semibold text-foreground text-sm">{{ slotLabel(entry[0]) | t }}</h4>

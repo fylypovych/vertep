@@ -62,16 +62,16 @@ test.describe('Session/Login contract — Issue #52 (i.0.0.0.51)', () => {
     await page.waitForTimeout(400);
     await expect(page).toHaveURL(/\/login$/);
   });
-test('admin: бачить Settings та header показує «Адмін»', async ({ page }) => {
+test('admin: бачить Settings та перевірену роль в єдиній панелі', async ({ page }) => {
     await mockPageApi(page);
     await mockStatus(page);
     await mockSession(page, { authenticated: true, user: 'ciadmin', role: 'admin' });
     await page.goto('/jobs');
-    await page.waitForLoadState('networkidle').catch(() => {});
-    const nav = page.locator('nav').first();
-    await expect(nav.locator('a[href="/settings?tab=system"]')).toBeVisible({ timeout: 20000 });
-    await expect(page.getByText('Адмін', { exact: true })).toBeVisible();
-    await nav.locator('a[href="/settings?tab=system"]').click();
+    const nav = page.locator('#mc-navigation');
+    const settings = nav.locator('a[href="/mc/settings?tab=system-info"]');
+    await expect(settings).toBeVisible({ timeout: 20000 });
+    await expect(page.locator('.mc-shell').getByText('Адміністратор', { exact: true }).first()).toBeVisible();
+    await settings.click();
     await expect(page.getByTestId('settings-page')).toBeVisible();
   });
 
@@ -85,7 +85,7 @@ test('admin: бачить Settings та header показує «Адмін»', a
     await expect(page.locator('h2', { hasText: 'Вхід' })).toBeVisible();
   });
 
-  test('admin: Settings доступні навіть при помилці повторного запиту профілю в header', async ({ page }) => {
+  test('admin: оболонка не дублює запит profile; тимчасова помилка повторної перевірки не приховує роль', async ({ page }) => {
     await mockPageApi(page);
     await mockStatus(page);
     let requests = 0;
@@ -96,22 +96,25 @@ test('admin: бачить Settings та header показує «Адмін»', a
         : route.fulfill({ json: { authenticated: true, user: 'ciadmin', role: 'admin' } });
     });
     await page.goto('/jobs');
-    await expect.poll(() => requests).toBeGreaterThanOrEqual(2);
-    const settings = page.locator('nav').first().locator('a[href="/settings?tab=system"]');
+    const settings = page.locator('#mc-navigation a[href="/mc/settings?tab=system-info"]');
     await expect(settings).toBeVisible();
-    await expect(page.getByText('Адмін', { exact: true })).toBeVisible();
-    await settings.click();
-    await expect(page.getByTestId('settings-page')).toBeVisible();
+    await expect(page.locator('.mc-shell').getByText('Адміністратор', { exact: true }).first()).toBeVisible();
+    expect(requests).toBe(1);
+    // The next actual navigation re-checks identity. The shell keeps the last
+    // validated role if that check temporarily fails (503, not lost session).
+    await page.locator('#mc-navigation a[href="/mc/logs"]').click();
+    await expect(page).toHaveURL(/\/mc\/logs$/);
+    await expect(settings).toBeVisible();
   });
 
   test('модератор: не отримує admin прав — Settings приховано, header показує «Модератор»', async ({ page }) => {
     await mockStatus(page);
     await mockSession(page, { authenticated: true, user: 'cireader', role: 'moderator' });
     await mockPageApi(page);
-    const nav = page.locator('nav').first();
+    const nav = page.locator('#mc-navigation');
     await page.goto('/jobs');
     await page.waitForLoadState('networkidle').catch(() => {});
-    await expect(nav.locator('a[href="/settings?tab=system"]')).toHaveCount(0, { timeout: 20000 });
+    await expect(nav.locator('a[href="/mc/settings?tab=system-info"]')).toHaveCount(0, { timeout: 20000 });
     await expect(page.getByText('Модератор', { exact: false }).first()).toBeVisible();
   });
 
@@ -336,15 +339,15 @@ test('втрата сесії при переході між розділами 
     ? { authenticated: true, user: 'admin', role: 'admin' }
     : { authenticated: false, user: null, role: null } }));
   await page.goto('/jobs');
-  await expect(page.locator('app-header')).toBeVisible();
+  await expect(page.locator('app-mc-layout')).toBeVisible();
   await page.waitForLoadState('networkidle');
   active = false;
-  await page.locator('nav a[href="/logs"]').click();
+  await page.locator('#mc-navigation a[href="/mc/logs"]').click();
   await expect(page).toHaveURL(/\/login$/);
-  await expect(page.locator('app-header')).toHaveCount(0);
+  await expect(page.locator('app-mc-layout')).toHaveCount(0);
 });
 
-test('втрата сесії між guard і header веде на login', async ({ page }) => {
+test('перемикання макета не дублює guard; наступна навігація виявляє втрату сесії', async ({ page }) => {
   await mockPageApi(page);
   await mockStatus(page);
   let requests = 0;
@@ -352,6 +355,12 @@ test('втрата сесії між guard і header веде на login', async
     ? { authenticated: true, user: 'admin', role: 'admin' }
     : { authenticated: false, user: null, role: null } }));
   await page.goto('/jobs');
+  await expect(page.locator('app-mc-layout')).toBeVisible();
+  await page.getByTestId('mc-theme-toggle').click();
+  await page.getByTestId('mc-layout-glass').click();
+  await expect(page).toHaveURL(/\/mc\/jobs$/);
+  expect(requests).toBe(1);
+  await page.locator('#mc-navigation a[href="/mc/logs"]').click();
   await expect(page).toHaveURL(/\/login$/);
-  await expect(page.locator('app-header')).toHaveCount(0);
+  await expect(page.locator('app-mc-layout')).toHaveCount(0);
 });

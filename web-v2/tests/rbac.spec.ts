@@ -39,8 +39,8 @@ test.describe('RBAC — Issue #29', () => {
     await page.goto('/jobs');
     await page.waitForLoadState('networkidle').catch(() => {});
     await expect(page.getByTestId('jobs-page')).toBeVisible({ timeout: 20000 });
-    const nav = page.locator('nav').first();
-    await expect(nav.locator('a[href="/settings?tab=system"]')).toBeVisible();
+    const nav = page.locator('#mc-navigation');
+    await expect(nav.locator('a[href="/mc/settings?tab=system-info"]')).toBeVisible();
     const createButton = page.getByTestId('create-job-button');
     await expect(createButton).toBeVisible();
     expect(await createButton.isDisabled()).toBe(false);
@@ -52,8 +52,8 @@ test.describe('RBAC — Issue #29', () => {
     await page.goto('/jobs');
     await page.waitForLoadState('networkidle').catch(() => {});
     await expect(page.getByTestId('jobs-page')).toBeVisible({ timeout: 20000 });
-    const nav = page.locator('nav').first();
-    await expect(nav.locator('a[href="/settings?tab=system"]')).toHaveCount(0, { timeout: 20000 });
+    const nav = page.locator('#mc-navigation');
+    await expect(nav.locator('a[href="/mc/settings?tab=system-info"]')).toHaveCount(0, { timeout: 20000 });
     // Модератор створює job своїх брендів (CORE перевіряє бренд), а admin-мутації
     // (тут — створення бренду) заблоковані policy з поясненням причини.
     await expect(page.getByTestId('create-job-button')).toBeEnabled();

@@ -283,4 +283,13 @@ export class UsersSectionComponent extends UsersSectionController {
   imports: [TPipe, CommonModule, FormsModule],
   templateUrl: '../../mc/settings/users.component.html',
 })
-export class McUsersSectionComponent extends UsersSectionController {}
+export class McUsersSectionComponent extends UsersSectionController {
+  readonly userSearch = signal('');
+  readonly roleFilter = signal('all');
+  visibleUsers(): AccessUser[] {
+    const term = this.userSearch().trim().toLocaleLowerCase();
+    return this.users().filter(u => u.user === this.editForm?.user || u.user === this.resetForm?.user ||
+      ((this.roleFilter() === 'all' || this.roleFilter() === u.role) &&
+      (!term || [u.user, u.display_name, u.email, this.assignedBrands(u)].some(value => value?.toLocaleLowerCase().includes(term)))));
+  }
+}

@@ -181,31 +181,35 @@ def test_dashboard_loads_and_navigation_works_without_javascript_errors():
         }))
         page.route("**/api/workers*", lambda route: route.fulfill(json=[]))
         page.route("**/api/jobs*", lambda route: route.fulfill(json=[]))
+        page.route("**/api/health", lambda route: route.fulfill(json={"status":"OK", "checks":{}}))
 
         page.goto(f"{BASE_URL}/")
         expect(page.locator("[data-testid='dashboard']")).to_be_visible()
         expect(page.locator("[data-testid='stat-workers']")).to_contain_text("Воркери")
         expect(page.locator("[data-testid='stat-system-state']")).to_contain_text("Нормальний")
-        expect(page.get_by_role("link", name="Завдання", exact=True)).to_be_visible()
+        jobs_menu = page.locator("#mc-navigation").get_by_role("button", name="Завдання", exact=True)
+        if jobs_menu.get_attribute("aria-expanded") != "true":
+            jobs_menu.click()
+        expect(page.locator("#mc-navigation").get_by_role("link", name="Усі завдання", exact=True)).to_be_visible()
 
-        page.get_by_role("link", name="Завдання", exact=True).click()
-        expect(page).to_have_url(f"{BASE_URL}/jobs")
+        page.locator("#mc-navigation").get_by_role("link", name="Усі завдання", exact=True).click()
+        expect(page).to_have_url(f"{BASE_URL}/mc/jobs")
         expect(page.locator("[data-testid='jobs-page']")).to_be_visible()
         expect(page.locator("[data-testid='create-job-button']")).to_contain_text("Нове завдання")
 
-        page.locator("a[href='/workers']").click()
-        expect(page).to_have_url(f"{BASE_URL}/workers")
+        page.locator("a[href='/mc/workers']").click()
+        expect(page).to_have_url(f"{BASE_URL}/mc/workers")
         expect(page.locator("[data-testid='workers-page']")).to_be_visible()
         expect(page.locator("[data-testid='create-worker-button']")).to_contain_text("Додати вузол")
 
         page.route("**/api/modules/characters/v1/characters", lambda route: route.fulfill(json=[]))
         page.get_by_role("link", name="Персонажі", exact=True).click()
-        expect(page).to_have_url(f"{BASE_URL}/characters")
+        expect(page).to_have_url(f"{BASE_URL}/mc/characters")
         expect(page.locator("[data-testid='characters-page']")).to_be_visible()
         expect(page.locator("[data-testid='create-character-button']")).to_contain_text("Новий персонаж")
 
-        page.locator("nav a[href='/settings?tab=system']").click()
-        expect(page).to_have_url(f"{BASE_URL}/settings?tab=system")
+        page.locator("nav a[href='/mc/settings?tab=system-info']").click()
+        expect(page).to_have_url(f"{BASE_URL}/mc/settings?tab=system-info")
         expect(page.locator("[data-testid='settings-page']")).to_be_visible()
         expect(page.locator("[data-testid='backends-table']")).to_be_visible()
 
@@ -335,15 +339,15 @@ def test_job_detail_view_and_edit():
         page.route("**/api/jobs*", lambda route: route.fulfill(json=[job]))
         page.goto(f"{BASE_URL}/jobs/{job_id}")
 
-        expect(page.locator("[data-testid='job-detail-page']")).to_be_visible()
-        expect(page.locator("text=Тестове завдання")).to_be_visible()
-        expect(page.locator("[data-testid='job-detail-page']")).to_contain_text("Готове")
-        expect(page.locator("[data-testid='job-detail-page']")).to_contain_text("07.09.2026")
+        expect(page.locator("[data-testid='mc-job-detail']")).to_be_visible()
+        expect(page.get_by_role("heading", name="Тестове завдання")).to_be_visible()
+        expect(page.locator("[data-testid='mc-job-detail']")).to_contain_text("Готове")
+        expect(page.locator("[data-testid='mc-job-detail']")).to_contain_text("07.09.2026")
 
         page.locator("[data-testid='edit-job-button']").click()
         expect(page.locator("[data-testid='edit-topic-input']")).to_be_visible()
 
-        page.get_by_role("button", name="Скасувати").click()
+        page.locator("[data-testid='mc-job-detail']").get_by_role("button", name="Скасувати", exact=True).last.click()
         expect(page.locator("[data-testid='edit-topic-input']")).not_to_be_visible()
 
         _assert_no_js_errors(page_errors, console_errors)
@@ -394,7 +398,7 @@ def test_dashboard_job_status_counts():
         page.route("**/api/jobs*", lambda route: route.fulfill(json=[
             {"job_id": "1", "topic": "Job 1", "status": "READY", "created_at": "2026-09-07T10:00:00Z", "priority": 5, "character_id": "c1"},
             {"job_id": "2", "topic": "Job 2", "status": "FAILED", "created_at": "2026-09-07T10:00:00Z", "priority": 5, "character_id": "c1"},
-            {"job_id": "3", "topic": "Job 3", "status": "RUNNING", "created_at": "2026-09-07T10:00:00Z", "priority": 5, "character_id": "c1"},
+            {"job_id": "3", "topic": "Job 3", "status": "SCRIPT_GENERATING", "created_at": "2026-09-07T10:00:00Z", "priority": 5, "character_id": "c1"},
             {"job_id": "4", "topic": "Job 4", "status": "PAUSED", "created_at": "2026-09-07T10:00:00Z", "priority": 5, "character_id": "c1"},
             {"job_id": "5", "topic": "Job 5", "status": "CANCELLED", "created_at": "2026-09-07T10:00:00Z", "priority": 5, "character_id": "c1"},
         ]))
@@ -407,10 +411,9 @@ def test_dashboard_job_status_counts():
         expect(page.locator("[data-testid='dashboard']")).to_contain_text("Призупинено")
         expect(page.locator("[data-testid='dashboard']")).to_contain_text("Скасовано")
 
-        def count(label):  # the number shown above a status label
-            return page.locator("[data-testid='dashboard'] div.text-center", has_text=label).first.locator("div").first
-        for label in ("Завершено", "Помилки", "Призупинено", "Скасовано"):
-            expect(count(label)).to_have_text("1")
+        # Status cards are links to filtered lists in the canonical layout.
+        for group in ("active", "completed", "failed", "paused", "cancelled"):
+            expect(page.get_by_test_id(f"job-status-{group}").locator("div").first).to_have_text("1")
         _assert_no_js_errors(page_errors, console_errors)
         browser.close()
 
@@ -1014,8 +1017,8 @@ def test_job_detail_page_loads():
         page.route("**/api/workflows", lambda route: route.fulfill(json=[]))
         page.route("**/api/channels/types", lambda route: route.fulfill(json=[]))
         page.goto(f"{BASE_URL}/jobs/j-001")
-        expect(page.locator("[data-testid='job-detail-page']")).to_be_visible()
-        expect(page.locator("[data-testid='job-detail-page']")).to_contain_text("Test Job")
+        expect(page.locator("[data-testid='mc-job-detail']")).to_be_visible()
+        expect(page.locator("[data-testid='mc-job-detail']")).to_contain_text("Test Job")
         expect(page.locator("[data-testid='delete-job-button']")).to_be_visible()
         expect(page.locator("[data-testid='edit-job-button']")).to_be_visible()
         _assert_no_js_errors(page_errors, console_errors)
@@ -1036,7 +1039,7 @@ def test_queue_page_loads():
         page.route("**/api/jobs**", lambda route: route.fulfill(json=[]))
         page.goto(f"{BASE_URL}/queue")
         expect(page.locator("[data-testid='queue-page']")).to_be_visible()
-        expect(page.locator("[data-testid='queue-page']")).to_contain_text("Виконання завдань")
+        expect(page.locator("[data-testid='queue-page']")).to_contain_text("Черга виконання")
         _assert_no_js_errors(page_errors, console_errors)
         browser.close()
 
@@ -1067,7 +1070,7 @@ def test_health_page_loads():
         _mock_session(page)
         _mock_status(page)
         page.route("**/api/health**", lambda route: route.fulfill(json={
-            "status": "healthy", "service": "core", "jobs": 0,
+            "status": "OK", "service": "core", "jobs": 0,
             "checks": {"postgres": [True, "OK"]},
         }))
         page.route("**/api/metrics**", lambda route: route.fulfill(json={
@@ -1080,7 +1083,8 @@ def test_health_page_loads():
         }))
         page.goto(f"{BASE_URL}/health")
         expect(page.locator("[data-testid='health-page']")).to_be_visible()
-        expect(page.locator("[data-testid='health-page']")).to_contain_text("Стан системи")
+        expect(page.locator("[data-testid='health-page']")).to_contain_text("Загальний стан")
+        expect(page.locator("[data-testid='health-page']")).to_contain_text("Перевірки")
         _assert_no_js_errors(page_errors, console_errors)
         browser.close()
 
@@ -1167,7 +1171,7 @@ def test_worker_settings_open_capability_editor_and_save():
         dialog.get_by_role("button", name="Закрити").click()
 
         page.get_by_role("link", name="Налаштування", exact=True).click()
-        expect(page).to_have_url(f"{BASE_URL}/workers/n1")
+        expect(page).to_have_url(f"{BASE_URL}/mc/workers/n1")
         editor = page.get_by_test_id("node-capabilities-control")
         capability = editor.get_by_role("checkbox", name="image_generation", exact=True)
         capability.check()
@@ -1829,8 +1833,8 @@ def test_modules_shows_deployment_status():
         page.route("**/api/nodes/module-catalog", catalog)
         page.route("**/api/nodes/module-registry/placement/text", save_placement)
         page.goto(f"{BASE_URL}/")
-        page.locator("nav a[href='/modules']").click()
-        expect(page).to_have_url(f"{BASE_URL}/modules")
+        page.locator("nav a[href='/mc/modules']").click()
+        expect(page).to_have_url(f"{BASE_URL}/mc/modules")
         expect(page.get_by_test_id("deployment-state")).to_have_text("Перевірка готовності служб")
         expect(page.get_by_test_id("place-image-core")).to_be_disabled()
         expect(page.get_by_test_id("incompatible-image-core")).to_have_text("Потрібен GPU")
@@ -1907,14 +1911,14 @@ def test_script_approval_happy_path():
         page.wait_for_load_state('networkidle')
         page.wait_for_timeout(1000)
 
-        expect(page.locator("[data-testid='job-detail-page']")).to_be_visible()
+        expect(page.locator("[data-testid='mc-job-detail']")).to_be_visible()
         expect(page.locator("[data-testid='job-script']")).to_be_visible()
         expect(page.locator("[data-testid='approve-script-button']")).to_be_visible()
         expect(page.locator("[data-testid='job-script']")).to_contain_text("Новий ролик")
 
         page.locator("[data-testid='approve-script-button']").click()
         expect(page.locator("[data-testid='approve-script-button']")).not_to_be_visible()
-        expect(page.locator("[data-testid='job-detail-page']")).to_contain_text("Сценарій затверджено")
+        expect(page.locator("[data-testid='mc-job-detail']")).to_contain_text("Сценарій затверджено")
         assert approvals == [{"actor": "web-v2", "expected_version": job["version"]}]
         assert page_errors == [], f"pageerror: {page_errors}"
         _assert_no_js_errors(page_errors, console_errors)
@@ -1962,7 +1966,7 @@ def test_script_revision_happy_path():
             page.locator("[data-testid='revision-script-button']").click()
         assert revised is not None, "script/revision call was not made"
         assert revised.get("revision") == "зробити сцени коротшими", revised
-        expect(page.locator("[data-testid='job-detail-page']")).to_contain_text("Запитані правки")
+        expect(page.locator("[data-testid='mc-job-detail']")).to_contain_text("Запитані правки")
         assert page_errors == [], f"pageerror: {page_errors}"
         _assert_no_js_errors(page_errors, console_errors)
         browser.close()
@@ -1988,7 +1992,7 @@ def test_script_backend_error_shows_error_and_no_crash():
         page.wait_for_timeout(1000)
 
         page.locator("[data-testid='approve-script-button']").click()
-        expect(page.locator("[data-testid='job-detail-page']")).to_contain_text("Сценарій недоступний для затвердження")
+        expect(page.locator("[data-testid='mc-job-detail']")).to_contain_text("Сценарій недоступний для затвердження")
         assert page_errors == [], f"pageerror: {page_errors}"
         _assert_no_js_errors(page_errors, console_errors)
         browser.close()
@@ -2050,7 +2054,7 @@ def test_storyboard_review_with_artifacts_and_approve():
 
         # Approve the storyboard via the general approve button (canReviewStoryboard).
         page.get_by_role("button", name="Схвалити", exact=True).click()
-        expect(page.locator("[data-testid='job-detail-page']")).to_contain_text("Розкадровка затверджена")
+        expect(page.locator("[data-testid='mc-job-detail']")).to_contain_text("Розкадровка затверджена")
         assert page_errors == [], f"pageerror: {page_errors}"
         _assert_no_js_errors(page_errors, console_errors)
         browser.close()
@@ -2076,7 +2080,7 @@ def test_storyboard_stale_version_conflict():
         page.goto(f"{BASE_URL}/jobs/job-sb-01")
 
         page.get_by_role("button", name="Затвердити превʼю розкадровки").click()
-        expect(page.locator("[data-testid='job-detail-page']")).to_contain_text("stale")
+        expect(page.locator("[data-testid='mc-job-detail']")).to_contain_text("stale")
         assert page_errors == [], f"pageerror: {page_errors}"
         _assert_no_js_errors(page_errors, console_errors)
         browser.close()
@@ -2216,7 +2220,7 @@ def test_setup_wizard_core_hides_connection_fields():
 
 
 def test_setup_wizard_configured_redirects_home():
-    """If already configured, setup page redirects to /."""
+    """If already configured, setup page redirects to the canonical dashboard."""
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
@@ -2225,7 +2229,7 @@ def test_setup_wizard_configured_redirects_home():
         _mock_setup(page, configured=True)
         page.goto(f"{BASE_URL}/setup?token=ci")
         page.wait_for_timeout(500)
-        assert page.url.rstrip("/") == BASE_URL or page.url == f"{BASE_URL}/"
+        expect(page).to_have_url(f"{BASE_URL}/mc")
         _assert_no_js_errors(page_errors, console_errors)
         browser.close()
 
@@ -2309,11 +2313,11 @@ def test_final_video_approval_of_ready_job():
         page.route("**/api/brands/**/channels", lambda route: route.fulfill(json=[]))
         page.goto(f"{BASE_URL}/jobs/job-final-01")
 
-        expect(page.locator("[data-testid='job-detail-page']")).to_be_visible()
+        expect(page.locator("[data-testid='mc-job-detail']")).to_be_visible()
         expect(page.locator("[data-testid='approve-final-button']")).to_be_visible()
         page.locator("[data-testid='approve-final-button']").click()
         expect(page.locator("[data-testid='approve-final-button']")).not_to_be_visible()
-        expect(page.locator("[data-testid='job-detail-page']")).to_contain_text("Публікація")
+        expect(page.locator("[data-testid='mc-job-detail']")).to_contain_text("Публікація")
         assert approvals == [{"expected_version": 2}]
         assert page_errors == [], f"pageerror: {page_errors}"
         assert console_errors == [], f"console.error: {console_errors}"
@@ -2343,7 +2347,7 @@ def test_publication_flow_launches_and_shows_result():
         page.route("**/api/brands/**/channels", lambda route: route.fulfill(json=[]))
         page.goto(f"{BASE_URL}/jobs/job-ready-01")
 
-        expect(page.locator("[data-testid='job-detail-page']")).to_be_visible()
+        expect(page.locator("[data-testid='mc-job-detail']")).to_be_visible()
         expect(page.locator("[data-testid='publish-confirm-button']")).to_be_visible()
         page.locator("[data-testid='publish-confirm-button']").click()
         expect(page.locator("[data-testid='publication-results']")).to_be_visible()
@@ -2420,7 +2424,7 @@ def test_update_critical_mutations_install_and_canary():
 
         page.goto(f"{BASE_URL}/settings")
         expect(page.locator("[data-testid='settings-page']")).to_be_visible()
-        page.locator("a[href='/settings?tab=update']").click()
+        page.locator("a[href='/mc/settings?tab=update']").click()
         expect(page.locator("[data-testid='settings-update']")).to_be_visible()
 
         with page.expect_response("**/api/system/update/run"):
@@ -2430,7 +2434,7 @@ def test_update_critical_mutations_install_and_canary():
         for control in ("update-cancel-rolling", "update-promote-canary", "update-rollback-canary"):
             expect(page.locator(f"[data-testid='{control}']")).to_have_count(0)
         rolling.update({"state": "AWAITING_PROMOTION", "current_batch": 1, "total_batches": 2})
-        page.goto(f"{BASE_URL}/settings?tab=update")
+        page.goto(f"{BASE_URL}/mc/settings?tab=rolling-update")
         expect(page.locator("[data-testid='update-promote-canary']")).to_be_visible()
         expect(page.locator("[data-testid='update-cancel-rolling']")).to_be_visible()
         with page.expect_response("**/api/system/update/rolling/promote"):
@@ -2443,6 +2447,7 @@ def test_update_critical_mutations_install_and_canary():
         # Issue #362: recovery is admitted only in EMERGENCY and RECOVERING, and the UI mirrors
         # the server STATE_OPERATION_POLICY. In NORMAL the control must be
         # disabled; the click wiring is proven in the state that allows it.
+        page.goto(f"{BASE_URL}/mc/settings?tab=update")
         recovery = page.locator("[data-testid='update-recover-normal']")
         expect(recovery).to_be_disabled()
         page.unroute("**/api/status")
@@ -2548,7 +2553,7 @@ def test_backup_critical_mutations_create_and_restore():
 
         page.goto(f"{BASE_URL}/settings")
         expect(page.locator("[data-testid='settings-page']")).to_be_visible()
-        page.locator("a[href='/settings?tab=backup']").click()
+        page.locator("a[href='/mc/settings?tab=backup']").click()
         expect(page.locator("[data-testid='settings-backup']")).to_be_visible()
 
         page.locator("[data-testid='backup-create-button']").click()
@@ -2595,13 +2600,13 @@ def test_header_metadata_matches_navigation():
 
         page.goto(f"{BASE_URL}/")
         expect(page.locator("[data-testid='header-title']")).to_have_text("Дашборд")
-        expect(page.locator("[data-testid='header-subtitle']")).to_have_text("Огляд системи Vertep")
+        expect(page.locator("[data-testid='header-subtitle']")).to_have_count(0)  # one page heading, no duplicate legacy subtitle
         # Sidebar active link highlights the dashboard.
-        expect(page.locator("[data-testid='sidebar-nav'] a[aria-current='page']").first).to_have_text("Дашборд")
+        expect(page.locator("#mc-navigation a[aria-current='page']").first).to_have_text("Дашборд")
 
         page.goto(f"{BASE_URL}/jobs")
         expect(page.locator("[data-testid='header-title']")).to_have_text("Завдання")
-        expect(page.locator("[data-testid='sidebar-nav'] a[aria-current='page']").first).to_have_text("Завдання")
+        expect(page.locator("#mc-navigation a[aria-current='page']").first).to_have_text("Усі завдання")
 
         page.goto(f"{BASE_URL}/workers")
         expect(page.locator("[data-testid='header-title']")).to_have_text("Вузли")
@@ -2609,7 +2614,7 @@ def test_header_metadata_matches_navigation():
         expect(page.locator("[data-testid='header-title']")).to_have_text("Персонажі")
 
         page.goto(f"{BASE_URL}/logs")
-        expect(page.locator("[data-testid='header-title']")).to_have_text("Журнали")
+        expect(page.locator("[data-testid='header-title']")).to_have_text("Логи")
 
         _assert_no_js_errors(page_errors, console_errors)
         browser.close()
@@ -2624,12 +2629,8 @@ def test_localization_scan_no_raw_english_chrome():
         _mock_chrome_data(page)
         page.goto(f"{BASE_URL}/")
 
-        nav_text = page.locator("[data-testid='sidebar-nav']").inner_text()
-        chrome_text = (
-            page.locator("[data-testid='header-title']").inner_text()
-            + " "
-            + page.locator("[data-testid='header-subtitle']").inner_text()
-        )
+        nav_text = page.locator("#mc-navigation").inner_text()
+        chrome_text = page.locator(".mc-header").inner_text()
         forbidden = ["Workers", "Timeline", "Task Type", "Queue View", "Status Bar"]
         found = [term for term in forbidden if term in nav_text or term in chrome_text]
         assert found == [], f"raw English UI labels found in chrome: {found}"
@@ -2646,8 +2647,8 @@ def test_collapsed_sidebar_icons_tooltips_no_overflow():
         _mock_chrome_data(page)
         page.goto(f"{BASE_URL}/")
 
-        page.locator("button[aria-label='Перемикач меню']").click()
-        nav = page.locator("[data-testid='sidebar-nav']")
+        page.locator("button[aria-label='Згорнути меню']").click()
+        nav = page.locator("#mc-navigation")
         expect(nav).to_be_visible()
         # First sidebar link (Дашборд) keeps an icon and exposes its label as a tooltip.
         link = nav.locator("a").first
@@ -3263,11 +3264,11 @@ def test_backup_restore_runs_the_two_phase_flow_through_the_ui():
         page.click("[data-testid='backup-restore-button']")
         # The local confirmation gates phase 2 — nothing destructive happens yet.
         expect(page.get_by_role("dialog", name="Відновити резервну копію")).to_be_visible()
-        expect(page.get_by_role("status")).not_to_contain_text("Відновлення завершено")
+        expect(page.get_by_role("status", name="Сповіщення")).not_to_contain_text("Відновлення завершено")
         page.get_by_role("button", name="Підтвердити").click()
 
         # Phase 2 executes with the single-use token and is followed to a terminal state.
-        expect(page.get_by_role("status")).to_contain_text("Відновлення завершено")
+        expect(page.get_by_role("status", name="Сповіщення")).to_contain_text("Відновлення завершено")
         assert confirm_urls, "phase 2 (/restore/confirm) must be called after confirmation"
         assert "token=tok-abc" in confirm_urls[0], confirm_urls[0]
         assert progress_urls, "the UI must poll the restore progress endpoint"
@@ -3318,12 +3319,12 @@ def test_backup_restore_refusal_reaches_the_user_and_a_retry_completes():
         refusal = page.locator("[data-testid='backup-restore-error']")
         expect(refusal).to_contain_text("HTTP 409")
         expect(page.get_by_text("Виконую відновлення...")).to_have_count(0)
-        expect(page.get_by_role("status")).not_to_contain_text("Відновлення завершено")
+        expect(page.get_by_role("status", name="Сповіщення")).not_to_contain_text("Відновлення завершено")
         expect(page.locator("[data-testid='backup-restore-button']")).to_be_enabled()
 
         page.click("[data-testid='backup-restore-button']")
         page.get_by_role("button", name="Підтвердити").click()
-        expect(page.get_by_role("status")).to_contain_text("Відновлення завершено")
+        expect(page.get_by_role("status", name="Сповіщення")).to_contain_text("Відновлення завершено")
         expect(refusal).to_have_count(0)
         assert len(confirm_calls) == 2, confirm_calls
         _assert_no_js_errors(page_errors, console_errors)
@@ -3577,7 +3578,7 @@ def test_setup_wizard_application_modules_ready_and_relaunch_no_reinstall():
             expect(summary.get_by_role("listitem").filter(has_text=label)).to_contain_text("Активовано")
 
         page.goto(f"{BASE_URL}/setup?token=ci")
-        expect(page).to_have_url(f"{BASE_URL}/")
+        expect(page).to_have_url(f"{BASE_URL}/mc")
         assert len(selections) == len(completions) == 1
         _assert_no_js_errors(page_errors, console_errors)
         browser.close()

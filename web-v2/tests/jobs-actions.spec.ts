@@ -69,7 +69,7 @@ test.describe('Jobs Actions', () => {
   });
 
   test('Створення завдання', async ({ page }) => {
-    await page.goto('/jobs');
+    await page.goto('/mc/jobs');
     await page.getByTestId('create-job-button').click();
     await page.locator('label:has-text("Тема") + *').first().fill('Нове завдання');
     const created = page.waitForRequest(request => request.method() === 'POST' && new URL(request.url()).pathname === '/api/jobs');
@@ -81,7 +81,7 @@ test.describe('Jobs Actions', () => {
     await page.route('**/api/jobs/j1', (route: any) => route.request().method() === 'GET'
       ? route.fulfill({ json: { job_id: 'j1', topic: 'Тема', status: 'FAILED', character_id: 'c', events: [], event_log: [], scenes: [], artifacts: [], published_to: [], publication_results: {}, stages: {} } })
       : route.fulfill({ json: { deleted: 'j1' } }));
-    await page.goto('/jobs/j1');
+    await page.goto('/mc/jobs/j1');
     await page.getByTestId('delete-job-button').click({ timeout: 20000 });
     const deleted = page.waitForRequest(request => request.method() === 'DELETE' && request.url().endsWith('/api/jobs/j1'));
     await page.locator('app-confirm-dialog button').last().click();

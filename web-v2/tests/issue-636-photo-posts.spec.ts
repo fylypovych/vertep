@@ -46,7 +46,7 @@ for (const emitsCommitted of [true, false]) {
       return route.fulfill({ json: [] });
     });
     await activeModules(page);
-    await page.goto('/published');
+    await page.goto('/mc/published');
     await page.getByTestId('open-photo-posts').click();
     await page.getByTestId('photo-brand').selectOption('b');
     await page.getByTestId('photo-document').setInputFiles({ name: 'posts.docx', mimeType: 'application/octet-stream', buffer: Buffer.from('mock') });

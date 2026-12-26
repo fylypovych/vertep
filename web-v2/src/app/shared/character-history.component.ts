@@ -9,22 +9,23 @@ import { TPipe } from '../core/i18n/t.pipe';
   imports: [DatePipe, TPipe],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <section class="space-y-3 rounded-xl border border-border bg-card p-3 md:p-4" data-testid="character-history">
+    <section class="space-y-4" data-testid="character-history">
       <h3 class="text-sm font-semibold text-foreground">{{ 'Використання персонажа' | t }}</h3>
       @if (usage(); as summary) {
-        <dl class="grid grid-cols-2 gap-3 text-sm" data-testid="character-usage">
-          <div>{{ 'Завдання' | t }}: <strong data-testid="character-usage-jobs">{{ summary.total_jobs }}</strong></div>
-          <div>{{ 'Бренди' | t }}: <strong data-testid="character-usage-brands">{{ summary.total_brands }}</strong></div>
+        <dl class="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2" data-testid="character-usage">
+          <div class="rounded-xl border border-border bg-card p-4"><dt class="text-xs text-muted-foreground">{{ 'Завдання' | t }}</dt><dd class="mt-1 text-2xl font-semibold" data-testid="character-usage-jobs">{{ summary.total_jobs }}</dd></div>
+          <div class="rounded-xl border border-border bg-card p-4"><dt class="text-xs text-muted-foreground">{{ 'Бренди' | t }}</dt><dd class="mt-1 text-2xl font-semibold" data-testid="character-usage-brands">{{ summary.total_brands }}</dd></div>
         </dl>
       } @else if (usageError()) {
         <p role="status" class="text-sm text-destructive">{{ 'Не вдалося завантажити використання персонажа' | t }}</p>
       } @else {
         <p class="text-sm text-muted-foreground">{{ 'Завантаження...' | t }}</p>
       }
+      <div class="space-y-3 rounded-xl border border-border bg-card p-4">
       <h3 class="text-sm font-semibold text-foreground">{{ 'Історія версій' | t }}</h3>
       @if (versions(); as items) {
         @for (item of items; track item.revision_id) {
-          <div class="rounded-md border border-border p-2 text-sm" data-testid="character-revision">
+          <div class="relative rounded-r-lg border-l-2 border-primary bg-secondary/30 p-3 text-sm break-words" data-testid="character-revision">
             <div class="font-medium">{{ 'Версія' | t }} {{ item.version }} · {{ actionLabel(item.action) | t }}</div>
             <div class="text-xs text-muted-foreground">{{ item.at | date:'medium' }} · {{ item.actor_brand_id }}</div>
             @if (item.changed_fields.length) {
@@ -39,6 +40,7 @@ import { TPipe } from '../core/i18n/t.pipe';
       } @else {
         <p class="text-sm text-muted-foreground">{{ 'Завантаження...' | t }}</p>
       }
+      </div>
     </section>
   `,
 })

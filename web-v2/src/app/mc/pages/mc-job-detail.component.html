@@ -45,41 +45,10 @@
           @if (canApprove()) {
             <button [title]="policy.disabledReason('approve_job', job()?.brand_id) || ''" (click)="approveJob()" [disabled]="(actionLoading() === 'approve') || !policy.can('approve_job', job()?.brand_id).allowed" data-testid="approve-final-button" class="disabled:opacity-50 px-3 py-2 bg-primary text-primary-foreground rounded-lg hover:bg-primary text-sm font-medium disabled:opacity-50">{{ 'Схвалити' | t }}</button>
           }
-          @if (canApproveVideo()) {
-            <button [title]="policy.disabledReason('approve_job', job()?.brand_id) || ''" (click)="approveVideo()" [disabled]="(actionLoading() === 'video_approve') || !policy.can('approve_job', job()?.brand_id).allowed" data-testid="approve-video-button" class="disabled:opacity-50 px-3 py-2 bg-primary text-primary-foreground rounded-lg hover:bg-primary text-sm font-medium disabled:opacity-50">{{ 'Схвалити відео' | t }}</button>
-          }
-          @if (canReviewVideo()) {
-            <button [title]="policy.disabledReason('approve_job', job()?.brand_id) || ''" (click)="requestVideoRevision()" [disabled]="(!!actionLoading()) || !policy.can('approve_job', job()?.brand_id).allowed" data-testid="revision-video-button" class="disabled:opacity-50 px-3 py-1.5 bg-primary text-primary-foreground rounded text-sm">{{ 'Правки до відео' | t }}</button>
-          }
-          @if (canRegenerateVideo()) {
-            <button [title]="policy.disabledReason('regenerate_job') || ''" (click)="regenerateVideo()" [disabled]="(actionLoading() === 'video_regenerate') || !policy.can('regenerate_job').allowed" data-testid="regenerate-video-button" class="disabled:opacity-50 px-3 py-1.5 bg-primary text-primary-foreground rounded text-sm">{{ 'Регенерувати відео' | t }}</button>
-          }
           @if (canReviewApproval()) {
             <button [title]="policy.disabledReason('approve_job', job()?.brand_id) || ''" (click)="requestRevision()" [disabled]="(!!actionLoading()) || !policy.can('approve_job', job()?.brand_id).allowed" data-testid="revision-job-button" class="disabled:opacity-50 px-3 py-2 bg-primary text-primary-foreground rounded-lg hover:bg-primary text-sm font-medium disabled:opacity-50">{{ 'Запросити правки' | t }}</button>
             <button [title]="policy.disabledReason('approve_job', job()?.brand_id) || ''" (click)="rejectApproval()" [disabled]="(!!actionLoading()) || !policy.can('approve_job', job()?.brand_id).allowed" data-testid="reject-job-button" class="disabled:opacity-50 px-3 py-2 bg-destructive text-primary-foreground rounded-lg hover:bg-destructive text-sm font-medium disabled:opacity-50">{{ 'Відхилити' | t }}</button>
           }
-       @if (canReviewVideo() || canApproveVideo()) {
-         <div class="mt-6 bg-muted border border-border rounded-lg p-4" data-testid="video-approval-section">
-           <h4 class="font-medium text-foreground mb-2">{{ 'Відео —' | t }} {{ (jobStatusLabel(job()!.status)) | t }}</h4>
-           <div class="aspect-video bg-black rounded-lg mb-3">
-             @if (videoUrl()) {
-               <video [src]="videoUrl()" controls class="w-full h-full object-contain"></video>
-             } @else {
-               <div class="flex items-center justify-center h-full text-muted-foreground text-sm">{{ 'Відео недоступне' | t }}</div>
-             }
-           </div>
-           <div class="flex gap-2 flex-wrap">
-             @if (canApproveVideo()) {
-               <button [title]="policy.disabledReason('approve_job', job()?.brand_id) || ''" (click)="approveVideo()" [disabled]="(actionLoading() === 'video_approve') || !policy.can('approve_job', job()?.brand_id).allowed" data-testid="approve-video-button" class="disabled:opacity-50 px-3 py-1.5 bg-primary text-primary-foreground rounded text-sm">{{ 'Схвалити відео' | t }}</button>
-             }
-             @if (canReviewVideo() && !canApproveVideo()) {
-               <button [title]="policy.disabledReason('regenerate_job') || ''" (click)="regenerateVideo()" [disabled]="(actionLoading() === 'video_regenerate') || !policy.can('regenerate_job').allowed" data-testid="regenerate-video-button" class="disabled:opacity-50 px-3 py-1.5 bg-primary text-primary-foreground rounded text-sm">{{ 'Регенерувати відео' | t }}</button>
-             }
-             <button [title]="policy.disabledReason('approve_job', job()?.brand_id) || ''" (click)="requestVideoRevision()" [disabled]="(!!actionLoading()) || !policy.can('approve_job', job()?.brand_id).allowed" data-testid="revision-video-button" class="disabled:opacity-50 px-3 py-1.5 bg-primary text-primary-foreground rounded text-sm">{{ 'Правки до відео' | t }}</button>
-           </div>
-         </div>
-       }
-
        @if (canPublish()) {
             <button [title]="policy.disabledReason('publish_job', job()?.brand_id) || ''" (click)="publishJob()" [disabled]="(actionLoading() === 'publish') || !policy.can('publish_job', job()?.brand_id).allowed" class="disabled:opacity-50 px-3 py-2 bg-primary text-primary-foreground rounded-lg hover:bg-primary text-sm font-medium disabled:opacity-50">{{ 'Опублікувати' | t }}</button>
           }
@@ -99,6 +68,45 @@
           </button>
         </div>
       </header>
+
+      @if (stageSummary(); as stages) {
+        <section class="rounded-xl border border-border bg-muted/50 p-4 mb-4" data-testid="job-progress-summary">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+            <h2 class="font-semibold">{{ 'Етапи виконання' | t }}</h2>
+            <span class="text-sm text-muted-foreground">{{ stages.done }}/{{ stages.total }}</span>
+          </div>
+          <progress class="w-full accent-primary" [value]="stages.done" [max]="stages.total" [attr.aria-label]="'Етапи виконання' | t"></progress>
+          <div class="flex flex-wrap gap-2 mt-3">
+            @for (stage of timelineStages(); track stage.name) {
+              <span class="rounded-md border border-border px-2 py-1 text-xs" [class.bg-accent]="stage.status === 'RUNNING'" [class.text-success]="stage.status === 'READY'" [class.text-destructive]="stage.status === 'FAILED'">
+                {{ stageLabel(stage.name) | t }} · {{ stage.status | t }}
+              </span>
+            }
+          </div>
+        </section>
+      }
+
+       @if (canReviewVideo() || canApproveVideo()) {
+         <div class="mt-4 bg-muted border border-border rounded-lg p-4" data-testid="video-approval-section">
+           <h4 class="font-medium text-foreground mb-2">{{ 'Відео —' | t }} {{ (jobStatusLabel(job()!.status)) | t }}</h4>
+           <div class="aspect-video bg-black rounded-lg mb-3">
+             @if (videoUrl()) {
+               <video [src]="videoUrl()" controls class="w-full h-full object-contain"></video>
+             } @else {
+               <div class="flex items-center justify-center h-full text-muted-foreground text-sm">{{ 'Відео недоступне' | t }}</div>
+             }
+           </div>
+           <div class="flex gap-2 flex-wrap">
+             @if (canApproveVideo()) {
+               <button [title]="policy.disabledReason('approve_job', job()?.brand_id) || ''" (click)="approveVideo()" [disabled]="(actionLoading() === 'video_approve') || !policy.can('approve_job', job()?.brand_id).allowed" data-testid="approve-video-button" class="disabled:opacity-50 px-3 py-1.5 bg-primary text-primary-foreground rounded text-sm">{{ 'Схвалити відео' | t }}</button>
+             }
+             @if (canRegenerateVideo()) {
+               <button [title]="policy.disabledReason('regenerate_job') || ''" (click)="regenerateVideo()" [disabled]="(actionLoading() === 'video_regenerate') || !policy.can('regenerate_job').allowed" data-testid="regenerate-video-button" class="disabled:opacity-50 px-3 py-1.5 bg-primary text-primary-foreground rounded text-sm">{{ 'Регенерувати відео' | t }}</button>
+             }
+             <button [title]="policy.disabledReason('approve_job', job()?.brand_id) || ''" (click)="requestVideoRevision()" [disabled]="(!!actionLoading()) || !policy.can('approve_job', job()?.brand_id).allowed" data-testid="revision-video-button" class="disabled:opacity-50 px-3 py-1.5 bg-primary text-primary-foreground rounded text-sm">{{ 'Правки до відео' | t }}</button>
+           </div>
+         </div>
+       }
 
       @if (actionLoading()) {
         <div class="bg-muted border border-border rounded-lg p-4 mb-6">
@@ -143,12 +151,12 @@
               <div>
                 <label class="block text-sm font-medium text-foreground mb-1">{{ 'Тема' | t }}</label>
                 <input [(ngModel)]="editForm.topic" data-testid="edit-topic-input"
-                  class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
+                  class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary">
               </div>
               <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                   <label class="block text-sm font-medium text-foreground mb-1">{{ 'Персонаж' | t }}</label>
-                  <select [(ngModel)]="editForm.character_id" class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
+                  <select [(ngModel)]="editForm.character_id" class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary">
                     @for (character of characters(); track character.id) {
                       <option [value]="character.id">{{ character.name }} ({{ character.id }})</option>
                     }
@@ -156,7 +164,7 @@
                 </div>
                 <div>
                   <label class="block text-sm font-medium text-foreground mb-1">{{ 'Бренд' | t }}</label>
-                  <select [(ngModel)]="editForm.brand_id" class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
+                  <select [(ngModel)]="editForm.brand_id" class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary">
                     <option value="">{{ 'За замовчуванням' | t }}</option>
                     @for (brand of brands(); track brand.id) {
                       <option [value]="brand.id">{{ brand.name }} ({{ brand.id }})</option>
@@ -167,7 +175,7 @@
               <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                   <label class="block text-sm font-medium text-foreground mb-1">{{ 'Робочий процес' | t }}</label>
-                  <select [(ngModel)]="editForm.workflow" class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
+                  <select [(ngModel)]="editForm.workflow" class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary">
                     <option value="">{{ 'Без workflow' | t }}</option>
                     @for (workflow of workflows(); track workflow.kind + '/' + workflow.name) {
                       <option [value]="'workflows/' + workflow.kind + '/' + workflow.name">{{ workflow.kind }}/{{ workflow.name }}</option>
@@ -177,20 +185,20 @@
                 <div>
                   <label class="block text-sm font-medium text-foreground mb-1">{{ 'Пріоритет (1-10)' | t }}</label>
                   <input type="number" [(ngModel)]="editForm.priority" min="1" max="10" data-testid="edit-priority-input"
-                    class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
+                    class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary">
                 </div>
               </div>
               <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                   <label class="block text-sm font-medium text-foreground mb-1">{{ 'Тип завдання' | t }}</label>
-                  <select [(ngModel)]="editForm.task_type" class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
+                  <select [(ngModel)]="editForm.task_type" class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary">
                     <option value="image">{{ 'Зображення' | t }}</option>
                     <option value="video">{{ 'Відео' | t }}</option>
                   </select>
                 </div>
                 <div>
                   <label class="block text-sm font-medium text-foreground mb-1">{{ 'Співвідношення сторін' | t }}</label>
-                  <select [(ngModel)]="editForm.aspect_ratio" class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
+                  <select [(ngModel)]="editForm.aspect_ratio" class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary">
                     <option value="16:9">16:9</option>
                     <option value="9:16">9:16</option>
                   </select>
@@ -199,7 +207,7 @@
               <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                   <label class="block text-sm font-medium text-foreground mb-1">{{ 'Вихідний preset' | t }}</label>
-                  <select [(ngModel)]="editForm.output_preset" class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
+                  <select [(ngModel)]="editForm.output_preset" class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary">
                     <option value="youtube">YouTube</option>
                     <option value="tiktok">TikTok</option>
                     <option value="instagram">Instagram</option>
@@ -214,16 +222,16 @@
               @if (editForm.scheduled) {
                 <div>
                   <label class="block text-sm font-medium text-foreground mb-1">{{ 'Дата та час' | t }}</label>
-                  <input type="datetime-local" [(ngModel)]="editForm.scheduled_for" class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
+                  <input type="datetime-local" [(ngModel)]="editForm.scheduled_for" class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary">
                 </div>
               }
               <div>
                 <label class="block text-sm font-medium text-foreground mb-1">Script (JSON)</label>
-                <textarea [(ngModel)]="editForm.scriptJson" rows="4" class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono text-xs"></textarea>
+                <textarea [(ngModel)]="editForm.scriptJson" rows="4" class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary font-mono text-xs"></textarea>
               </div>
               <div>
                 <label class="block text-sm font-medium text-foreground mb-1">{{ 'Prompt першої сцени' | t }}</label>
-                <textarea [(ngModel)]="editForm.prompt" rows="3" data-testid="edit-prompt-input" class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"></textarea>
+                <textarea [(ngModel)]="editForm.prompt" rows="3" data-testid="edit-prompt-input" class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary"></textarea>
               </div>
             <div class="flex gap-2 pt-2">
               <button (click)="saveChanges()" [disabled]="saving()"
@@ -274,7 +282,7 @@
         </div>
         <div class="bg-muted rounded-lg p-4">
           <p class="text-xs text-muted-foreground mb-1">{{ 'Публікації' | t }}</p>
-          <p class="text-sm font-medium text-foreground">{{ job()!.published_to.length ? job()!.published_to.join(', ') : '—' }}</p>
+          <p class="text-sm font-medium text-foreground">{{ job()!.published_to?.length ? job()!.published_to.join(', ') : '—' }}</p>
         </div>
         @if (job()!.workflow) {
           <div class="bg-muted rounded-lg p-4 col-span-2">
@@ -490,7 +498,7 @@
                  <div>
                    <span class="text-sm font-medium text-foreground">{{ (channelLabel(result.channel)) | t }}</span>
                    @if (result.url) {
-                     <a [href]="result.url" target="_blank" class="text-xs text-foreground hover:text-foreground ml-2">{{ result.url }}</a>
+                     <a [href]="result.url" target="_blank" rel="noopener noreferrer" class="text-xs text-foreground hover:text-foreground ml-2">{{ result.url }}</a>
                    }
                    @if (result.error) {
                      <p class="text-xs text-destructive mt-0.5">{{ result.error }}</p>

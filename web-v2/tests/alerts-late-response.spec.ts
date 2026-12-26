@@ -19,7 +19,7 @@ test('a late answer of an earlier request does not hide the failure of the newes
     return route.fulfill({ json: [] });
   });
   const alerts = page.getByTestId('alerts-page');
-  await page.goto('/v3/monitor?tab=alerts');
+  await page.goto('/mc/alerts');
   await expect(alerts.locator('app-loading-state')).toBeVisible();
   await alerts.getByRole('button', { name: 'Оновити', exact: true }).click();
   await expect(alerts.locator('app-error-state')).toBeVisible();

@@ -1,7 +1,7 @@
 schema_version: "2.0"
 name: characters
 module_id: characters
-version: "0.0.4.29"
+version: "0.0.4.30"
 kind: application
 core_compatibility: {min: "0.0.6.47"}
 dependencies: []
@@ -64,7 +64,7 @@ ui:
   navigation:
     - {id: characters, label: "Персонажі", route: "/characters", group: content}
   files:
-    index.html: "9fdf9e830383e6df50c95eca89f0f3a13fd8ba9223fa98f6593b70a3256ee012"
+    index.html: "8593af54822edcde90aa5c1acf0fe2f578122b34d914c76572be932512b944ad"
 permissions:
   - characters.read
   - characters.write

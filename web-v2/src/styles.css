@@ -1311,3 +1311,295 @@ app-setup.mc-public > div > main {
 .mat-mdc-menu-panel.file-actions { background: hsl(var(--popover)); border: 1px solid hsl(var(--border)); border-radius: 0.5rem; }
 .file-actions .mat-mdc-menu-item { min-height: 2.25rem; font-size: 0.875rem; color: hsl(var(--popover-foreground)); }
 .file-actions .mat-mdc-menu-item:is(:hover, :focus-visible) { background: hsl(var(--accent)); }
+
+/* #673: one semantic appearance contract. Palette defines the colors; the
+ * selected layout only defines geometry/material. The nine historical palette
+ * declarations above remain intact, but are no longer selectable. */
+:is(.mc-shell, :root[data-vertep-mc-theme]) {
+  --vertep-background: hsl(var(--background));
+  --vertep-surface: hsl(var(--card));
+  --vertep-elevated: hsl(var(--popover));
+  --vertep-subtle: hsl(var(--muted));
+  --vertep-border: hsl(var(--border));
+  --vertep-text: hsl(var(--foreground));
+  --vertep-text-secondary: hsl(var(--muted-foreground));
+  --vertep-primary: hsl(var(--primary));
+  --vertep-primary-text: hsl(var(--primary-foreground));
+  --vertep-focus: hsl(var(--ring));
+  --vertep-selected: hsl(var(--primary) / .12);
+  --vertep-success: hsl(var(--success));
+  --vertep-warning: hsl(var(--warning));
+  --vertep-error: hsl(var(--destructive));
+  --vertep-info: hsl(var(--info));
+  --vertep-disabled-opacity: .55;
+  --vertep-chart-1: hsl(var(--void-cyan));
+  --vertep-chart-2: hsl(var(--void-mint));
+  --vertep-chart-3: hsl(var(--void-amber));
+  --vertep-chart-4: hsl(var(--void-violet));
+  --vertep-chart-5: hsl(var(--void-crimson));
+  --vertep-space-1: .25rem;
+  --vertep-space-2: .5rem;
+  --vertep-space-3: .75rem;
+  --vertep-space-4: 1rem;
+  --vertep-space-6: 1.5rem;
+  --vertep-radius: .75rem;
+  --vertep-control-radius: .375rem;
+  --vertep-elevation: 0 2px 6px rgb(21 36 59 / .07);
+  --vertep-motion: 160ms ease;
+  --vertep-control-border: hsl(216 13% 48%);
+  --vertep-success-ink: #075d3e;
+  --vertep-warning-ink: #814900;
+  --vertep-error-ink: #991b29;
+  --vertep-info-ink: #15598a;
+}
+:is(.mc-shell.light, :root[data-vertep-mc-theme="light"]) {
+  --muted-foreground: 215 15% 36%;
+}
+:is(.mc-shell.void, :root[data-vertep-mc-theme="void"]) {
+  --muted-foreground: 214 19% 68%;
+  --vertep-control-border: hsl(213 20% 47%);
+  --vertep-success-ink: #74dfb4;
+  --vertep-warning-ink: #ffd18a;
+  --vertep-error-ink: #ff9aa7;
+  --vertep-info-ink: #87d7f0;
+}
+:is(.mc-shell, :root[data-vertep-mc-theme]) {
+  --mc-text-success: var(--vertep-success-ink);
+  --mc-text-warning: var(--vertep-warning-ink);
+  --mc-text-destructive: var(--vertep-error-ink);
+  --mc-text-info: var(--vertep-info-ink);
+}
+:is(.mc-shell, :root[data-vertep-mc-theme]) :is(button,a,input,select,textarea,[tabindex]):focus-visible {
+  outline: 2px solid var(--vertep-focus);
+  outline-offset: 2px;
+}
+.mc-shell :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), select, textarea) {
+  border-color: var(--vertep-control-border);
+}
+.mc-shell :is(.text-success,.text-emerald-500,.text-emerald-600,.text-green-600) { color: var(--vertep-success-ink); }
+.mc-shell :is(.text-info,.text-blue-500,.text-blue-600) { color: var(--vertep-info-ink); }
+.mc-shell :is(.text-warning,.text-amber-500,.text-amber-600) { color: var(--vertep-warning-ink); }
+.mc-shell :is(.text-destructive,.text-red-500,.text-red-600) { color: var(--vertep-error-ink); }
+
+@theme inline {
+  --color-popover: hsl(var(--popover));
+  --color-popover-foreground: hsl(var(--popover-foreground));
+}
+
+/* Glass v1.2: approved original frost treatment. Default to opaque surfaces
+ * first; only use blur where supported and requested. No fixed background,
+ * filter on the app shell, animation or new component pages per theme. */
+:is(.mc-shell.layout-glass, :root[data-vertep-ui-layout="glass"]) {
+  --glass-fill: rgba(255,255,255,.48);
+  --glass-inner: rgba(255,255,255,.26);
+  --glass-edge: rgba(255,255,255,.80);
+  --glass-low-edge: rgba(105,144,177,.29);
+  --glass-rim: rgba(255,255,255,.84);
+  --glass-tint: rgba(193,219,232,.28);
+  --glass-shadow: 0 12px 32px rgb(48 76 108 / .13), 0 2px 6px rgb(55 84 117 / .08), inset 0 1px 0 rgb(255 255 255 / .86);
+  --glass-wallpaper:
+    radial-gradient(ellipse at 18% 5%,#def8fc 0%,transparent 46%),
+    radial-gradient(ellipse at 89% 19%,#b5dce7 0%,transparent 52%),
+    radial-gradient(ellipse at 70% 94%,#d1caef 0%,transparent 49%),
+    linear-gradient(135deg,#d9e8f4 0%,#d4e4ee 43%,#c2d4e5 70%,#deebf2 100%);
+  --glass-reflection:
+    repeating-linear-gradient(123deg,transparent 0,transparent 190px,rgb(255 255 255 / .18) 191px,rgb(255 255 255 / .1) 193px,transparent 196px,transparent 420px),
+    radial-gradient(ellipse 75% 54% at 75% 36%,transparent 54%,rgb(255 255 255 / .25) 55%,transparent 57%);
+}
+:is(.mc-shell.layout-glass.light, :root[data-vertep-ui-layout="glass"][data-vertep-mc-theme="light"]) {
+  --muted-foreground: 214 20% 31%;
+  --vertep-control-border: hsl(215 16% 43%);
+}
+:is(.mc-shell.layout-glass.void, :root[data-vertep-ui-layout="glass"][data-vertep-mc-theme="void"]) {
+  --glass-fill: rgba(18,34,52,.56);
+  --glass-inner: rgba(20,40,59,.36);
+  --glass-edge: rgba(195,235,255,.35);
+  --glass-low-edge: rgba(108,165,203,.18);
+  --glass-rim: rgba(200,241,255,.37);
+  --glass-shadow: 0 12px 30px rgb(0 8 18 / .36),0 2px 6px rgb(0 0 0 / .24),inset 0 1px 0 rgb(211 246 255 / .23);
+  --glass-tint: rgba(54,116,146,.22);
+  --glass-wallpaper:
+    radial-gradient(ellipse at 10% 12%,#144e65 0%,transparent 48%),
+    radial-gradient(ellipse at 94% 10%,#103849 0%,transparent 53%),
+    radial-gradient(ellipse at 68% 96%,#3b2b65 0%,transparent 52%),
+    linear-gradient(145deg,#0b2031 0%,#10182d 42%,#0a1a2b 75%,#101326 100%);
+  --glass-reflection:
+    repeating-linear-gradient(123deg,transparent 0,transparent 190px,rgb(110 208 234 / .09) 191px,rgb(110 208 234 / .04) 193px,transparent 196px,transparent 420px),
+    radial-gradient(ellipse 75% 54% at 75% 36%,transparent 54%,rgb(121 179 219 / .1) 55%,transparent 57%);
+  --muted-foreground: 215 25% 80%;
+  --vertep-control-border: hsl(214 30% 67%);
+}
+.mc-shell.layout-glass { background: var(--glass-reflection), var(--glass-wallpaper); }
+.mc-shell.layout-glass :is(.mc-main, .mc-frame) { background: transparent; }
+.mc-shell.layout-glass.mc-public > div { background: transparent; }
+@media (min-width: 768px) {
+  .mc-shell.layout-glass:not(.mc-public) { padding: .8rem; gap: .75rem; }
+  .mc-shell.layout-glass .mc-nav-rail { height: 100%; }
+  .mc-shell.layout-glass .mc-topbar { border-radius: 1rem; }
+  .mc-shell.layout-glass .mc-nav-rail { border-radius: 1.05rem; }
+}
+.mc-shell.layout-glass :is(.mc-main, .mc-public .setup-content) { min-width: 0; }
+
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  /* Keep form controls, iframe content, popovers and dialog surfaces opaque
+   * for reliable text contrast and to avoid nested compositing work.
+   * Frost panels themselves are the reusable semantic material. */
+  .mc-shell.layout-glass :is(.mc-nav-rail,.mc-topbar,.mc-mobile-bar,.setup-steps,.setup-content),
+  .mc-shell.layout-glass.mc-public > div > header,
+  .mc-shell.layout-glass.mc-public section[aria-labelledby="mc-login-title"],
+  .mc-shell.layout-glass .mc-main :is(section,article,div,a).bg-card.border,
+  .mc-shell.layout-glass .mc-main :is(section,article,div).bg-white.border,
+  .mc-shell.layout-glass .mc-main :is(.panel-page-filters,.panel-page-table,.panel-page-card,.logs-filters) {
+    background: linear-gradient(135deg,var(--glass-tint),transparent 40%),var(--glass-fill);
+    border-color: var(--glass-edge);
+    border-right-color: var(--glass-low-edge);
+    border-bottom-color: var(--glass-low-edge);
+    box-shadow: var(--glass-shadow);
+  }
+  /* Blur only top-level surfaces without positioned descendants. A containing
+   * block on an ancestor of a fixed dialog would change its viewport semantics. */
+  @media (min-width: 768px) {
+    .mc-shell.layout-glass :is(.mc-nav-rail,.mc-topbar,.setup-steps,.setup-content):not(:has(.fixed)),
+    .mc-shell.layout-glass.mc-public section[aria-labelledby="mc-login-title"],
+    .mc-shell.layout-glass .mc-main :is(section,article,div,a).bg-card.border:not(:has(.fixed)):not(.bg-card.border .bg-card.border),
+    .mc-shell.layout-glass .mc-main :is(.panel-page-card,.panel-page-filters,.panel-page-table,.logs-filters):not(:has(.fixed)) {
+      -webkit-backdrop-filter: blur(19px) saturate(150%);
+      backdrop-filter: blur(19px) saturate(150%);
+    }
+  }
+  /* On small screens blur only chrome: dozens of overlapping filters inside
+   * long scrolling forms degrade mobile rendering unnecessarily. */
+  @media (max-width: 767px) {
+    .mc-shell.layout-glass :is(.mc-nav-rail,.mc-topbar,.mc-mobile-bar) {
+      -webkit-backdrop-filter: blur(12px) saturate(130%);
+      backdrop-filter: blur(12px) saturate(130%);
+    }
+  }
+  .mc-shell.layout-glass .mc-main :is(section,article,div).bg-card.border :is(section,article,div).bg-card.border {
+    background: var(--glass-inner);
+    box-shadow: inset 0 1px 0 var(--glass-rim);
+    -webkit-backdrop-filter: none; backdrop-filter: none;
+  }
+  .mc-shell.layout-glass .mc-main :is(section,article,div,a).bg-card.border,
+  .mc-shell.layout-glass .mc-main :is(.panel-page-card,.panel-page-table,.panel-page-filters) { border-radius: 1.1rem; }
+}
+.mc-layout-swatch { background: linear-gradient(140deg,#d9ffff,#b1b9ed 50%,#54678f); }
+.mc-appearance-menu { max-width: min(13rem, calc(100vw - 1rem)); }
+.mc-shell.layout-glass .mc-appearance-menu { background: var(--vertep-elevated); }
+.mc-shell .mc-appearance-menu [role="menuitemradio"] { min-height: 2.25rem; }
+.mc-shell .mc-appearance-menu [role="menuitemradio"][aria-checked="true"] { background: var(--vertep-selected); }
+
+/* Respect a user preference for solid surfaces, using the same palette and
+ * navigation, and reduced motion in all controls and shared surfaces. */
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  .mc-shell.layout-glass { background: var(--vertep-background); }
+  .mc-shell.layout-glass :is(.mc-nav-rail,.mc-topbar,.mc-mobile-bar,.setup-steps,.setup-content),
+  .mc-shell.layout-glass.mc-public > div > header,
+  .mc-shell.layout-glass.mc-public section[aria-labelledby="mc-login-title"],
+  .mc-shell.layout-glass .mc-main :is(section,article,div,a).bg-card.border,
+  .mc-shell.layout-glass .mc-main :is(section,article,div).bg-white.border,
+  .mc-shell.layout-glass .mc-main :is(.panel-page-card,.panel-page-table,.panel-page-filters,.logs-filters) {
+    background: var(--vertep-surface);
+    border-color: var(--vertep-border);
+    box-shadow: var(--vertep-elevation);
+    -webkit-backdrop-filter: none; backdrop-filter: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mc-shell :is(button,a,input,select,textarea,aside,dialog,.mc-topbar,.mc-mobile-bar,.panel-page-card),
+  :root[data-vertep-mc-theme] :is(.cdk-overlay-pane,.cdk-overlay-backdrop) {
+    transition-duration: .01ms !important;
+    animation-duration: .01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+:root[data-vertep-mc-theme] .cdk-overlay-container {
+  color: var(--vertep-text);
+  --mat-menu-item-label-text-color: var(--vertep-text);
+  --mat-menu-container-color: var(--vertep-elevated);
+  --mat-dialog-container-color: var(--vertep-elevated);
+  --mat-dialog-subhead-color: var(--vertep-text);
+  --mat-dialog-supporting-text-color: var(--vertep-text-secondary);
+}
+
+/* Public setup has its own responsive, read-only step navigation; it is not the admin sidebar. */
+.mc-shell .setup-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: var(--vertep-space-4);
+  max-width: 76rem;
+  margin-inline: auto;
+  padding: clamp(1rem, 3vw, 2rem);
+}
+.mc-shell .setup-workspace.setup-code-only { max-width: 48rem; }
+.mc-shell .setup-steps { min-width: 0; }
+.mc-shell .setup-step-current {
+  background: var(--vertep-selected);
+  color: var(--vertep-primary);
+  font-weight: 600;
+}
+.mc-shell .setup-content { min-width: 0; }
+@media (min-width: 768px) {
+  .mc-shell .setup-workspace:not(.setup-code-only) { grid-template-columns: minmax(13rem, 18rem) minmax(0, 1fr); }
+}
+@media (max-width: 767px) {
+  .mc-shell .setup-steps ol { display: flex; overflow: auto; gap: .25rem; }
+  .mc-shell .setup-step { flex: 0 0 auto; max-width: 13rem; }
+}
+
+/* Engines without filter support retain exactly the same solid controls. */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .mc-shell.layout-glass :is(.mc-nav-rail,.mc-topbar,.mc-mobile-bar,.setup-steps,.setup-content),
+  .mc-shell.layout-glass.mc-public > div > header {
+    background: var(--vertep-surface);
+    border-color: var(--vertep-border);
+  }
+}
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .mc-shell.layout-glass .mc-main :is(.board-lane,.board-overview-card) {
+    background: linear-gradient(135deg,var(--glass-tint),transparent 40%),var(--glass-fill);
+    border-color: var(--glass-edge);
+    border-radius: 1rem;
+    box-shadow: var(--glass-shadow);
+  }
+  .mc-shell.layout-glass .mc-main .board-card {
+    background: var(--glass-inner);
+    border-color: var(--glass-edge);
+    box-shadow: inset 0 1px 0 var(--glass-rim);
+  }
+}
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  .mc-shell.layout-glass .mc-main :is(.board-lane,.board-card,.board-overview-card) {
+    background: var(--vertep-surface); border-color: var(--vertep-border); box-shadow: none;
+  }
+}
+
+/* Declare every semantic Tailwind utility actually used by the shared MC
+ * components. Previously only the first six aliases existed; primary buttons
+ * inherited TailAdmin green and secondary/muted/foreground classes could be
+ * absent from the compiled CSS. This keeps utilities palette-driven. */
+@theme inline {
+  --color-primary: hsl(var(--primary, 160 84% 39%));
+  --color-primary-foreground: hsl(var(--primary-foreground, 0 0% 98%));
+  --color-card-foreground: hsl(var(--card-foreground, 240 10% 3.9%));
+  --color-secondary: hsl(var(--secondary, 240 4.8% 95.9%));
+  --color-secondary-foreground: hsl(var(--secondary-foreground, 240 5.9% 10%));
+  --color-muted: hsl(var(--muted, 240 4.8% 95.9%));
+  --color-input: hsl(var(--input, 240 5.9% 90%));
+  --color-ring: hsl(var(--ring, 240 5.9% 10%));
+  --color-surface-0: hsl(var(--surface-0, 0 0% 100%));
+  --color-surface-1: hsl(var(--surface-1, 240 5% 96%));
+  --color-surface-2: hsl(var(--surface-2, 240 6% 93%));
+  --color-surface-3: hsl(var(--surface-3, 240 5% 88%));
+  --color-destructive-foreground: hsl(var(--destructive-foreground, 0 0% 98%));
+  --color-success-foreground: hsl(var(--success-foreground, 0 0% 9%));
+  --color-warning-foreground: hsl(var(--warning-foreground, 0 0% 9%));
+  --color-info-foreground: hsl(var(--info-foreground, 0 0% 9%));
+}
+.mc-shell .text-void-cyan { color: var(--vertep-info-ink); }
+.mc-shell .text-void-mint { color: var(--vertep-success-ink); }
+.mc-shell .text-void-amber { color: var(--vertep-warning-ink); }
+.mc-shell .text-void-crimson { color: var(--vertep-error-ink); }
+.mc-shell.light .text-void-violet { color: #6540a0; }
+.mc-shell.void .text-void-violet { color: #d3baff; }

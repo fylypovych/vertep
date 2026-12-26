@@ -21,7 +21,7 @@ async function open(page: any, integrations = INTEGRATIONS) {
     if (path.endsWith('/integrations')) return route.fulfill({ json: integrations });
     return route.fulfill({ json: route.request().method() === 'GET' ? [] : {} });
   });
-  await page.goto('/settings?tab=integrations');
+  await page.goto('/mc/settings?tab=connection-status');
 }
 
 test('«Стан підключень» показує лише служби, без платформ публікації', async ({ page }) => {

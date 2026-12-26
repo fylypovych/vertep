@@ -22,8 +22,7 @@ function mockApi(page: any, overrides: Record<string, any> = {}) {
 test.describe('Settings — Secrets', () => {
   test('Вкладка Секрети відображається', async ({ page }) => {
     await mockApi(page, { secrets: { smtp_password: true, external_ai_api_key: false } });
-    await page.goto('/settings');
-    await page.getByText('Ключі інтеграцій').click();
+    await page.goto('/mc/settings?tab=secrets');
     await expect(page.getByTestId('settings-secrets')).toBeVisible();
     await expect(page.getByText('smtp_password')).toBeVisible();
     await expect(page.getByText('Збережено', { exact: true }).first()).toBeVisible();
@@ -31,8 +30,7 @@ test.describe('Settings — Secrets', () => {
 
   test('Редагування секрету', async ({ page }) => {
     await mockApi(page, { secrets: { smtp_password: true } });
-    await page.goto('/settings');
-    await page.getByText('Ключі інтеграцій').click();
+    await page.goto('/mc/settings?tab=secrets');
     await page.getByText('smtp_password').locator('xpath=ancestor::div[contains(@class,"border-t")][1]').locator('button:has-text("Редагувати")').click();
     await expect(page.getByRole('button', { name: 'Зберегти' })).toBeVisible();
   });
@@ -41,8 +39,7 @@ test.describe('Settings — Secrets', () => {
 test.describe('Settings — Models', () => {
   test('Вкладка Моделі відображається', async ({ page }) => {
     await mockApi(page, { models: [{ name: 'llama3', size: 4000000000 }] });
-    await page.goto('/settings');
-    await page.getByText('Моделі').click();
+    await page.goto('/mc/settings?tab=models');
     await expect(page.getByTestId('settings-models')).toBeVisible();
     await expect(page.getByText('llama3')).toBeVisible();
   });
@@ -56,7 +53,7 @@ test.describe('Settings — LAB panel', () => {
       if (route.request().method() === 'PUT') saved = route.request().postDataJSON().url || null;
       return route.fulfill({ json: { url: saved } });
     });
-    await page.goto('/settings?tab=system');
+    await page.goto('/mc/settings?tab=lab');
     await page.getByTestId('lab-panel-url').fill('https://10.10.10.20:8444');
     await page.getByTestId('lab-panel-save').click();
     expect(saved).toBe('https://10.10.10.20:8444');
@@ -73,7 +70,7 @@ test.describe('Settings — LAB panel', () => {
     });
     await page.route('**/api/lab/connection-token', (route: any) =>
       route.fulfill({ json: { token: 'a'.repeat(64), expires_at: '2026-11-27T15:00:00+00:00', core_certificate_sha256: 'b'.repeat(64) } }));
-    await page.goto('/settings?tab=system');
+    await page.goto('/mc/settings?tab=lab');
     await page.getByTestId('lab-connect').click();
     const command = page.getByTestId('lab-connect-command');
     await expect(command).toContainText('bootstrap-lab.sh');
@@ -93,9 +90,11 @@ test.describe('Settings — side reads', () => {
     await mockApi(page, { status: { system: { state: 'NORMAL' }, version: '0.0.1.19', core: 'OK' } });
     await page.route('**/api/settings/lab-panel', (route: any) => route.fulfill({ status: 401, json: { detail: 'Not authenticated' } }));
     await page.route('**/api/system/backups', (route: any) => route.fulfill({ status: 502, json: { detail: 'Сервіс BACKUP_URL недоступний' } }));
-    await page.goto('/settings?tab=system');
+    await page.goto('/mc/settings?tab=system-info');
     await expect(page.getByTestId('system-info')).toContainText('0.0.1.19', { timeout: 20000 });
-    await expect(page).toHaveURL(/\/settings\?tab=system/);
+    await page.goto('/mc/settings?tab=lab');
+    await expect(page.getByTestId('lab-panel')).toBeVisible({ timeout: 20000 });
+    await expect(page).toHaveURL(/\/mc\/settings\?tab=lab/);
     await page.goto('/settings?tab=backup');
     await expect(page.getByTestId('backup-module-missing')).toBeVisible();
     await expect(page).toHaveURL(/\/settings\?tab=backup/);
@@ -143,12 +142,12 @@ test('у налаштуваннях v3 OK зелений, а помилки си
   await mockApi(page, { status: {
     system: { state: 'NORMAL' }, version: '0.0.4.95', core: 'OK', postgres: 'OFFLINE', redis: 'ERROR',
   } });
-  await page.goto('/v3/settings');
+  await page.goto('/mc/settings?tab=system-info');
   const system = page.getByTestId('system-info');
-  await expect(system.getByText('Нормальний', { exact: true })).toHaveClass(/text-emerald-700/);
-  await expect(system.getByText('OK', { exact: true })).toHaveClass(/text-emerald-700/);
-  await expect(system.locator('p').filter({ hasText: 'База даних:' }).locator('span')).toHaveClass(/text-red-700/);
-  await expect(system.locator('p').filter({ hasText: 'Redis:' }).locator('span')).toHaveClass(/text-red-700/);
+  await expect(system.getByText('Нормальний', { exact: true })).toHaveClass(/text-success/);
+  await expect(system.getByText('OK', { exact: true })).toHaveClass(/text-success/);
+  await expect(system.locator('p').filter({ hasText: 'База даних:' }).locator('span')).toHaveClass(/text-destructive/);
+  await expect(system.locator('p').filter({ hasText: 'Redis:' }).locator('span')).toHaveClass(/text-destructive/);
 });
 
 test('налаштування моделей є біля бекендів Ollama і ComfyUI', async ({ page }) => {
@@ -175,10 +174,11 @@ test('налаштування моделей є біля бекендів Ollam
     return route.fulfill({ json: { received: size, installed: true } });
   });
   await page.route('**/api/system/models/comfyui-checkpoint', route => route.fulfill({ json: state }));
-  await page.goto('/v3/settings');
+  await page.goto('/mc/settings?tab=system-info');
   await expect(page.getByTestId('backend-row-llm').getByTestId('ollama-models-link'))
-    .toHaveAttribute('href', '/v3/pipeline?tab=models');
-  const model = page.getByTestId('backend-row-image').getByTestId('comfyui-checkpoint');
+    .toHaveAttribute('href', '/mc/settings?tab=models');
+  await page.getByTestId('backend-row-image').getByTestId('system-comfyui-link').click();
+  const model = page.getByTestId('comfyui-checkpoint');
   // Installed models from /vertep_share/ai/models are offered in a list; the choice is saved.
   const select = model.getByTestId('comfyui-checkpoint-select');
   await expect(select.locator('option')).toHaveText(['Виберіть модель', 'old.safetensors']);

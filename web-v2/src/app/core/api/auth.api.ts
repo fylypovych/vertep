@@ -1,4 +1,5 @@
 import { Injectable } from '@angular/core';
+import { ThemeService } from '../services/theme.service';
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { Observable, catchError, map, throwError } from 'rxjs';
 import { basicCredentials, requireSessionIdentity, resolvePasswordPolicy, resolveSessionIdentity } from '../session-identity';
@@ -38,7 +39,14 @@ export interface SetupCompleteResult {
 export class AuthApiService {
   private baseUrl = '/api';
 
-  constructor(private http: HttpClient) {}
+  private identityEpoch = 0;
+
+  constructor(private http: HttpClient, private appearance: ThemeService) {}
+
+  private syncAppearance(session: unknown, epoch: number): void {
+    if (epoch !== this.identityEpoch) return;
+    this.appearance.setAccount(resolveSessionIdentity(session)?.login ?? null);
+  }
 
   private getHeaders(): Record<string, string> {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -67,42 +75,63 @@ export class AuthApiService {
   }
 
   getSession(): Observable<{ authenticated: boolean; user?: string; role?: string }> {
+    const epoch = this.identityEpoch;
     return this.http.get<SessionEnvelope>(`${this.baseUrl}/session`, { headers: this.getHeaders() }).pipe(
       // Issue #75 S1: only a complete, server-validated identity counts as signed in.
       map((session) => {
+        this.syncAppearance(session, epoch);
         const identity = resolveSessionIdentity(session);
         return identity
           ? { authenticated: true, user: identity.user, role: identity.role }
           : { authenticated: false };
       }),
-      catchError(this.handleError),
+      catchError(err => {
+        if (err?.status === 401) this.syncAppearance(null, epoch);
+        return this.handleError(err);
+      }),
     );
   }
 
   createSession(payload: { login: string; password: string; remember?: boolean }): Observable<{ authenticated: boolean }> {
+    const epoch = ++this.identityEpoch;
     return this.http.post<SessionEnvelope>(`${this.baseUrl}/session`, { remember: !!payload.remember }, {
       headers: { ...this.getHeaders(), Authorization: `Basic ${this.basicAuth(payload.login, payload.password)}` },
     }).pipe(
-      map((session) => ({ authenticated: resolveSessionIdentity(session) !== null })),
-      catchError(this.handleError),
+      map((session) => {
+        this.syncAppearance(session, epoch);
+        return { authenticated: resolveSessionIdentity(session) !== null };
+      }),
+      catchError(err => {
+        if (err?.status === 401) this.syncAppearance(null, epoch);
+        return this.handleError(err);
+      }),
     );
   }
 
   deleteSession(): Observable<{ authenticated: boolean }> {
-    return this.http.delete<{ authenticated: boolean }>(`${this.baseUrl}/session`, { headers: this.getHeaders() }).pipe(catchError(this.handleError));
+    const epoch = ++this.identityEpoch;
+    return this.http.delete<{ authenticated: boolean }>(`${this.baseUrl}/session`, { headers: this.getHeaders() }).pipe(
+      map(session => { this.syncAppearance(session, epoch); return session; }),
+      catchError(this.handleError),
+    );
   }
 
   getUserProfile(): Observable<UserProfile> {
+    const epoch = this.identityEpoch;
     return this.http.get<SessionEnvelope>(`${this.baseUrl}/session`, { headers: this.getHeaders() }).pipe(
       // Throws for a missing/unknown role so guards, header and profile agree.
       map((session) => {
+        this.syncAppearance(session, epoch);
         const identity = requireSessionIdentity(session);
         return {
           ...identity,
           password_policy: resolvePasswordPolicy(session.password_policy),
         };
       }),
-      catchError(this.handleError),
+      catchError(err => {
+        if (err?.status === 401) this.syncAppearance(null, epoch);
+        return this.handleError(err);
+      }),
     );
   }
 

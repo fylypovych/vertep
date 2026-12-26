@@ -229,4 +229,10 @@ export class ProvidersSectionComponent extends ProvidersSectionController {}
   imports: [CommonModule, FormsModule, RouterLink, TPipe, LoadingStateComponent, ErrorStateComponent],
   templateUrl: '../../mc/settings/providers.component.html',
 })
-export class McProvidersSectionComponent extends ProvidersSectionController {}
+export class McProvidersSectionComponent extends ProvidersSectionController {
+  readonly providerSearch = signal('');
+  matchingProviders(): [string, ProviderMatrixEntry][] {
+    const term = this.providerSearch().trim().toLocaleLowerCase();
+    return this.entries().filter(([slot,entry]) => !term || [slot, this.slotLabel(slot), String(entry.backend || '')].some(v => v.toLocaleLowerCase().includes(term)));
+  }
+}

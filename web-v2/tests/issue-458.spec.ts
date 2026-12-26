@@ -46,9 +46,14 @@ test('завислий фоновий polling не перекриває стор
   await expect(input).toBeFocused();
   await expect(input).toHaveValue('https://draft.example.com');
   // Navigation is not blocked either; a hanging request does not leave a stuck overlay.
-  await page.locator("a[href='/settings?tab=secrets']").click();
+  const nav = page.getByRole('navigation', {name:'Навігація'});
+  const secrets = nav.locator("a[href='/mc/settings?tab=secrets']");
+  if (!(await secrets.isVisible())) await nav.getByRole('button', {name:'Інтеграції',exact:true}).click();
+  await secrets.click();
   await expect(page).toHaveURL(/tab=secrets/);
-  await page.locator("a[href='/settings?tab=publishing']").first().click();
+  const publishing = nav.locator("a[href='/mc/settings?tab=publishing']");
+  if (!(await publishing.isVisible())) await nav.getByRole('button', {name:'Загальне',exact:true}).click();
+  await publishing.click();
   await expect(page.getByTestId('global-loading-overlay')).toHaveCount(0);
   state.pending.forEach(release => release());  // cancel the hung requests
   await expect(page.getByTestId('global-loading-overlay')).toHaveCount(0);

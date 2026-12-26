@@ -1,0 +1,126 @@
+import { expect, test } from '@playwright/test';
+
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j3H8AAAAASUVORK5CYII=', 'base64');
+const entry = (name: string, directory = false, writable = false) => ({ name, directory, writable, size: directory ? 0 : png.length, modified: 1766480000 });
+
+test('unified media views use only authorized storage paths and preserve file-manager operations', async ({ page }) => {
+  const reads: string[] = [];
+  const writes: string[] = [];
+  await page.route('**/api/**', route => {
+    const req = route.request();
+    const url = new URL(req.url());
+    const path = url.searchParams.get('path') ?? '';
+    if (req.method() !== 'GET') writes.push(url.pathname);
+    if (url.pathname === '/api/session') return route.fulfill({ json: { authenticated: true, user: 'moderator', role: 'moderator', brands: ['own'] } });
+    if (url.pathname === '/api/setup') return route.fulfill({ json: { configured: true } });
+    if (url.pathname === '/api/status') return route.fulfill({ json: { version: '0.0.6.48', api_major: 1, system: { state: 'NORMAL' } } });
+    if (url.pathname === '/api/files') {
+      reads.push(path);
+      expect(url.searchParams.get('scope')).toBe('share');
+      const entries = path === '' ? [entry('library', true), entry('knowledge', true)]
+        : path === 'library' ? [entry('own', true)]
+        : path === 'library/own' ? [entry('portrait.png'), entry('book.pdf'), entry('private.json')]
+        : path === 'knowledge' ? [entry('hero', true)]
+        : path === 'knowledge/hero' ? [entry('reference.docx', false, true), entry('script.html', false, true)]
+        : [];
+      return route.fulfill({ json: { scopes: ['share'], writable: path === 'knowledge/hero', mkdir_allowed: false, entries } });
+    }
+    if (url.pathname === '/api/files/download') {
+      expect(url.searchParams.get('scope')).toBe('share');
+      return route.fulfill({ body: png, contentType: 'application/octet-stream' });
+    }
+    return route.fulfill({ json: [] });
+  });
+  await page.goto('/mc/files');
+  const panel = page.getByTestId('file-manager');
+  await expect(panel).toBeVisible();
+  await panel.getByTestId('media-view-gallery').click();
+  await expect(page).toHaveURL(/view=gallery/);
+  await panel.getByTestId('media-entry-own').click();
+  await expect(panel.getByTestId('media-entry-portrait.png')).toBeVisible();
+  await expect(panel.getByTestId('media-entry-book.pdf')).toHaveCount(0);
+  await expect(panel.getByTestId('media-entry-private.json')).toHaveCount(0);
+  await panel.getByTestId('media-entry-portrait.png').click();
+  await expect(panel.getByTestId('media-image-preview')).toBeVisible();
+  await expect(panel.locator('input[type=file]')).toHaveCount(0);
+
+  await panel.getByTestId('media-view-library').click();
+  await expect(page).toHaveURL(/view=library/);
+  await panel.getByTestId('media-entry-own').click();
+  await expect(panel.getByTestId('media-entry-book.pdf')).toBeVisible();
+  await expect(panel.getByTestId('media-entry-portrait.png')).toHaveCount(0);
+  await panel.getByTestId('media-search').fill('other');
+  await expect(panel.getByTestId('media-empty')).toBeVisible();
+  await panel.getByTestId('media-knowledge').click();
+  await expect(page).toHaveURL(/view=knowledge/);
+  await panel.getByTestId('media-entry-hero').click();
+  await panel.getByTestId('media-entry-script.html').click();
+  await expect(panel.getByTestId('media-image-preview')).toHaveCount(0);
+  await expect(panel.locator('iframe')).toHaveCount(0);
+  await expect(panel.locator('input[type=file]')).toHaveCount(0);
+  // Document content cannot be executed or mutate the managed Knowledge store in Media preview.
+  await panel.getByTestId('media-open-files').click();
+  await expect(panel.getByTestId('media-browser')).toHaveCount(0);
+  await expect(panel.getByRole('row').filter({ hasText: 'reference.docx' })).toBeVisible();
+  await expect(panel.locator('input[type=file]')).toBeEnabled();
+  expect(reads).toEqual(expect.arrayContaining(['', 'library', 'library/own', 'knowledge', 'knowledge/hero']));
+  expect(writes).toEqual([]);
+});
+
+test('direct unauthorized knowledge view fails closed rather than displaying previous storage', async ({ page }) => {
+  await page.route('**/api/**', route => {
+    const url = new URL(route.request().url());
+    if (url.pathname === '/api/session') return route.fulfill({ json: { authenticated: true, user: 'moderator', role: 'moderator', brands: ['own'] } });
+    if (url.pathname === '/api/setup') return route.fulfill({ json: { configured: true } });
+    if (url.pathname === '/api/files') return route.fulfill({ status: 403, json: { detail: 'Доступ заборонено' } });
+    return route.fulfill({ json: [] });
+  });
+  await page.goto('/mc/files?view=knowledge');
+  const panel = page.getByTestId('file-manager');
+  await expect(panel.getByRole('alert')).toBeVisible();
+  await expect(panel.getByTestId('media-browser').getByRole('button')).toHaveCount(0);
+  await expect(panel.locator('input[type=file]')).toHaveCount(0);
+});
+
+test('registered Knowledge lists only selected character sources and does not infer registration from physical files', async ({ page }) => {
+  const reads: string[] = [];
+  const writes: string[] = [];
+  await page.route('**/api/**', route => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (req.method() !== 'GET') writes.push(url.pathname);
+    if (url.pathname === '/api/session') return route.fulfill({ json: { authenticated: true, user: 'moderator', role: 'moderator', brands: ['own'] } });
+    if (url.pathname === '/api/setup') return route.fulfill({ json: { configured: true } });
+    if (url.pathname === '/api/files') return route.fulfill({ json: { scopes: ['share'], writable: false, entries: [entry('hero', true)] } });
+    if (url.pathname === '/api/modules/characters/v1/characters') return route.fulfill({ json: [
+      { id: 'hero', name: 'Герой', owner_brand_id: 'own' },
+      { id: 'other', name: 'Інший', owner_brand_id: 'own' },
+    ] });
+    if (url.pathname.endsWith('/knowledge/sources')) {
+      reads.push(url.pathname);
+      expect(url.searchParams.get('brand_id')).toBe('own');
+      if (url.pathname.endsWith('/hero/knowledge/sources')) return route.fulfill({ json: [
+        { title: 'Підтверджена книга', rights_status: 'owned', source_type: 'pdf', source_id: 's1' },
+        { title: 'Невідомий документ', rights_status: 'unverified', source_type: 'docx', source_id: 's2', quarantine_reason: 'перевірка' },
+      ] });
+      return route.fulfill({ status: 403, json: { detail: 'Доступ заборонено' } });
+    }
+    return route.fulfill({ json: [] });
+  });
+  await page.goto('/mc/files?view=knowledge');
+  const catalog = page.getByTestId('registered-knowledge');
+  await catalog.getByTestId('knowledge-character-hero').click();
+  const sources = catalog.getByTestId('knowledge-registered-source');
+  await expect(sources).toHaveCount(2);
+  await expect(sources.first()).toContainText('Права підтверджено');
+  await expect(sources.last()).toContainText('У карантині');
+  await expect(catalog.getByTestId('knowledge-open-memory')).toHaveAttribute('href', '/mc/characters/hero?tab=memory');
+  await catalog.getByTestId('knowledge-character-other').click();
+  await expect(catalog.getByRole('status')).toContainText('Джерела знань цього персонажа недоступні');
+  await expect(sources).toHaveCount(0);
+  expect(reads).toEqual([
+    '/api/modules/characters/v1/characters/hero/knowledge/sources',
+    '/api/modules/characters/v1/characters/other/knowledge/sources',
+  ]);
+  expect(writes).toEqual([]);
+});

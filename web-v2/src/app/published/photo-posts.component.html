@@ -1,7 +1,7 @@
-<div data-testid="photo-posts" class="space-y-4 rounded-lg border p-4">
+<div data-testid="photo-posts" class="space-y-4 rounded-xl border border-border bg-card p-3 sm:p-4">
   <label class="block">
     {{ 'Бренд' | t }}
-    <select class="border rounded p-1" [ngModel]="brandId" (ngModelChange)="changeBrand($event)" [disabled]="busy()" data-testid="photo-brand">
+    <select class="border border-border rounded-lg px-3 py-2 bg-card" [ngModel]="brandId" (ngModelChange)="changeBrand($event)" [disabled]="busy()" data-testid="photo-brand">
       <option value="">{{ 'Виберіть бренд' | t }}</option>
       @for (brand of brands(); track brand.id) {
         <option [value]="brand.id">{{ brand.name }}</option>
@@ -12,10 +12,10 @@
   @if (notice()) { <p role="status">{{ notice() | t }}</p> }
   @if (busy()) { <p role="status">{{ 'Зачекайте…' | t }}</p> }
   @if (brandId) {
-    <fieldset class="space-y-2" [disabled]="busy()">
+    <fieldset class="space-y-3 rounded-xl border border-border p-3 sm:p-4 min-w-0" [disabled]="busy()">
       <legend class="font-semibold">{{ 'Імпорт фотодописів у чернетки' | t }}</legend>
       <p>{{ 'У Word створіть одну таблицю зі стовпцями «Файл» і «Текст». У кожному рядку вкажіть точну назву JPG та текст допису.' | t }}</p>
-      <div class="grid gap-2 sm:grid-cols-3">
+      <div class="grid gap-3 md:grid-cols-3">
         <label>{{ 'Документ Word' | t }}
           <input type="file" accept=".docx" class="block w-full" data-testid="photo-document" (change)="pick($event, 'document')">
         </label>
@@ -26,18 +26,18 @@
           <input #folderInput type="file" webkitdirectory multiple class="block w-full" data-testid="photo-folder" (change)="pick($event, 'folder'); zipInput.value = ''">
         </label>
       </div>
-      <button type="button" class="rounded border px-3 py-1" [disabled]="!document() || (!zip() && !folder().length)"
+      <button type="button" class="rounded-lg border border-border bg-card px-3 py-2 text-sm font-medium disabled:opacity-50" [disabled]="!document() || (!zip() && !folder().length)"
         (click)="importPosts(false)" data-testid="photo-preview">{{ 'Переглянути імпорт' | t }}</button>
       @if (preview(); as result) {
-        <div class="space-y-2" data-testid="photo-preview-result">
-          <p>
-            {{ 'Готові' | t }}: {{ result.ready_count }} ·
-            {{ 'Дублікати' | t }}: {{ result.duplicate_count }} ·
-            {{ 'Помилки' | t }}: {{ result.error_count }}
-          </p>
+        <div class="space-y-3 rounded-xl border border-border bg-muted/50 p-3" data-testid="photo-preview-result">
+          <div class="grid gap-2 sm:grid-cols-3">
+            <section class="rounded-lg border border-border bg-card p-3"><p class="text-xs text-muted-foreground">{{ 'Готові' | t }}</p><strong class="text-xl text-success">{{ result.ready_count }}</strong></section>
+            <section class="rounded-lg border border-border bg-card p-3"><p class="text-xs text-muted-foreground">{{ 'Дублікати' | t }}</p><strong class="text-xl">{{ result.duplicate_count }}</strong></section>
+            <section class="rounded-lg border border-border bg-card p-3"><p class="text-xs text-muted-foreground">{{ 'Помилки' | t }}</p><strong class="text-xl text-destructive">{{ result.error_count }}</strong></section>
+          </div>
           <ol class="max-h-96 overflow-auto space-y-2">
             @for (row of result.rows; track $index) {
-              <li class="rounded border p-2 flex gap-2" data-testid="photo-preview-row">
+              <li class="rounded-lg border border-border bg-card p-3 flex flex-wrap sm:flex-nowrap gap-3" data-testid="photo-preview-row">
                 @if (previewUrl(row); as photo) {
                   <img class="h-16 w-16 object-contain" [src]="photo" [alt]="row.filename" loading="lazy">
                 }
@@ -52,20 +52,52 @@
           @if (result.error_count) {
             <p>{{ 'Виправте неоднозначні або відсутні фото у файлах і повторіть перегляд.' | t }}</p>
           }
-          <button type="button" class="rounded border px-3 py-1" [disabled]="!result.ready_count || result.committed"
+          <button type="button" class="rounded-lg border border-border bg-card px-3 py-2 text-sm font-medium disabled:opacity-50" [disabled]="!result.ready_count || result.committed"
             (click)="importPosts(true)" data-testid="photo-commit">{{ 'Зберегти готові чернетки' | t }}</button>
         </div>
       }
     </fieldset>
-    <fieldset class="space-y-2" [disabled]="busy()">
+    <fieldset class="space-y-3 rounded-xl border border-border p-3 sm:p-4 min-w-0" [disabled]="busy()">
       <legend class="font-semibold">{{ 'Фотодописи' | t }}</legend>
       @if (schedulingAvailable()) {
+      <!-- Calendar uses only the selected brand's API response and local timezone. -->
+      <section class="space-y-3 rounded-xl border border-border bg-card p-3" data-testid="photo-calendar">
+        <header class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="font-semibold">{{ 'Календар публікацій' | t }}</h2>
+            <p class="text-sm text-muted-foreground">{{ weekScheduled() }} · {{ 'Заплановано' | t }} · {{ timezone }}</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button type="button" class="rounded-lg border border-border px-3 py-2" [attr.aria-label]="'Попередній тиждень' | t" (click)="moveWeek(-7)">‹</button>
+            <button type="button" class="rounded-lg border border-border px-3 py-2" (click)="resetWeek()">{{ 'Сьогодні' | t }}</button>
+            <button type="button" class="rounded-lg border border-border px-3 py-2" [attr.aria-label]="'Наступний тиждень' | t" (click)="moveWeek(7)">›</button>
+          </div>
+        </header>
+        <div class="photo-calendar">
+          @for (day of calendarDays(); track day.date.getTime()) {
+            <article class="photo-calendar-day rounded-lg border border-border p-2 bg-muted/50">
+              <h3 class="text-xs font-semibold mb-2">{{ calendarDate(day.date, { weekday: 'short', day: 'numeric', month: 'short' }) }}</h3>
+              <div class="space-y-2">
+                @for (post of day.posts; track post.id) {
+                  <div class="photo-calendar-entry rounded-md border border-border bg-card p-2">
+                    <time class="text-xs text-muted-foreground" [attr.datetime]="post.scheduled_at">{{ calendarTime(post.scheduled_at!) }}</time>
+                    <p class="text-sm font-medium">{{ post.filename }}</p>
+                    <span class="text-xs text-muted-foreground">{{ post.state | t }}</span>
+                  </div>
+                } @empty {
+                  <p class="text-xs text-muted-foreground">{{ 'Немає записів' | t }}</p>
+                }
+              </div>
+            </article>
+          }
+        </div>
+      </section>
       <div class="flex flex-wrap gap-2">
-        <button type="button" class="rounded border px-3 py-1" (click)="refresh()">{{ 'Оновити плани' | t }}</button>
-        <button type="button" class="rounded border px-3 py-1" (click)="selectDrafts()">{{ 'Вибрати всі чернетки' | t }}</button>
+        <button type="button" class="rounded-lg border border-border bg-card px-3 py-2 text-sm font-medium disabled:opacity-50" (click)="refresh()">{{ 'Оновити плани' | t }}</button>
+        <button type="button" class="rounded-lg border border-border bg-card px-3 py-2 text-sm font-medium disabled:opacity-50" (click)="selectDrafts()">{{ 'Вибрати всі чернетки' | t }}</button>
       </div>
       <label class="block">{{ 'Дата й час' | t }} ({{ timezone }})
-        <input type="datetime-local" class="border rounded" [(ngModel)]="scheduledLocal" data-testid="photo-time">
+        <input type="datetime-local" class="border border-border rounded-lg px-2 py-1 bg-card" [(ngModel)]="scheduledLocal" data-testid="photo-time">
       </label>
       @if (scheduleInstant(); as instant) { <p>UTC: {{ instant }}</p> }
       <div class="flex flex-wrap gap-3">
@@ -79,14 +111,14 @@
           <p>{{ 'Бренд не має ввімкнених каналів Facebook або Instagram.' | t }}</p>
         }
       </div>
-      <button type="button" class="rounded border px-3 py-1" data-testid="photo-schedule"
+      <button type="button" class="rounded-lg border border-border bg-card px-3 py-2 text-sm font-medium disabled:opacity-50" data-testid="photo-schedule"
         [disabled]="!scheduleInstant() || !selected().size || !selectedChannels().size"
         (click)="schedule()">{{ 'Запланувати або перенести вибрані' | t }} ({{ selected().size }})</button>
       } @else {
         <p>{{ 'Доступний імпорт чернеток. Планування фотодописів ще не підключене.' | t }}</p>
       }
       @for (post of posts(); track post.id) {
-        <article class="rounded border space-y-2 p-2" data-testid="photo-post">
+        <article class="rounded-xl border border-border bg-card space-y-2 p-3" data-testid="photo-post">
           <div class="flex flex-wrap gap-2">
             <label>
               @if (canSchedule(post)) {

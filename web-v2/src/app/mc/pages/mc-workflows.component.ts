@@ -1,44 +1,12 @@
 import { TPipe } from '../../core/i18n/t.pipe';
-import { Component, OnInit, signal, ChangeDetectionStrategy } from '@angular/core';
+import { Component, computed, signal, ChangeDetectionStrategy } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { RouterModule } from '@angular/router';
-import { forkJoin, of } from 'rxjs';
-import { catchError, map } from 'rxjs/operators';
-import { ResourcesApiService } from '../../core/api/resources.api';
-import { ToastService } from '../../core/services/toast.service';
-import { ConfirmService } from '../../core/services/confirm.service';
-import { PolicyService } from '../../core/services/policy.service';
-import { Workflow, WorkflowValidation, WorkflowVersion, WorkflowUsage, WorkflowFormSchema } from '../../core/models';
 import { LoadingStateComponent } from '../../shared/loading-state.component';
 import { ErrorStateComponent } from '../../shared/error-state.component';
 
-type WorkflowEditableInput = {
-  node_id: string;
-  class_type: string;
-  input_name: string;
-  current_value: unknown;
-  type?: 'str' | 'int' | 'float' | 'bool';
-};
-
-function coerceInputValue(value: unknown, type?: string): unknown {
-  if (type === 'str') return String(value);
-  if (type === 'bool') {
-    if (value === true || value === 'true') return true;
-    if (value === false || value === 'false') return false;
-    throw new Error('Логічне поле має містити true або false');
-  }
-  if (type === 'int' || type === 'float') {
-    const number = Number(value);
-    if (String(value).trim() === '' || !Number.isFinite(number)
-        || (type === 'int' && !Number.isInteger(number))) {
-      throw new Error(type === 'int' ? 'Поле має містити ціле число' : 'Поле має містити число');
-    }
-    return number;
-  }
-  return value;
-}
-
+import { Workflow } from '../../core/models';
 import { WorkflowsController } from '../../workflows/workflows.controller';
 
 @Component({
@@ -56,14 +24,21 @@ import { WorkflowsController } from '../../workflows/workflows.controller';
         </button>
       </div>
 
+      <nav class="flex flex-wrap gap-2 rounded-xl border border-border bg-card p-3" [attr.aria-label]="'Категорії' | t">
+        <button type="button" class="rounded-lg border border-border px-3 py-2 text-sm" [class.bg-primary]="kindFilter() === ''" [class.text-primary-foreground]="kindFilter() === ''" [attr.aria-pressed]="kindFilter() === ''" (click)="kindFilter.set('')">{{ 'Усі' | t }} · {{ workflows().length }}</button>
+        @for (kind of kinds(); track kind) {
+          <button type="button" class="rounded-lg border border-border px-3 py-2 text-sm" [class.bg-primary]="kindFilter() === kind" [class.text-primary-foreground]="kindFilter() === kind" [attr.aria-pressed]="kindFilter() === kind" (click)="kindFilter.set(kind)">{{ kindLabel(kind) | t }}</button>
+        }
+      </nav>
+
       @if (loading()) {
         <app-loading-state />
       } @else if (error()) {
         <app-error-state [message]="error()!" (retry)="loadWorkflows()" />
-      } @else if (workflows().length === 0) {
+      } @else if (visibleWorkflows().length === 0) {
         <div class="text-center text-muted-foreground py-10" data-testid="workflows-empty">{{ 'Шаблонів обробки не знайдено' | t }}</div>
       } @else {
-        <div class="panel-page-table overflow-x-auto">
+        <div class="panel-page-table rounded-xl border border-border bg-card overflow-x-auto">
           <table class="w-full text-sm text-left" data-testid="workflows-table">
             <thead class="text-xs text-muted-foreground uppercase bg-secondary">
               <tr>
@@ -75,7 +50,7 @@ import { WorkflowsController } from '../../workflows/workflows.controller';
               </tr>
             </thead>
             <tbody>
-              @for (wf of workflows(); track wf.kind + '/' + wf.name) {
+              @for (wf of visibleWorkflows(); track wf.kind + '/' + wf.name) {
                 <tr class="border-t border-border">
                   <td class="px-4 py-3">{{ wf.kind }}</td>
                   <td class="px-4 py-3 font-medium">{{ wf.name }}</td>
@@ -111,8 +86,8 @@ import { WorkflowsController } from '../../workflows/workflows.controller';
 
       <!-- Editor Modal -->
       <div *ngIf="showEditor()" data-testid="workflow-editor-modal" class="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-        <div class="bg-card rounded-xl p-6 w-full max-w-4xl mx-4 max-h-[85vh] flex flex-col">
-          <div class="flex items-center justify-between mb-4 border-b pb-3">
+        <div class="bg-card rounded-xl p-4 sm:p-6 w-full max-w-4xl mx-4 max-h-[90dvh] flex flex-col min-w-0 overflow-y-auto">
+          <div class="flex flex-wrap items-center justify-between mb-4 border-b border-border gap-2 pb-3">
             <h3 class="text-base font-semibold text-foreground">{{ (editingWf ? 'Редагувати' : 'Новий') | t }} {{ 'сценарій' | t }}</h3>
             <div class="flex items-center gap-2">
               <button (click)="activeTab.set('json')" [class.bg-primary]="activeTab() === 'json'" [class.text-primary-foreground]="activeTab() === 'json'" [class.bg-secondary]="activeTab() !== 'json'" class="px-3 py-1.5 rounded-lg text-xs font-medium">JSON</button>
@@ -136,18 +111,58 @@ import { WorkflowsController } from '../../workflows/workflows.controller';
             </div>
           </div>
 
-          <div class="flex-1 overflow-y-auto min-h-[300px]">
+          <div class="flex-1 overflow-y-auto min-h-0">
             @if (activeTab() === 'json') {
-              <div>
+              <div class="space-y-3">
+                <details class="rounded-xl border border-border bg-secondary p-3" data-testid="workflow-graph">
+                  <summary class="cursor-pointer font-semibold">{{ 'Схема процесу' | t }}</summary>
+                  @if (workflowGraph(); as graph) {
+                    <p class="text-xs text-muted-foreground mt-2">{{ 'Вузли' | t }}: {{ graph.total }} · {{ 'Зв’язки' | t }}: {{ graph.edges.length }}</p>
+                    <div class="workflow-graph-scroll mt-2 rounded-lg border border-border bg-card" tabindex="0" [attr.aria-label]="'Схема процесу' | t">
+                      <svg [attr.width]="graph.width" [attr.height]="graph.height" [attr.viewBox]="'0 0 ' + graph.width + ' ' + graph.height" role="img" [attr.aria-label]="'Схема процесу' | t">
+                        @for (edge of graph.edges; track $index) {
+                          <path [attr.d]="edge.path" fill="none" stroke="currentColor" stroke-opacity=".5" stroke-width="1.5" />
+                        }
+                        @for (node of graph.nodes; track node.id) {
+                          <g [attr.transform]="'translate(' + node.x + ',' + node.y + ')'" class="cursor-pointer" (click)="selectNode(node.id)">
+                            <rect width="156" height="58" rx="8" class="workflow-graph-node" />
+                            <text x="10" y="21" fill="currentColor" font-size="12" font-weight="600">{{ node.id }}</text>
+                            <text x="10" y="42" fill="currentColor" font-size="11">{{ node.kind.length > 21 ? node.kind.slice(0, 20) + '…' : node.kind }}</text>
+                            <title>{{ node.id }} · {{ node.kind }}</title>
+                          </g>
+                        }
+                      </svg>
+                    </div>
+                    @if (graph.total > graph.nodes.length) { <p class="text-xs text-muted-foreground">{{ 'Великі схеми показано частково. Повний вміст доступний у JSON.' | t }}</p> }
+                    <div class="mt-3 flex flex-wrap gap-2" [attr.aria-label]="'Вузли' | t">
+                      @for (node of graph.nodes; track node.id) {
+                        <button type="button" class="rounded-md border border-border px-2 py-1 text-xs hover:border-primary" (click)="selectNode(node.id)">{{ node.id }} · {{ node.kind }}</button>
+                      }
+                    </div>
+                    <ul class="sr-only">
+                      @for (edge of graph.edges; track $index) { <li>{{ edge.from }} → {{ edge.to }} ({{ edge.input }})</li> }
+                    </ul>
+                  } @else {
+                    <p class="text-sm text-muted-foreground mt-2">{{ 'Немає даних' | t }}</p>
+                  }
+                </details>
                 <label class="block text-sm font-medium text-foreground mb-1">{{ 'Конфігурація (JSON)' | t }}</label>
                 <textarea [(ngModel)]="editorForm.content" (ngModelChange)="onJsonChange()" rows="18" class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary text-xs font-mono resize-none" spellcheck="false"></textarea>
               </div>
             } @else if (activeTab() === 'form') {
               <div class="space-y-4" data-testid="workflow-form-view">
-                @if (formSchema() && (formSchema()!.schema.editable_inputs || []).length > 0) {
-                  <h4 class="text-sm font-semibold text-slate-800">{{ 'Редаговані входи нод' | t }}</h4>
+                @if (workflowGraph(); as graph) {
+                  <div class="flex flex-wrap gap-2" data-testid="workflow-node-list" [attr.aria-label]="'Вузли' | t">
+                    <button type="button" class="rounded-md border border-border px-2 py-1 text-xs" [class.bg-primary]="selectedNode() === null" [class.text-primary-foreground]="selectedNode() === null" [attr.aria-pressed]="selectedNode() === null" (click)="selectNode(null)">{{ 'Усі вузли' | t }}</button>
+                    @for (node of graph.nodes; track node.id) {
+                      <button type="button" class="rounded-md border border-border px-2 py-1 text-xs" [class.bg-primary]="selectedNode() === node.id" [class.text-primary-foreground]="selectedNode() === node.id" [attr.aria-pressed]="selectedNode() === node.id" (click)="selectNode(node.id)">{{ node.id }} · {{ node.kind }}</button>
+                    }
+                  </div>
+                }
+                @if (visibleInputs().length > 0) {
+                  <h4 class="text-sm font-semibold text-foreground">{{ 'Редаговані входи нод' | t }}</h4>
                   <div class="space-y-3">
-                    @for (item of formSchema()!.schema.editable_inputs; track item.node_id + '_' + item.input_name) {
+                    @for (item of visibleInputs(); track item.node_id + '_' + item.input_name) {
                       <div class="p-3 border border-border rounded-lg bg-secondary text-xs">
                         <div class="font-semibold text-foreground">{{ 'Нода' | t }} {{ item.node_id }} ({{ item.class_type }}) — {{ item.input_name }}</div>
                         <input [(ngModel)]="item.current_value" (change)="updateJsonFromForm(item)" class="mt-1 w-full px-2 py-1 border border-border rounded text-xs">
@@ -200,8 +215,9 @@ import { WorkflowsController } from '../../workflows/workflows.controller';
             }
           </div>
 
-          <div class="flex justify-end gap-2 mt-4 pt-3 border-t">
-            <button (click)="closeEditor()" class="px-4 py-2 text-muted-foreground hover:text-slate-800 text-sm font-medium">{{ 'Скасувати' | t }}</button>
+          <div class="flex flex-wrap justify-end gap-2 mt-4 pt-3 border-t border-border">
+            <button type="button" (click)="onJsonChange(); activeTab.set('report')" class="px-4 py-2 border border-border rounded-lg text-sm font-medium hover:border-primary">{{ 'Валідувати' | t }}</button>
+            <button (click)="closeEditor()" class="px-4 py-2 text-muted-foreground hover:text-foreground text-sm font-medium">{{ 'Скасувати' | t }}</button>
             <button (click)="saveWorkflow()" [disabled]="saving() || !canSaveWorkflow" [title]="(saveWorkflowReason || 'Зберегти') | t" class="px-4 py-2 bg-primary text-primary-foreground rounded-lg hover:opacity-90 text-sm font-medium disabled:opacity-50">{{ (saving() ? 'Збереження...' : 'Зберегти') | t }}</button>
           </div>
         </div>
@@ -219,7 +235,7 @@ import { WorkflowsController } from '../../workflows/workflows.controller';
                 @for (ver of versionsList(); track ver.version) {
                   <div class="p-3 border border-border rounded-lg flex items-center justify-between text-xs">
                     <div>
-                      <span class="font-semibold text-slate-800">{{ 'Версія' | t }} {{ ver.version }}</span>
+                      <span class="font-semibold text-foreground">{{ 'Версія' | t }} {{ ver.version }}</span>
                       <span class="text-muted-foreground ml-2">({{ ver.size_bytes }} B)</span>
                       @if (ver.archived_at) {
                         <div class="text-muted-foreground text-[11px]">{{ ver.archived_at }}</div>
@@ -231,8 +247,8 @@ import { WorkflowsController } from '../../workflows/workflows.controller';
               </div>
             }
           </div>
-          <div class="flex justify-end gap-2 mt-4 pt-3 border-t">
-            <button (click)="showVersions.set(false)" class="px-4 py-2 text-muted-foreground hover:text-slate-800 text-sm font-medium">{{ 'Закрити' | t }}</button>
+          <div class="flex justify-end gap-2 mt-4 pt-3 border-t border-border">
+            <button (click)="showVersions.set(false)" class="px-4 py-2 text-muted-foreground hover:text-foreground text-sm font-medium">{{ 'Закрити' | t }}</button>
           </div>
         </div>
       </div>
@@ -276,8 +292,8 @@ import { WorkflowsController } from '../../workflows/workflows.controller';
               }
             </div>
           }
-          <div class="flex justify-end gap-2 pt-3 border-t">
-            <button (click)="showConflictModal.set(false)" class="px-4 py-2 text-muted-foreground hover:text-slate-800 text-sm font-medium">{{ 'Скасувати' | t }}</button>
+          <div class="flex justify-end gap-2 pt-3 border-t border-border">
+            <button (click)="showConflictModal.set(false)" class="px-4 py-2 text-muted-foreground hover:text-foreground text-sm font-medium">{{ 'Скасувати' | t }}</button>
             <button (click)="forceDeleteWorkflow()" [disabled]="!canDeleteWorkflow" [title]="(deleteWorkflowReason || 'Видалити примусово') | t" class="px-4 py-2 bg-red-600 text-primary-foreground rounded-lg hover:bg-red-700 text-sm font-medium disabled:opacity-40">{{ 'Видалити примусово (force)' | t }}</button>
           </div>
         </div>
@@ -285,5 +301,105 @@ import { WorkflowsController } from '../../workflows/workflows.controller';
 
     </div>
   `,
+  styles: [`
+    :host { display:block; min-width:0; }
+    .workflow-graph-scroll { overflow:auto; max-width:100%; max-height:340px; color: var(--color-foreground, inherit); }
+    .workflow-graph-node { fill: var(--color-card, Canvas); stroke: var(--color-border, GrayText); stroke-width:1.5; }
+  `],
 })
-export class McWorkflowsComponent extends WorkflowsController {}
+export class McWorkflowsComponent extends WorkflowsController {
+  readonly kindFilter = signal('');
+  readonly kinds = computed(() => [...new Set(this.workflows().map(workflow => workflow.kind))].sort());
+  readonly visibleWorkflows = computed(() => this.workflows().filter(workflow => !this.kindFilter() || workflow.kind === this.kindFilter()));
+  readonly selectedNode = signal<string | null>(null);
+  readonly visibleInputs = computed(() => (this.formSchema()?.schema?.editable_inputs || [])
+    .filter(input => this.selectedNode() === null || input.node_id === this.selectedNode()));
+
+  override openEditor(): void {
+    this.selectedNode.set(null);
+    super.openEditor();
+  }
+
+  override editWorkflow(wf: Workflow): void {
+    this.selectedNode.set(null);
+    this.formSchema.set(null);
+    super.editWorkflow(wf);
+  }
+
+  selectNode(nodeId: string | null): void {
+    this.selectedNode.set(nodeId);
+    this.openFormTab();
+  }
+
+  override onJsonChange(): void {
+    if (this.selectedNode() !== null && !this.workflowGraph()?.nodes.some(node => node.id === this.selectedNode())) this.selectedNode.set(null);
+    super.onJsonChange();
+  }
+
+  private graphSource = '';
+  private graphCache: ReturnType<typeof buildWorkflowGraph> = null;
+
+  kindLabel(kind: string): string {
+    return ({ image: 'Зображення', video: 'Відео', character: 'Персонаж' } as Record<string, string>)[kind] || kind;
+  }
+
+  workflowGraph() {
+    if (this.graphSource !== this.editorForm.content) {
+      this.graphSource = this.editorForm.content;
+      this.graphCache = buildWorkflowGraph(this.graphSource);
+    }
+    return this.graphCache;
+  }
+}
+
+/** Read-only graph projection of real ComfyUI API-format input references. JSON and forms remain authoritative. */
+type GraphNode = { id: string; kind: string; x: number; y: number };
+type GraphEdge = { from: string; to: string; input: string; path: string };
+export function buildWorkflowGraph(content: string): { nodes: GraphNode[]; edges: GraphEdge[]; width: number; height: number; total: number } | null {
+  if (!content.trim() || content.length > 2_000_000) return null;
+  try {
+    const raw: unknown = JSON.parse(content);
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const records = Object.entries(raw).filter(([, value]) => !!value && typeof value === 'object' && typeof value.class_type === 'string');
+    if (!records.length) return null;
+    const limit = 100;
+    const visible = records.slice(0, limit);
+    const nodeIds = new Set(visible.map(([id]) => id));
+    const links: Omit<GraphEdge, 'path'>[] = [];
+    for (const [id, record] of visible) {
+      if (!record.inputs || typeof record.inputs !== 'object' || Array.isArray(record.inputs)) continue;
+      for (const [input, value] of Object.entries(record.inputs)) {
+        if (Array.isArray(value) && value.length === 2 && (typeof value[0] === 'string' || typeof value[0] === 'number') && Number.isInteger(value[1]) && nodeIds.has(String(value[0]))) {
+          links.push({ from: String(value[0]), to: id, input });
+        }
+      }
+    }
+    // Kahn's algorithm: dependency depth determines columns; cycles stay in the last column.
+    const incoming = new Map(visible.map(([id]) => [id, links.filter(link => link.to === id).length]));
+    const depth = new Map(visible.map(([id]) => [id, 0]));
+    const queue = visible.map(([id]) => id).filter(id => incoming.get(id) === 0);
+    for (let cursor = 0; cursor < queue.length; cursor++) {
+      const current = queue[cursor];
+      for (const link of links.filter(value => value.from === current)) {
+        depth.set(link.to, Math.max(depth.get(link.to)!, depth.get(current)! + 1));
+        incoming.set(link.to, incoming.get(link.to)! - 1);
+        if (!incoming.get(link.to)) queue.push(link.to);
+      }
+    }
+    const lastColumn = Math.max(0, ...depth.values()) + 1;
+    const rows = new Map<number, number>();
+    const nodes = visible.map(([id, record]) => {
+      const column = incoming.get(id)! > 0 ? lastColumn : depth.get(id)!;
+      const row = rows.get(column) || 0;
+      rows.set(column, row + 1);
+      return { id, kind: String(record.class_type), x: 16 + column * 205, y: 16 + row * 84 };
+    });
+    const byId = new Map(nodes.map(node => [node.id, node]));
+    const edges = links.map(link => {
+      const a = byId.get(link.from)!, b = byId.get(link.to)!;
+      const x1 = a.x + 156, y1 = a.y + 29, x2 = b.x, y2 = b.y + 29;
+      return { ...link, path: `M ${x1} ${y1} C ${x1 + 24} ${y1}, ${x2 - 24} ${y2}, ${x2} ${y2}` };
+    });
+    return { nodes, edges, width: Math.max(350, ...nodes.map(node => node.x + 172)), height: Math.max(120, ...nodes.map(node => node.y + 74)), total: records.length };
+  } catch { return null; }
+}

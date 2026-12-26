@@ -1,13 +1,13 @@
 import { Injectable, computed, signal } from '@angular/core';
 import { HttpClient, HttpContext } from '@angular/common/http';
 import { Observable, of } from 'rxjs';
-import { tap } from 'rxjs/operators';
+import { catchError, tap } from 'rxjs/operators';
 import { BACKGROUND_REQUEST } from '../interceptors/auth.interceptor';
 import { ModuleNavItem, ModulesApiService } from '../api/modules.api';
 import { PolicyService } from './policy.service';
 
 /**
- * Single reactive source of truth for dynamic navigation state across v2 and v3:
+ * Single reactive source of truth for dynamic navigation state shared by MC and Glass layouts:
  * active READY module menu entries, Backup availability, and LAB panel entry.
  * Any lifecycle mutation (activate/deactivate/uninstall module, connect/disconnect LAB)
  * triggers an immediate refresh instead of waiting for the 30s background poll (#554).
@@ -34,6 +34,11 @@ export class NavigationStateService {
       tap(items => {
         this.moduleItems.set(items);
         this.modulesLoaded.set(true);
+      }),
+      catchError(() => {
+        this.moduleItems.set([]);
+        this.modulesLoaded.set(false);
+        return of([]);
       }),
     );
   }

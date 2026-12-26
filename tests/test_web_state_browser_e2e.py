@@ -157,9 +157,9 @@ def test_routes_localized_dates_and_responsive_layout(monitoring_core, monitorin
     for width in (1280, 390):
         page.set_viewport_size({"width": width, "height": 844})
         for path, title in (("/jobs", "Завдання"), ("/queue", "Черга виконання"),
-                            ("/workers", "Вузли"), ("/logs", "Журнали"),
-                            ("/alerts", "Журнали"), ("/health", "Стан системи"),
-                            ("/settings?tab=system", "Налаштування"), ("/brands", "Бренди")):
+                            ("/workers", "Вузли"), ("/logs", "Логи"),
+                            ("/alerts", "Логи"), ("/health", "Стан системи"),
+                            ("/settings?tab=system", "Системний стан"), ("/brands", "Бренди")):
             page.goto(core["url"] + path)
             expect(page.get_by_test_id("header-title")).to_have_text(title)
             assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")

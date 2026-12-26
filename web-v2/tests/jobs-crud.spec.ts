@@ -56,21 +56,21 @@ test.describe('Jobs CRUD', () => {
 
   test('Список завдань відображається', async ({ page }) => {
     await mockApi(page, jobs);
-    await page.goto('/jobs');
+    await page.goto('/mc/jobs');
     await expect(page.getByTestId('jobs-page')).toBeVisible();
     await expect(page.getByText('j1', { exact: true })).toBeVisible();
   });
 
   test('Фільтрація за статусом', async ({ page }) => {
     await mockApi(page, jobs);
-    await page.goto('/jobs');
+    await page.goto('/mc/jobs');
     await page.selectOption('[data-testid="jobs-status-filter"]', 'active');
     await expect(page.getByText('j2', { exact: true })).toBeVisible();
   });
 
   test('Пошук за темою', async ({ page }) => {
     await mockApi(page, jobs);
-    await page.goto('/jobs');
+    await page.goto('/mc/jobs');
     await page.getByTestId('jobs-search').fill('Коти');
     await expect(page.getByText('j1', { exact: true })).toBeVisible();
     await expect(page.getByText('j2', { exact: true })).not.toBeVisible();

@@ -6,6 +6,7 @@ test('Health відокремлює metadata, optional і минулу GPU ві�
     const url = new URL(route.request().url());
     const path = url.pathname;
     if (path.endsWith('/session')) return route.fulfill({ json: { authenticated: true, user: 'admin', username: 'admin', role: 'admin' } });
+    if (path === '/api/workers') return route.fulfill({ json: [] });
     if (path.endsWith('/health/history')) historyQueries.push(url.searchParams.get('changes') || '');
     if (path.endsWith('/health/history')) return route.fulfill({ json: { history: [
       // Two polls of one failure fold into one incident; the same failure an hour later is separate.

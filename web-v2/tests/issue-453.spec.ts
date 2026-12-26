@@ -52,7 +52,8 @@ test('у «Публікації» немає спільних облікових
   for (const name of SOCIAL) expect(groupsText).not.toContain(name);
   // The management bot's token lives with its status in «Telegram-бот»; channels in «Бренди → Канали».
   await expect(keys).not.toContainText('telegram_bot_token');
-  await expect(keys.getByTestId('secrets-publishing-moved')).toContainText('Бренди → Канали');
+  await expect(keys.getByTestId('secrets-publishing-moved')).toHaveCount(0);
+  await expect(keys).toContainText(/Бренди (?:→|->) Канали/);
 
   // Editing in the secrets tab writes through the existing secret API, no other value is touched.
   const ai = keys.getByTestId('secret-group-ai');
@@ -78,7 +79,7 @@ test('старе посилання tab=secrets відкриває «Ключі 
   await page.addInitScript(() => localStorage.setItem('vertep_language', 'en'));
   await page.goto('/settings?tab=secrets');
   await expect(page.getByTestId('settings-secrets').getByRole('heading', { name: 'Integration keys' })).toBeVisible({ timeout: 20000 });
-  await expect(page.getByTestId('settings-secrets')).toContainText('Brands → Channels');
+  await expect(page.getByTestId('settings-secrets')).toContainText(/Brands (?:→|->) Channels/);
   await page.goto('/settings?tab=publishing');
   const publishing = page.getByTestId('settings-publishing');
   await expect(publishing).toContainText('Public Vertep address', { timeout: 20000 });
@@ -93,13 +94,13 @@ test('статус Telegram-бота в інтеграціях v3 має кол�
   let configured = false;
   await mockApi(page, {}, []);
   await page.route('**/api/telegram/status', route => route.fulfill({ json: { configured } }));
-  await page.goto('/v3/settings?tab=integrations');
+  await page.goto('/mc/settings?tab=telegram');
   const telegram = page.getByTestId('settings-telegram');
-  await expect(telegram.getByText('Не налаштовано', { exact: true })).toHaveClass(/text-red-700/);
+  await expect(telegram.getByText('Не налаштовано', { exact: true })).toHaveClass(/text-destructive/);
 
   configured = true;
   await page.reload();
-  await expect(telegram.getByText('Налаштовано', { exact: true })).toHaveClass(/text-emerald-700/);
+  await expect(telegram.getByText('Налаштовано', { exact: true })).toHaveClass(/text-success/);
 });
 
 test('у ключах Mission Control немає підказки про публікацію, форми залишаються', async ({ page }) => {

@@ -23,7 +23,7 @@ import { RemoteState } from '../../core/state/remote-state';
     <div class="logs-page grid gap-3" data-testid="logs-page">
       <div class="logs-toolbar flex flex-col gap-3 rounded-xl border border-border bg-card p-3 lg:flex-row lg:items-end lg:justify-between">
         <div>
-          <h3 class="text-sm font-semibold text-foreground">{{ 'Логи' | t }}</h3>
+
           <p class="mt-1 text-xs text-muted-foreground">{{ 'Події CORE і підключених вузлів' | t }}</p>
         </div>
 
@@ -69,6 +69,23 @@ import { RemoteState } from '../../core/state/remote-state';
       } @else if (!logsState.data()?.length) {
         <app-empty-state message="Логів не знайдено" />
       } @else {
+        <section class="bg-card rounded-xl border border-border p-3 space-y-3" data-testid="logs-activity">
+          <div class="flex flex-wrap gap-2 justify-between items-center">
+            <h2 class="text-sm font-semibold">{{ 'Активність подій' | t }}</h2>
+            <span class="text-xs text-muted-foreground">{{ logsState.data().length }} · {{ 'Завантажені записи' | t }}</span>
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-5 gap-2">
+            @for (bucket of levelSummary(); track bucket.level) {
+              <div class="rounded-lg border border-border p-2">
+                <div class="flex justify-between gap-1 text-xs"><span [class]="levelClass(bucket.level)">{{ bucket.level }}</span><strong>{{ bucket.count }}</strong></div>
+                <div class="h-1.5 bg-secondary rounded-full mt-2 overflow-hidden"><div [style.width.%]="bucket.percent" class="h-full bg-primary rounded-full"></div></div>
+              </div>
+            }
+          </div>
+          <label for="loaded-logs-search" class="text-xs text-muted-foreground">{{ 'Пошук у завантажених записах' | t }}</label>
+          <input id="loaded-logs-search" type="search" [ngModel]="messageSearch()" (ngModelChange)="messageSearch.set($event)"
+                 class="mt-1 w-full max-w-lg rounded-lg border border-border bg-background px-3 py-2 text-sm" [placeholder]="'Пошук' | t">
+        </section>
         <div class="logs-table overflow-x-auto rounded-xl border border-border bg-card" data-testid="logs-table">
           <table class="min-w-full divide-y divide-border text-left text-sm">
             <thead class="bg-secondary text-xs uppercase text-muted-foreground">
@@ -81,7 +98,7 @@ import { RemoteState } from '../../core/state/remote-state';
               </tr>
             </thead>
             <tbody class="divide-y divide-border">
-              @for (entry of logsState.data(); track entry.cursor || (entry.timestamp + '_' + entry.logger + '_' + entry.message)) {
+              @for (entry of visibleLogs(); track entry.cursor || (entry.timestamp + '_' + entry.logger + '_' + entry.message)) {
                 <tr class="align-top hover:bg-secondary">
                   <td class="whitespace-nowrap px-3 py-2 text-xs text-muted-foreground">{{ entry.timestamp | vertepDate }}</td>
                   <td class="px-3 py-2">
@@ -144,6 +161,18 @@ export class McLogsComponent implements OnInit, OnDestroy {
   private readonly router = inject(Router);
   get routePrefix(): string { return panelRoutePrefix(this.router.url); }
   readonly logsState = new RemoteState<LogEntry[]>([]);
+  readonly messageSearch = signal('');
+  visibleLogs(): LogEntry[] {
+    const term = this.messageSearch().trim().toLocaleLowerCase();
+    return this.logsState.data().filter(e => !term || [e.message,e.node_name,e.job_id,e.logger,e.actor,e.level].some(v => v?.toLocaleLowerCase().includes(term)));
+  }
+  levelSummary() {
+    const entries = this.logsState.data();
+    return ['DEBUG','INFO','WARNING','ERROR','CRITICAL'].map(level => {
+      const count = entries.filter(e => e.level.toUpperCase() === level).length;
+      return {level,count,percent:entries.length ? count / entries.length * 100 : 0};
+    });
+  }
   readonly loadingOlder = signal(false);
   readonly hasMore = signal(false);
   readonly acknowledging = signal<string | null>(null);

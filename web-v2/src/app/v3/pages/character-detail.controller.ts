@@ -23,8 +23,8 @@ import type { ProfileBadge, ProfileStat } from '../ui/entity-profile-layout.comp
 @Directive()
 export abstract class CharacterDetailController implements OnInit, CanComponentDeactivate {
   loading = signal(true);
-  tab = signal<'profile' | 'memory' | 'history'>('profile');
-  readonly tabs = [{ id: 'profile', label: 'Профіль' }, { id: 'memory', label: 'Пам\'ять' }, { id: 'history', label: 'Історія версій' }] as const;
+  tab = signal<'profile' | 'references' | 'memory' | 'history'>('profile');
+  readonly tabs = [{ id: 'profile', label: 'Профіль' }, { id: 'references', label: 'Референси' }, { id: 'memory', label: 'Пам\'ять' }, { id: 'history', label: 'Історія версій' }] as const;
   error = signal<string | null>(null);
   saving = signal(false);
   isEdit = signal(false);
@@ -119,7 +119,7 @@ export abstract class CharacterDetailController implements OnInit, CanComponentD
   get canReadHistory(): boolean {
     return this.policy.userRole() === 'admin' || (this.policy.userBrands() ?? []).includes(this.ownerBrandId);
   }
-  visibleTabs() { return this.tabs.filter(item => item.id !== 'history' || (this.useModuleApi() && this.canReadHistory)); }
+  visibleTabs() { return this.tabs.filter(item => item.id !== 'references' && (item.id !== 'history' || (this.useModuleApi() && this.canReadHistory))); }
   get canSave(): boolean { return this.policy.can(this.isEdit() ? 'update_character' : 'create_character').allowed; }
   get saveReason(): string | null { return this.policy.disabledReason(this.isEdit() ? 'update_character' : 'create_character'); }
   get canDelete(): boolean { return this.policy.can('delete_character').allowed; }
@@ -148,7 +148,7 @@ export abstract class CharacterDetailController implements OnInit, CanComponentD
     const id = this.route.snapshot.paramMap.get('id');
     if (id && id !== 'new') {
       this.isEdit.set(true);
-      this.tab.set('profile');
+      this.tab.set(this.route.snapshot.queryParamMap.get('tab') === 'memory' ? 'memory' : 'profile');
       this.loadCharacter(id);
     } else {
       this.isEdit.set(false);

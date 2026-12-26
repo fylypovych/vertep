@@ -43,7 +43,7 @@ async function mockApi(page: any, state: State) {
 test('голоси показані назвами, у запит іде id; швидкість має назву й межі; успішне прослуховування', async ({ page }) => {
   const state: State = { voicesFail: 0, previews: [], preview: () => ({ status: 200 }) };
   await mockApi(page, state);
-  await page.goto('/settings?tab=models');
+  await page.goto('/mc/settings?tab=voice');
   const select = page.getByTestId('voice-preview-voice');
   await expect(select.locator('option')).toHaveCount(3, { timeout: 20000 });
   await expect(select).not.toContainText('[object Object]');
@@ -62,7 +62,7 @@ test('причина відмови з тіла помилки, попередн
   const state: State = { voicesFail: 0, previews: [], preview: (call) => call === 2
     ? { status: 422, json: { detail: 'Unknown voice', code: 'unknown_voice' } } : { status: 200 } };
   await mockApi(page, state);
-  await page.goto('/settings?tab=models');
+  await page.goto('/mc/settings?tab=voice');
   await expect(page.getByTestId('voice-preview-voice').locator('option')).toHaveCount(3, { timeout: 20000 });
   await page.getByTestId('voice-preview-button').click();
   await expect(page.getByTestId('voice-preview-audio')).toBeVisible();
@@ -86,7 +86,7 @@ test('недоступний каталог голосів показано яв
   const state: State = { voicesFail: Infinity, previews: [], preview: () => ({ status: 502, json: { detail: 'Voice preview failed', code: 'voice_preview_failed' } }) };
   await mockApi(page, state);
   await page.addInitScript(() => localStorage.setItem('vertep_language', 'en'));
-  await page.goto('/settings?tab=models');
+  await page.goto('/mc/settings?tab=voice');
   await expect(page.getByTestId('voice-catalog-error')).toContainText('The voice service (TTS) is unreachable', { timeout: 20000 });
   state.voicesFail = 0;
   await page.getByTestId('voice-catalog-retry').click();

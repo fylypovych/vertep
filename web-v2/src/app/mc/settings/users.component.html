@@ -1,16 +1,22 @@
 <div class="mc-settings-surface w-full min-w-0 max-w-full rounded-xl border border-border bg-card space-y-4" data-testid="settings-users">
   <div>
-    <h3 class="text-sm font-semibold text-foreground mb-1">{{ 'Користувачі' | t }}</h3>
+
     <p class="text-sm text-muted-foreground">{{ 'Адміністратор має повний доступ. Модератор працює лише з обраними брендами.' | t }}</p>
+  </div>
+  <div class="mc-settings-inline-actions">
+    <input type="search" [ngModel]="userSearch()" (ngModelChange)="userSearch.set($event)" [attr.aria-label]="'Пошук користувача' | t" [placeholder]="'Пошук користувача' | t" class="px-3 py-2 w-full max-w-sm text-sm">
+    <select [ngModel]="roleFilter()" (ngModelChange)="roleFilter.set($event)" [attr.aria-label]="'Роль' | t" class="px-3 py-2 text-sm">
+      <option value="all">{{ 'Усі' | t }}</option><option value="admin">{{ 'Адміністратор' | t }}</option><option value="moderator">{{ 'Модератор' | t }}</option>
+    </select>
   </div>
   <div class="mc-settings-scroll relative w-full min-w-0 max-w-full overflow-x-auto rounded-lg border border-border" style="contain: inline-size"><table class="w-full text-sm [&_td]:px-2 [&_th]:px-2">
     <thead><tr class="text-left text-muted-foreground">
       <th scope="col" class="py-1">{{ 'Логін' | t }}</th><th scope="col">{{ 'Роль' | t }}</th><th scope="col">{{ 'Бренди' | t }}</th><th scope="col" [attr.aria-label]="'Дії' | t"></th>
     </tr></thead>
     <tbody>
-      @for (item of users(); track item.user) {
+      @for (item of visibleUsers(); track item.user) {
         <tr class="border-t border-border" [attr.data-testid]="'user-' + item.user">
-          <td class="py-2 font-mono">{{ item.user }}</td>
+          <td class="py-2"><p class="font-medium">{{ item.display_name || item.user }}</p>@if (item.display_name) { <p class="font-mono text-xs text-muted-foreground">{{ item.user }}</p> } @if (item.email) { <p class="text-xs text-muted-foreground break-all">{{ item.email }}</p> }</td>
           <td>{{ (item.role === 'admin' ? 'Адміністратор' : 'Модератор') | t }}</td>
           <td>
             @if (item.role === 'moderator') {

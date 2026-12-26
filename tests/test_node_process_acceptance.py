@@ -446,7 +446,7 @@ def test_fleet_browser_token_enrollment_retry_and_forbidden_mutations(config_con
         page.on("console", lambda message: console.append(message.text) if message.type == "error" else None)
         try:
             page.goto(c["url"] + "/workers")
-            expect(page.locator("app-header")).to_contain_text("Нормальний", timeout=15000)
+            expect(page.locator(".mc-header")).to_contain_text("Нормальний", timeout=15000)
             page.get_by_test_id("create-worker-button").click()
             expect(page.get_by_test_id("worker-enrollment-type")).to_have_text("Універсальний вузол")
             # The server becomes READ_ONLY after the form was opened: exercise

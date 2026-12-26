@@ -52,9 +52,9 @@ import { V3BrandsComponent } from '../../v3/pages/v3-brands.component';
   template: `
     <div class="panel-page space-y-3" [attr.data-testid]="tid('brands-page')">
       <div class="panel-page-heading flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <p class="text-xs font-semibold uppercase tracking-wider text-muted-foreground">{{ 'Студія' | t }}</p>
-          <h2 class="text-base font-semibold text-foreground">{{ 'Бренди' | t }}</h2>
+        <div class="min-w-0">
+          <h1 class="text-xl font-semibold text-foreground">{{ 'Бренди' | t }}</h1>
+          <p class="text-sm text-muted-foreground">{{ 'Візуальні матеріали, атрибути та пов’язані персонажі' | t }}</p>
         </div>
         <button type="button" (click)="openEditor()" [attr.data-testid]="tid('create-brand-button')"
                 [disabled]="!canCreateBrand" [title]="(createBrandReason || 'Новий бренд') | t"
@@ -75,9 +75,12 @@ import { V3BrandsComponent } from '../../v3/pages/v3-brands.component';
           @for (brand of brands(); track brand.id) {
             <article class="panel-page-card rounded-xl border border-border bg-card" [attr.data-testid]="tid('brand-card-' + brand.id)">
               <header class="flex flex-wrap items-start justify-between gap-3 border-b border-border p-3 md:px-4">
-                <div class="min-w-0">
-                  <h3 class="break-words text-base font-semibold text-foreground">{{ brand.name }}</h3>
-                  <p class="break-all font-mono text-xs text-muted-foreground">{{ brand.id }}</p>
+                <div class="flex min-w-0 items-center gap-3">
+                  <div class="flex size-14 shrink-0 items-center justify-center rounded-xl border border-border bg-accent text-lg font-bold text-foreground" aria-hidden="true">{{ brand.name.slice(0, 2).toUpperCase() }}</div>
+                  <div class="min-w-0">
+                    <h3 class="break-words text-base font-semibold text-foreground">{{ brand.name }}</h3>
+                    <p class="break-all font-mono text-xs text-muted-foreground">{{ brand.id }}</p>
+                  </div>
                 </div>
                 <div class="flex flex-wrap items-center gap-2">
                   <span class="px-2.5 py-0.5 rounded-full text-xs font-medium"
@@ -92,10 +95,10 @@ import { V3BrandsComponent } from '../../v3/pages/v3-brands.component';
                 </div>
               </header>
 
-              <div class="grid grid-cols-1 xl:grid-cols-12 gap-3 p-3 md:p-4">
+              <div class="grid min-w-0 grid-cols-1 gap-4 p-3 md:p-4 xl:grid-cols-12">
                 <!-- Team Members column: Brand Characters + (for admin) Brand Moderators -->
                 <div class="xl:col-span-5 min-w-0 space-y-3">
-                  <div class="rounded-lg border border-border bg-secondary/30 p-3">
+                  <div class="rounded-xl border border-border bg-secondary/30 p-3">
                     @if (charactersState.loading()) {
                       <app-loading-state />
                     } @else if (charactersState.failed()) {
@@ -139,7 +142,7 @@ import { V3BrandsComponent } from '../../v3/pages/v3-brands.component';
                   </div>
 
                   @if (isAdmin()) {
-                    <div class="rounded-lg border border-border bg-secondary/30 p-3">
+                    <div class="rounded-xl border border-border bg-secondary/30 p-3">
                       @if (usersState.loading()) {
                       <app-loading-state />
                     } @else if (usersState.failed()) {

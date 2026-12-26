@@ -33,9 +33,9 @@ const SEVERITY_LABELS: Record<string, string> = {
   imports: [TPipe, CommonModule, RouterModule, VertepDatePipe, LoadingStateComponent, ErrorStateComponent, EmptyStateComponent],
   template: `
     <div class="space-y-4" data-testid="alerts-page">
-      <div class="flex items-center justify-between">
-        <h3 class="text-lg font-semibold text-slate-900">{{ 'Алерти' | t }}</h3>
-        <button (click)="loadAlerts()" class="text-sm text-emerald-600 hover:text-emerald-700 font-medium">{{ 'Оновити' | t }}</button>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <p class="text-sm text-muted-foreground">{{ 'Оперативні сповіщення за станом та важливістю' | t }}</p>
+        <button (click)="loadAlerts()" class="rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground font-medium">{{ 'Оновити' | t }}</button>
       </div>
 
       @if (list.loading()) {
@@ -45,26 +45,41 @@ const SEVERITY_LABELS: Record<string, string> = {
       } @else if (list.data().length === 0) {
         <app-empty-state message="Немає активних алертів" />
       } @else {
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3" data-testid="alert-summary">
+          @for (tile of summary(); track tile.label) {
+            <section class="bg-card rounded-xl border border-border p-3">
+              <p class="text-xs text-muted-foreground">{{ tile.label | t }}</p>
+              <p class="mt-1 text-2xl font-bold" [class.text-destructive]="tile.tone === 'error'" [class.text-warning]="tile.tone === 'warning'">{{ tile.count }}</p>
+            </section>
+          }
+        </div>
+        <div role="group" [attr.aria-label]="'Стан' | t" class="flex flex-wrap gap-2">
+          @for (choice of filters; track choice.value) {
+            <button type="button" class="px-3 py-1.5 rounded-lg border border-border text-sm"
+              [class.bg-primary]="filter() === choice.value" [class.text-primary-foreground]="filter() === choice.value"
+              [class.bg-card]="filter() !== choice.value" [attr.aria-pressed]="filter() === choice.value"
+              (click)="filter.set(choice.value)">{{ choice.label | t }}</button>
+          }
+        </div>
         <div class="space-y-2">
-          @for (alert of list.data(); track alert.type + '_' + (alert.job_id || alert.node_name || alert.operation_id || $index)) {
-            <div class="bg-slate-50 rounded-lg p-3 flex items-start justify-between">
-              <div class="flex-1">
-                <div class="flex items-center gap-2">
+          @for (alert of visibleAlerts(); track alert.type + '_' + (alert.job_id || alert.node_name || alert.operation_id || $index)) {
+            <div class="bg-card border border-border rounded-xl p-3 flex flex-wrap items-start justify-between gap-2">
+              <div class="min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-2">
                   <span class="px-2 py-0.5 rounded-full text-xs font-medium"
-                        [class.bg-red-50]="alert.severity === 'error'"
-                        [class.text-red-700]="alert.severity === 'error'"
-                        [class.bg-amber-50]="alert.severity === 'warning'"
-                        [class.text-amber-700]="alert.severity === 'warning'"
-                        [class.bg-blue-50]="alert.severity === 'info'"
-                        [class.text-blue-700]="alert.severity === 'info'">
+                        [class.mc-health-error-surface]="alert.severity === 'error'"
+                        [class.text-destructive]="alert.severity === 'error'"
+                        [class.text-warning]="alert.severity === 'warning'"
+                        [class.bg-secondary]="alert.severity !== 'error'"
+                        [class.text-primary]="alert.severity === 'info'">
                     {{ (severityLabel(alert.severity)) | t }}
                   </span>
-                  <span class="text-sm font-medium text-slate-900" [attr.title]="alert.type">{{ (typeLabel(alert.type)) | t }}</span>
+                  <span class="text-sm font-medium text-foreground" [attr.title]="alert.type">{{ (typeLabel(alert.type)) | t }}</span>
                 </div>
                 @if (alert.message) {
-                  <p class="text-sm text-slate-600 mt-1">{{ (alert.message) | t }}</p>
+                  <p class="text-sm text-muted-foreground break-words mt-1">{{ (alert.message) | t }}</p>
                 }
-                <div class="flex flex-wrap gap-3 mt-1 text-xs text-slate-500">
+                <div class="flex flex-wrap gap-3 mt-1 text-xs text-muted-foreground">
                   @if (alert.job_id) { <span>Job: {{ alert.job_id }}</span> }
                   @if (alert.node_name) { <span>{{ 'Вузол:' | t }} {{ alert.node_name }}</span> }
                   @if (alert.task_id) { <span>{{ 'Задача:' | t }} {{ alert.task_id }}</span> }
@@ -72,19 +87,21 @@ const SEVERITY_LABELS: Record<string, string> = {
                   @if (alert.updated_at) { <span>{{ alert.updated_at | vertepDate }}</span> }
                 </div>
               </div>
-              <div class="flex items-center gap-2 shrink-0 ml-2">
+              <div class="flex flex-wrap items-center gap-2">
                 @if (alert.job_id) {
-                  <a [routerLink]="[routePrefix + '/jobs', alert.job_id]" class="text-xs text-emerald-600 hover:text-emerald-700 font-medium">{{ 'Відкрити' | t }}</a>
+                  <a [routerLink]="[routePrefix + '/jobs', alert.job_id]" class="text-xs text-primary hover:underline font-medium">{{ 'Відкрити' | t }}</a>
                 }
                 @if (alert.state === 'firing') {
                   <button type="button" (click)="acknowledge(alert)" [disabled]="acknowledging() === alert.id"
                           [attr.data-testid]="'alert-ack-' + alert.id"
-                          class="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50">
+                          class="rounded-md border border-border bg-card px-2 py-1 text-xs font-medium text-foreground hover:bg-secondary disabled:opacity-50">
                     {{ 'Підтвердити' | t }}
                   </button>
                 }
               </div>
             </div>
+          } @empty {
+            <app-empty-state message="Немає даних" />
           }
         </div>
       }
@@ -96,6 +113,23 @@ export class AlertsComponent implements OnInit, OnDestroy {
   get routePrefix(): string { return panelRoutePrefix(this.router.url); }
   readonly list = new RemoteState<Alert[]>([]);
   readonly acknowledging = signal<string | null>(null);
+  readonly filters = [
+    {value:'all', label:'Усі'}, {value:'firing', label:'Активні'},
+    {value:'acknowledged', label:'Підтверджені'}, {value:'resolved', label:'Завершені'},
+  ] as const;
+  readonly filter = signal<string>('all');
+  visibleAlerts(): Alert[] {
+    const filter = this.filter();
+    return this.list.data().filter(a => filter === 'all' || a.state === filter);
+  }
+  summary() {
+    const alerts = this.list.data();
+    return [
+      {label:'Помилка', tone:'error', count:alerts.filter(a => a.severity === 'error' && a.state !== 'resolved').length},
+      {label:'Попередження', tone:'warning', count:alerts.filter(a => a.severity === 'warning' && a.state !== 'resolved').length},
+      {label:'Завершені', tone:'neutral', count:alerts.filter(a => a.state === 'resolved').length},
+    ];
+  }
   private pollTimer: Subscription | null = null;
 
   constructor(private ops: OperationsApiService, private toast: ToastService) {}

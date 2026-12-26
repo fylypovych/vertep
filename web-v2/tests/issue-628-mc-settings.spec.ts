@@ -123,6 +123,8 @@ test('canonical MC auth routes expose the palette on the root without changing g
   await page.goto('/setup');
   await expect(page.locator('app-setup h1')).toBeVisible();
   await expect(page.locator('html')).toHaveAttribute('data-vertep-mc-theme', 'light');
+  await expect(page.locator('app-mc-nav-rail')).toHaveCount(0);
+  await expect(page.locator('html')).toHaveAttribute('data-vertep-ui-layout', 'mc');
 });
 
 test('Character Engine extension relays status and the module-wide mode and follows both MC themes', async ({ page }) => {
@@ -167,4 +169,10 @@ test('Character Engine extension relays status and the module-wide mode and foll
   await page.getByTestId('mc-theme-light').click();
   await expect(root).toHaveCSS('color-scheme', 'light');
   await expect(body).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+  await page.getByTestId('mc-theme-toggle').click();
+  await page.getByTestId('mc-layout-glass').click();
+  await expect(root).toHaveAttribute('data-mc-layout', 'glass');
+  await expect(body).not.toHaveCSS('background-image', 'none');
+  await expect(advanced).toBeChecked();
+  expect(writes).toEqual([{ mode: 'advanced', expected_epoch: 1 }]);
 });

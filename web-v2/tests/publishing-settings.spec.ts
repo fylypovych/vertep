@@ -23,7 +23,10 @@ test('адмін зберігає параметри публікації й б�
   const saved: unknown[] = [];
   await mockApi(page, 'admin', saved);
   await page.goto('/settings');
-  await page.locator("a[href='/settings?tab=publishing']").click();
+  const nav = page.locator('#mc-navigation');
+  const publishing = nav.locator("a[href='/mc/settings?tab=publishing']");
+  if (!(await publishing.isVisible())) await nav.getByRole('button', { name: 'Загальне', exact: true }).click();
+  await publishing.click();
   await expect(page.getByTestId('publishing-public-url')).toHaveValue('https://old.example', { timeout: 20000 });
   // var.0.0.4.86: the Telegram channel is set per brand, not here.
   await expect(page.getByTestId('publishing-telegram-channel')).toHaveCount(0);

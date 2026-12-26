@@ -14,7 +14,6 @@ export const modulePageGuard: CanActivateFn = (route: ActivatedRouteSnapshot) =>
   return inject(ModulesApiService).navigation().pipe(map(items => {
     if (items.some(item => item.path === page)) return true;
     toast.show(i18n.t('Модуль вимкнено: ця сторінка працює лише з активним модулем'), 'error');
-    const panel = route.pathFromRoot.find(part => ['v3', 'mc'].includes(part.routeConfig?.path ?? ''));
-    return router.createUrlTree(['/' + (panel?.routeConfig?.path ?? '')]);
+    return router.createUrlTree(['/mc']);
   }));
 };

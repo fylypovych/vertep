@@ -14,11 +14,11 @@ import { CharactersController } from '../../characters/characters.controller';
   template: `
     <div class="panel-page space-y-3" data-testid="characters-page">
       <div class="panel-page-heading flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <p class="text-xs font-semibold uppercase tracking-wider">{{ 'Студія' | t }}</p>
-          <h3 class="text-base font-semibold">{{ 'Персонажі' | t }}</h3>
+        <div class="min-w-0">
+          <h1 class="text-xl font-semibold text-foreground">{{ 'Персонажі' | t }}</h1>
+          <p class="text-sm text-muted-foreground">{{ 'Керування персонажами та їхніми профілями' | t }}</p>
         </div>
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2">
           @if (policy.can('admin_module_migrate').allowed) {
             <button (click)="runMigration()" data-testid="migrate-characters-button" class="rounded-md border border-border bg-secondary px-2 py-1.5 text-sm text-foreground">{{ 'Міграція' | t }}</button>
           }
@@ -74,11 +74,11 @@ import { CharactersController } from '../../characters/characters.controller';
       } @else if (error()) {
         <app-error-state [message]="error()!" (retry)="loadCharacters()" />
       } @else {
-        <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 md:p-4">
+        <div class="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
           @for (character of pagedCharacters; track character.id) {
             <article class="panel-page-card rounded-xl border border-border bg-card overflow-hidden flex flex-col" [attr.data-testid]="'character-card-' + character.id">
-              <div class="p-3 md:p-4 flex items-start gap-4 flex-1">
-                <div class="w-14 h-14 rounded-2xl overflow-hidden flex items-center justify-center text-base font-bold flex-shrink-0 border"
+              <div class="flex min-w-0 flex-col gap-3 p-3 md:p-4 sm:flex-row sm:items-start flex-1">
+                <div class="flex h-28 w-full shrink-0 items-center justify-center overflow-hidden rounded-xl border text-2xl font-bold sm:h-24 sm:w-24"
                      style="background-color: hsl(var(--warning) / 0.14); border-color: hsl(var(--border)); color: var(--mc-text-warning)">
                   @let avatar = avatarFor(character);
                   @if (avatar && !failedAvatars.has(avatar)) {
@@ -88,8 +88,8 @@ import { CharactersController } from '../../characters/characters.controller';
                   }
                 </div>
                 <div class="min-w-0 flex-1">
-                  <div class="flex items-start justify-between gap-2">
-                    <a [routerLink]="[panel + '/characters', character.id]" class="text-base font-semibold truncate hover:underline">{{ character.name }}</a>
+                  <div class="flex min-w-0 flex-wrap items-start justify-between gap-2">
+                    <a [routerLink]="[panel + '/characters', character.id]" class="min-w-0 break-words text-base font-semibold hover:underline">{{ character.name }}</a>
                     @let active = isActive(character);
                     <span class="px-2 py-0.5 rounded-full text-[11px] font-medium flex-shrink-0"
                           data-testid="character-card-status"
@@ -110,7 +110,7 @@ import { CharactersController } from '../../characters/characters.controller';
                   </div>
                 </div>
               </div>
-              <div class="px-5 py-3 border-t flex flex-nowrap items-center gap-x-3 text-xs font-medium whitespace-nowrap"
+              <div class="flex flex-wrap items-center gap-3 border-t px-4 py-3 text-xs font-medium"
                    style="border-color: hsl(var(--border)); background-color: hsl(var(--secondary))">
                 <a [routerLink]="[panel + '/characters', character.id]" class="font-semibold hover:underline mr-auto" data-testid="edit-character-button">{{ 'Редагувати' | t }}</a>
                 @if (character.active !== false) {

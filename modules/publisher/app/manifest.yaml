@@ -4,7 +4,7 @@
 schema_version: "2.0"
 name: publisher
 module_id: publisher
-version: "0.0.4.4"
+version: "0.0.4.5"
 kind: application
 label: Публікація
 core_compatibility: {min: "0.0.6.9"}
@@ -35,7 +35,7 @@ ui:
   navigation:
     - {id: publisher, label: "Опубліковане", route: "/published", group: content}
   files:
-    index.html: "3fcb574febfd8f1eb08f36dd5d275d1274d1ffb44c8ac7f20a64530ba7bb82e1"
+    index.html: "c9ea755f361e5dd87d7a77164278e012ac69d02651427a7106537b75bea6a70e"
 permissions:
   - publishing.read
   - publishing.publish

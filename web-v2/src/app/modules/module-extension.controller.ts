@@ -34,6 +34,7 @@ export abstract class ModuleExtensionController implements OnInit, OnDestroy {
               private http: HttpClient) {
     afterRenderEffect(() => {
       this.theme.theme();
+      this.theme.layout();
       this.syncTheme();
     });
   }
@@ -45,7 +46,8 @@ export abstract class ModuleExtensionController implements OnInit, OnDestroy {
     const styles = getComputedStyle(shell);
     const tokens = Object.fromEntries(MODULE_THEME_TOKENS.map(name =>
       [name, styles.getPropertyValue('--' + name).trim()]));
-    frame.contentWindow.postMessage({ type: 'vertep-module-theme', tokens }, '*');
+    frame.contentWindow.postMessage({ type: 'vertep-module-theme', tokens,
+      layout: this.theme.layout(), palette: this.theme.theme() }, '*');
   }
 
   ngOnInit(): void {

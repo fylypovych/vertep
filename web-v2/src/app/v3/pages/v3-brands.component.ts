@@ -246,7 +246,13 @@ export class V3BrandsComponent implements OnInit {
 
     this.resources.brands().subscribe({
       next: brands => {
-        this.brands.set(Array.isArray(brands) ? brands : []);
+        if (!Array.isArray(brands)) {
+          this.brands.set([]);
+          this.error.set('Не вдалося завантажити бренди');
+          this.loading.set(false);
+          return;
+        }
+        this.brands.set(brands);
         brands.forEach(b => this.loadChannels(b.id));
         this.loading.set(false);
       },
@@ -272,7 +278,10 @@ export class V3BrandsComponent implements OnInit {
     this.usersState.run(() => this.http.get<{ users: AccessUserSummary[] }>(`${this.base.url}/settings/users`, {
       headers: this.base.headers(),
       context: new HttpContext().set(BACKGROUND_REQUEST, true),
-    }).pipe(map(res => res.users)), 'Не вдалося завантажити модераторів');
+    }).pipe(map(res => {
+      if (!Array.isArray(res?.users)) throw new Error('Не вдалося завантажити модераторів');
+      return res.users;
+    })), 'Не вдалося завантажити модераторів');
   }
 
   loadChannels(brandId: string): void {
@@ -360,6 +369,7 @@ export class V3BrandsComponent implements OnInit {
   }
 
   moderatorsForBrand(brandId: string): MemberListItem[] {
+    if (!this.isAdmin() || !this.usersState.ready()) return [];
     return this.users()
       .filter(u => u.role === 'moderator' && Array.isArray(u.brands) && u.brands.includes(brandId))
       .map(u => ({
@@ -375,11 +385,12 @@ export class V3BrandsComponent implements OnInit {
   }
 
   moderatorCandidates(brandId: string): AccessUserSummary[] {
+    if (!this.isAdmin() || !this.usersState.ready()) return [];
     return this.users().filter(u => u.role === 'moderator' && u.editable !== false && !(u.brands || []).includes(brandId));
   }
 
   addModerator(brandId: string, username: string): void {
-    const user = this.users().find(u => u.user === username);
+    const user = this.moderatorCandidates(brandId).find(u => u.user === username);
     if (!user) return;
     const brands = [...new Set([...(user.brands || []), brandId])].sort();
     this.http.put<AccessUserSummary>(`${this.base.url}/settings/users/${encodeURIComponent(username)}`, { brands }, { headers: this.base.headers() }).subscribe({

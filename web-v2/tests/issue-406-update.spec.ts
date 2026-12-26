@@ -23,20 +23,20 @@ test('активне оновлення опитується, а таймер х
   await page.clock.install();
   await mockApi(page, counts);
   await page.goto('/settings?tab=update');
-  await expect(page.getByTestId('update-promote-canary')).toBeVisible({ timeout: 20000 });
+  await expect(page.getByTestId('update-progress')).toBeVisible({ timeout: 20000 });
   const updates = counts['/api/system/update'];
   const statuses = counts['/api/status'];
   await page.clock.runFor(31_000);
   await expect.poll(() => counts['/api/system/update']).toBeGreaterThan(updates);
-  // Header timer asks twice: its own label and the policy.
-  await expect.poll(() => counts['/api/status']).toBeGreaterThanOrEqual(statuses + 2);
+  // One authoritative header poll also refreshes the policy (no duplicate request).
+  await expect.poll(() => counts['/api/status']).toBeGreaterThanOrEqual(statuses + 1);
 });
 
 test('дія canary виконується лише після підтвердження', async ({ page }) => {
   const posts: string[] = [];
   await mockApi(page, {});
   page.on('request', (request: any) => { if (request.method() === 'POST' && request.url().includes('rolling')) posts.push(request.url()); });
-  await page.goto('/settings?tab=update');
+  await page.goto('/mc/settings?tab=rolling-update');
   await page.getByTestId('update-rollback-canary').click();
   await expect(page.locator('#confirm-title')).toContainText('Відкотити canary');
   expect(posts).toEqual([]);

@@ -26,7 +26,7 @@ async function mock(page: any, role = 'admin') {
 
 test('список job має редагування, паузу, продовження та скасування за станом', async ({ page }) => {
   const calls = await mock(page);
-  await page.goto('/jobs');
+  await page.goto('/mc/jobs');
   const running = page.locator('tr', { hasText: 'running' });
   await expect(running.getByTestId('list-edit-job')).toBeEnabled({ timeout: 20000 });
   await expect(running.getByTestId('list-pause-job')).toBeVisible();
@@ -48,7 +48,7 @@ test('список job має редагування, паузу, продовж
 test('редагування зі списку відкриває форму job', async ({ page }) => {
   await mock(page);
   await page.route('**/api/jobs/running', (route: any) => route.fulfill({ json: { ...base, job_id: 'running', status: 'SCRIPT_GENERATING' } }));
-  await page.goto('/jobs');
+  await page.goto('/mc/jobs');
   await page.locator('tr', { hasText: 'running' }).getByTestId('list-edit-job').click({ timeout: 20000 });
   await expect(page).toHaveURL(/\/jobs\/running\?edit=1/);
   await expect(page.getByTestId('edit-job-button')).toHaveCount(0, { timeout: 20000 });
@@ -56,7 +56,7 @@ test('редагування зі списку відкриває форму job
 
 test('модератор бачить дії вимкненими', async ({ page }) => {
   await mock(page, 'moderator');
-  await page.goto('/jobs');
+  await page.goto('/mc/jobs');
   const running = page.locator('tr', { hasText: 'running' });
   await expect(running.getByTestId('list-edit-job')).toBeDisabled({ timeout: 20000 });
   await expect(running.getByTestId('list-pause-job')).toBeDisabled();

@@ -1,7 +1,7 @@
 <div class="space-y-6" data-testid="settings-security">
     @if (part !== 'certificates') {
     <div class="mc-settings-surface bg-card rounded-xl border">
-      <h3 class="text-lg font-semibold mb-4">{{ 'Безпека' | t }}</h3>
+      <h3 class="text-base font-semibold mb-4">{{ 'Перевірка безпеки системи' | t }}</h3>
       <app-loading-state *ngIf="loading()" />
       <div *ngIf="secCheck() as check">
         <p class="font-medium" [class.text-success]="check.ok" [class.text-warning]="!check.ok"
@@ -56,7 +56,18 @@
     }
     @if (part !== 'check') {
     <div class="mc-settings-surface bg-card rounded-xl border">
-      <h3 class="text-lg font-semibold mb-4">{{ 'Сертифікати' | t }}</h3>
+      <h3 class="text-base font-semibold mb-4">{{ 'Сертифікат системи' | t }}</h3>
+      @if (secCheck()?.checks?.certificates; as certs) {
+        <div class="mc-settings-adaptive-grid mb-4" data-testid="certificates-summary">
+          @for (cert of certs | keyvalue; track cert.key) {
+            <div class="mc-settings-subcard min-w-0">
+              <p class="text-xs text-muted-foreground">{{ certName(cert.key) | t }}</p>
+              <p class="font-semibold mt-1">{{ label(cert.value.status) | t }}</p>
+              @if (cert.value.expires_at) { <p class="text-xs text-muted-foreground mt-1">{{ formatDate(cert.value.expires_at) }}</p> }
+            </div>
+          }
+        </div>
+      }
       <app-loading-state *ngIf="certLoading()" />
       <app-error-state *ngIf="certError()" [message]="certError()!" />
       <dl *ngIf="certificates()" class="text-sm grid grid-cols-1 sm:grid-cols-[12rem_1fr] gap-x-4 gap-y-1 mb-3" data-testid="certificate-info">

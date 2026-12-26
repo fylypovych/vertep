@@ -60,6 +60,11 @@ export class SetupComponent implements OnInit, OnDestroy {
   private readonly uiVersion = inject(UiVersionService);
   readonly isMc = computed(() => this.uiVersion.version() === 'mc');
   readonly steps = Array.from({ length: LAST_STEP + 1 }, (_, index) => index);
+  readonly stepLabels = [
+    'Встановлення: CORE або вузол', 'Назва інсталяції', 'Адміністратор', 'Секрети',
+    'Обладнання', 'AI Backend', 'Telegram-бот', 'Перевірка вузла',
+    'Підсумок налаштувань', 'Ключ резервних копій', 'Підсумок першого запуску',
+  ] as const;
   readonly healthStep = HEALTH_STEP;
   readonly manifestStep = MANIFEST_STEP;
   readonly backupKeyStep = BACKUP_KEY_STEP;

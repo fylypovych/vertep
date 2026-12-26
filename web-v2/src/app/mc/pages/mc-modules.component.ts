@@ -1,4 +1,6 @@
-import { Component } from '@angular/core';
+import { Component, signal } from '@angular/core';
+import { FormsModule } from '@angular/forms';
+import { RouterLink } from '@angular/router';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { CommonModule } from '@angular/common';
 import { ModuleManagementController } from '../../modules/module-management.controller';
@@ -6,12 +8,14 @@ import { ModuleManagementController } from '../../modules/module-management.cont
 @Component({
   selector: 'app-mc-modules',
   standalone: true,
-  imports: [CommonModule, TPipe],
+  imports: [CommonModule, TPipe, FormsModule, RouterLink],
   template: `
   <div class="mc-modules-grid space-y-3" data-testid="module-management">
-    <div class="border-b border-border pb-3">
-      <h1 class="text-base font-semibold text-foreground ">{{ 'Модулі' | t }}</h1>
+    <div class="flex flex-wrap gap-3 justify-between items-center">
       <p class="text-sm text-muted-foreground">{{ 'Порядок для кожного модуля: встановити → розмістити на вузлі → погодити права → вузол запускає модуль → активувати. Вузол без потрібних ресурсів показує причину й не приймає модуль.' | t }}</p>
+      @if (isAdmin()) {
+        <a routerLink="/mc/settings" [queryParams]="{tab:'update'}" class="rounded-lg border border-border bg-card px-3 py-2 text-sm font-medium">{{ 'Перевірити оновлення' | t }}</a>
+      }
     </div>
     @if (error()) { <div class="rounded-lg border border-destructive mc-health-error-surface p-3 text-sm text-destructive" role="alert" data-testid="module-error">{{ error() }}</div> }
     @if (core(); as runtime) {
@@ -23,8 +27,25 @@ import { ModuleManagementController } from '../../modules/module-management.cont
         </div>
       }
     }
+    @if (modules().length) {
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-3" data-testid="module-summary">
+        @for (stat of summary(); track stat.label) {
+          <section class="bg-card border border-border rounded-xl p-3">
+            <p class="text-xs text-muted-foreground">{{ stat.label | t }}</p>
+            <p class="mt-1 text-2xl font-bold">{{ stat.count }}</p>
+          </section>
+        }
+      </div>
+    }
+    <div class="bg-card border border-border rounded-xl p-3 flex flex-wrap items-center gap-2">
+      <label class="sr-only" for="module-search">{{ 'Пошук' | t }}</label>
+      <input id="module-search" type="search" [ngModel]="search()" (ngModelChange)="search.set($event)" [placeholder]="'Пошук' | t" class="px-3 py-2 w-full max-w-sm min-w-0 bg-background border border-border rounded-lg text-sm">
+      @for (item of filters; track item.value) {
+        <button type="button" class="rounded-lg border border-border px-3 py-1.5 text-sm" [class.bg-primary]="filter() === item.value" [class.text-primary-foreground]="filter() === item.value" [attr.aria-pressed]="filter() === item.value" (click)="filter.set(item.value)">{{ item.label | t }}</button>
+      }
+    </div>
     <div class="grid gap-3 lg:grid-cols-2 2xl:grid-cols-3 items-start" data-testid="module-grid">
-    @for (module of modules(); track module.module_id) {
+    @for (module of visibleModules(); track module.module_id) {
       <section class="bg-card  rounded-xl border border-border  p-4 space-y-3" [attr.data-testid]="'module-' + module.module_id">
         <div class="flex flex-wrap items-center gap-2">
           <h2 class="text-lg font-semibold">{{ module.label | t }}</h2>
@@ -153,4 +174,23 @@ import { ModuleManagementController } from '../../modules/module-management.cont
     </div>
   </div>`,
 })
-export class McModulesComponent extends ModuleManagementController {}
+export class McModulesComponent extends ModuleManagementController {
+  readonly search = signal('');
+  readonly filter = signal<string>('all');
+  readonly filters = [
+    {value:'all',label:'Усі'}, {value:'installed',label:'Встановлені'}, {value:'available',label:'Доступні'},
+  ];
+  visibleModules() {
+    const term = this.search().trim().toLocaleLowerCase();
+    return this.modules().filter(m => (this.filter() === 'all' || (this.filter() === 'installed' ? m.state !== 'NOT_INSTALLED' : m.state === 'NOT_INSTALLED')) &&
+      (!term || m.module_id.toLocaleLowerCase().includes(term) || m.label.toLocaleLowerCase().includes(term)));
+  }
+  summary() {
+    const modules = this.modules();
+    return [
+      {label:'Встановлено',count:modules.filter(m => m.state !== 'NOT_INSTALLED').length},
+      {label:'Активний',count:modules.filter(m => m.state === 'ACTIVE').length},
+      {label:'Доступні',count:modules.filter(m => m.state === 'NOT_INSTALLED').length},
+    ];
+  }
+}

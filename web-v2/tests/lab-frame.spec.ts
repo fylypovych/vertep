@@ -18,7 +18,7 @@ for (const path of ['/lab', '/v3/lab']) {
     await expect(frame).toHaveAttribute('src', 'https://lab.example:8444/#vertep_identity=abc.def');
     await expect(page.getByTestId('lab-open-separately'))
       .toHaveAttribute('href', '/api/lab/login?return_to=' + encodeURIComponent('https://lab.example:8444/'));
-    await expect(page).toHaveURL(new RegExp(path.replace('/', '\\/') + '$'));  // Vertep stays, no redirect away
+    await expect(page).toHaveURL(/\/mc\/lab$/);  // Legacy URL resolves to the same Vertep frame, never outside the shell
   });
 }
 

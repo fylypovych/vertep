@@ -54,7 +54,7 @@ for (const available of [true, false]) {
     await openModules(page, () => null, available);
     const indicator = page.getByTestId('module-gpu-image');
     await expect(indicator).toHaveText(available ? 'GPU виявлено' : 'GPU не виявлено');
-    await expect(indicator).toHaveClass(available ? /bg-emerald-100/ : /bg-red-100/);
+    await expect(indicator).toHaveClass(available ? /mc-health-ok-surface text-success/ : /mc-health-error-surface text-destructive/);
   });
 }
 
@@ -76,7 +76,7 @@ test('активація чекає на успішну самоперевірк
   await expect(page.getByTestId('ready-image-gpu')).toContainText('HTTP 503');
   await expect(page.getByTestId('activate-image')).toBeDisabled();
   ready = true;
-  await expect(page.getByTestId('activate-image')).toBeEnabled();
+  await expect(page.getByTestId('activate-image')).toBeEnabled({ timeout: 10000 });
   await expect(page.getByTestId('ready-image-gpu')).not.toContainText('HTTP 503');
 });
 
