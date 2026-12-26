@@ -14,7 +14,7 @@ from tests.test_monitoring_browser_e2e import ROOT
 
 CASES = [
     ("jobs", "/jobs", "jobs-page", "**/api/jobs?*", "app-loading-state", "app-error-state", "Повторити"),
-    ("queue", "/queue", "queue-page", "**/api/tasks/queue", ".animate-pulse", "[data-testid='queue-error']", "Оновити"),
+    ("queue", "/queue", "queue-page", "**/api/tasks/queue", "[role='status']", "[data-testid='queue-error']", "Оновити"),
     ("fleet", "/workers", "workers-page", "**/api/workers", "app-loading-state", "app-error-state", "Повторити"),
     ("dashboard", "/", "dashboard", "**/api/workers", "app-loading-state", "app-error-state", "Повторити"),
     ("settings", "/settings", "settings-system-info", "**/api/status", "app-loading-state", "app-error-state", "Повторити"),
@@ -35,6 +35,9 @@ def test_read_loading_failure_retry_without_mutation(
     page.goto(core["url"] + path)
     view = page.get_by_test_id(testid)
     expect(view.locator(loading).first).to_be_visible(timeout=20000)
+    if name == "queue":
+        # Mission Control's queue exposes the loading state as accessible text.
+        expect(view.get_by_role("status")).to_have_text("Завантаження...")
     # Actual network failure, no fabricated response or orchestration result.
     fault["active"] = True
     for route in list(pending):
@@ -42,12 +45,19 @@ def test_read_loading_failure_retry_without_mutation(
     expect(view.locator(error).first).to_be_visible(timeout=20000)
     page.unroute(endpoint)
     with page.expect_response(lambda response: fnmatch.fnmatch(response.url, endpoint)
-                              and response.request.method == "GET"):
+                              and response.request.method == "GET") as retried:
         view.get_by_role("button", name=retry, exact=True).first.click()
+    assert retried.value.ok, retried.value.text()
     expect(view.locator(loading).first).not_to_be_visible(timeout=30000)
     expect(view.locator(error).first).not_to_be_visible(timeout=30000)
     if name == "jobs":
         expect(view.get_by_test_id("jobs-empty")).to_be_visible()
+    elif name == "queue":
+        expect(view.get_by_role("navigation", name="Черга виконання")).to_be_visible()
+        for href in ("#mc-queue-scheduled", "#mc-queue-ready", "#mc-queue-inflight", "#mc-queue-dead-letter"):
+            metric = view.locator(f'a[href="{href}"]')
+            expect(metric.locator("strong")).to_have_text("0")
+            expect(view.locator(href).get_by_text("Черга порожня", exact=True)).to_be_visible()
     elif name == "fleet":
         expect(view.get_by_test_id("workers-empty")).to_be_visible()
     elif name == "alerts":

@@ -238,7 +238,10 @@ def browser(core):
 def _open_job(browser, job_id: str):
     page = browser["page"]
     page.goto(f"{browser['url']}/jobs/{job_id}")
-    expect(page.get_by_test_id("job-detail-page")).to_be_visible()
+    expect(page).to_have_url(f"{browser['url']}/mc/jobs/{job_id}")
+    detail = page.get_by_test_id("mc-job-detail")
+    expect(detail).to_be_visible()
+    expect(detail).to_contain_text(f"ID: {job_id}")
     return page
 
 
@@ -561,6 +564,18 @@ def test_photo_post_import_uses_real_api_and_schedules_hundred(tmp_path, monkeyp
             })
             page.get_by_test_id("photo-preview").click()
             expect(page.get_by_test_id("photo-preview-row")).to_have_count(100)
+            preview_result = page.get_by_test_id("photo-preview-result")
+
+            def expect_preview_counts(ready, duplicates, errors):
+                # The redesigned preview shows separate label/value cards, not
+                # one colon-delimited summary line.
+                for label, count in (("Готові", ready), ("Дублікати", duplicates), ("Помилки", errors)):
+                    card = preview_result.locator("section").filter(
+                        has=page.get_by_text(label, exact=True))
+                    expect(card).to_be_visible()
+                    expect(card.locator("strong")).to_have_text(str(count))
+
+            expect_preview_counts(100, 0, 0)
             assert replies[base + "/import/preview"]["ready_count"] == 100
             assert replies[base + "/import/preview"]["draft_ids"] == []
             assert photo_posts._posts().list(brand_id) == []
@@ -582,7 +597,16 @@ def test_photo_post_import_uses_real_api_and_schedules_hundred(tmp_path, monkeyp
             assert all(p["scheduled_at"] and len(p["channels"]) == 2 for p in persisted)
 
             page.get_by_test_id("photo-preview").click()
-            expect(page.get_by_test_id("photo-preview-result")).to_contain_text("Дублікати: 100")
+            expect_preview_counts(0, 100, 0)
+            expect(preview_result.get_by_test_id("photo-preview-row")).to_have_count(100)
+            result = replies[base + "/import/preview"]
+            assert result["ready_count"] == 0
+            assert result["duplicate_count"] == 100
+            assert result["error_count"] == 0
+            assert result["committed"] is False
+            assert result["draft_ids"] == []
+            assert len(result["rows"]) == 100
+            assert all(row["status"] == "duplicate" for row in result["rows"])
             expect(page.get_by_test_id("photo-commit")).to_be_disabled()
             expect(page.get_by_test_id("photo-post")).to_have_count(100)
-            assert len(photo_posts._posts().list(brand_id)) == 100
+            assert photo_posts._posts().list(brand_id) == persisted

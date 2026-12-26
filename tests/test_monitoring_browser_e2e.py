@@ -195,7 +195,7 @@ def test_actual_logs_cursor_entity_and_empty(monitoring_core, monitoring_page):
     assert older.value.ok
     expect(page.get_by_test_id("logs-table").locator("tbody tr")).to_have_count(205)
     page.get_by_test_id("logs-table").get_by_role("link", name=NODE, exact=True).first.click()
-    expect(page).to_have_url(core["url"] + "/workers/" + NODE)
+    expect(page).to_have_url(core["url"] + "/mc/workers/" + NODE)
     expect(page.get_by_test_id("worker-detail-page").get_by_role("heading", name=NODE, exact=True)).to_be_visible()
     page.goto(core["url"] + "/logs")
     page.locator('input[name="nodeName"]').fill("missing-disposable-node")
