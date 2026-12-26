@@ -93,7 +93,7 @@ import { V3ProfileController } from '../../v3/pages/v3-profile.controller';
           }
 
           <div class="flex justify-end pt-2">
-            <button type="submit" class="rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground disabled:opacity-50" [disabled]="accountForm.invalid || accountSaving()" [attr.data-testid]="tid('account-save')">
+            <button type="submit" class="rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground disabled:opacity-50" [disabled]="!profile() || accountForm.disabled || accountForm.invalid || accountSaving()" [attr.data-testid]="tid('account-save')">
               {{ (accountSaving() ? 'Збереження...' : 'Зберегти') | t }}
             </button>
           </div>

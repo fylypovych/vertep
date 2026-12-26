@@ -170,6 +170,47 @@ def test_browser_session_profile_csrf_logout_in_restricted_mode(access_backend, 
         context.close()
 
 
+def test_browser_profile_waits_for_current_account_before_editing(access_backend):
+    """The real profile GET must finish before edits can be lost to initialization."""
+    set_system_state(SystemState.READ_ONLY, "session Browser acceptance")
+    context, page = access_backend["login"]("admin")
+    pending = []
+    session_reads = 0
+
+    def hold_profile_request(route):
+        nonlocal session_reads
+        # First GET authenticates the router. Delay subsequent GET network requests
+        # until the profile renders; release them unchanged to the real CORE.
+        if route.request.method == "GET":
+            session_reads += 1
+            if session_reads > 1:
+                pending.append(route)
+                return
+        route.continue_()
+
+    page.route("**/api/session", hold_profile_request)
+    try:
+        page.goto(access_backend["url"] + "/profile")
+        expect(page.get_by_test_id("profile-page")).to_be_visible()
+        name = page.get_by_test_id("display-name-input")
+        save = page.get_by_test_id("account-save")
+        assert pending, "the actual profile request was not held"
+        expect(name).to_be_disabled()
+        expect(page.get_by_test_id("email-input")).to_be_disabled()
+        expect(save).to_be_disabled()
+        for route in pending:
+            route.continue_()
+        page.unroute("**/api/session", hold_profile_request)
+        expect(name).to_be_enabled()
+        name.fill("Перевірений користувач")
+        with page.expect_response(lambda r: r.url.endswith("/api/session/profile") and r.request.method == "PUT") as saved:
+            save.click()
+        assert saved.value.status == 200 and saved.value.json()["display_name"] == "Перевірений користувач"
+        assert json.loads(browser_request(page, "GET", "/api/session")["body"])["display_name"] == "Перевірений користувач"
+    finally:
+        context.close()
+
+
 def test_unknown_backend_record_is_visible_and_does_not_grant_writes(access_backend):
     set_system_state(SystemState.NORMAL, "unknown precondition")
     _path().write_text('{"state":"FUTURE_UNKNOWN_MODE"}', encoding="utf-8")

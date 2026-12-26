@@ -593,6 +593,7 @@ export const EN: Record<string, string> = {
   "Закрити": "Close",
   "Залиште порожнім, щоб використовувати IP-адресу. Домен дозволить налаштувати HTTPS-сертифікат.": "Leave empty to use the IP address. A domain lets you set up an HTTPS certificate.",
   "Запитати правки": "Request changes",
+  "Заплановано": "Scheduled",
   "Заплановано на": "Scheduled for",
   "Запланувати": "Schedule",
   "Запросити правки": "Request changes",

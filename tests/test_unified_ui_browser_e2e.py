@@ -7,8 +7,10 @@ mutation acceptance tests still exercise the deeper product workflows.
 import re
 
 import pytest
-from playwright.sync_api import expect
 
+# Reuse the optional browser dependency gate: collection skips locally without
+# Playwright and fails in dedicated Browser E2E CI when it is required.
+from tests.test_media_browser_e2e import expect
 from tests.test_core_access_browser_e2e import access_backend  # noqa: F401
 from tests.test_system_state_mutation_matrix import actual_backend  # noqa: F401
 

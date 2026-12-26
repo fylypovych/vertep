@@ -2763,7 +2763,7 @@ def test_real_backend_admin_profile_password_logout_roundtrip():
         try:
             _ui_login(page, ADMIN_USER, ADMIN_PASSWORD)
             expect(page.get_by_text("Адмін", exact=True)).to_be_visible(timeout=20000)
-            expect(page.locator("nav").first.get_by_text("Налаштування", exact=True)).to_be_visible()
+            expect(page.locator("#mc-navigation").get_by_role("button", name="Налаштування", exact=True)).to_be_visible()
 
             # Профіль показує серверну identity, а не локальні припущення.
             page.goto(f"{BASE_URL}/profile")
@@ -2775,8 +2775,10 @@ def test_real_backend_admin_profile_password_logout_roundtrip():
             # Поля імені/email зберігаються на сервері й лишаються після reload.
             page.get_by_test_id("display-name-input").fill(display_name)
             page.get_by_test_id("email-input").fill(email)
-            page.get_by_test_id("account-save").click()
-            page.wait_for_timeout(500)
+            with page.expect_response(lambda response: response.url.endswith("/api/session/profile") and response.request.method == "PUT") as saved:
+                page.get_by_test_id("account-save").click()
+            assert saved.value.status == 200
+            expect(page.get_by_role("status", name="Сповіщення")).to_contain_text("Профіль збережено")
             page.reload()
             expect(page.get_by_test_id("display-name-input")).to_have_value(display_name)
             expect(page.get_by_test_id("email-input")).to_have_value(email)
@@ -2797,8 +2799,10 @@ def test_real_backend_admin_profile_password_logout_roundtrip():
             page.get_by_test_id("old-password-input").fill(ADMIN_PASSWORD)
             page.get_by_test_id("new-password-input").fill(ROTATED_ADMIN_PASSWORD)
             page.get_by_test_id("confirm-password-input").fill(ROTATED_ADMIN_PASSWORD)
-            page.get_by_test_id("password-save").click()
-            page.wait_for_timeout(800)
+            with page.expect_response(lambda response: response.url.endswith("/api/session/password") and response.request.method == "PUT") as changed:
+                page.get_by_test_id("password-save").click()
+            assert changed.value.status == 200
+            expect(page.get_by_test_id("new-password-input")).to_have_value("")
 
             _ui_logout(page)
             expect(page.get_by_role("heading", name="Вхід")).to_be_visible()
@@ -2812,8 +2816,15 @@ def test_real_backend_admin_profile_password_logout_roundtrip():
         finally:
             # Середовище повертається до початкового пароля, тест не залишає
             # змінених облікових даних для наступних прогонів.
-            _restore_admin_password(browser)
-            browser.close()
+            primary_error = sys.exc_info()[1]
+            try:
+                _restore_admin_password(browser)
+            except Exception as cleanup_error:
+                if primary_error is None:
+                    raise
+                primary_error.add_note(f"Password cleanup also failed: {cleanup_error}")
+            finally:
+                browser.close()
 
 
 def _restore_admin_password(browser):
@@ -2822,18 +2833,25 @@ def _restore_admin_password(browser):
     context = browser.new_context()
     page = context.new_page()
     try:
-        page.goto(f"{BASE_URL}/login")
-        page.locator("input[type='text']").fill(ADMIN_USER)
-        page.locator("input[type='password']").fill(ROTATED_ADMIN_PASSWORD)
-        page.get_by_role("button", name="Увійти").click()
-        page.wait_for_url(lambda url: "/login" not in url, timeout=20000)
+        # A failed assertion may occur before rotation. Verify the configured
+        # password first so cleanup cannot hide the actual failing assertion.
+        original = base64.b64encode(f"{ADMIN_USER}:{ADMIN_PASSWORD}".encode()).decode()
+        response = context.request.post(f"{BASE_URL}/api/session", headers={"Authorization": f"Basic {original}"})
+        if response.status == 200:
+            assert response.json()["authenticated"] is True
+            return
+        assert response.status == 401, f"Unexpected cleanup login status: {response.status}"
+        _ui_login(page, ADMIN_USER, ROTATED_ADMIN_PASSWORD)
         page.goto(f"{BASE_URL}/profile")
         expect(page.get_by_test_id("password-form")).to_be_visible(timeout=20000)
         page.get_by_test_id("old-password-input").fill(ROTATED_ADMIN_PASSWORD)
         page.get_by_test_id("new-password-input").fill(ADMIN_PASSWORD)
         page.get_by_test_id("confirm-password-input").fill(ADMIN_PASSWORD)
-        page.get_by_test_id("password-save").click()
-        page.wait_for_timeout(500)
+        with page.expect_response(lambda response: response.url.endswith("/api/session/password") and response.request.method == "PUT") as restored:
+            page.get_by_test_id("password-save").click()
+        assert restored.value.status == 200
+        response = context.request.post(f"{BASE_URL}/api/session", headers={"Authorization": f"Basic {original}"})
+        assert response.status == 200 and response.json()["authenticated"] is True
     finally:
         context.close()
 
@@ -2847,7 +2865,7 @@ def test_real_backend_moderator_has_no_admin_access():
         try:
             _ui_login(page, MODERATOR_USER, MODERATOR_PASSWORD)
             expect(page.get_by_text("Модератор", exact=False).first).to_be_visible(timeout=20000)
-            expect(page.locator("nav").first.get_by_text("Налаштування", exact=True)).to_have_count(0)
+            expect(page.locator("#mc-navigation").get_by_role("button", name="Налаштування", exact=True)).to_have_count(0)
 
             body = page.request.get(f"{BASE_URL}/api/session").json()
             assert body["authenticated"] is True

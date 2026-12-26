@@ -75,6 +75,9 @@ export abstract class V3ProfileController implements OnInit {
       display_name: ['', [Validators.maxLength(80)]],
       email: ['', [Validators.email]],
     });
+    // Do not allow edits or submission of empty defaults until the real account
+    // arrives. A late initial GET must not replace a user's input or clear email.
+    this.accountForm.disable({ emitEvent: false });
     this.passwordForm = this.fb.group({
       old_password: ['', Validators.required],
       new_password: ['', [Validators.required, Validators.minLength(this.minPasswordLength())]],
@@ -91,6 +94,7 @@ export abstract class V3ProfileController implements OnInit {
         ctrl.setValidators([Validators.required, Validators.minLength(p.password_policy.min_length)]);
         ctrl.updateValueAndValidity();
         this.accountForm.patchValue({ display_name: p.display_name ?? '', email: p.email ?? '' });
+        this.accountForm.enable();
       },
       error: err => this.toast.show(err?.message || 'Не вдалося завантажити профіль', 'error'),
     });
@@ -101,7 +105,7 @@ export abstract class V3ProfileController implements OnInit {
   }
 
   saveAccount(): void {
-    if (this.accountForm.invalid) return;
+    if (this.accountForm.disabled || this.accountForm.invalid || this.accountSaving()) return;
     this.accountSaving.set(true);
     this.accountError.set(null);
     const payload: UpdateProfileRequest = {

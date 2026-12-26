@@ -84,6 +84,10 @@ def test_browser_restore_runs_through_real_core_and_backup_service(
                 f"script failures: {script_failures}; page: {page.locator('body').inner_text()[:1500]}"
             ) from error
 
+        # Mission Control also announces the system state via a separate status region.
+        # Inspect the notifications region for the result of the restore operation.
+        notifications = page.get_by_role("status", name="Сповіщення", exact=True)
+
         # A damaged archive: both real processes refuse it, the user sees the error and
         # nothing is restored. The intact archive then restores on a retry from the UI.
         archive = backup_process["root"] / "backups" / f"{sid}.vtbackup"
@@ -94,7 +98,7 @@ def test_browser_restore_runs_through_real_core_and_backup_service(
             page.get_by_role("button", name="Підтвердити").click()
         assert refused.value.status >= 400, refused.value.text()
         expect(page.get_by_test_id("backup-restore-error")).to_contain_text("409")
-        expect(page.get_by_role("status")).not_to_contain_text("Відновлення завершено")
+        expect(notifications).not_to_contain_text("Відновлення завершено")
         assert api.get(path).status_code == 404, "a refused restore changed the data"
         archive.write_bytes(pristine)
 
@@ -106,7 +110,7 @@ def test_browser_restore_runs_through_real_core_and_backup_service(
                 page.get_by_role("button", name="Підтвердити").click()
         assert challenge.value.ok, challenge.value.text()
         assert confirm.value.ok, confirm.value.text()
-        expect(page.get_by_role("status")).to_contain_text("Відновлення завершено", timeout=60000)
+        expect(notifications).to_contain_text("Відновлення завершено", timeout=60000)
         assert page_errors == [], f"pageerror: {page_errors}"
         context.close()
         browser.close()
