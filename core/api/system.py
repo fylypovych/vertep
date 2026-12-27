@@ -70,11 +70,25 @@ def recover_normal_operation():
         raise HTTPException(409, "Recovery health checks failed: " + ", ".join(failed))
     from ..first_run import default_update_state_dir
     from ..update_lease import local_update_lock
+    marker = default_update_state_dir() / "apply-transaction.json"
     try:
         with local_update_lock(default_update_state_dir()):
-            return set_system_state(SystemState.NORMAL, "Administrator confirmed healthy runtime recovery")
+            result = set_system_state(SystemState.NORMAL, "Administrator confirmed healthy runtime recovery")
+            try:
+                if json.loads(marker.read_text(encoding="utf-8"))["target_version"] == application_version():
+                    marker.unlink()  # the target runs: a later agent start must not roll it back
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
     except BlockingIOError as error:
         raise HTTPException(409, "Оновлення або відкат ще триває; дочекайтеся завершення") from error
+    if marker.exists():
+        # The agent restores the previous release first. Wake it now: the nightly check would
+        # do it hours later and lose the work accepted in between.
+        try:
+            request_update("check")
+        except (RuntimeError, FileExistsError):
+            pass
+    return result
 
 
 @router.get("/api/system/state")

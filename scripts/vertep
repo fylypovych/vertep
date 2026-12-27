@@ -2,6 +2,8 @@
 set -euo pipefail
 SCRIPT_PATH=$(readlink -f "$0")
 ROOT=$(cd "$(dirname "$SCRIPT_PATH")/.." && pwd)
+# Helpers also run from the immutable release tree: bytecode there breaks its digest.
+export PYTHONDONTWRITEBYTECODE=1
 if [[ "${1:-}" == remove ]]; then
   shift
   exec python3 "$ROOT/scripts/remove-vertep.py" --root "$ROOT" "$@"
@@ -931,8 +933,9 @@ print(plan["system_components"][0])
       # real restored table before commit; a later independent read proves
       # the committed schema is available through a new DB connection.
       # The dump also recreates the module schemas (mod_<id>); drop exactly those it holds,
-      # so a module installed after this backup keeps its data.
-      module_schemas=$(sed -nE 's/^CREATE SCHEMA (mod_[a-z0-9_]+);$/DROP SCHEMA IF EXISTS \1 CASCADE;/p' "$backup/postgres.sql")
+      # so a module installed after this backup keeps its data. pg_dump writes schemas before
+      # any COPY: stop there, or a stored text line could name another schema.
+      module_schemas=$(sed -nE '/^COPY /q; s/^CREATE SCHEMA (mod_[a-z0-9_]+);$/DROP SCHEMA IF EXISTS \1 CASCADE;/p' "$backup/postgres.sql")
       "${compose[@]}" exec -T postgres \
         psql -X -v ON_ERROR_STOP=1 --single-transaction -U vertep -d vertep \
         -c "DROP SCHEMA public CASCADE; CREATE SCHEMA public; ${module_schemas//$'\n'/ }" \

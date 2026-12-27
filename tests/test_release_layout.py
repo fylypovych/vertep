@@ -74,6 +74,10 @@ def test_resume_verifies_active_tree_and_preserves_rollback_target(tmp_path):
 
     layout.verify_active_payload(base, payload, "1.1.0")
     assert json.loads((base / ".activation.json").read_text())["previous"] == "releases/1.0.0"
+    (active / "core/__pycache__").mkdir(parents=True)
+    (active / "core/__pycache__/helper.cpython-314.pyc").write_bytes(b"host bytecode")
+    layout.verify_active_payload(base, payload, "1.1.0")
+    assert not (active / "core/__pycache__").exists()
     (active / "application.txt").write_text("different content", encoding="utf-8")
     with pytest.raises(ValueError, match="differs"):
         layout.verify_active_payload(base, payload, "1.1.0")

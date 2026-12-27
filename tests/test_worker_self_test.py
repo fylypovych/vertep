@@ -373,3 +373,68 @@ def test_slow_probe_keeps_real_worker_loop_heartbeating(monkeypatch, tmp_path, c
     finally:
         release.set()
         assert finished.wait(2)
+
+
+def test_failed_module_is_probed_again_soon_and_then_less_often(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from worker import application_supervisor, module_runtime, service
+
+    clock, probes = [0.0], []
+
+    class StopLoop(BaseException):
+        pass
+
+    class Now:
+        """Run the probe inline: only its schedule is under test."""
+        def __init__(self, *_, **__):
+            pass
+        def __enter__(self):
+            return self
+        def __exit__(self, *_):
+            pass
+        def submit(self, function, *args):
+            result = function(*args)
+            return SimpleNamespace(done=lambda: True, result=lambda: result)
+
+    def probe(*_):
+        probes.append(clock[0])
+        if len(probes) == 6:
+            raise StopLoop()
+        failed = len(probes) <= 4
+        return {"status": "DEGRADED" if failed else "PASSED", "evidence": {},
+                "module_results": {"image": {"status": "FAILED" if failed else "PASSED"}}}
+
+    def sleep(_):
+        clock[0] += 1
+        assert clock[0] < 2000
+
+    class Client:
+        def __init__(self, **_):
+            self.headers = {}
+        def __enter__(self):
+            return self
+        def __exit__(self, *_):
+            pass
+        def post(self, *_, **__):
+            return SimpleNamespace(status_code=200, raise_for_status=lambda: None, json=lambda: {
+                "configuration": {"allowed_capabilities": []}})
+
+    monkeypatch.setenv("CORE_ADDRESS", "http://localhost:8080")
+    monkeypatch.setenv("NODE_CONFIG_PATH", str(tmp_path / "node.json"))
+    monkeypatch.setenv("SELF_TEST_INTERVAL_SECONDS", "100")
+    for name, value in {
+            "gpu_info": lambda: {"gpu_available": False}, "worker_self_test": probe,
+            "enroll": lambda *_: "token", "renew_if_needed": lambda *_: "token",
+            "refresh_node_token": lambda *_: "token", "text_model_catalog": lambda: [],
+            "detect_hardware_capabilities": lambda *_: [], "read_synced_allowed_capabilities": lambda *_: [],
+            "save_synced_node_config": lambda *_, **__: None, "module_probe_names": lambda: {"image"},
+            "idle_comfyui_cleanup_applicable": lambda: False, "ThreadPoolExecutor": Now,
+            "time": SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep)}.items():
+        monkeypatch.setattr(service, name, value)
+    monkeypatch.setattr(module_runtime, "inventory", lambda: [])
+    monkeypatch.setattr(application_supervisor, "enabled", lambda: False)
+    monkeypatch.setattr(service.httpx, "Client", Client)
+    with pytest.raises(StopLoop):
+        service.main()
+    gaps = [later - earlier for earlier, later in zip(probes, probes[1:])]
+    assert [round(gap / 5) * 5 for gap in gaps] == [15, 30, 60, 100, 100], gaps

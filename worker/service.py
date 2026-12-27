@@ -1169,6 +1169,7 @@ def main() -> None:
         self_test_future = None
         self_test_request = None
         next_self_test = 0.0
+        self_test_retry = 0.0
         comfyui_cleanup_pending = False
         comfyui_expected_free_mb = 0
         while True:
@@ -1235,8 +1236,14 @@ def main() -> None:
                     # Readiness workflows also load models before the first job.
                     comfyui_cleanup_pending |= ("image" in module_probe_names()
                                                 and idle_comfyui_cleanup_applicable())
+                    interval = float(os.getenv("SELF_TEST_INTERVAL_SECONDS", "300"))
+                    # A runtime still starting next to the Worker fails its first probe: repeat soon,
+                    # then back off so a broken module does not keep loading the others.
+                    module_failed = any(result.get("status") == "FAILED"
+                                        for result in receipt["module_results"].values())
+                    self_test_retry = min(interval, max(15, self_test_retry * 2)) if module_failed else 0.0
                     next_self_test = time.monotonic() + (15 if payload["self_test"]["status"] not in USABLE_SELF_TEST
-                                                         else float(os.getenv("SELF_TEST_INTERVAL_SECONDS", "300")))
+                                                         else self_test_retry or interval)
                 if (self_test_future is None and _no_work_running(future, photo_claimed)
                         and time.monotonic() >= next_self_test):
                     self_test_request = active_self_test_request

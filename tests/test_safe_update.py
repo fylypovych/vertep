@@ -2,6 +2,7 @@
 import core.telegram.handlers as _owner_core_telegram_handlers
 import base64
 import hashlib
+import json
 import shutil
 import subprocess
 from datetime import datetime, timezone
@@ -190,3 +191,29 @@ def test_administrator_leaves_an_abandoned_recovery_but_not_an_active_one(monkey
     set_system_state(SystemState.RECOVERING, "restore", "restore:snap-1")
     assert client.post("/api/system/recovery/normal", json={}).status_code == 423
     assert get_system_state()["state"] == "RECOVERING"
+
+
+@pytest.mark.parametrize("finished", [True, False])
+def test_administrator_leaves_an_update_that_lost_its_database(monkeypatch, tmp_path, finished):
+    from fastapi.testclient import TestClient
+    from core.app import app
+    from core.update_lease import local_update_lock
+    from core.version import application_version
+
+    monkeypatch.setenv("UPDATE_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("WEB_UPDATE_ENABLED", "true")
+    monkeypatch.setattr("core.api.status.system_status",
+                        lambda: {"core": "OK", "postgres": "OK", "redis": "OK"})
+    client = TestClient(app)
+    set_system_state(SystemState.UPDATING, "installing", "a" * 32)
+    marker = tmp_path / "apply-transaction.json"
+    marker.write_text(json.dumps({"phase": "APPLY", "request_id": "a" * 32,
+                                  "target_version": application_version() if finished else "9.9.9.9"}))
+    with local_update_lock(tmp_path):
+        assert client.post("/api/system/recovery/normal", json={}).status_code == 409
+    assert marker.exists() and get_system_state()["state"] == "UPDATING"
+    assert client.post("/api/system/recovery/normal", json={}).status_code == 200
+    assert get_system_state()["state"] == "NORMAL"
+    # A half-installed release is rolled back by the agent at once, a running one never.
+    assert marker.exists() is not finished
+    assert len(list((tmp_path / "requests").glob("*.json"))) == (0 if finished else 1)

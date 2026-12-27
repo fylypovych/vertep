@@ -164,8 +164,9 @@ STATE_OPERATION_POLICY = {
                               "update", "restart", "test", "real_test", "model_pull", "resource_management", "restore"},
     # The pre-update backup starts on entering UPDATING: a Job accepted from then on
     # is not in it and would be lost by a database rollback (i.0.0.4.9).
-    SystemState.UPDATING: {"read"},
-    # "recovery" is refused by its handler while an updater still holds the host lock.
+    # An updater that lost PostgreSQL cannot leave UPDATING itself: "recovery" stays open and
+    # its handler refuses while an updater still holds the host lock.
+    SystemState.UPDATING: {"read", "recovery"},
     SystemState.RECOVERING: {"read", "restore", "recovery"},
     SystemState.READ_ONLY: {"read"},
     SystemState.EMERGENCY: {"read", "recovery"},

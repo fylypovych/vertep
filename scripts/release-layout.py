@@ -119,6 +119,10 @@ def verify_active_payload(base: Path, payload: Path, version: str) -> None:
     target = base / "current"
     if not VERSION_RE.fullmatch(version) or target.resolve() != (base / "releases" / version).resolve():
         raise ValueError("update target is not the active release")
+    # Host helpers of earlier updaters ran from this tree and left bytecode the package never had.
+    for cache in list(target.resolve().rglob("__pycache__")):
+        if not _mutable(cache.relative_to(target.resolve()).as_posix()):
+            shutil.rmtree(cache)
     metadata = json.loads((target / ".release.json").read_text(encoding="utf-8"))
     if metadata.get("version") != version or metadata.get("sha256") != tree_digest(payload) \
             or metadata["sha256"] != tree_digest(target.resolve()):
