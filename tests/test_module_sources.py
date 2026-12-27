@@ -435,3 +435,52 @@ def test_newest_compatible_signed_storyboard_offer_updates_independently(tmp_pat
     result = sources.update("storyboard", offer["available"], approved_profile=offer["profile"])
     assert result["version"] == "0.0.4.21"
     assert lifecycle.record("storyboard")["package"]["manifest"]["container"]["image"].endswith(digest)
+
+
+def test_a_dropped_connection_is_retried_and_then_reported_not_a_server_error(monkeypatch):
+    """Stand, 27.12.2026: one TLS timeout to GitHub answered 500 to a module update."""
+    import io
+    import urllib.error
+    from core.module import sources
+
+    calls = []
+
+    def network(*outcomes):
+        calls.clear()
+        queue = list(outcomes)
+
+        def urlopen(request, timeout):
+            calls.append(request.full_url)
+            outcome = queue.pop(0)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return io.BytesIO(outcome)
+        monkeypatch.setattr(sources.urllib.request, "urlopen", urlopen)
+
+    monkeypatch.setattr(sources.time, "sleep", lambda _seconds: None)
+    dropped = urllib.error.URLError("handshake timed out")
+    network(dropped, TimeoutError("read timed out"), b"package")
+    assert sources._default_fetch("https://github.com/x") == b"package" and len(calls) == 3
+    network(dropped, dropped, dropped)
+    with pytest.raises(SourceError, match="github.com"):  # the API answers 409 with this text
+        sources._default_fetch("https://github.com/x")
+    network(urllib.error.HTTPError("https://github.com/x", 404, "Not Found", {}, None))
+    with pytest.raises(SourceError, match="404"):
+        sources._default_fetch("https://github.com/x")
+    assert len(calls) == 1
+
+
+def test_resolving_an_update_reads_the_checksum_of_the_chosen_release_only():
+    files, calls, releases = {}, [], []
+    for version in ("0.0.0.1", "0.0.0.2"):
+        url = f"https://github.com/acme/notes/{version}/package.json"
+        releases.append({"tag_name": f"notes.{version}", "assets": [
+            {"name": "package.json", "browser_download_url": url},
+            {"name": "package.json.sha256", "browser_download_url": url + ".sha256"}]})
+        files[url] = b"{}"
+        files[url + ".sha256"] = hashlib.sha256(b"{}").hexdigest().encode()
+    files["https://api.github.com/repos/acme/notes/releases?per_page=100"] = json.dumps(releases).encode()
+    resolver = SourceResolver(lambda url: calls.append(url) or files[url])
+    chosen = resolver._release_with_checksum(resolver.resolve(parse_source(GITHUB), "notes"))
+    assert chosen["version"] == "0.0.0.2" and chosen["sha256"] == hashlib.sha256(b"{}").hexdigest()
+    assert not [url for url in calls if "0.0.0.1" in url]

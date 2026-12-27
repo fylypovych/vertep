@@ -532,8 +532,13 @@ print("\x1f".join(str(s.get(k, "")) for k in ("request_id", "state", "progress",
     elif [[ -n "${ADMIN_PASSWORD:-}" ]]; then
       auth=(-u "${ADMIN_USER:-admin}:${ADMIN_PASSWORD}")
     fi
-    curl -fsS "${core_tls[@]}" "${auth[@]}" -X POST "$core_url/api/system/recovery/normal"
-    printf '\nНормальний режим відновлено після перевірки основних сервісів.\n'
+    response=$(curl -fsS "${core_tls[@]}" "${auth[@]}" -X POST "$core_url/api/system/recovery/normal")
+    printf '%s\n' "$response"
+    if [[ "$response" == *'"RECOVERING"'* ]]; then
+      printf 'Оновлення не було завершене: повертаю попередню версію. Нові завдання заблоковано до кінця відкату.\n'
+    else
+      printf 'Нормальний режим відновлено після перевірки основних сервісів.\n'
+    fi
     ;;
   runtime-version)
     release_root="$ROOT"

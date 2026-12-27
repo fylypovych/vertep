@@ -41,7 +41,7 @@ from ..security import (_authenticate_user, _valid_session,
 from ..state import store, task_queue
 from ..system_state import (SystemState, dispatch_allowed, get_system_state,
                             set_system_state)
-from ..update_manager import request_update, update_status
+from ..update_manager import mark_request_failed, pending_request_ids, request_update, update_status
 from ..version import application_version
 from adapters.providers import provider_matrix
 
@@ -73,22 +73,35 @@ def recover_normal_operation():
     marker = default_update_state_dir() / "apply-transaction.json"
     try:
         with local_update_lock(default_update_state_dir()):
-            result = set_system_state(SystemState.NORMAL, "Administrator confirmed healthy runtime recovery")
-            try:
-                if json.loads(marker.read_text(encoding="utf-8"))["target_version"] == application_version():
-                    marker.unlink()  # the target runs: a later agent start must not roll it back
-            except (OSError, ValueError, KeyError, TypeError):
-                pass
+            unfinished = _unfinished_update(marker)
+            if not unfinished:
+                result = set_system_state(SystemState.NORMAL, "Administrator confirmed healthy runtime recovery")
+                marker.unlink(missing_ok=True)  # a later agent start must not roll this release back
+                return result
+            # The rollback restores the database copy: nothing may be accepted before it ends.
+            result = set_system_state(SystemState.RECOVERING, "Незавершене оновлення: повертаю попередню версію",
+                                      unfinished["request_id"])
     except BlockingIOError as error:
         raise HTTPException(409, "Оновлення або відкат ще триває; дочекайтеся завершення") from error
-    if marker.exists():
-        # The agent restores the previous release first. Wake it now: the nightly check would
-        # do it hours later and lose the work accepted in between.
-        try:
-            request_update("check")
-        except (RuntimeError, FileExistsError):
-            pass
+    try:
+        if not pending_request_ids():
+            status = update_status()
+            if status.get("state") in {"PENDING", "RUNNING"}:  # its agent is gone: the host lock was free
+                mark_request_failed(status.get("request_id") or "", "Оновлення перервано")
+            request_update("check")  # any request wakes the agent, which rolls back first
+    except (RuntimeError, OSError) as error:
+        raise HTTPException(503, f"Не вдалося запустити відкат: {error}") from error
     return result
+
+
+def _unfinished_update(marker: Path) -> dict | None:
+    """The interrupted update the agent still has to roll back, if any."""
+    try:
+        record = json.loads(marker.read_text(encoding="utf-8"))
+        finished = record["target_version"] == application_version() or record.get("rollback_failed")
+        return None if finished or not record["request_id"] else record
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
 
 
 @router.get("/api/system/state")

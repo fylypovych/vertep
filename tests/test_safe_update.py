@@ -212,8 +212,35 @@ def test_administrator_leaves_an_update_that_lost_its_database(monkeypatch, tmp_
     with local_update_lock(tmp_path):
         assert client.post("/api/system/recovery/normal", json={}).status_code == 409
     assert marker.exists() and get_system_state()["state"] == "UPDATING"
+    # The killed agent left RUNNING behind; it must not hide the rollback request.
+    (tmp_path / "status.json").write_text(json.dumps({"state": "RUNNING", "request_id": "a" * 32}))
+    response = client.post("/api/system/recovery/normal", json={})
+    assert response.status_code == 200
+    queued = list((tmp_path / "requests").glob("*.json"))
+    if finished:
+        assert get_system_state()["state"] == "NORMAL" and not marker.exists() and not queued
+        return
+    # Jobs stay refused until the agent has restored the previous release.
+    assert response.json()["state"] == get_system_state()["state"] == "RECOVERING"
+    assert not jobs_may_be_created() and marker.exists() and len(queued) == 1
     assert client.post("/api/system/recovery/normal", json={}).status_code == 200
-    assert get_system_state()["state"] == "NORMAL"
-    # A half-installed release is rolled back by the agent at once, a running one never.
-    assert marker.exists() is not finished
-    assert len(list((tmp_path / "requests").glob("*.json"))) == (0 if finished else 1)
+    assert len(list((tmp_path / "requests").glob("*.json"))) == 1
+    # The agent could not roll back: the administrator may accept the running release.
+    marker.write_text(json.dumps({**json.loads(marker.read_text()), "rollback_failed": "no backup"}))
+    assert client.post("/api/system/recovery/normal", json={}).json()["state"] == "NORMAL"
+    assert not marker.exists()
+
+
+def test_recovery_reports_that_the_rollback_could_not_be_started(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+    from core.app import app
+
+    monkeypatch.setenv("UPDATE_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("WEB_UPDATE_ENABLED", "false")
+    monkeypatch.setattr("core.api.status.system_status",
+                        lambda: {"core": "OK", "postgres": "OK", "redis": "OK"})
+    set_system_state(SystemState.EMERGENCY, "Update and rollback failed")
+    (tmp_path / "apply-transaction.json").write_text(json.dumps(
+        {"phase": "APPLY", "request_id": "a" * 32, "target_version": "9.9.9.9"}))
+    assert TestClient(app).post("/api/system/recovery/normal", json={}).status_code == 503
+    assert get_system_state()["state"] == "RECOVERING"

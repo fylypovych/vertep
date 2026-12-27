@@ -490,6 +490,18 @@ def _consume_recovered_apply(state_dir: Path, request_id: str) -> None:
     (state_dir / "apply-transaction.json").unlink(missing_ok=True)
 
 
+def _rollback_unavailable(state_dir: Path, state: dict, record: dict, error: Exception) -> None:
+    """Let the administrator leave RECOVERING when the previous release cannot be restored."""
+    from core.system_state import SystemState, get_system_state
+    try:
+        atomic_json(state_dir / "apply-transaction.json", {**record, "rollback_failed": str(error)[:500]})
+        if get_system_state()["state"] == "RECOVERING":
+            _record_system_state(state, SystemState.EMERGENCY, f"Відкат не виконано: {str(error)[:300]}",
+                                 record["request_id"], state_dir)
+    except Exception as failure:  # noqa: BLE001 - never mask why the rollback failed
+        print(f"{now()} rollback outcome not recorded: {failure}", file=sys.stderr)
+
+
 def recover_if_interrupted(root: Path, state_dir: Path) -> bool:
     """Discover recovery from an apply transaction, never from audit or queue history."""
     from core.update_lease import UpdateLease
@@ -517,11 +529,16 @@ def recover_if_interrupted(root: Path, state_dir: Path) -> bool:
         except (OSError, RuntimeError) as error:
             append_audit(state_dir, {"operation_id": request_id, "phase": "RECOVERY_REFUSED",
                                     "action": "update", "message": str(error)})
+            _rollback_unavailable(state_dir, state, record, error)
             return False
         state.setdefault("log", [])
         state["target_version"] = record["target_version"]
         transition(state_dir, state, "RECOVERING", "Interrupted apply confirmed; restoring last good release")
-        _attempt_rollback(root, state_dir, state, lease)
+        try:
+            _attempt_rollback(root, state_dir, state, lease)
+        except Exception as error:
+            _rollback_unavailable(state_dir, state, record, error)
+            raise
         _consume_recovered_apply(state_dir, request_id)
         return state.get("state") == "ROLLED_BACK"
 
@@ -935,9 +952,16 @@ def main() -> None:
         reset_replay_state(state_dir, args.reason.strip())
         print("Update replay state was reset and the action was recorded in the audit log.")
         return
-    recover_if_interrupted(root, state_dir)
     requests = state_dir / "requests"
     requests.mkdir(parents=True, exist_ok=True)
+    try:
+        recover_if_interrupted(root, state_dir)
+    except Exception:
+        # A queued check would start this agent, and the failed rollback, again and again.
+        for path in requests.glob("*.json"):
+            if re.search(r'"action":\s*"check"', path.read_text(encoding="utf-8")):
+                path.unlink(missing_ok=True)
+        raise
     failed = False
     for request_path in sorted(requests.glob("*.json")):
         try:

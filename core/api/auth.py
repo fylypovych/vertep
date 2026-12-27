@@ -281,7 +281,7 @@ class AdminAuthMiddleware(BaseHTTPMiddleware):
             response = await call_next(request)
             return self._secure(response)
         internal_key = os.getenv("INTERNAL_API_KEY", "")
-        internal_update_routes = {"/api/status", "/api/system/update/check", "/api/system/update/run",
+        internal_update_routes = {"/api/status", "/api/system/update", "/api/system/update/check", "/api/system/update/run",
                                   "/api/system/update/readiness", "/api/system/update/drain", "/api/system/recovery/normal",
                                   "/api/system/restart", "/api/system/test",
                                   "/api/system/backups", "/api/system/state"}

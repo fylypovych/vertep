@@ -487,6 +487,40 @@ def test_recovery_rejects_unverified_snapshot(tmp_path, monkeypatch):
     assert len(commands) == 1 and commands[0][-3] == "verify-update-recovery"
 
 
+@pytest.mark.parametrize("failing", ["verify-update-recovery", "rollback"])
+def test_agent_that_cannot_roll_back_leaves_the_decision_to_the_administrator(tmp_path, monkeypatch, failing):
+    from core.system_state import get_system_state, set_system_state
+    agent = _load_agent()
+    monkeypatch.setenv("UPDATE_STATE_DIR", str(tmp_path))
+    set_system_state("RECOVERING", "administrator asked", "a" * 32)
+    _write_apply_transaction(tmp_path)
+    (tmp_path / "requests").mkdir()
+    wake = tmp_path / "requests" / f"{'b' * 32}.json"
+    wake.write_text(json.dumps({"request_id": "b" * 32, "action": "check"}))
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts/vertep").write_text("")
+
+    def run(cmd, *_args, **_kwargs):
+        if failing in cmd:
+            raise RuntimeError("no usable copy")
+        return ""
+    monkeypatch.setattr(agent, "run_fenced", run)
+    processed = []
+    monkeypatch.setattr(agent, "process_request", lambda *a, **k: processed.append(a) or True)
+    monkeypatch.setattr(agent, "drain_is_coordinated_elsewhere", lambda: False)
+    monkeypatch.setenv("VERTEP_ROOT", str(tmp_path))
+    monkeypatch.setattr(sys, "argv", ["agent", "--root", str(tmp_path), "--state-dir", str(tmp_path)])
+    if failing == "rollback":
+        with pytest.raises(RuntimeError, match="no usable copy"):
+            agent.main()
+        assert not wake.exists()  # systemd would start the failed rollback again
+    else:
+        agent.main()
+        assert processed
+    assert json.loads((tmp_path / "apply-transaction.json").read_text())["rollback_failed"] == "no usable copy"
+    assert get_system_state()["state"] == "EMERGENCY"
+
+
 def test_recover_if_interrupted_unreadable_status_with_evidence(tmp_path, monkeypatch):
     """Only a verified apply transaction can recover an unreadable status."""
     agent = _load_agent()

@@ -564,6 +564,10 @@ def test_update_api_accepts_only_valid_internal_key(monkeypatch, tmp_path):
                          headers={"X-Vertep-Internal-Key": "host-executor-secret"})
     assert queued.status_code == 200
     assert queued.json()["state"] == "PENDING"
+    # `vertep update` follows its request here: a refusal looked like an endless CORE restart.
+    assert client.get("/api/system/update", headers={"X-Vertep-Internal-Key": "wrong"}).status_code == 401
+    followed = client.get("/api/system/update", headers={"X-Vertep-Internal-Key": "host-executor-secret"})
+    assert followed.json()["request_id"] == queued.json()["request_id"]
 
 
 def test_an_approved_plan_target_is_fetched_by_tag_not_latest(monkeypatch):

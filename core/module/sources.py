@@ -21,6 +21,7 @@ import json
 import re
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
@@ -81,6 +82,20 @@ def _source_timeout() -> float:
 
 
 def _default_fetch(url: str, *, deadline: float | None = None) -> bytes:
+    """Download with two retries: one dropped connection must not fail a module update."""
+    for attempt in range(3):
+        try:
+            return _fetch_once(url, deadline=deadline)
+        except OSError as error:
+            refused = isinstance(error, urllib.error.HTTPError) and error.code < 500
+            if refused or attempt == 2:
+                host = urllib.parse.urlsplit(url).netloc
+                raise SourceError(f"Джерело модулів {host} не відповіло як слід: {error}. Спробуйте ще раз") from error
+            time.sleep(1)
+    raise AssertionError("unreachable")
+
+
+def _fetch_once(url: str, *, deadline: float | None = None) -> bytes:
     if not url.startswith("https://"):
         raise SourceError("Only https sources are allowed")
     request = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json, application/json",
@@ -213,7 +228,8 @@ class SourceResolver:
 
     def resolve(self, source: Source, module_id: str, version: str | None = None) -> dict:
         from core.components import parse_version
-        candidates = self.releases(source, module_id)
+        # Only the chosen release needs its checksum; _fetch_release downloads it.
+        candidates = self.releases(source, module_id, _defer_checksums=True)
         if version is not None:
             found = [item for item in candidates if item["version"] == version]
             if not found:
