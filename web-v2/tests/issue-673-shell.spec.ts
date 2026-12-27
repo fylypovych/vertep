@@ -4,6 +4,9 @@ test.beforeEach(async ({ page }) => {
   await page.route(url => !['127.0.0.1', 'localhost'].includes(url.hostname), route => route.abort());
   await page.route('**/api/**', route => {
     const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/nodes/module-catalog')) return route.fulfill({ json: { modules: [], nodes: [] } });
+    if (path.endsWith('/settings/users')) return route.fulfill({ json: { users: [] } });
+    if (path === '/api/files') return route.fulfill({ json: { entries: [], writable: false, scopes: ['library'] } });
     if (path.endsWith('/session')) {
       return route.fulfill({ json: { authenticated: true, user: 'fixture', role: 'moderator', brands: ['brand01'] } });
     }
@@ -147,3 +150,48 @@ test('backup navigation follows the backend availability contract for admin', as
   await page.clock.fastForward(31_000);
   await expect(backups).toHaveCount(0);
 });
+
+for (const width of [390, 768, 1440]) {
+  test(`Aurora is isolated to Glass at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    const errors: string[] = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto('/mc/jobs');
+    const shell = page.locator('.mc-shell');
+    const topbar = shell.locator('.mc-topbar');
+    const computed = () => topbar.evaluate(el => {
+      const style = getComputedStyle(el);
+      return [style.backgroundColor, style.backgroundImage, style.borderColor, style.boxShadow, style.backdropFilter];
+    });
+    const select = async (id: string) => {
+      await shell.getByTestId('mc-theme-toggle').click();
+      await shell.getByTestId(id).click();
+    };
+    for (const palette of ['void', 'light']) {
+      await select('mc-theme-' + palette);
+      await expect(page.locator('html')).toHaveAttribute('data-vertep-mc-theme', palette);
+      await expect(shell).toHaveCSS('background-color', palette === 'void'
+        ? 'rgb(7, 10, 13)' : 'rgb(255, 255, 255)');
+      const before = await computed();
+      await expect(shell).toHaveCSS('background-image', 'none');
+      await select('mc-layout-glass');
+      await expect(shell).toHaveCSS('background-image', /radial-gradient/);
+      const wallpaper = await shell.evaluate(el => getComputedStyle(el).backgroundImage);
+      expect(wallpaper.match(/radial-gradient/g)).toHaveLength(4);
+      expect(wallpaper).not.toContain('repeating-linear-gradient');
+      await expect(topbar).toHaveCSS('background-color', palette === 'void'
+        ? 'rgba(9, 11, 18, 0.39)' : 'rgba(255, 255, 255, 0.43)');
+      await expect(topbar).toHaveCSS('backdrop-filter', width < 768
+        ? 'blur(10px) saturate(1.25)' : 'blur(16px) saturate(1.25)');
+      await expect.poll(() => page.locator('html').evaluate(el => el.scrollWidth)).toBeLessThanOrEqual(width);
+      await page.emulateMedia({ forcedColors: 'active', reducedMotion: 'reduce' });
+      await expect(shell).toHaveCSS('background-image', 'none');
+      await expect(topbar).toHaveCSS('backdrop-filter', 'none');
+      await page.emulateMedia({ forcedColors: 'none', reducedMotion: 'no-preference' });
+      await select('mc-layout-mc');
+      await expect.poll(computed).toEqual(before);
+      await expect(shell).toHaveCSS('background-image', 'none');
+    }
+    expect(errors).toEqual([]);
+  });
+}

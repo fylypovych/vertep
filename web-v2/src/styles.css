@@ -1386,50 +1386,83 @@ app-setup.mc-public > div > main {
   --color-popover-foreground: hsl(var(--popover-foreground));
 }
 
-/* Glass v1.2: approved original frost treatment. Default to opaque surfaces
- * first; only use blur where supported and requested. No fixed background,
- * filter on the app shell, animation or new component pages per theme. */
+/* Glass Aurora: graphics are shared by both Glass palettes, never MC.
+ * Keep the light field behind the UI, not a separate gradient on every card.
+ * The two marked token declarations are also compiled into offline module UI. */
+/* glass-tokens:light:start */
 :is(.mc-shell.layout-glass, :root[data-vertep-ui-layout="glass"]) {
-  --glass-fill: rgba(255,255,255,.48);
-  --glass-inner: rgba(255,255,255,.26);
-  --glass-edge: rgba(255,255,255,.80);
-  --glass-low-edge: rgba(105,144,177,.29);
-  --glass-rim: rgba(255,255,255,.84);
-  --glass-tint: rgba(193,219,232,.28);
-  --glass-shadow: 0 12px 32px rgb(48 76 108 / .13), 0 2px 6px rgb(55 84 117 / .08), inset 0 1px 0 rgb(255 255 255 / .86);
+  --glass-fill: rgba(255,255,255,.43);
+  --glass-inner: rgba(255,255,255,.32);
+  --glass-edge: rgba(255,255,255,.76);
+  --glass-low-edge: rgba(74,83,115,.16);
+  --glass-rim: rgba(255,255,255,.7);
+  --glass-shadow: 0 8px 26px rgb(46 53 89 / .10), inset 0 1px 0 rgb(255 255 255 / .65);
   --glass-wallpaper:
-    radial-gradient(ellipse at 18% 5%,#def8fc 0%,transparent 46%),
-    radial-gradient(ellipse at 89% 19%,#b5dce7 0%,transparent 52%),
-    radial-gradient(ellipse at 70% 94%,#d1caef 0%,transparent 49%),
-    linear-gradient(135deg,#d9e8f4 0%,#d4e4ee 43%,#c2d4e5 70%,#deebf2 100%);
-  --glass-reflection:
-    repeating-linear-gradient(123deg,transparent 0,transparent 190px,rgb(255 255 255 / .18) 191px,rgb(255 255 255 / .1) 193px,transparent 196px,transparent 420px),
-    radial-gradient(ellipse 75% 54% at 75% 36%,transparent 54%,rgb(255 255 255 / .25) 55%,transparent 57%);
+    radial-gradient(ellipse at 2% 2%,#c9baf1 0%,transparent 55%),
+    radial-gradient(ellipse at 90% 4%,#b5e3dd 0%,transparent 53%),
+    radial-gradient(ellipse at 95% 92%,#edbbd4 0%,transparent 50%),
+    radial-gradient(ellipse at 29% 92%,#b9d1f1 0%,transparent 55%),
+    linear-gradient(135deg,#edf0f9,#e4e9f4);
+  --glass-blur: 16px;
+  --glass-blur-mobile: 10px;
+  --glass-saturation: 125%;
+  --glass-radius: 1rem;
+  --glass-selected: rgba(68,45,120,.12);
+  --glass-hover: rgba(68,45,120,.08);
+  --glass-action: #59419d;
+  --glass-action-hover: #493584;
+  --glass-chart-violet: #543195;
+  --glass-chart-cyan: #064c5a;
+  --glass-chart-mint: #064e35;
+  --glass-chart-amber: #653a00;
+  --glass-chart-rose: #792043;
+  --glass-chart-grid: rgba(44,55,80,.15);
+  --glass-chart-text: #384358;
 }
+/* glass-tokens:light:end */
 :is(.mc-shell.layout-glass.light, :root[data-vertep-ui-layout="glass"][data-vertep-mc-theme="light"]) {
-  --muted-foreground: 214 20% 31%;
+  --muted-foreground: 218 25% 27%;
   --vertep-control-border: hsl(215 16% 43%);
 }
+/* glass-tokens:void:start */
 :is(.mc-shell.layout-glass.void, :root[data-vertep-ui-layout="glass"][data-vertep-mc-theme="void"]) {
-  --glass-fill: rgba(18,34,52,.56);
-  --glass-inner: rgba(20,40,59,.36);
-  --glass-edge: rgba(195,235,255,.35);
-  --glass-low-edge: rgba(108,165,203,.18);
-  --glass-rim: rgba(200,241,255,.37);
-  --glass-shadow: 0 12px 30px rgb(0 8 18 / .36),0 2px 6px rgb(0 0 0 / .24),inset 0 1px 0 rgb(211 246 255 / .23);
-  --glass-tint: rgba(54,116,146,.22);
+  --glass-fill: rgba(9,11,18,.39);
+  --glass-inner: rgba(12,14,24,.30);
+  --glass-edge: rgba(229,234,255,.16);
+  --glass-low-edge: rgba(229,234,255,.09);
+  --glass-rim: rgba(241,244,255,.15);
+  --glass-shadow: 0 8px 26px rgb(0 0 0 / .24), inset 0 1px 0 rgb(255 255 255 / .10);
   --glass-wallpaper:
-    radial-gradient(ellipse at 10% 12%,#144e65 0%,transparent 48%),
-    radial-gradient(ellipse at 94% 10%,#103849 0%,transparent 53%),
-    radial-gradient(ellipse at 68% 96%,#3b2b65 0%,transparent 52%),
-    linear-gradient(145deg,#0b2031 0%,#10182d 42%,#0a1a2b 75%,#101326 100%);
-  --glass-reflection:
-    repeating-linear-gradient(123deg,transparent 0,transparent 190px,rgb(110 208 234 / .09) 191px,rgb(110 208 234 / .04) 193px,transparent 196px,transparent 420px),
-    radial-gradient(ellipse 75% 54% at 75% 36%,transparent 54%,rgb(121 179 219 / .1) 55%,transparent 57%);
-  --muted-foreground: 215 25% 80%;
+    radial-gradient(ellipse at 4% 2%,#392069 0%,transparent 55%),
+    radial-gradient(ellipse at 92% 6%,#114f57 0%,transparent 54%),
+    radial-gradient(ellipse at 90% 96%,#59243d 0%,transparent 52%),
+    radial-gradient(ellipse at 20% 96%,#202655 0%,transparent 51%),
+    linear-gradient(135deg,#090b13,#100f18);
+  --glass-selected: rgba(223,215,255,.13);
+  --glass-hover: rgba(229,234,255,.08);
+  --glass-action: #6545a9;
+  --glass-action-hover: #7653bb;
+  --glass-chart-violet: #c9b7ff;
+  --glass-chart-cyan: #65d8e5;
+  --glass-chart-mint: #6de1a6;
+  --glass-chart-amber: #ffd285;
+  --glass-chart-rose: #ffafcc;
+  --glass-chart-grid: rgba(225,229,255,.13);
+  --glass-chart-text: #d3d9e8;
+}
+/* glass-tokens:void:end */
+:is(.mc-shell.layout-glass.void, :root[data-vertep-ui-layout="glass"][data-vertep-mc-theme="void"]) {
+  --muted-foreground: 215 24% 84%;
   --vertep-control-border: hsl(214 30% 67%);
 }
-.mc-shell.layout-glass { background: var(--glass-reflection), var(--glass-wallpaper); }
+.mc-shell.layout-glass {
+  background: var(--glass-wallpaper);
+  --vertep-chart-1: var(--glass-chart-cyan);
+  --vertep-chart-2: var(--glass-chart-mint);
+  --vertep-chart-3: var(--glass-chart-amber);
+  --vertep-chart-4: var(--glass-chart-violet);
+  --vertep-chart-5: var(--glass-chart-rose);
+}
 .mc-shell.layout-glass :is(.mc-main, .mc-frame) { background: transparent; }
 .mc-shell.layout-glass.mc-public > div { background: transparent; }
 @media (min-width: 768px) {
@@ -1450,7 +1483,7 @@ app-setup.mc-public > div > main {
   .mc-shell.layout-glass .mc-main :is(section,article,div,a).bg-card.border,
   .mc-shell.layout-glass .mc-main :is(section,article,div).bg-white.border,
   .mc-shell.layout-glass .mc-main :is(.panel-page-filters,.panel-page-table,.panel-page-card,.logs-filters) {
-    background: linear-gradient(135deg,var(--glass-tint),transparent 40%),var(--glass-fill);
+    background: var(--glass-fill);
     border-color: var(--glass-edge);
     border-right-color: var(--glass-low-edge);
     border-bottom-color: var(--glass-low-edge);
@@ -1461,18 +1494,18 @@ app-setup.mc-public > div > main {
   @media (min-width: 768px) {
     .mc-shell.layout-glass :is(.mc-nav-rail,.mc-topbar,.setup-steps,.setup-content):not(:has(.fixed)),
     .mc-shell.layout-glass.mc-public section[aria-labelledby="mc-login-title"],
-    .mc-shell.layout-glass .mc-main :is(section,article,div,a).bg-card.border:not(:has(.fixed)):not(.bg-card.border .bg-card.border),
+    .mc-shell.layout-glass .mc-main :is(section,article,div,a):is(.bg-card.border,.bg-white.border):not(:has(.fixed)):not(:is(.bg-card.border,.bg-white.border) :is(.bg-card.border,.bg-white.border)),
     .mc-shell.layout-glass .mc-main :is(.panel-page-card,.panel-page-filters,.panel-page-table,.logs-filters):not(:has(.fixed)) {
-      -webkit-backdrop-filter: blur(19px) saturate(150%);
-      backdrop-filter: blur(19px) saturate(150%);
+      -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+      backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
     }
   }
   /* On small screens blur only chrome: dozens of overlapping filters inside
    * long scrolling forms degrade mobile rendering unnecessarily. */
   @media (max-width: 767px) {
     .mc-shell.layout-glass :is(.mc-nav-rail,.mc-topbar,.mc-mobile-bar) {
-      -webkit-backdrop-filter: blur(12px) saturate(130%);
-      backdrop-filter: blur(12px) saturate(130%);
+      -webkit-backdrop-filter: blur(var(--glass-blur-mobile)) saturate(var(--glass-saturation));
+      backdrop-filter: blur(var(--glass-blur-mobile)) saturate(var(--glass-saturation));
     }
   }
   .mc-shell.layout-glass .mc-main :is(section,article,div).bg-card.border :is(section,article,div).bg-card.border {
@@ -1481,7 +1514,29 @@ app-setup.mc-public > div > main {
     -webkit-backdrop-filter: none; backdrop-filter: none;
   }
   .mc-shell.layout-glass .mc-main :is(section,article,div,a).bg-card.border,
-  .mc-shell.layout-glass .mc-main :is(.panel-page-card,.panel-page-table,.panel-page-filters) { border-radius: 1.1rem; }
+  .mc-shell.layout-glass .mc-main :is(.panel-page-card,.panel-page-table,.panel-page-filters) { border-radius: var(--glass-radius); }
+}
+/* Clear selection and focus without framing every menu row. */
+.mc-shell.layout-glass .mc-nav-link[aria-current="page"] {
+  background: var(--glass-selected);
+  border-color: transparent;
+  box-shadow: none;
+  color: var(--vertep-text);
+}
+.mc-shell.layout-glass .mc-nav-link[aria-current="page"]::before { display: none; }
+.mc-shell.layout-glass :is(.mc-nav-link,.mc-mobile-bar a):hover { background-color: var(--glass-hover); }
+.mc-shell.layout-glass :is(.progress-void-cyan,.progress-void-mint,.progress-void-amber,.progress-void-violet,.progress-void-crimson) > div {
+  background-image: linear-gradient(90deg, color-mix(in srgb,var(--glass-progress) 58%,transparent),var(--glass-progress));
+}
+.mc-shell.layout-glass .progress-void-cyan { --glass-progress: var(--glass-chart-cyan); }
+.mc-shell.layout-glass .progress-void-mint { --glass-progress: var(--glass-chart-mint); }
+.mc-shell.layout-glass .progress-void-amber { --glass-progress: var(--glass-chart-amber); }
+.mc-shell.layout-glass .progress-void-violet { --glass-progress: var(--glass-chart-violet); }
+.mc-shell.layout-glass .progress-void-crimson { --glass-progress: var(--glass-chart-rose); }
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  .mc-shell.layout-glass :is(.progress-void-cyan,.progress-void-mint,.progress-void-amber,.progress-void-violet,.progress-void-crimson) > div {
+    background-image: none;
+  }
 }
 .mc-layout-swatch { background: linear-gradient(140deg,#d9ffff,#b1b9ed 50%,#54678f); }
 .mc-appearance-menu { max-width: min(13rem, calc(100vw - 1rem)); }
@@ -1499,10 +1554,10 @@ app-setup.mc-public > div > main {
   .mc-shell.layout-glass .mc-main :is(section,article,div,a).bg-card.border,
   .mc-shell.layout-glass .mc-main :is(section,article,div).bg-white.border,
   .mc-shell.layout-glass .mc-main :is(.panel-page-card,.panel-page-table,.panel-page-filters,.logs-filters) {
-    background: var(--vertep-surface);
+    background: var(--vertep-surface) !important;
     border-color: var(--vertep-border);
-    box-shadow: var(--vertep-elevation);
-    -webkit-backdrop-filter: none; backdrop-filter: none;
+    box-shadow: var(--vertep-elevation) !important;
+    -webkit-backdrop-filter: none !important; backdrop-filter: none !important;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -1548,8 +1603,9 @@ app-setup.mc-public > div > main {
   .mc-shell .setup-step { flex: 0 0 auto; max-width: 13rem; }
 }
 
-/* Engines without filter support retain exactly the same solid controls. */
+/* Engines without filter support retain solid surfaces and no decorative field. */
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .mc-shell.layout-glass { background: var(--vertep-background); }
   .mc-shell.layout-glass :is(.mc-nav-rail,.mc-topbar,.mc-mobile-bar,.setup-steps,.setup-content),
   .mc-shell.layout-glass.mc-public > div > header {
     background: var(--vertep-surface);
@@ -1558,7 +1614,7 @@ app-setup.mc-public > div > main {
 }
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .mc-shell.layout-glass .mc-main :is(.board-lane,.board-overview-card) {
-    background: linear-gradient(135deg,var(--glass-tint),transparent 40%),var(--glass-fill);
+    background: var(--glass-fill);
     border-color: var(--glass-edge);
     border-radius: 1rem;
     box-shadow: var(--glass-shadow);

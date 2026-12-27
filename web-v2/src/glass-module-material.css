@@ -1,0 +1,78 @@
+/* Shared Aurora rules for opaque-origin, offline UI extensions. The build-time
+ * token snapshot is generated from styles.css; never accept CSS in postMessage.
+ * The iframe paints a matching light field locally, not a filter on the host. */
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root[data-mc-layout="glass"] body {
+    background-image: var(--glass-wallpaper);
+    background-size: cover;
+    background-attachment: scroll;
+  }
+  :root[data-mc-layout="glass"] :is(.card,.scene-row,.brand,.character-card,.bg-white):not(.modal-content) {
+    background: var(--glass-fill);
+    border: 1px solid var(--glass-edge);
+    border-radius: var(--glass-radius);
+    box-shadow: var(--glass-shadow);
+  }
+  :root[data-mc-layout="glass"] :is(.card,.scene-row,.brand,.character-card,.bg-white) :is(.card,.scene-row,.brand,.character-card,.bg-white):not(.modal-content) {
+    background: var(--glass-inner);
+    box-shadow: inset 0 1px 0 var(--glass-rim);
+  }
+  @media (min-width: 768px) {
+    :root[data-mc-layout="glass"] :is(.card,.brand,.character-card,.bg-white):not(.modal-content):not(:has(.modal,.fixed)):not(:is(.card,.scene-row,.brand,.character-card,.bg-white) :is(.card,.brand,.character-card,.bg-white)) {
+      -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+      backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+    }
+  }
+}
+:root[data-mc-layout="glass"] :is(.muted,.text-slate-400,.text-slate-500,.text-slate-600,.text-slate-700) {
+  color: var(--glass-chart-text);
+}
+:root[data-mc-layout="glass"] :is(.btn,.btn-primary):hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+/* Use contrast-aware semantic ink on the colored light field. Existing
+ * status and button classes keep their meanings; MC is unaffected. */
+:root[data-mc-layout="glass"] :is(.text-emerald-500,.text-emerald-600,.text-emerald-700,.text-green-500,.text-green-600,.text-green-700) {
+  color: var(--glass-chart-mint);
+}
+:root[data-mc-layout="glass"] :is(.text-amber-500,.text-amber-600,.text-amber-700,.text-yellow-600,.text-yellow-700) {
+  color: var(--glass-chart-amber);
+}
+:root[data-mc-layout="glass"] :is(.text-red-500,.text-red-600,.text-red-700,.text-rose-600,.text-rose-700) {
+  color: var(--glass-chart-rose);
+}
+:root[data-mc-layout="glass"] :is(.text-blue-500,.text-blue-600,.text-blue-700) { color: var(--glass-chart-cyan); }
+:root[data-mc-layout="glass"] :is(.text-violet-500,.text-violet-600,.text-violet-700) { color: var(--glass-chart-violet); }
+:root[data-mc-layout="glass"] :is(.bg-emerald-100,.bg-green-100) {
+  background: color-mix(in srgb,var(--glass-chart-mint) 13%,transparent);
+  border-color: color-mix(in srgb,var(--glass-chart-mint) 38%,transparent);
+}
+:root[data-mc-layout="glass"] :is(.bg-amber-100,.bg-yellow-100) {
+  background: color-mix(in srgb,var(--glass-chart-amber) 13%,transparent);
+  border-color: color-mix(in srgb,var(--glass-chart-amber) 38%,transparent);
+}
+:root[data-mc-layout="glass"] :is(.bg-red-100,.bg-rose-100) {
+  background: color-mix(in srgb,var(--glass-chart-rose) 13%,transparent);
+  border-color: color-mix(in srgb,var(--glass-chart-rose) 38%,transparent);
+}
+:root[data-mc-layout="glass"] .bg-blue-100 {
+  background: color-mix(in srgb,var(--glass-chart-cyan) 13%,transparent);
+  border-color: color-mix(in srgb,var(--glass-chart-cyan) 38%,transparent);
+}
+:root[data-mc-layout="glass"] button:is(.bg-blue-600,.bg-violet-600) {
+  background: var(--glass-action);
+  color: white;
+}
+:root[data-mc-layout="glass"] button:is(.bg-blue-600,.bg-violet-600):hover:not(:disabled) {
+  background: var(--glass-action-hover);
+}
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  :root[data-mc-layout="glass"] body { background-image: none; }
+  :root[data-mc-layout="glass"] :is(.card,.scene-row,.brand,.character-card,.bg-white):not(.modal-content) {
+    background: hsl(var(--mc-card)) !important;
+    border-color: hsl(var(--mc-border));
+    box-shadow: none !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+}

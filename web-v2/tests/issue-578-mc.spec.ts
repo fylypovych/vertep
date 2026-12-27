@@ -4,6 +4,8 @@ import { expect, Page, test } from '@playwright/test';
 test.beforeEach(async ({ page }) => {
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/nodes/module-catalog')) return route.fulfill({ json: { modules: [], nodes: [] } });
+    if (path.endsWith('/settings/users')) return route.fulfill({ json: { users: [] } });
     if (path.endsWith('/session')) {
       return route.fulfill({ json: { authenticated: true, user: 'reader', role: 'moderator', brands: ['brand01'] } });
     }
@@ -107,13 +109,15 @@ const panelPages: ReadonlyArray<readonly [string, string, string]> = [
   ['/lab', 'lab', 'app-mc-lab'], ['/modules/storyboard', 'storyboard', 'app-mc-module-extension'],
 ];
 
-for (const width of [1280, 390]) {
+for (const width of [1280, 768, 390]) {
   for (const layout of ['mc', 'glass']) {
   for (const theme of ['void', 'light']) {
     test(`${layout} pages stay within ${width}px in ${theme}`, async ({ page }) => {
       test.setTimeout(60_000);
       await page.setViewportSize({ width, height: 900 });
-      await page.addInitScript(value => localStorage.setItem('vertep_appearance.v1.account.admin', JSON.stringify(value)), {layout, palette:theme});
+      await page.addInitScript(value => {
+        if (window === window.top) localStorage.setItem('vertep_appearance.v1.account.admin', JSON.stringify(value));
+      }, {layout, palette:theme});
       await page.route('**/api/**/session', route => route.fulfill({
         json: { authenticated: true, user: 'admin', role: 'admin', brands: null },
       }));
@@ -132,6 +136,11 @@ for (const width of [1280, 390]) {
         },
         body: readFileSync('../modules/storyboard/ui/index.html', 'utf8'),
       }));
+      const errors: string[] = [];
+      page.on('pageerror', error => errors.push(error.message));
+      page.on('console', message => {
+        if (message.type() === 'error' && message.text().includes('[GlobalErrorHandler]')) errors.push(message.text());
+      });
       for (const [path, name, selector] of panelPages) {
         await test.step(name, async () => {
           await page.goto('/mc' + path, { waitUntil: 'domcontentloaded' });
@@ -151,6 +160,7 @@ for (const width of [1280, 390]) {
           }
         });
       }
+      expect(errors).toEqual([]);
     });
   }
   }
@@ -263,7 +273,15 @@ for (const width of [1280, 390]) {
             await expect(body).toHaveCSS('background-color', background);
             await expect(root).toHaveAttribute('data-mc-palette', theme);
             await expect(root).toHaveAttribute('data-mc-layout', layout);
-            if (layout === 'glass') await expect(body).not.toHaveCSS('background-image', 'none');
+            if (layout === 'glass') {
+              await expect(body).not.toHaveCSS('background-image', 'none');
+              const variables = ['--glass-fill', '--glass-edge', '--glass-wallpaper', '--glass-chart-mint'];
+              const host = await page.locator('.mc-shell').evaluate((el, names) =>
+                names.map(name => getComputedStyle(el).getPropertyValue(name).replace(/\s+/g, '')), variables);
+              const embedded = await root.evaluate((el, names) =>
+                names.map(name => getComputedStyle(el).getPropertyValue(name).replace(/\s+/g, '')), variables);
+              expect(embedded).toEqual(host);
+            }
             else await expect(body).toHaveCSS('background-image', 'none');
             const screenshots = process.env['VERTEP_628_SCREENSHOT_DIR'];
             if (screenshots) await page.screenshot({path: `${screenshots}/module-${id}-${layout}-${theme}-${width}.png`, animations: 'disabled', caret: 'hide'});

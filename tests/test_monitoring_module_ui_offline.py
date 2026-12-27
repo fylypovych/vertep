@@ -119,3 +119,84 @@ const fetchJSON = async (target) => {
             server.shutdown()
             thread.join(timeout=5)
     assert received == [{"level": None, "component": None, "since": None, "limit": 200}]
+
+
+def test_glass_module_material_snapshots_match_canonical_tokens():
+    import sys
+    result = subprocess.run(
+        [sys.executable, "scripts/sync-glass-module-ui.py", "--check"],
+        cwd=ROOT, capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_glass_chart_recolors_existing_samples_without_recreating_chart():
+    playwright = pytest.importorskip("playwright.sync_api")
+    host = "http://module.test/"
+    url = host + "monitoring.html"
+    with playwright.sync_playwright() as runner:
+        browser = runner.chromium.launch(headless=True)
+        try:
+            page = browser.new_page(reduced_motion="reduce")
+            failures = []
+            page.on("pageerror", lambda error: failures.append(str(error)))
+            page.route(host, lambda route: route.fulfill(
+                content_type="text/html", body='<iframe src="/monitoring.html" sandbox="allow-scripts"></iframe>'))
+            page.route(url, lambda route: route.fulfill(
+                body=PAGE.read_bytes(), content_type="text/html", headers={"Content-Security-Policy": UI_CSP}))
+            page.goto(host)
+            frame = page.frames[1]
+            frame.wait_for_function("typeof showMetricChart === 'function'")
+            frame.evaluate("""() => showMetricChart('cpu', [
+                {timestamp: '2026-01-01T00:01:00Z', value: 15},
+                {timestamp: '2026-01-01T00:00:00Z', value: 10}
+            ])""")
+            def snapshot():
+                return frame.evaluate("""() => {
+                    const chart = Chart.getChart(document.getElementById('chartCanvas'));
+                    return {id: chart.id, samples: chart.data.datasets[0].data,
+                        labels: chart.data.labels, color: chart.data.datasets[0].borderColor};
+                }""")
+            original = snapshot()
+            for layout, palette, expected in [
+                ("glass", "void", "#6de1a6"), ("glass", "light", "#064e35"),
+                ("mc", "light", "#10b981"), ("mc", "void", "#10b981"),
+            ]:
+                bg = "210 30% 4%" if palette == "void" else "0 0% 100%"
+                tokens = dict.fromkeys(["background", "foreground", "card", "muted", "muted-foreground",
+                                        "border", "primary", "primary-foreground", "ring"], bg)
+                page.evaluate("""message => document.querySelector('iframe').contentWindow.postMessage(message, '*')""",
+                              {"type": "vertep-module-theme", "tokens": tokens, "layout": layout, "palette": palette})
+                frame.wait_for_function(
+                    """color => Chart.getChart(document.getElementById('chartCanvas')).data.datasets[0].borderColor === color""",
+                    arg=expected,
+                )
+                assert snapshot() == {**original, "color": expected}
+            assert not failures, failures
+        finally:
+            browser.close()
+
+
+def test_aurora_semantic_ink_contrast_on_each_wallpaper_stop():
+    """Conservative AA check on the unfiltered light field (cards add contrast).
+    Actual forms, badges and other visual states also have browser coverage.
+    """
+    css = (ROOT / "web-v2/src/styles.css").read_text()
+
+    def luminance(code):
+        channels = [int(code[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+        linear = [(v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4)
+                  for v in channels]
+        return sum(v * w for v, w in zip(linear, (.2126, .7152, .0722)))
+
+    for palette in ("light", "void"):
+        section = css.split(f"/* glass-tokens:{palette}:start */")[1].split(
+            f"/* glass-tokens:{palette}:end */")[0]
+        wallpaper = section.split("--glass-wallpaper:")[1].split(";")[0]
+        backgrounds = re.findall(r"#([0-9a-f]{6})", wallpaper)
+        inks = re.findall(r"--glass-chart-(?:violet|cyan|mint|amber|rose|text): #([0-9a-f]{6})", section)
+        assert len(inks) == 6 and len(backgrounds) >= 4
+        for ink in inks:
+            for bg in backgrounds:
+                low, high = sorted([luminance(ink), luminance(bg)])
+                assert (high + .05) / (low + .05) >= 4.5, (palette, ink, bg)
