@@ -80,13 +80,23 @@ def test_copy_verified_idempotent_and_collision(tmp_path):
     assert (source / "file").read_bytes() == b"abc"
 
 
-def test_copy_rejects_symlink(tmp_path):
+@pytest.mark.parametrize("target", ["/etc/passwd", "../secret", "folder/file", ".."])
+def test_copy_rejects_symlink_leaving_its_folder(tmp_path, target):
     source = tmp_path / "old"
     source.mkdir()
-    (source / "link").symlink_to("/etc/passwd")
+    (source / "link").symlink_to(target)
     with pytest.raises(ValueError):
         copy_verified(source, tmp_path / "new")
     assert not (tmp_path / "new").exists()
+
+
+def test_copy_keeps_link_to_a_neighbour_file(tmp_path):
+    source = tmp_path / "old"
+    source.mkdir()
+    (source / "video-v1.mp4").write_bytes(b"video")
+    (source / "video.mp4").symlink_to("video-v1.mp4")
+    copy_verified(source, tmp_path / "new")
+    assert os.readlink(tmp_path / "new/video.mp4") == "video-v1.mp4"
 
 
 def test_models_move_and_reverse(tmp_path):

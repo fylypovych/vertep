@@ -14,7 +14,10 @@ from core.shared_storage import has_space, sha256_file
 
 
 def inventory(root: Path) -> dict[str, tuple[int, str]]:
-    """Hash every regular file; reject symlinks and special files."""
+    """Hash every regular file; reject special files and links that leave their folder.
+
+    CORE keeps ``final/video.mp4`` as a link to the active ``video-v<N>.mp4`` beside it.
+    """
     if root.is_symlink() or not root.is_dir():
         raise ValueError("Migration source must be a real directory")
     result = {}
@@ -25,6 +28,11 @@ def inventory(root: Path) -> dict[str, tuple[int, str]]:
             if stat.S_ISDIR(info.st_mode):
                 result[path.relative_to(root).as_posix()] = (-1, "directory")
                 continue
+            if stat.S_ISLNK(info.st_mode):
+                link = os.readlink(path)
+                if "/" not in link and link not in {".", ".."}:
+                    result[path.relative_to(root).as_posix()] = (-2, link)
+                    continue
             if not stat.S_ISREG(info.st_mode):
                 raise ValueError("Migration contains unsupported filesystem entry")
             result[path.relative_to(root).as_posix()] = (info.st_size, sha256_file(path))
@@ -46,7 +54,7 @@ def copy_verified(source: Path, destination: Path) -> dict[str, tuple[int, str]]
     import tempfile
     stage = Path(tempfile.mkdtemp(prefix=".migration-", dir=destination.parent))
     try:
-        shutil.copytree(source, stage / "data", copy_function=shutil.copy2)
+        shutil.copytree(source, stage / "data", symlinks=True, copy_function=shutil.copy2)
         copied = stage / "data"
         if inventory(copied) != before or inventory(source) != before:
             raise RuntimeError("Migration verification failed")
@@ -94,6 +102,9 @@ def merge_verified(source: Path, destination: Path) -> None:
         if info == (-1, "directory"):
             path.mkdir()
             shutil.copystat(source / name, path)
+            continue
+        if info[0] == -2:
+            path.symlink_to(info[1])  # fails if the name appeared concurrently
             continue
         fd, temporary = tempfile.mkstemp(prefix=".migration-", dir=path.parent)
         os.close(fd)

@@ -930,9 +930,12 @@ print(plan["system_components"][0])
       # The schema replacement and import are one transaction. Validate a
       # real restored table before commit; a later independent read proves
       # the committed schema is available through a new DB connection.
+      # The dump also recreates the module schemas (mod_<id>); drop exactly those it holds,
+      # so a module installed after this backup keeps its data.
+      module_schemas=$(sed -nE 's/^CREATE SCHEMA (mod_[a-z0-9_]+);$/DROP SCHEMA IF EXISTS \1 CASCADE;/p' "$backup/postgres.sql")
       "${compose[@]}" exec -T postgres \
         psql -X -v ON_ERROR_STOP=1 --single-transaction -U vertep -d vertep \
-        -c 'DROP SCHEMA public CASCADE; CREATE SCHEMA public;' \
+        -c "DROP SCHEMA public CASCADE; CREATE SCHEMA public; ${module_schemas//$'\n'/ }" \
         -f - -c 'SELECT version FROM public.schema_migrations ORDER BY applied_at DESC LIMIT 1;' \
         < "$backup/postgres.sql"
       "${compose[@]}" exec -T postgres \

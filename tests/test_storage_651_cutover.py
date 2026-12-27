@@ -63,6 +63,36 @@ def test_cutover_can_be_repeated_after_a_rollback(tmp_path):
     assert {path.name for path in (share / "system/backups").iterdir()} == {"one.vtbackup", "two.vtbackup"}
 
 
+def test_cutover_keeps_the_active_video_link_and_can_be_repeated(tmp_path):
+    root, share = tmp_path / "host", tmp_path / "share"
+    (root / "config").mkdir(parents=True)
+    final = put(share, "work/jobs/task/final/video-v1.mp4", b"one").parent
+    (final / "video.mp4").symlink_to("video-v1.mp4")
+    versions = {"source_version": "a", "target_version": "b", "quiesce": lambda: None}
+    migrate_host_layout(root, share, **versions)
+    moved = share / "tmp_work/jobs/task/final"
+    assert (moved / "video.mp4").readlink() == Path("video-v1.mp4")
+    rollback_host_layout(root, share, quiesce=lambda: None)
+    # The old release rendered a second version before the next attempt.
+    put(final, "video-v2.mp4", b"two")
+    (final / "video.mp4").unlink()
+    (final / "video.mp4").symlink_to("video-v2.mp4")
+    migrate_host_layout(root, share, **versions)
+    assert (moved / "video.mp4").read_bytes() == b"two"
+    assert (final / "video.mp4").is_symlink()
+
+
+def test_cutover_rejects_a_link_conflict(tmp_path):
+    root, share = tmp_path / "host", tmp_path / "share"
+    (root / "config").mkdir(parents=True)
+    put(share, "work/jobs/task/video-v1.mp4", b"one")
+    (share / "work/jobs/task/video.mp4").symlink_to("video-v1.mp4")
+    kept = put(share, "tmp_work/jobs/task/video.mp4", b"one")
+    with pytest.raises(FileExistsError):
+        migrate_host_layout(root, share, source_version="a", target_version="b", quiesce=lambda: None)
+    assert kept.read_bytes() == b"one" and not kept.is_symlink()
+
+
 def test_cutover_leaves_updater_backups_with_configuration_in_the_installation(tmp_path):
     root, share = tmp_path / "host", tmp_path / "share"
     (root / "config").mkdir(parents=True)

@@ -97,7 +97,9 @@ def test_removal_resume_only_continues_finalization_after_config_is_gone(tmp_pat
 def test_host_pg_restore_is_one_transaction_then_independent_read(tmp_path, fail_import):
     source = (ROOT / "scripts/vertep").read_text().split("  rollback)\n", 1)[1]
     sql = source[source.index('      # The schema replacement'):source.index('      if [[ -s "$backup/storage.tar.gz" ]]; then')]
-    (tmp_path / "postgres.sql").write_text("-- synthetic PostgreSQL dump\n")
+    (tmp_path / "postgres.sql").write_text(
+        "-- synthetic PostgreSQL dump\nCREATE SCHEMA mod_brands;\nCREATE SCHEMA mod_characters;\n"
+        "ALTER SCHEMA mod_brands OWNER TO mod_brands_1;\nCREATE SCHEMA other;\n")
     shell = f"""set -Eeuo pipefail
 backup={tmp_path}
 compose=(fake_docker)
@@ -113,6 +115,8 @@ fake_docker() {{
     result = subprocess.run(["bash", "-c", shell], capture_output=True, text=True, timeout=5)
     calls = result.stdout.splitlines()
     assert "DROP SCHEMA public CASCADE; CREATE SCHEMA public;" in calls[0]
+    assert ("DROP SCHEMA IF EXISTS mod_brands CASCADE; DROP SCHEMA IF EXISTS mod_characters CASCADE;"
+            in calls[0]) and "other" not in calls[0]
     assert "--single-transaction" in calls[0] and "-f -" in calls[0]
     assert "-v ON_ERROR_STOP=1" in calls[0]
     if fail_import:
