@@ -200,3 +200,55 @@ def test_aurora_semantic_ink_contrast_on_each_wallpaper_stop():
             for bg in backgrounds:
                 low, high = sorted([luminance(ink), luminance(bg)])
                 assert (high + .05) / (low + .05) >= 4.5, (palette, ink, bg)
+
+
+def test_glass_sync_validates_separate_publisher_role_and_signed_package(tmp_path):
+    """The role's empty ui.files is intentional; the app package owns the digest."""
+    import sys
+
+    fixtures = [
+        "scripts/sync-glass-module-ui.py",
+        "config/components.json",
+        "web-v2/src/styles.css",
+        "web-v2/src/glass-module-material.css",
+        "modules/monitoring/ui-src/index.html",
+        "modules/character_engine/extension/index.html",
+        "modules/publisher/app/manifest.yaml",
+    ]
+    for name in ("brands", "characters", "publisher", "storyboard", "web-ui"):
+        fixtures.extend([f"modules/{name}/manifest.yaml", f"modules/{name}/ui/index.html"])
+    for filename in fixtures:
+        target = tmp_path / filename
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / filename, target)
+
+    def sync(*args):
+        return subprocess.run([sys.executable, "scripts/sync-glass-module-ui.py", *args],
+                              cwd=tmp_path, capture_output=True, text=True, timeout=30)
+
+    package = tmp_path / "modules/publisher/app/manifest.yaml"
+    role = tmp_path / "modules/publisher/manifest.yaml"
+    original = package.read_text()
+    digest = hashlib.sha256((tmp_path / "modules/publisher/ui/index.html").read_bytes()).hexdigest()
+    assert yaml.safe_load(original)["ui"]["files"]["index.html"] == digest
+    assert yaml.safe_load(role.read_text())["ui"]["files"] == {}
+    assert sync("--check").returncode == 0
+
+    # A stale signed digest must be caught and regenerated; the role is not
+    # incorrectly given a digest and no module version is bumped implicitly.
+    package.write_text(original.replace(digest, "0" * 64))
+    bad = sync("--check")
+    assert bad.returncode != 0 and "publisher/app/manifest.yaml" in bad.stderr
+    assert sync().returncode == 0
+    assert package.read_text() == original
+    assert sync("--check").returncode == 0
+
+    # Inconsistent role/app versions and absent package digests are errors,
+    # including in write mode, which must not partially rewrite other snapshots.
+    version = yaml.safe_load(original)["version"]
+    package.write_text(original.replace(f'version: "{version}"', 'version: "0.0.0.0"', 1))
+    bad = sync()
+    assert bad.returncode != 0 and "differs from package" in bad.stderr
+    package.write_text(original.replace(f'    index.html: "{digest}"', "    other.html: " + '"' + digest + '"'))
+    bad = sync("--check")
+    assert bad.returncode != 0 and "signed UI/index.html digest" in bad.stderr
