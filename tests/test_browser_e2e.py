@@ -3403,7 +3403,9 @@ def test_real_backend_workflow_edit_save_reload_and_force_contract():
             string_fields = [f for f in form_fields if f["type"] == "str"]
             assert string_fields, "demo.json has no editable string field"
             target = string_fields[0]
-            target_index = form_fields.index(target)
+            # Saving reorders the nodes of the file, so the field is found by its step and name.
+            target_field = (f"fieldset:has(legend:text-matches('^\\\\s*{target['node_id']} ·')) "
+                            f"label[title$=' · {target['input_name']}'] [data-testid='workflow-field']")
             original_content = json.dumps(original, ensure_ascii=False)
 
             page.goto(f"{BASE_URL}/workflows")
@@ -3417,10 +3419,10 @@ def test_real_backend_workflow_edit_save_reload_and_force_contract():
             editor.get_by_role("button", name="Форма", exact=True).click()
             form_view = page.locator("[data-testid='workflow-form-view']")
             expect(form_view).to_be_visible()
-            assert form_view.get_by_test_id("workflow-field").count() == len(form_fields), \
-                "Form inputs must come from the server schema"
+            # Form inputs must come from the server schema.
+            expect(form_view.get_by_test_id("workflow-field")).to_have_count(len(form_fields))
 
-            form_view.get_by_test_id("workflow-field").nth(target_index).fill(new_value)
+            form_view.locator(target_field).fill(new_value)
             editor.get_by_role("button", name="Зберегти").click()
             expect(page.locator("[data-testid='workflow-editor-modal']")).to_be_hidden()
 
@@ -3438,7 +3440,7 @@ def test_real_backend_workflow_edit_save_reload_and_force_contract():
                 "tbody tr", has_text="demo.json").first.get_by_role("button", name="Редагувати").click()
             editor = page.locator("[data-testid='workflow-editor-modal']")
             expect(editor).to_be_visible()
-            expect(editor.get_by_test_id("workflow-field").nth(target_index)).to_have_value(new_value, timeout=20000)
+            expect(editor.locator(target_field)).to_have_value(new_value, timeout=20000)
 
             # Force-save contract: creating over an existing valid workflow without force is
             # refused and must not silently overwrite the file.

@@ -30,7 +30,7 @@ function coerceInputValue(value: unknown, type?: string): unknown {
   }
   if (type === 'int' || type === 'float') {
     const number = Number(value);
-    if (String(value).trim() === '' || !Number.isFinite(number)
+    if (value === null || String(value).trim() === '' || !Number.isFinite(number)
         || (type === 'int' && !Number.isInteger(number))) {
       throw new Error(type === 'int' ? 'Поле має містити ціле число' : 'Поле має містити число');
     }
@@ -142,7 +142,6 @@ export abstract class WorkflowsController implements OnInit {
         this.editorForm.content = JSON.stringify(data.workflow, null, 2);
         this.originalContent = this.editorForm.content;
         this.validationReport.set(data.validation);
-        this.showEditor.set(true);
         this.loadFormSchema(wf.kind, wf.name);
       },
       error: (err) => this.toast.show(err.message || 'Не вдалося завантажити сценарій', 'error'),
@@ -151,9 +150,15 @@ export abstract class WorkflowsController implements OnInit {
 
   loadFormSchema(kind: string, name: string): void {
     this.resources.workflowForm(kind, name).subscribe({
-      next: (schema) => this.formSchema.set(this.syncFormFromContent(schema) ?? schema),
-      error: () => this.formSchema.set(this.syncFormFromContent(null)),
+      next: (schema) => this.showForm(schema),
+      error: () => this.showForm(null),
     });
+  }
+
+  /** The editor opens with its final fields: a schema arriving later would reorder them under the user's edits. */
+  private showForm(schema: WorkflowFormSchema | null): void {
+    this.formSchema.set(this.syncFormFromContent(schema) ?? schema);
+    this.showEditor.set(true);
   }
 
   /** A template exported from ComfyUI replaces the content; the operator never sees or types JSON. */
@@ -211,24 +216,34 @@ export abstract class WorkflowsController implements OnInit {
     });
   }
 
-  updateJsonFromForm(item?: WorkflowEditableInput): void {
+  /** Typing reaches the template at once: Save must not drop the last edit. */
+  onFieldInput(item: WorkflowEditableInput): void {
+    try { this.writeInputs([item]); } catch { /* unfinished value; reported on change and on save */ }
+  }
+
+  updateJsonFromForm(item?: WorkflowEditableInput): boolean {
     const schema = this.formSchema();
-    if (!schema) return;
-    const targets = item ? [item] : (schema.schema.editable_inputs || []);
+    if (!schema) return true;
     try {
-      const parsed = JSON.parse(this.editorForm.content);
-      for (const target of targets) {
-        if (parsed[target.node_id] && parsed[target.node_id].inputs) {
-          parsed[target.node_id].inputs[target.input_name] = coerceInputValue(target.current_value, target.type);
-          target.current_value = parsed[target.node_id].inputs[target.input_name];
-        }
-      }
-      this.editorForm.content = JSON.stringify(parsed, null, 2);
+      this.writeInputs(item ? [item] : (schema.schema.editable_inputs || []));
     } catch (error) {
       this.toast.show(error instanceof Error ? error.message : 'Некоректне значення поля', 'error');
-      return;
+      return false;
     }
-    this.runValidation();
+    if (item) this.runValidation();
+    return true;
+  }
+
+  private writeInputs(targets: WorkflowEditableInput[]): void {
+    const parsed = JSON.parse(this.editorForm.content);
+    let changed = false;
+    for (const target of targets) {
+      const inputs = parsed[target.node_id]?.inputs;
+      if (!inputs || !(target.input_name in inputs) || inputs[target.input_name] === target.current_value) continue;
+      inputs[target.input_name] = coerceInputValue(target.current_value, target.type);
+      changed = true;
+    }
+    if (changed) this.editorForm.content = JSON.stringify(parsed, null, 2);
   }
 
   private syncFormFromContent(schema: WorkflowFormSchema | null): WorkflowFormSchema | null {
@@ -356,6 +371,7 @@ export abstract class WorkflowsController implements OnInit {
       this.toast.show('Завантажте файл шаблону, щоб налаштувати його параметри.', 'error');
       return;
     }
+    if (!this.updateJsonFromForm()) return;
     this.saving.set(true);
     let content: Record<string, unknown>;
     try {

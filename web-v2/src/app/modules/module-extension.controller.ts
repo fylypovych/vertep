@@ -13,6 +13,7 @@ import { Job } from '../core/models';
 import { jobActionAllowed } from '../core/presentation';
 import { ConfirmService } from '../core/services/confirm.service';
 import { PolicyService } from '../core/services/policy.service';
+import { I18nService } from '../core/i18n/i18n.service';
 import { ToastService } from '../core/services/toast.service';
 
 const MODULE_THEME_TOKENS = ['background', 'foreground', 'card', 'muted', 'muted-foreground',
@@ -42,6 +43,7 @@ export abstract class ModuleExtensionController implements OnInit, OnDestroy {
   private readonly confirm = inject(ConfirmService);
   private readonly policy = inject(PolicyService);
   private readonly toast = inject(ToastService);
+  private readonly i18n = inject(I18nService);
   private jobActionBusy = false;
 
   constructor(private route: ActivatedRoute, private modules: ModulesApiService, private sanitizer: DomSanitizer,
@@ -113,7 +115,7 @@ export abstract class ModuleExtensionController implements OnInit, OnDestroy {
       return;
     }
     if (data.type === 'vertep-module-job') {
-      this.jobAction(String(data.job_id || ''), String(data.action || ''));
+      this.jobAction(String(data.job_id || ''), String(data.action || ''), data.version);
       return;
     }
     if (data.type !== 'vertep-module-request') return;
@@ -139,24 +141,27 @@ export abstract class ModuleExtensionController implements OnInit, OnDestroy {
    * The Storyboard extension may only ask for a job action. The panel reads the job
    * itself, checks its status and the user's rights, and acts after the user's answer.
    */
-  private jobAction(jobId: string, action: string): void {
+  private jobAction(jobId: string, action: string, shownVersion: unknown): void {
     if (this.moduleId() !== 'storyboard' || !jobId || this.jobActionBusy) return;
     if (action === 'open') { void this.router.navigate(['/mc/jobs', jobId]); return; }
     this.jobActionBusy = true;
     this.jobs.get(jobId).subscribe({
-      next: job => { this.jobActionBusy = false; this.runJobAction(job, action); },
+      next: job => { this.jobActionBusy = false; this.runJobAction(job, action, shownVersion); },
       error: err => { this.jobActionBusy = false; this.toast.show(err.message || 'Помилка дії', 'error'); },
     });
   }
 
-  private runJobAction(job: Job, action: string): void {
+  /** The panel names the target itself: an extension may show one job and ask for another. */
+  private runJobAction(job: Job, action: string, shownVersion: unknown): void {
     const version = job.active_storyboard_version;
-    const review = (job.status === 'STORYBOARD_PENDING_APPROVAL' || job.status === 'STORYBOARD_READY') && !!version;
+    // The user decides about the version the extension showed, not one created since.
+    const review = version === shownVersion && (job.status === 'STORYBOARD_PENDING_APPROVAL' || job.status === 'STORYBOARD_READY') && !!version;
+    const target = [`«${job.topic}»`, job.job_id, job.brand_id, version && `v${version}`].filter(Boolean).join(' · ');
     const actions: Record<string, { allowed: boolean; right: string; title: string; message: string; run: () => Observable<unknown> }> = {
       approve: { allowed: review, right: 'approve_job', title: 'Затвердити розкадровку', message: 'Затвердити поточну версію розкадровки?',
         run: () => this.jobs.approveStoryboard(job.job_id, version!, job.active_image_version) },
       revision: { allowed: review, right: 'approve_job', title: '', message: '', run: () => {
-        const revision = window.prompt('Опишіть потрібні зміни до розкадровки:')?.trim();
+        const revision = window.prompt(`${this.i18n.t('Опишіть потрібні зміни до розкадровки:')}\n${target}`)?.trim();
         return revision ? this.jobs.regenerateStoryboard(job.job_id, version!, revision) : of(null);
       } },
       reject: { allowed: review, right: 'approve_job', title: 'Відхилити розкадровку', message: 'Відхилити поточну версію розкадровки?',
@@ -171,7 +176,7 @@ export abstract class ModuleExtensionController implements OnInit, OnDestroy {
     const right = this.policy.can(chosen.right, job.brand_id);
     const denied = !chosen.allowed ? 'Стан завдання змінився. Список оновлено.' : right.allowed ? null : right.reason || 'Помилка дії';
     if (denied) { this.toast.show(denied, 'error'); this.jobDone(); return; }
-    (chosen.title ? this.confirm.confirm({ title: chosen.title, message: chosen.message }) : of(true)).subscribe(ok => {
+    (chosen.title ? this.confirm.confirm({ title: chosen.title, message: `${this.i18n.t(chosen.message)} ${target}` }) : of(true)).subscribe(ok => {
       if (!ok) return;
       this.jobActionBusy = true;
       chosen.run().pipe(finalize(() => { this.jobActionBusy = false; this.jobDone(); })).subscribe({

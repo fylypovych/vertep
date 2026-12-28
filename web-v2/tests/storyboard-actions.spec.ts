@@ -4,6 +4,7 @@ import { activeModules } from './module-menu';
 
 test('Сторіборд: сторінка без внутрішнього вікна, дії із завданням виконує панель', async ({ page }) => {
   const writes: string[] = [];
+  let current = 2;
   const base = { brand_id: 'b1', character_id: 'hero', character_owner_brands: [], active_version: 2, active_status: 'pending_approval', versions: 1, scenes: 1 };
   let jobs = [
     { ...base, job_id: 'j1', topic: 'На погодженні', status: 'STORYBOARD_PENDING_APPROVAL' },
@@ -29,7 +30,7 @@ test('Сторіборд: сторінка без внутрішнього ві�
     const job = jobs.find(item => path.startsWith(`/api/jobs/${item.job_id}`));
     if (job && request.method() === 'DELETE') { jobs = jobs.filter(item => item !== job); return route.fulfill({ json: { deleted: job.job_id } }); }
     if (job && path.endsWith('/storyboards/approve')) { job.status = 'STORYBOARD_APPROVED'; return route.fulfill({ json: job }); }
-    if (job) return route.fulfill({ json: { ...job, active_storyboard_version: 2, active_image_version: 1 } });
+    if (job) return route.fulfill({ json: { ...job, active_storyboard_version: current, active_image_version: 1 } });
     return route.fulfill({ json: [] });
   });
   await activeModules(page);
@@ -49,8 +50,17 @@ test('Сторіборд: сторінка без внутрішнього ві�
   await expect(cards.nth(1).getByRole('button')).toHaveText(['Відкрити завдання', 'Видалити']);
   await expect(cards.nth(1)).toContainText('Скасовано');
 
+  // CORE already has version 3 while the page still shows version 2.
+  current = 3;
+  await cards.nth(0).getByRole('button', { name: 'Затвердити' }).click();
+  await expect(page.getByText('Стан завдання змінився')).toBeVisible();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  current = 2;
+  await expect(page.getByText('Стан завдання змінився')).toHaveCount(0, { timeout: 15000 });
+
   await cards.nth(0).getByRole('button', { name: 'Затвердити' }).click();
   await expect(page.getByRole('dialog')).toContainText('Затвердити розкадровку');
+  await expect(page.getByRole('dialog')).toContainText('«На погодженні» · j1 · b1 · v2');
   expect(writes).toEqual([]);
   await page.getByRole('dialog').getByRole('button', { name: 'Підтвердити' }).click();
   await expect(cards.nth(0)).toContainText('Затверджено');

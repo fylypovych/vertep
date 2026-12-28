@@ -96,6 +96,57 @@ test('workflow catalogue selects persisted DAG nodes and edits only their suppor
   expect(updated['2'].inputs.model).toEqual(['1', 0]);
 });
 
+test('the last workflow edit is saved without leaving the field and the editor waits for its form schema', async ({ page }) => {
+  const saved: any[] = [];
+  let releaseSchema = () => {};
+  const schemaGate = new Promise<void>(resolve => { releaseSchema = resolve; });
+  const validation = { valid: true, errors: [], warnings: [], schema: { node_count: 1, node_types: ['KSampler'], has_placeholders: [] } };
+  await page.route('**/api/**', async route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path === '/api/session') return route.fulfill({ json: readySession });
+    if (path === '/api/setup') return route.fulfill({ json: { configured: true } });
+    if (path === '/api/status') return route.fulfill({ json: { system: { state: 'NORMAL' } } });
+    if (path === '/api/modules/navigation') return route.fulfill({ json: { items: [] } });
+    if (path === '/api/workflows') return route.fulfill({ json: [{ kind: 'image', name: 'real.json', valid: true }] });
+    if (path.endsWith('/usage')) return route.fulfill({ json: { automatic: [], characters: [], jobs: [] } });
+    if (path === '/api/workflows/validate') return route.fulfill({ json: validation });
+    if (path.endsWith('/real.json/form')) {
+      await schemaGate;
+      return route.fulfill({ json: { kind: 'image', name: 'real.json', schema: { placeholders: [], node_types: ['KSampler'], editable_inputs: [
+        { node_id: '1', class_type: 'KSampler', input_name: 'steps', current_value: 20, type: 'int' }] } } });
+    }
+    if (path === '/api/workflows/image/real.json') {
+      if (request.method() === 'PUT') saved.push(request.postDataJSON());
+      return route.fulfill({ json: { workflow: { '1': { class_type: 'KSampler', inputs: { steps: 20 } } }, validation } });
+    }
+    return route.fulfill({ json: [] });
+  });
+  await page.goto('/mc/workflows');
+  const loaded = page.waitForRequest('**/real.json/form');
+  await page.getByTestId('workflows-table').getByRole('button', { name: 'Редагувати', exact: true }).click();
+  const editor = page.getByTestId('workflow-editor-modal');
+  await loaded;
+  await expect(editor).toHaveCount(0);
+  releaseSchema();
+  const field = editor.getByTestId('workflow-field');
+  // Only "input" is dispatched: the browser has not reported "change" yet.
+  const type = (value: string) => field.evaluate((el: HTMLInputElement, next) => {
+    el.value = next;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  }, value);
+  const save = editor.getByRole('button', { name: 'Зберегти', exact: true });
+  await type('');
+  await save.click();
+  await expect(page.getByText('Поле має містити ціле число')).toBeVisible();
+  expect(saved).toEqual([]);
+
+  await type('30');
+  await save.click();
+  await expect(editor).toHaveCount(0);
+  expect(saved).toEqual([{ '1': { class_type: 'KSampler', inputs: { steps: 30 } } }]);
+});
+
 test('photo calendar shows selected-brand schedule and navigates weeks without mutations', async ({page}) => {
   const now = new Date();
   const monday = new Date(now);

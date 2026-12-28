@@ -810,11 +810,11 @@
     const jobActions = (item) => '<div class="row job-actions" data-testid="job-actions">' + JOB_ACTIONS
       .filter(([, , , statuses]) => !statuses || statuses.includes(item.status))
       .map(([action, label, style]) => '<button type="button" class="btn ' + style + '" data-job-action="' + action +
-        '" data-job-id="' + text(item.job_id) + '">' + label + '</button>').join('') + '</div>';
+        '" data-job-id="' + text(item.job_id) + '" data-version="' + text(item.active_version) + '">' + label + '</button>').join('') + '</div>';
     document.getElementById('list').addEventListener('click', (event) => {
       const button = event.target.closest('[data-job-action]');
       if (button) window.parent.postMessage({ type: 'vertep-module-job', job_id: button.dataset.jobId,
-        action: button.dataset.jobAction }, '*');
+        action: button.dataset.jobAction, version: Number(button.dataset.version) }, '*');
     });
     window.addEventListener('message', (event) => {
       if (event.source === window.parent && event.data?.type === 'vertep-module-job-done') loadJobStoryboards();

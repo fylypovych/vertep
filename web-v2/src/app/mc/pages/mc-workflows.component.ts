@@ -249,13 +249,13 @@ const FIELD_LABELS: Record<string, string> = {
                         <label class="block text-xs text-muted-foreground" [class.sm:col-span-2]="item.input_name === 'text'" [title]="step.kind + ' · ' + item.input_name">
                           <span class="mb-1 block">{{ fieldLabel(item.input_name) | t }}</span>
                           @if (item.type === 'bool') {
-                            <input type="checkbox" [(ngModel)]="item.current_value" (change)="updateJsonFromForm(item)" data-testid="workflow-field" class="h-4 w-4">
+                            <input type="checkbox" [(ngModel)]="item.current_value" (ngModelChange)="onFieldInput(item)" (change)="updateJsonFromForm(item)" data-testid="workflow-field" class="h-4 w-4">
                           } @else if (item.input_name === 'text') {
-                            <textarea rows="3" [(ngModel)]="item.current_value" (change)="updateJsonFromForm(item)" data-testid="workflow-field" class="w-full rounded border border-border px-2 py-1 text-sm text-foreground"></textarea>
+                            <textarea rows="3" [(ngModel)]="item.current_value" (ngModelChange)="onFieldInput(item)" (change)="updateJsonFromForm(item)" data-testid="workflow-field" class="w-full rounded border border-border px-2 py-1 text-sm text-foreground"></textarea>
                           } @else if (item.type === 'int' || item.type === 'float') {
-                            <input type="number" step="any" [(ngModel)]="item.current_value" (change)="updateJsonFromForm(item)" data-testid="workflow-field" class="w-full rounded border border-border px-2 py-1 text-sm text-foreground">
+                            <input type="number" step="any" [(ngModel)]="item.current_value" (ngModelChange)="onFieldInput(item)" (change)="updateJsonFromForm(item)" data-testid="workflow-field" class="w-full rounded border border-border px-2 py-1 text-sm text-foreground">
                           } @else {
-                            <input [(ngModel)]="item.current_value" (change)="updateJsonFromForm(item)" data-testid="workflow-field" class="w-full rounded border border-border px-2 py-1 text-sm text-foreground">
+                            <input [(ngModel)]="item.current_value" (ngModelChange)="onFieldInput(item)" (change)="updateJsonFromForm(item)" data-testid="workflow-field" class="w-full rounded border border-border px-2 py-1 text-sm text-foreground">
                           }
                           @if (isAutomatic(item.current_value)) { <span class="mt-1 block">{{ 'Vertep підставить значення автоматично' | t }}</span> }
                         </label>
