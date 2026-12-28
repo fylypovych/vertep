@@ -46,7 +46,7 @@ export abstract class WorkflowsController implements OnInit {
   error = signal<string | null>(null);
   saving = signal(false);
   showEditor = signal(false);
-  activeTab = signal<'json' | 'form' | 'report'>('json');
+  activeTab = signal<'json' | 'form' | 'report'>('form');
   editingWf: Workflow | null = null;
   editorForm: { kind: string; name: string; content: string } = { kind: 'image', name: '', content: '' };
   validationReport = signal<WorkflowValidation | null>(null);
@@ -126,7 +126,7 @@ export abstract class WorkflowsController implements OnInit {
     this.editingWf = null;
     this.editorForm = { kind: 'image', name: '', content: '' };
     this.originalContent = '';
-    this.activeTab.set('json');
+    this.activeTab.set('form');
     this.validationReport.set(null);
     this.formSchema.set(null);
     this.showEditor.set(true);
@@ -136,7 +136,7 @@ export abstract class WorkflowsController implements OnInit {
     this.editingWf = wf;
     this.editorForm = { kind: wf.kind, name: wf.name, content: '' };
     this.originalContent = '';
-    this.activeTab.set('json');
+    this.activeTab.set('form');
     this.resources.workflow(wf.kind, wf.name).subscribe({
       next: (data) => {
         this.editorForm.content = JSON.stringify(data.workflow, null, 2);
@@ -152,8 +152,27 @@ export abstract class WorkflowsController implements OnInit {
   loadFormSchema(kind: string, name: string): void {
     this.resources.workflowForm(kind, name).subscribe({
       next: (schema) => this.formSchema.set(this.syncFormFromContent(schema) ?? schema),
-      error: () => this.formSchema.set(null),
+      error: () => this.formSchema.set(this.syncFormFromContent(null)),
     });
+  }
+
+  /** A template exported from ComfyUI replaces the content; the operator never sees or types JSON. */
+  async importFile(event: Event): Promise<void> {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+    let parsed: unknown;
+    try { parsed = JSON.parse(await file.text()); } catch { parsed = null; }
+    input.value = '';
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      this.toast.show('Файл не є шаблоном ComfyUI', 'error');
+      return;
+    }
+    this.editorForm.content = JSON.stringify(parsed, null, 2);
+    if (!this.editorForm.name.trim()) this.editorForm.name = file.name;
+    this.formSchema.set(null);
+    this.openFormTab();
+    this.runValidation();
   }
 
   openFormTab(): void {
@@ -309,7 +328,7 @@ export abstract class WorkflowsController implements OnInit {
     this.editorForm = { kind: 'image', name: '', content: '' };
     this.validationReport.set(null);
     this.formSchema.set(null);
-    this.activeTab.set('json');
+    this.activeTab.set('form');
   }
 
   private cancelPendingValidation(): void {
@@ -331,6 +350,10 @@ export abstract class WorkflowsController implements OnInit {
     if (!this.canSaveWorkflow) return;
     if (!this.editorForm.name.trim()) {
       this.toast.show('Назва є обов\'язковою', 'error');
+      return;
+    }
+    if (!this.editorForm.content.trim()) {
+      this.toast.show('Завантажте файл шаблону, щоб налаштувати його параметри.', 'error');
       return;
     }
     this.saving.set(true);

@@ -88,5 +88,17 @@ def test_an_unreadable_gpu_is_reported_and_never_restarts_the_services(tmp_path,
     running["core"] = False
     watchdog.main()
     assert len(restarts) == 1, "a stopped container is still healed"
+
+    # 28.12.2026: an Ubuntu upgrade re-executed systemd and the containers lost /dev/dxg.
+    running["core"] = True
+    monkeypatch.setattr(watchdog, "check_gpu", lambda: {"nvidia_smi": True})
+    codes = {"comfyui": 42}
+    monkeypatch.setattr(watchdog.subprocess, "run", lambda command, **_: subprocess.CompletedProcess(
+        command, codes[command[command.index("-T") + 1]]))
+    watchdog.main()
+    assert restarts[1:] == [["comfyui"]], "only the services without the GPU are restarted"
+    codes["comfyui"] = 1  # any other failure of the probe is not proof
+    watchdog.main()
+    assert len(restarts) == 2
     unit = (root / "installer/vertep-watchdog.service").read_text()
     assert "\nPrivateDevices=" not in unit, "the GPU check needs the host devices"

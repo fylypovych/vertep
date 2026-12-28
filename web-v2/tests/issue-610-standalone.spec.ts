@@ -65,6 +65,6 @@ for (const width of [1280, 390]) {
     await expect(frame.contentFrame().getByRole('heading', { name: 'Бібліотека сценаріїв' })).toBeVisible();
     await page.getByTestId('mc-theme-toggle').click();
     await page.getByTestId('mc-theme-light').click();
-    await expect(frame.contentFrame().locator('body')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+    await expect(frame.contentFrame().locator('html')).toHaveAttribute('data-mc-palette', 'light');
   });
 }

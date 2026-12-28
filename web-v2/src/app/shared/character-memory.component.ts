@@ -1,6 +1,6 @@
-import { ChangeDetectionStrategy, Component, Input, OnChanges, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, Input, OnChanges, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { Observable } from 'rxjs';
+import { concatMap, finalize, from, Observable } from 'rxjs';
 import { TPipe } from '../core/i18n/t.pipe';
 import { AcquiredMemory, KnowledgeItem, KnowledgeSource, ModuleCharacter, ResourcesApiService } from '../core/api/resources.api';
 import { ConfirmService } from '../core/services/confirm.service';
@@ -9,6 +9,10 @@ import { PolicyService } from '../core/services/policy.service';
 const SOURCE_TYPES: Record<string, string> = { txt: 'text', md: 'markdown', pdf: 'pdf', docx: 'docx', html: 'html' };
 const VERIFIED = ['owned', 'licensed', 'public_domain'];
 const CONTENT_LIMIT = 200;
+const UPLOAD_LIMIT = 25 * 1024 * 1024;
+const SIZE_MESSAGE = 'Файл порожній або більший за 25 МБ. Зменште його чи розділіть на частини.';
+/** Rejected and removed records are not waiting for approval. */
+const CLOSED = ['blocked', 'revoked', 'deleted'];
 
 /** Character memory: knowledge (reference books), canon (life facts), acquired from chats (owner decision 18.12.2026). */
 @Component({
@@ -59,18 +63,21 @@ const CONTENT_LIMIT = 200;
           }
           <div class="flex flex-wrap items-end gap-2">
             <input type="text" [(ngModel)]="title" [placeholder]="'Назва' | t" class="rounded-md border border-border bg-background px-2 py-1 text-sm" data-testid="memory-upload-title">
-            <select [(ngModel)]="rights" class="rounded-md border border-border bg-background px-2 py-1 text-sm" data-testid="memory-upload-rights">
-              <option value="owned">{{ 'Власний' | t }}</option>
-              <option value="licensed">{{ 'Ліцензія' | t }}</option>
-              <option value="public_domain">{{ 'Суспільне надбання' | t }}</option>
-              <option value="unverified">{{ 'Права не підтверджено' | t }}</option>
-            </select>
+            <label class="flex flex-col gap-1 text-xs text-muted-foreground">
+              {{ 'Тип знань' | t }}
+              <select [(ngModel)]="rights" class="rounded-md border border-border bg-background px-2 py-1 text-sm text-foreground" aria-describedby="memory-rights-hint" data-testid="memory-upload-rights">
+                @for (item of rightsOptions; track item.id) { <option [value]="item.id">{{ item.label | t }}</option> }
+              </select>
+            </label>
             <label class="cursor-pointer rounded-md border border-border bg-secondary px-3 py-1 text-sm">
               {{ (uploading() ? 'Завантаження...' : 'Завантажити файл') | t }}
               <input type="file" accept=".txt,.md,.pdf,.docx,.html" class="sr-only" [disabled]="uploading()"
                      (change)="upload($event)" data-testid="memory-upload-file">
             </label>
           </div>
+          <p id="memory-rights-hint" class="text-xs text-muted-foreground" data-testid="memory-rights-hint">
+            @for (item of rightsOptions; track item.id) { @if (item.id === rights) { {{ item.hint | t }} } }
+          </p>
           @if (canManageSources()) {
           <button type="button" class="rounded-md border border-border px-3 py-1 text-sm" [disabled]="linkBusy()" (click)="showLinkPicker()" data-testid="memory-link-picker">{{ 'Підключити наявну книгу' | t }}</button>
           @if (linkPicker()) {
@@ -97,7 +104,12 @@ const CONTENT_LIMIT = 200;
         </div>
 
         <div class="min-w-0 space-y-3 rounded-xl border border-border bg-card p-4" data-testid="memory-canon">
-          <h4 class="text-sm font-medium">{{ 'Канон' | t }}</h4>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h4 class="text-sm font-medium">{{ 'Канон' | t }}</h4>
+            @if (drafts().length > 1) {
+              <button type="button" class="rounded-md bg-primary px-2 py-1 text-xs text-primary-foreground disabled:opacity-50" [disabled]="approving()" (click)="approveAll()" data-testid="memory-approve-all">{{ 'Погодити всі' | t }} ({{ drafts().length }})</button>
+            }
+          </div>
           @for (i of canon(); track i.item_id) {
             <div class="break-words rounded-lg border border-border bg-secondary/30 p-3 text-sm" data-testid="memory-canon-item">
               <div class="font-medium">{{ i.title }}</div>
@@ -149,6 +161,8 @@ export class CharacterMemoryComponent implements OnChanges {
   readonly unavailable = signal(false);
   readonly message = signal('');
   readonly uploading = signal(false);
+  readonly approving = signal(false);
+  readonly drafts = computed(() => this.canon().filter(i => i.status === 'draft'));
   readonly linkPicker = signal(false);
   readonly linkBusy = signal(false);
   readonly linkCharacters = signal<ModuleCharacter[]>([]);
@@ -160,13 +174,23 @@ export class CharacterMemoryComponent implements OnChanges {
   rights = 'owned';
 
   ngOnChanges(): void { this.pickerGeneration++; this.linkPicker.set(false); this.linkBusy.set(false); this.load(); }
+  readonly rightsOptions = [
+    { id: 'licensed', label: 'Канон',
+      hint: 'Офіційний матеріал, на який ви маєте дозвіл або ліцензію. Після обробки його фрагменти з’являться в розділі «Канон» і діятимуть після погодження.' },
+    { id: 'owned', label: 'Власні',
+      hint: 'Матеріал створили ви або ваша команда. Персонаж користуватиметься ним після обробки.' },
+    { id: 'public_domain', label: 'Загальні',
+      hint: 'Матеріал вільний для всіх, наприклад стара класика або народні тексти. Персонаж користуватиметься ним після обробки.' },
+    { id: 'unverified', label: 'Не підтверджені',
+      hint: 'Файл збережеться в карантині. Персонаж не користуватиметься ним, доки права не підтверджено.' },
+  ];
   verified = (s: KnowledgeSource): boolean => VERIFIED.includes(s.rights_status);
   short = (t?: string): string => (t ?? '').length > CONTENT_LIMIT ? (t ?? '').slice(0, CONTENT_LIMIT) + '…' : (t ?? '');
 
   load(): void {
     this.unavailable.set(false);
     this.guard(this.api.moduleCharacterKnowledgeSources(this.characterId, this.brandId), v => this.sources.set(v ?? []));
-    this.guard(this.api.moduleCharacterCanon(this.characterId, this.brandId), v => this.canon.set(v ?? []));
+    this.guard(this.api.moduleCharacterCanon(this.characterId, this.brandId), v => this.canon.set((v ?? []).filter(i => !CLOSED.includes(i.status))));
     this.guard(this.api.moduleCharacterAcquired(this.characterId, this.brandId), v => this.acquired.set(v ?? []));
   }
 
@@ -176,7 +200,7 @@ export class CharacterMemoryComponent implements OnChanges {
 
   private fail(e: { status?: number }): void {
     if (e.status === 404 || e.status === 503) this.unavailable.set(true);
-    else this.message.set('Не вдалося виконати дію з пам\'яттю');
+    else this.message.set(e.status === 413 ? SIZE_MESSAGE : 'Не вдалося виконати дію з пам\'яттю');
   }
 
   act(req: Observable<unknown>): void {
@@ -270,6 +294,21 @@ export class CharacterMemoryComponent implements OnChanges {
     });
   }
 
+  approveAll(): void {
+    const ids = this.drafts().map(i => i.item_id);
+    const target = this.characterId;
+    const brand = this.brandId;
+    this.confirm.confirm({ title: 'Погодити всі', message: 'Погодити всі записи, що чекають у каноні?', confirmText: 'Погодити всі' }).subscribe(ok => {
+      if (!ok || this.approving()) return;
+      this.approving.set(true);
+      this.message.set('');
+      from(ids).pipe(
+        concatMap(id => this.api.moduleCharacterKnowledgeApprove(target, id, brand)),
+        finalize(() => { this.approving.set(false); this.load(); }),
+      ).subscribe({ error: (e: { status?: number }) => this.fail(e) });
+    });
+  }
+
   forget(m: AcquiredMemory): void {
     this.confirm.confirm({ title: 'Забути', message: 'Забути цей запис?', confirmText: 'Забути' }).subscribe(ok => {
       if (ok) this.act(this.api.moduleCharacterAcquiredForget(this.characterId, m.item_id, this.brandId));
@@ -283,6 +322,7 @@ export class CharacterMemoryComponent implements OnChanges {
     const ext = file?.name.split('.').pop()?.toLowerCase() ?? '';
     if (!file) return;
     if (!SOURCE_TYPES[ext]) { this.message.set('Непідтримуваний тип файлу'); return; }
+    if (!file.size || file.size > UPLOAD_LIMIT) { this.message.set(SIZE_MESSAGE); return; }
     const reader = new FileReader();
     reader.onload = () => {
       this.uploading.set(true);
@@ -290,6 +330,7 @@ export class CharacterMemoryComponent implements OnChanges {
       const body = {
         title: this.title.trim() || file.name, filename: file.name, source_type: SOURCE_TYPES[ext],
         data_base64: String(reader.result).split(',')[1] ?? '', rights_status: this.rights,
+        ...(this.rights === 'licensed' ? { canon: true } : {}),
       };
       this.api.characterKnowledgeUpload(this.characterId, body, this.brandId).subscribe({
         next: () => { this.uploading.set(false); this.title = ''; this.load(); },

@@ -1,6 +1,6 @@
 import { NgTemplateOutlet } from '@angular/common';
 import { HttpClient } from '@angular/common/http';
-import { Component, computed, DestroyRef, inject, OnDestroy, OnInit, signal } from '@angular/core';
+import { Component, computed, DestroyRef, effect, ElementRef, inject, OnDestroy, OnInit, signal, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { MatMenuModule } from '@angular/material/menu';
 import { firstValueFrom } from 'rxjs';
@@ -15,6 +15,7 @@ import { KnowledgeCatalogComponent } from './knowledge-catalog.component';
 interface Entry { name: string; directory: boolean; size: number; modified: number; writable: boolean; }
 interface Listing { entries: Entry[]; writable: boolean; mkdir_allowed?: boolean; scopes: string[]; }
 type SortKey = 'name' | 'size' | 'modified';
+type Layout = 'list' | 'table' | 'tiles';
 type MediaView = 'files' | 'gallery' | 'library' | 'knowledge';
 const MEDIA_MIME: Readonly<Record<string, string>> = {
   jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp',
@@ -74,20 +75,30 @@ const PREVIEW_LIMIT = 25 * 1024 * 1024;
           }
           @if (busy()) { <span role="status" class="ml-2 text-xs text-muted-foreground">{{ 'Завантаження…' | t }}</span> }
         </nav>
+        <div class="flex flex-wrap items-center gap-2">
+          <div role="group" class="flex gap-1 rounded-lg bg-secondary/60 p-1" [attr.aria-label]="'Вигляд' | t">
+            @for (item of layouts; track item.id) {
+              <button type="button" class="rounded-md px-2 py-1 text-xs font-medium"
+                      [class.bg-card]="layout() === item.id" [class.text-foreground]="layout() === item.id"
+                      [class.text-muted-foreground]="layout() !== item.id" [attr.aria-pressed]="layout() === item.id"
+                      [attr.data-testid]="'media-layout-' + item.id" (click)="setLayout(item.id)">{{ item.label | t }}</button>
+            }
+          </div>
+          @if (visible().length) {
+            <button type="button" class="rounded-lg border border-border px-3 py-1.5 hover:bg-accent disabled:opacity-50"
+                    [disabled]="busy()" (click)="pickAll()">{{ 'Вибрати все' | t }}</button>
+          }
         @if (view() !== 'files') {
-          <div class="flex flex-wrap items-center gap-2">
             <input type="search" class="w-48 max-w-full rounded-lg border border-border bg-card px-3 py-1.5"
                    [attr.aria-label]="'Пошук' | t" [placeholder]="'Пошук' | t"
                    [ngModel]="search()" (ngModelChange)="search.set($event)" data-testid="media-search"/>
             <button type="button" class="rounded-lg border border-border px-3 py-1.5 hover:bg-accent disabled:opacity-50"
                     [disabled]="busy()" (click)="navigate(scope(), path())">{{ 'Оновити' | t }}</button>
-          </div>
         }
         @if (view() === 'files' && (writable() || mkdirAllowed())) {
-          <div class="flex flex-wrap gap-2">
             @if (mkdirAllowed()) {
               <button type="button" class="rounded-lg border border-border px-3 py-1.5 hover:bg-accent disabled:opacity-50"
-                      [disabled]="busy()" (click)="creating.set(true)">{{ 'Створити теку' | t }}</button>
+                      [disabled]="busy()" (click)="startCreate()">{{ 'Створити теку' | t }}</button>
             }
             @if (writable()) {
             <label class="cursor-pointer rounded-lg bg-primary px-3 py-1.5 font-medium text-primary-foreground focus-within:outline-2 focus-within:outline-offset-2 hover:opacity-90"
@@ -96,37 +107,163 @@ const PREVIEW_LIMIT = 25 * 1024 * 1024;
               <input type="file" class="sr-only" [disabled]="busy()" (change)="upload($event)" />
             </label>
             }
-          </div>
         }
+        </div>
       </div>
       @if (error()) { <p role="alert" class="border-b border-border px-4 py-2 text-destructive">{{ error() | t }}</p> }
-      @if (view() !== 'files') {
-        <div class="grid min-w-0 gap-4 p-4 xl:grid-cols-[minmax(0,1fr)_16rem]" data-testid="media-browser">
-          <div class="min-w-0">
-            @if (mediaEntries().length) {
-              <div class="grid grid-cols-2 gap-3 md:grid-cols-3 2xl:grid-cols-4">
-                @for (entry of mediaEntries(); track entry.name) {
-                  <button type="button" class="min-w-0 rounded-xl border border-border bg-card p-3 text-left hover:bg-accent/40"
-                          [class.ring-2]="selected() === entry" [class.ring-primary]="selected() === entry"
-                          [disabled]="busy()" (click)="entry.directory ? navigate(scope(), child(entry.name)) : selectEntry(entry)"
-                          [attr.aria-pressed]="entry.directory ? null : selected() === entry" [attr.data-testid]="'media-entry-' + entry.name">
-                    <div class="mb-2 flex aspect-video items-center justify-center rounded-lg border border-border bg-secondary/60 text-primary">
+      @if (creating()) {
+        <form class="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2" (ngSubmit)="createFolder()">
+          <ng-container [ngTemplateOutlet]="folderIcon" />
+          <input #operation class="min-w-0 flex-1 rounded-lg border border-border px-3 py-1" name="folderName"
+                 [placeholder]="'Назва теки' | t" [attr.aria-label]="'Назва теки' | t" [(ngModel)]="folderName" />
+          <button type="submit" class="rounded-lg bg-primary px-3 py-1 text-xs font-medium text-primary-foreground disabled:opacity-50" [disabled]="busy() || !folderName">{{ 'Зберегти' | t }}</button>
+          <button type="button" class="rounded-lg border border-border px-3 py-1 text-xs hover:bg-accent" (click)="creating.set(false)">{{ 'Скасувати' | t }}</button>
+        </form>
+      } @else if (renaming(); as entry) {
+        <form class="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2" (ngSubmit)="confirmRename()">
+          <span class="break-all text-muted-foreground">{{ 'Перейменувати' | t }}: {{ entry.name }}</span>
+          <input #operation [(ngModel)]="newName" name="newName" class="min-w-0 flex-1 rounded-lg border border-border px-3 py-1" [attr.aria-label]="'Нова назва' | t" />
+          <button type="submit" class="rounded-lg bg-primary px-3 py-1 text-xs font-medium text-primary-foreground disabled:opacity-50" [disabled]="busy() || !newName">{{ 'Зберегти' | t }}</button>
+          <button type="button" class="rounded-lg border border-border px-3 py-1 text-xs hover:bg-accent" (click)="renaming.set(null)">{{ 'Скасувати' | t }}</button>
+        </form>
+      } @else if (pendingDelete(); as targets) {
+        <div role="alertdialog" class="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2" [attr.aria-label]="deleteQuestion() | t">
+          <span class="mr-auto min-w-0 break-all">{{ deleteQuestion() | t }} <b>{{ names(targets) }}</b></span>
+          <button type="button" class="rounded-lg border border-destructive px-3 py-1 text-xs text-destructive hover:bg-destructive/10 disabled:opacity-50" [disabled]="busy()" (click)="confirmDelete()">{{ 'Видалити' | t }}</button>
+          <button #operation type="button" class="rounded-lg border border-border px-3 py-1 text-xs hover:bg-accent" (click)="pendingDelete.set(null)">{{ 'Скасувати' | t }}</button>
+        </div>
+      } @else if (pickedEntries().length) {
+        <div class="flex flex-wrap items-center gap-2 border-b border-border bg-accent/40 px-4 py-2" data-testid="media-selection">
+          <span class="mr-auto" role="status">{{ 'Вибрано' | t }}: {{ pickedEntries().length }}</span>
+          @if (files(pickedEntries()).length) {
+            <button type="button" class="rounded-lg border border-border px-3 py-1 text-xs hover:bg-accent" [disabled]="busy()" (click)="download(pickedEntries())">{{ 'Скачати' | t }}</button>
+          }
+          @if (allWritable(pickedEntries())) {
+            <button type="button" class="rounded-lg border border-destructive px-3 py-1 text-xs text-destructive hover:bg-destructive/10 disabled:opacity-50" [disabled]="busy()" (click)="startDelete(pickedEntries())">{{ 'Видалити' | t }}</button>
+          }
+          <button type="button" class="rounded-lg border border-border px-3 py-1 text-xs hover:bg-accent" (click)="picked.set(emptyPick)">{{ 'Зняти виділення' | t }}</button>
+        </div>
+      }
+      <mat-menu #entryMenu="matMenu" class="file-actions" xPosition="before">
+        <ng-template matMenuContent let-entry="entry">
+          @let targets = targetsOf(entry);
+          @if (targets.length === 1 && entry.directory) {
+            <button mat-menu-item type="button" (click)="navigate(scope(), child(entry.name))">{{ 'Відкрити' | t }}</button>
+          }
+          @if (files(targets).length) { <button mat-menu-item type="button" (click)="download(targets)">{{ 'Скачати' | t }}</button> }
+          @if (targets.length === 1 && entry.writable) {
+            <button mat-menu-item type="button" (click)="startRename(entry)">{{ 'Перейменувати' | t }}</button>
+          }
+          @if (allWritable(targets)) {
+            <button mat-menu-item type="button" (click)="startDelete(targets)"><span class="text-destructive">{{ 'Видалити' | t }}</span></button>
+          }
+          <button mat-menu-item type="button" (click)="togglePick(entry)">{{ (picked().has(entry.name) ? 'Зняти виділення' : 'Вибрати') | t }}</button>
+        </ng-template>
+      </mat-menu>
+      <mat-menu #folderMenu="matMenu" class="file-actions">
+        <ng-template matMenuContent>
+          @if (mkdirAllowed()) { <button mat-menu-item type="button" (click)="startCreate()">{{ 'Створити теку' | t }}</button> }
+          @if (writable()) { <button mat-menu-item type="button" (click)="chooseUpload()">{{ 'Завантажити файл' | t }}</button> }
+          @if (visible().length) { <button mat-menu-item type="button" (click)="pickAll()">{{ 'Вибрати все' | t }}</button> }
+          <button mat-menu-item type="button" (click)="navigate(scope(), path())">{{ 'Оновити' | t }}</button>
+        </ng-template>
+      </mat-menu>
+      <ng-template #check let-entry>
+        <input type="checkbox" class="size-4 shrink-0 accent-primary" [checked]="picked().has(entry.name)" [disabled]="busy()"
+               [attr.aria-label]="('Вибрати' | t) + ': ' + entry.name" (change)="togglePick(entry)" />
+      </ng-template>
+      <ng-template #actions let-entry>
+        <button type="button" class="shrink-0 rounded-md px-2 py-1 text-muted-foreground hover:bg-accent hover:text-foreground" [disabled]="busy()"
+                [matMenuTriggerFor]="entryMenu" [matMenuTriggerData]="{ entry }" [attr.aria-label]="('Дії' | t) + ': ' + entry.name">⋯</button>
+      </ng-template>
+      <ng-template #nameButton let-entry>
+        <button type="button" class="flex min-w-0 flex-1 items-center gap-2 text-left hover:underline" [class.font-medium]="entry.directory"
+                [disabled]="busy()" (click)="activate(entry)" [attr.data-testid]="'media-entry-' + entry.name"
+                [attr.aria-pressed]="entry.directory ? null : isActive(entry)">
+          @if (entry.directory) { <ng-container [ngTemplateOutlet]="folderIcon" /> } @else {
+            <svg class="h-5 w-5 shrink-0 text-muted-foreground" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 20 20" aria-hidden="true"><path stroke-linejoin="round" d="M5 2.5h6.5L15 6v11.5H5zM11.5 2.5V6H15"/></svg>
+          }
+          <span class="break-all">{{ entry.name }}</span>
+        </button>
+      </ng-template>
+      <ng-template #browser>
+        <div class="min-h-48 min-w-0" [matContextMenuTriggerFor]="folderMenu" [matContextMenuTriggerDisabled]="busy()" data-testid="media-items">
+          @if (!visible().length) {
+            @if (!busy() && !error()) {
+              <p class="py-10 text-center text-sm text-muted-foreground" data-testid="media-empty">{{ (view() === 'files' ? 'Тека порожня' : 'Немає відповідних матеріалів') | t }}</p>
+            }
+          } @else if (layout() === 'table') {
+            <table class="w-full table-fixed text-left">
+              <thead class="border-b border-border bg-accent text-xs text-muted-foreground">
+                <tr>
+                  <th scope="col" class="w-10 pl-4"><input type="checkbox" class="size-4 accent-primary" [checked]="allPicked()" [disabled]="busy()"
+                      [attr.aria-label]="'Вибрати все' | t" (change)="allPicked() ? picked.set(emptyPick) : pickAll()" /></th>
+                  @for (column of columns; track column.key) {
+                    <th scope="col" class="px-4 py-2 font-medium" [class]="column.css"
+                        [attr.aria-sort]="sort().key !== column.key ? null : sort().down ? 'descending' : 'ascending'">
+                      <button type="button" class="hover:text-foreground" (click)="sortBy(column.key)">{{ column.label | t }}
+                        <span aria-hidden="true">{{ sort().key !== column.key ? '' : sort().down ? '↓' : '↑' }}</span></button>
+                    </th>
+                  }
+                  <th scope="col" class="w-14"><span class="sr-only">{{ 'Дії' | t }}</span></th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-border">
+                @for (entry of visible(); track entry.name) {
+                  <tr class="h-11 hover:bg-accent/50" [class.bg-accent]="isMarked(entry)" (contextmenu)="$event.stopPropagation()"
+                      [matContextMenuTriggerFor]="entryMenu" [matContextMenuTriggerData]="{ entry }" [matContextMenuTriggerDisabled]="busy()">
+                    <td class="pl-4"><ng-container [ngTemplateOutlet]="check" [ngTemplateOutletContext]="{ $implicit: entry }" /></td>
+                    <td class="px-4 py-1.5"><ng-container [ngTemplateOutlet]="nameButton" [ngTemplateOutletContext]="{ $implicit: entry }" /></td>
+                    <td class="px-4 py-1.5 text-right tabular-nums text-muted-foreground">{{ entry.directory ? '—' : size(entry.size) }}</td>
+                    <td class="hidden px-4 py-1.5 tabular-nums text-muted-foreground sm:table-cell">{{ date(entry.modified) | vertepDate }}</td>
+                    <td class="px-2 text-center"><ng-container [ngTemplateOutlet]="actions" [ngTemplateOutletContext]="{ $implicit: entry }" /></td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          } @else if (layout() === 'list') {
+            <div class="grid gap-x-4 p-2 sm:grid-cols-2 2xl:grid-cols-3">
+              @for (entry of visible(); track entry.name) {
+                <div class="flex min-w-0 items-center gap-2 rounded-md px-2 py-0.5 hover:bg-accent/50" [class.bg-accent]="isMarked(entry)" (contextmenu)="$event.stopPropagation()"
+                     [matContextMenuTriggerFor]="entryMenu" [matContextMenuTriggerData]="{ entry }" [matContextMenuTriggerDisabled]="busy()">
+                  <ng-container [ngTemplateOutlet]="check" [ngTemplateOutletContext]="{ $implicit: entry }" />
+                  <ng-container [ngTemplateOutlet]="nameButton" [ngTemplateOutletContext]="{ $implicit: entry }" />
+                  <ng-container [ngTemplateOutlet]="actions" [ngTemplateOutletContext]="{ $implicit: entry }" />
+                </div>
+              }
+            </div>
+          } @else {
+            <div class="grid grid-cols-2 gap-3 md:grid-cols-3 2xl:grid-cols-4" [class.p-4]="view() === 'files'">
+              @for (entry of visible(); track entry.name) {
+                <div class="min-w-0 rounded-xl border border-border bg-card hover:bg-accent/40"
+                     [class.ring-2]="isMarked(entry)" [class.ring-primary]="isMarked(entry)" (contextmenu)="$event.stopPropagation()"
+                     [matContextMenuTriggerFor]="entryMenu" [matContextMenuTriggerData]="{ entry }" [matContextMenuTriggerDisabled]="busy()">
+                  <div class="flex items-center justify-between px-3 pt-2">
+                    <ng-container [ngTemplateOutlet]="check" [ngTemplateOutletContext]="{ $implicit: entry }" />
+                    <ng-container [ngTemplateOutlet]="actions" [ngTemplateOutletContext]="{ $implicit: entry }" />
+                  </div>
+                  <button type="button" class="block w-full p-3 pt-1 text-left" [disabled]="busy()" (click)="activate(entry)"
+                          [attr.aria-pressed]="entry.directory ? null : isActive(entry)" [attr.data-testid]="'media-entry-' + entry.name">
+                    <span class="mb-2 flex aspect-video items-center justify-center rounded-lg border border-border bg-secondary/60 text-primary">
                       @if (entry.directory) {
                         <ng-container [ngTemplateOutlet]="folderIcon"/>
                       } @else {
                         <app-media-thumbnail [scope]="scope()" [path]="child(entry.name)" [name]="entry.name"
-                                             [mime]="view() === 'gallery' ? mediaMime(entry.name) : ''" [bytes]="entry.size" />
+                                             [mime]="activeView() === 'library' ? '' : mediaMime(entry.name)" [bytes]="entry.size" />
                       }
-                    </div>
+                    </span>
                     <span class="block break-all font-medium text-foreground">{{ entry.name }}</span>
                     <span class="mt-1 block text-xs text-muted-foreground">{{ entry.directory ? ('Тека' | t) : size(entry.size) }}</span>
                   </button>
-                }
-              </div>
-            } @else if (!busy() && !error()) {
-              <p class="py-10 text-center text-sm text-muted-foreground" data-testid="media-empty">{{ 'Немає відповідних матеріалів' | t }}</p>
-            }
-          </div>
+                </div>
+              }
+            </div>
+          }
+        </div>
+      </ng-template>
+      @if (view() !== 'files') {
+        <div class="grid min-w-0 gap-4 p-4 xl:grid-cols-[minmax(0,1fr)_16rem]" data-testid="media-browser">
+          <ng-container [ngTemplateOutlet]="browser" />
           <aside class="min-w-0 space-y-3 rounded-xl border border-border bg-card p-3" [attr.aria-label]="'Деталі' | t">
             <h2 class="text-sm font-semibold text-foreground">{{ 'Деталі' | t }}</h2>
             @if (selected(); as entry) {
@@ -145,9 +282,8 @@ const PREVIEW_LIMIT = 25 * 1024 * 1024;
                 <div class="flex justify-between gap-2"><dt>{{ 'Змінено' | t }}</dt><dd>{{ date(entry.modified) | vertepDate }}</dd></div>
               </dl>
               <button type="button" class="w-full rounded-lg bg-primary px-3 py-1.5 font-medium text-primary-foreground disabled:opacity-50"
-                      [disabled]="busy()" (click)="download(entry)">{{ 'Скачати' | t }}</button>
+                      [disabled]="busy()" (click)="download([entry])">{{ 'Скачати' | t }}</button>
               @if (entry.writable) {
-                <p class="text-xs text-muted-foreground">{{ 'Для змін скористайтеся файловим менеджером' | t }}</p>
                 <button type="button" class="w-full rounded-lg border border-border px-3 py-1.5 disabled:opacity-50"
                         [disabled]="busy()" data-testid="media-open-files" (click)="openFilesHere()">{{ 'Файли' | t }}</button>
               }
@@ -173,82 +309,7 @@ const PREVIEW_LIMIT = 25 * 1024 * 1024;
             }
           </div>
         </aside>
-        <table class="w-full table-fixed self-start text-left">
-          <thead class="border-b border-border bg-accent text-xs text-muted-foreground">
-            <tr>
-              @for (column of columns; track column.key) {
-                <th scope="col" class="px-4 py-2 font-medium" [class]="column.css"
-                    [attr.aria-sort]="sort().key !== column.key ? null : sort().down ? 'descending' : 'ascending'">
-                  <button type="button" class="hover:text-foreground" (click)="sortBy(column.key)">{{ column.label | t }}
-                    <span aria-hidden="true">{{ sort().key !== column.key ? '' : sort().down ? '↓' : '↑' }}</span></button>
-                </th>
-              }
-              <th scope="col" class="w-14"><span class="sr-only">{{ 'Дії' | t }}</span></th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-border">
-            @if (creating()) {
-              <tr><td colspan="3" class="px-4 py-2">
-                <form class="flex flex-wrap items-center gap-2" (ngSubmit)="createFolder()">
-                  <ng-container [ngTemplateOutlet]="folderIcon" />
-                  <input class="min-w-0 flex-1 rounded-lg border border-border px-3 py-1" name="folderName"
-                         [placeholder]="'Назва теки' | t" [attr.aria-label]="'Назва теки' | t" [(ngModel)]="folderName" />
-                  <button type="submit" class="rounded-lg bg-primary px-3 py-1 text-xs font-medium text-primary-foreground disabled:opacity-50" [disabled]="busy() || !folderName">{{ 'Зберегти' | t }}</button>
-                  <button type="button" class="rounded-lg border border-border px-3 py-1 text-xs hover:bg-accent" (click)="creating.set(false)">{{ 'Скасувати' | t }}</button>
-                </form>
-              </td><td class="hidden sm:table-cell"></td></tr>
-            }
-            @for (entry of sorted(); track entry.name) {
-              <tr class="h-11 hover:bg-accent/50">
-                @if (renaming() === entry) {
-                  <td colspan="3" class="px-4 py-1.5">
-                    <form class="flex flex-wrap items-center gap-2" (ngSubmit)="confirmRename()">
-                      <input [(ngModel)]="newName" name="newName" class="min-w-0 flex-1 rounded-lg border border-border px-3 py-1" [attr.aria-label]="'Нова назва' | t" />
-                      <button type="submit" class="rounded-lg bg-primary px-3 py-1 text-xs font-medium text-primary-foreground disabled:opacity-50" [disabled]="busy() || !newName">{{ 'Зберегти' | t }}</button>
-                      <button type="button" class="rounded-lg border border-border px-3 py-1 text-xs hover:bg-accent" (click)="renaming.set(null)">{{ 'Скасувати' | t }}</button>
-                    </form>
-                  </td><td class="hidden sm:table-cell"></td>
-                } @else if (pendingDelete() === entry) {
-                  <td colspan="3" class="px-4 py-1.5">
-                    <div role="alertdialog" class="flex flex-wrap items-center gap-2" [attr.aria-label]="'Видалити файл або порожню теку?' | t">
-                      <span class="mr-auto min-w-0 break-all">{{ 'Видалити файл або порожню теку?' | t }} <b>{{ entry.name }}</b></span>
-                      <button type="button" class="rounded-lg border border-destructive px-3 py-1 text-xs text-destructive hover:bg-destructive/10" [disabled]="busy()" (click)="confirmDelete()">{{ 'Видалити' | t }}</button>
-                      <button type="button" class="rounded-lg border border-border px-3 py-1 text-xs hover:bg-accent" (click)="pendingDelete.set(null)">{{ 'Скасувати' | t }}</button>
-                    </div>
-                  </td><td class="hidden sm:table-cell"></td>
-                } @else {
-                  <td class="px-4 py-1.5">
-                    @if (entry.directory) {
-                      <button type="button" class="flex max-w-full items-center gap-2 text-left font-medium hover:underline" [disabled]="busy()" (click)="navigate(scope(), child(entry.name))">
-                        <ng-container [ngTemplateOutlet]="folderIcon" /><span class="break-all">{{ entry.name }}</span>
-                      </button>
-                    } @else {
-                      <span class="flex items-center gap-2">
-                        <svg class="h-5 w-5 shrink-0 text-muted-foreground" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 20 20" aria-hidden="true"><path stroke-linejoin="round" d="M5 2.5h6.5L15 6v11.5H5zM11.5 2.5V6H15"/></svg>
-                        <span class="break-all">{{ entry.name }}</span>
-                      </span>
-                    }
-                  </td>
-                  <td class="px-4 py-1.5 text-right tabular-nums text-muted-foreground">{{ entry.directory ? '—' : size(entry.size) }}</td>
-                  <td class="hidden px-4 py-1.5 tabular-nums text-muted-foreground sm:table-cell">{{ date(entry.modified) | vertepDate }}</td>
-                  <td class="px-2 text-center">
-                    @if (!entry.directory || entry.writable) {
-                      <button type="button" class="rounded-md px-2 py-1 text-muted-foreground hover:bg-accent hover:text-foreground" [disabled]="busy()"
-                              [matMenuTriggerFor]="menu" [attr.aria-label]="('Дії' | t) + ': ' + entry.name">⋯</button>
-                      <mat-menu #menu="matMenu" class="file-actions" xPosition="before">
-                        @if (!entry.directory) { <button mat-menu-item type="button" (click)="download(entry)">{{ 'Скачати' | t }}</button> }
-                        @if (entry.writable) {
-                          <button mat-menu-item type="button" (click)="startRename(entry)">{{ 'Перейменувати' | t }}</button>
-                          <button mat-menu-item type="button" (click)="startDelete(entry)"><span class="text-destructive">{{ 'Видалити' | t }}</span></button>
-                        }
-                      </mat-menu>
-                    }
-                  </td>
-                }
-              </tr>
-            } @empty { <tr><td colspan="3" class="px-4 py-10 text-center text-muted-foreground">{{ 'Тека порожня' | t }}</td><td class="hidden sm:table-cell"></td></tr> }
-          </tbody>
-        </table>
+        <ng-container [ngTemplateOutlet]="browser" />
       </div>
       }
     </section>
@@ -280,7 +341,8 @@ export class FileManagerComponent implements OnInit, OnDestroy {
   readonly previewKind = signal<'image' | 'video'>('image');
   readonly previewLoading = signal(false);
   readonly previewError = signal('');
-  readonly mediaEntries = computed(() => {
+  readonly visible = computed(() => {
+    if (this.view() === 'files') return this.sorted();
     const query = this.search().trim().toLowerCase();
     return this.sorted().filter(entry => {
       if (query && !entry.name.toLowerCase().includes(query)) return false;
@@ -289,6 +351,19 @@ export class FileManagerComponent implements OnInit, OnDestroy {
       return this.view() === 'gallery' ? Object.prototype.hasOwnProperty.call(MEDIA_MIME, ext) : DOCUMENT_EXTENSIONS.has(ext);
     });
   });
+  readonly layouts: { id: Layout; label: string }[] = [
+    {id: 'list', label: 'Список'}, {id: 'table', label: 'Таблиця'}, {id: 'tiles', label: 'Мініатюри'},
+  ];
+  private readonly savedLayouts = signal(this.readLayouts());
+  readonly layout = computed<Layout>(() => {
+    const saved = this.savedLayouts()[this.view()];
+    return this.layouts.find(item => item.id === saved)?.id ?? (this.view() === 'files' ? 'table' : 'tiles');
+  });
+  readonly emptyPick: ReadonlySet<string> = new Set();
+  readonly picked = signal(this.emptyPick);
+  readonly pickedEntries = computed(() => this.visible().filter(entry => this.picked().has(entry.name)));
+  readonly allPicked = computed(() => this.pickedEntries().length === this.visible().length);
+  private readonly operation = viewChild<ElementRef<HTMLElement>>('operation');
   readonly scope = signal('share');
   readonly scopes = signal(['share']);
   readonly path = signal('');
@@ -312,7 +387,9 @@ export class FileManagerComponent implements OnInit, OnDestroy {
   readonly mkdirAllowed = signal(false);
   readonly busy = signal(false);
   readonly error = signal('');
-  readonly pendingDelete = signal<Entry | null>(null);
+  readonly pendingDelete = signal<Entry[] | null>(null);
+  readonly deleteQuestion = computed(() => this.pendingDelete()?.length === 1
+    ? 'Видалити файл або порожню теку?' : 'Видалити вибрані файли й порожні теки?');
   readonly renaming = signal<Entry | null>(null);
   readonly creating = signal(false);
   readonly sort = signal<{ key: SortKey; down: boolean }>({ key: 'name', down: false });
@@ -328,7 +405,39 @@ export class FileManagerComponent implements OnInit, OnDestroy {
   });
   folderName = '';
   newName = '';
-  nonEmpty = (value: string) => !!value;
+  constructor() {
+    // The form opens above the entries: bring it into view for a long folder.
+    effect(() => this.operation()?.nativeElement.focus());
+  }
+  private readLayouts(): Record<string, unknown> {
+    try { return JSON.parse(localStorage.getItem('mc-media-layout') ?? '{}') ?? {}; } catch { return {}; }
+  }
+  setLayout(layout: Layout) {
+    this.savedLayouts.update(saved => ({ ...saved, [this.view()]: layout }));
+    try { localStorage.setItem('mc-media-layout', JSON.stringify(this.savedLayouts())); } catch { /* this visit only */ }
+    const entry = this.selected();
+    if (entry) void this.selectEntry(entry);
+  }
+  togglePick(entry: Entry) {
+    this.picked.update(names => {
+      const next = new Set(names);
+      if (!next.delete(entry.name)) next.add(entry.name);
+      return next;
+    });
+  }
+  pickAll() { this.picked.set(new Set(this.visible().map(entry => entry.name))); }
+  /** A menu opened on one of several selected entries acts on the whole selection. */
+  targetsOf(entry: Entry): Entry[] { return this.picked().has(entry.name) ? this.pickedEntries() : [entry]; }
+  files(entries: Entry[]) { return entries.filter(entry => !entry.directory); }
+  allWritable(entries: Entry[]) { return entries.every(entry => entry.writable); }
+  names(entries: Entry[]) { return entries.map(entry => entry.name).join(', '); }
+  isActive(entry: Entry) { return this.view() === 'files' ? this.picked().has(entry.name) : this.selected() === entry; }
+  isMarked(entry: Entry) { return this.picked().has(entry.name) || this.selected() === entry; }
+  activate(entry: Entry) {
+    if (entry.directory) void this.navigate(this.scope(), this.child(entry.name));
+    else if (this.view() === 'files') this.togglePick(entry);
+    else void this.selectEntry(entry);
+  }
   ngOnInit() {
     this.route.queryParamMap.pipe(takeUntilDestroyed(this.destroyRef)).subscribe(params => {
       const requested = params.get('view');
@@ -358,6 +467,7 @@ export class FileManagerComponent implements OnInit, OnDestroy {
     this.clearPreview();
     this.view.set(view);
     this.search.set('');
+    this.picked.set(this.emptyPick);
     this.tree.set({});
     // Do not display files or write controls from another source while switching.
     this.entries.set([]);
@@ -399,6 +509,8 @@ export class FileManagerComponent implements OnInit, OnDestroy {
       this.previewError.set('Файл завеликий для попереднього перегляду. Скористайтеся завантаженням.');
       return;
     }
+    // The tile already shows this image; other layouts have no picture of it.
+    if (this.layout() === 'tiles' && mime.startsWith('image/')) return;
     const generation = this.previewGeneration;
     this.previewLoading.set(true);
     try {
@@ -433,6 +545,7 @@ export class FileManagerComponent implements OnInit, OnDestroy {
       this.path.set(path);
       this.scopes.set(result.scopes);
       this.entries.set(result.entries);
+      this.picked.set(this.emptyPick);
       this.writable.set(result.writable);
       this.mkdirAllowed.set(result.mkdir_allowed ?? result.writable);
       this.pendingDelete.set(null);
@@ -472,15 +585,47 @@ export class FileManagerComponent implements OnInit, OnDestroy {
   date(seconds: number) { return seconds ? new Date(seconds * 1000) : null; }
   rootName(root: string) { return root === 'share' ? '/vertep_share' : root === 'opt' ? '/opt/vertep' : '/opt/vertep/' + root; }
   sortBy(key: SortKey) { this.sort.update(sort => ({ key, down: sort.key === key && !sort.down })); }
-  startRename(entry: Entry) { this.pendingDelete.set(null); this.renaming.set(entry); this.newName = entry.name; }
-  startDelete(entry: Entry) { this.renaming.set(null); this.pendingDelete.set(entry); }
+  startCreate() { this.pendingDelete.set(null); this.renaming.set(null); this.creating.set(true); }
+  startRename(entry: Entry) { this.creating.set(false); this.pendingDelete.set(null); this.newName = entry.name; this.renaming.set(entry); }
+  startDelete(entries: Entry[]) { this.creating.set(false); this.renaming.set(null); this.pendingDelete.set(entries); }
   async confirmRename() {
     const entry = this.renaming();
     if (entry) await this.mutate('rename', { path: this.child(entry.name), name: this.newName, scope: this.scope() });
   }
+  /** Run one request per entry; report the entries that failed and continue with the rest. */
+  private async forEach(entries: Entry[], action: (path: string, scope: string, name: string) => Promise<void>): Promise<string> {
+    const scope = this.scope();
+    const items = entries.map(entry => ({ name: entry.name, path: this.child(entry.name) }));
+    const failed: string[] = [];
+    let reason = '';
+    this.busy.set(true);
+    this.error.set('');
+    for (const { name, path } of items) {
+      try {
+        await action(path, scope, name);
+      } catch (error) {
+        failed.push(name);
+        reason = this.messageFor(error);
+      }
+    }
+    this.finishOperation();
+    if (!failed.length || items.length === 1) return reason;
+    return `${this.i18n.t('Не вдалося обробити')}: ${failed.join(', ')}. ${this.i18n.t(reason)}`;
+  }
   async confirmDelete() {
-    const entry = this.pendingDelete();
-    if (entry) await this.mutate('delete', { path: this.child(entry.name), scope: this.scope() });
+    const entries = this.pendingDelete();
+    if (!entries || this.busy()) return;
+    const problem = await this.forEach(entries, async (path, scope) => {
+      await firstValueFrom(this.http.post('/api/files/delete', { path, scope }));
+    });
+    await this.navigate(this.scope(), this.path());
+    if (problem) this.error.set(problem);
+  }
+  chooseUpload() {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.onchange = event => void this.upload(event);
+    input.click();
   }
   async upload(event: Event) {
     const input = event.target as HTMLInputElement;
@@ -493,21 +638,16 @@ export class FileManagerComponent implements OnInit, OnDestroy {
     await this.mutate('upload', form, { path: this.child(file.name), scope: this.scope() });
     input.value = '';
   }
-  async download(entry: Entry) {
-    this.busy.set(true);
-    this.error.set('');
-    try {
-      const blob = await firstValueFrom(this.http.get('/api/files/download', {
-        params: { scope: this.scope(), path: this.child(entry.name) }, responseType: 'blob'
-      }));
+  async download(entries: Entry[]) {
+    if (this.busy()) return;
+    this.error.set(await this.forEach(this.files(entries), async (path, scope, name) => {
+      const blob = await firstValueFrom(this.http.get('/api/files/download', { params: { scope, path }, responseType: 'blob' }));
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = entry.name;
+      link.download = name;
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-    } catch (error) {
-      this.error.set(this.messageFor(error));
-    } finally { this.finishOperation(); }
+    }));
   }
 }

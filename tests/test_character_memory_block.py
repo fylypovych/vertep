@@ -91,6 +91,35 @@ def test_publish_items_is_opt_in_and_idempotent(knowledge_env):
     assert out["items_created"] == 0 and _mod_call(env, "GET", items, **MOD)[1] == []
 
 
+def test_source_uploaded_as_canon_makes_drafts_and_keeps_decisions(knowledge_env):
+    env = knowledge_env
+    _hero(env)
+    sources = f"/characters/hero-a/knowledge/sources{Q}"
+    book = {"title": "Книга", "content": "Канонічна книга", "rights_status": "licensed"}
+    source = _mod_call(env, "POST", sources, **MOD, body=book)[1]
+    chunks = {"chunks": [{"content": "Перший."}, {"content": "Другий."}, {"content": "Третій."}], "publish_items": True}
+    path = f"/characters/hero-a/knowledge/sources/{source['source_id']}/chunks{Q}"
+    items = f"/characters/hero-a/knowledge/items{Q}&layer="
+
+    # "licensed" alone stays reference knowledge; the same file uploaded again as canon moves there.
+    assert _mod_call(env, "POST", path, **MOD, body=chunks)[1]["items_created"] == 3
+    assert _mod_call(env, "GET", items + "canon", **MOD)[1] == []
+    again = _mod_call(env, "POST", sources, **MOD, body={**book, "metadata": {"canon": True}})[1]
+    assert again["source_id"] == source["source_id"]
+    assert _mod_call(env, "POST", path, **MOD, body=chunks)[1]["items_created"] == 3
+    assert _mod_call(env, "GET", items + "knowledge", **MOD)[1] == []
+    canon = _mod_call(env, "GET", items + "canon", **MOD)[1]
+    assert [i["content"] for i in canon] == ["Перший.", "Другий.", "Третій."]
+    assert {i["status"] for i in canon} == {"draft"}
+
+    base = "/characters/hero-a/knowledge/items/"
+    assert _mod_call(env, "POST", f"{base}{canon[0]['item_id']}/approve{Q}", **MOD, body={})[1]["status"] == "approved"
+    assert _mod_call(env, "POST", f"{base}{canon[1]['item_id']}/reject{Q}", **MOD, body={"reason": "ні"})[0] == 200
+    assert _mod_call(env, "POST", path, **MOD, body=chunks)[1]["items_created"] == 1  # only the undecided one
+    canon = _mod_call(env, "GET", items + "canon", **MOD)[1]
+    assert {i["content"]: i["status"] for i in canon} == {"Перший.": "approved", "Другий.": "blocked", "Третій.": "draft"}
+
+
 def test_auto_approve_only_from_core_and_idempotent(knowledge_env):
     env = knowledge_env
     _hero(env)

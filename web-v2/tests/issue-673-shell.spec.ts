@@ -65,25 +65,23 @@ for (const width of [1280, 390]) {
       // actual child links rather than navigating implicitly.
       await rail.getByRole('button', { name: 'Згорнути меню' }).click();
       await expect(rail).toHaveCSS('width', '56px');
-      await nav.getByRole('button', { name: 'Медіатека' }).click();
+      await nav.getByRole('button', { name: 'Завдання' }).click();
       await expect(rail).toHaveCSS('width', '220px');
     }
     await expect(nav.getByRole('link', { name: 'Reader module' })).toBeVisible();
     await expect(nav.getByRole('link', { name: 'Admin module' })).toHaveCount(0);
     await expect(nav.locator('a[href^="/mc/settings"]')).toHaveCount(0);
     await expect(nav.getByRole('link', { name: 'Алерти' })).toHaveAttribute('href', '/mc/alerts');
-    const mediaButton = nav.getByRole('button', { name: 'Медіатека' });
-    if (await mediaButton.getAttribute('aria-expanded') === 'false') await mediaButton.click();
-    await expect(nav.getByRole('link', { name: 'Файловий менеджер' })).toHaveAttribute('href', '/mc/files?view=files');
-    await expect(nav.getByRole('link', { name: 'Галерея' })).toHaveAttribute('href', '/mc/files?view=gallery');
-    await expect(nav.getByRole('link', { name: 'Бібліотека' })).toHaveAttribute('href', '/mc/files?view=library');
+    const media = nav.getByRole('link', { name: 'Медіатека' });
+    await expect(media).toHaveAttribute('href', '/mc/files?view=files');
+    await expect(nav.getByRole('button', { name: 'Медіатека' })).toHaveCount(0);
+    await expect(nav.getByRole('link', { name: 'Галерея' })).toHaveCount(0);
     await expect(nav.getByRole('link', { name: 'Знання' })).toHaveAttribute('href', '/mc/files?view=knowledge');
-    await nav.getByRole('link', { name: 'Галерея' }).click();
+    await media.click();
+    await page.getByTestId('media-view-gallery').click();
     await expect(page).toHaveURL(/\/mc\/files\?view=gallery$/);
     if (width === 390) await mobileMenu.click();
-    await expect(nav.getByRole('link', { name: 'Галерея' })).toHaveAttribute('aria-current', 'page');
-    await expect(nav.getByRole('link', { name: 'Файловий менеджер' })).not.toHaveAttribute('aria-current', 'page');
-    await expect(nav.getByRole('link', { name: 'Бібліотека' })).not.toHaveAttribute('aria-current', 'page');
+    await expect(media).toHaveAttribute('aria-current', 'page');
     await expect(nav.getByRole('link', { name: 'Знання' })).not.toHaveAttribute('aria-current', 'page');
     await expect.poll(() => page.locator('html').evaluate(root => root.scrollWidth)).toBeLessThanOrEqual(width);
   });

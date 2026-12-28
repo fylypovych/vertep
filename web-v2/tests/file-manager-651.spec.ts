@@ -136,12 +136,12 @@ test('moderator file manager is accessible from legacy V2/V3 links in the common
   });
   await page.goto('/files');
   await expect(page).toHaveURL(/\/mc\/files$/);
-  await expect(page.locator('#mc-navigation').getByRole('link',{name:'File manager',exact:true})).toBeVisible();
+  await expect(page.locator('#mc-navigation').getByRole('link',{name:'Media library',exact:true})).toBeVisible();
   const panel = page.getByTestId('file-manager');
   await expect(panel.getByText('Folder is empty')).toBeVisible();
   await expect(panel.getByRole('button',{name:'/opt/vertep'})).toHaveCount(0);
   await page.goto('/v3/files');
   await expect(page).toHaveURL(/\/mc\/files$/);
-  await expect(page.locator('#mc-navigation').getByRole('link',{name:'File manager',exact:true})).toBeVisible();
+  await expect(page.locator('#mc-navigation').getByRole('link',{name:'Media library',exact:true})).toBeVisible();
   await expect(panel.getByText('Folder is empty')).toBeVisible();
 });

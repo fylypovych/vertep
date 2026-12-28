@@ -15,7 +15,7 @@ from core.api.job_helpers import (
     _prepare_and_dispatch,
 )
 from core import brand_store
-from core.api.job_helpers.actions import await_revision, register_input, record_input_failure
+from core.api.job_helpers.actions import await_revision, register_input, record_input_failure, revision_awaited
 from core.configuration import (
     DefaultCharacterError,
     default_character_id,
@@ -273,7 +273,7 @@ def _handle_storyboard_callback(callback: dict, chat_id: str, action: str, paylo
             if not job or job.active_storyboard_version != version:
                 from core.storyboard import StoryboardConflict
                 raise StoryboardConflict("Версія розкадровки вже неактуальна")
-            if job.storyboard_revision_chat_id and job.storyboard_revision_version:
+            if revision_awaited(job, "storyboard"):
                 from core.storyboard import StoryboardConflict
                 raise StoryboardConflict("Правки до розкадровки вже очікують на повідомлення")
             await_revision(job, "storyboard", chat_id, version)
@@ -287,7 +287,7 @@ def _handle_storyboard_callback(callback: dict, chat_id: str, action: str, paylo
             if not job or job.active_storyboard_version != version:
                 from core.storyboard import StoryboardConflict
                 raise StoryboardConflict("Версія розкадровки вже неактуальна")
-            if job.storyboard_revision_chat_id and job.storyboard_image_revision_pending:
+            if revision_awaited(job, "storyboard") and job.storyboard_image_revision_pending:
                 from core.storyboard import StoryboardConflict
                 raise StoryboardConflict("Правки до превʼю вже очікують на повідомлення")
             await_revision(job, "storyboard", chat_id, version, images=True)
@@ -329,7 +329,7 @@ def _handle_script_callback(callback: dict, chat_id: str, action: str, payload: 
         elif action == "sc_edit":
             if job.status not in {JobStatus.SCRIPT_PENDING_APPROVAL, JobStatus.SCRIPT_REVISION_REQUESTED}:
                 raise ValueError(f"Сценарій не очікує правок (status={job.status.value})")
-            if job.script_revision_pending and job.script_revision_chat_id:
+            if revision_awaited(job, "script"):
                 raise ValueError("Правки до сценарію вже очікують на повідомлення")
             await_revision(job, "script", chat_id)
         elif action == "sc_regen":
@@ -379,7 +379,7 @@ def _handle_video_callback(callback: dict, chat_id: str, action: str, payload: s
         elif action == "vid_edit":
             if job.status != JobStatus.VIDEO_PENDING_APPROVAL:
                 raise ValueError(f"Відео не очікує правок (status={job.status.value})")
-            if job.video_revision_pending and job.video_revision_chat_id:
+            if revision_awaited(job, "video"):
                 raise ValueError("Правки до відео вже очікують на повідомлення")
             await_revision(job, "video", chat_id)
         elif action == "vid_regen":

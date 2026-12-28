@@ -3,7 +3,10 @@ import { AfterViewInit, ChangeDetectionStrategy, Component, ElementRef, inject, 
 import { Subscription } from 'rxjs';
 import { BACKGROUND_REQUEST } from '../../core/interceptors/auth.interceptor';
 
-/** Small authorized thumbnails only. Large media stays on-demand in the preview. */
+/** Same limit as the on-demand preview; larger images keep the extension tile. */
+// shortcut: the original image is the thumbnail, add server-side resizing if big folders load slowly.
+const THUMBNAIL_LIMIT = 25 * 1024 * 1024;
+
 @Component({
   selector: 'app-media-thumbnail',
   standalone: true,
@@ -54,14 +57,14 @@ export class MediaThumbnailComponent implements AfterViewInit, OnChanges, OnDest
 
   load(): void {
     // Only browser-safe raster images; no arbitrary document/SVG embedding.
-    if (!/^image\/(jpeg|png|webp|gif|avif)$/.test(this.mime) || this.bytes > 2 * 1024 * 1024) return;
+    if (!/^image\/(jpeg|png|webp|gif|avif)$/.test(this.mime) || this.bytes > THUMBNAIL_LIMIT) return;
     this.request = this.http.get('/api/files/download', {
       params: { scope: this.scope, path: this.path },
       responseType: 'blob',
       context: new HttpContext().set(BACKGROUND_REQUEST, true),
     }).subscribe({
       next: blob => {
-        if (blob.size <= 2 * 1024 * 1024) this.url.set(URL.createObjectURL(new Blob([blob], { type: this.mime })));
+        if (blob.size <= THUMBNAIL_LIMIT) this.url.set(URL.createObjectURL(new Blob([blob], { type: this.mime })));
       },
       error: () => { /* keep extension tile if thumbnail is unavailable */ },
     });

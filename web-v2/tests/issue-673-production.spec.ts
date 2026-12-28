@@ -72,19 +72,25 @@ test('workflow catalogue selects persisted DAG nodes and edits only their suppor
   await graph.locator('summary').click();
   await expect(graph.locator('svg g')).toHaveCount(2);
   await expect(graph.locator('svg path')).toHaveCount(1);
-  await expect(graph.locator('title').first()).toContainText('CheckpointLoaderSimple');
-  await expect(page.getByTestId('workflow-editor-modal').locator('textarea')).toHaveValue(JSON.stringify(workflow, null, 2));
-  await graph.getByRole('button', { name: '2 · KSampler' }).click();
+  await expect(graph.locator('title').first()).toContainText('Модель');
+  const editor = page.getByTestId('workflow-editor-modal');
+  await expect(editor.getByRole('button', { name: 'JSON' })).toHaveCount(0);
+  await expect(editor).not.toContainText('class_type');
   const form = page.getByTestId('workflow-form-view');
-  await expect(form.locator('input')).toHaveCount(1);
-  await expect(form.locator('input')).toHaveValue('20');
-  await expect(form.getByText('ckpt_name', { exact: false })).toHaveCount(0);
-  await form.locator('input').fill('24');
-  await form.locator('input').press('Tab');
-  await form.getByRole('button', { name: 'Усі вузли' }).click();
-  await expect(form.locator('input')).toHaveCount(2);
-  await page.getByRole('button', { name: 'JSON', exact: true }).click();
-  const updated = JSON.parse(await page.getByTestId('workflow-editor-modal').locator('textarea').inputValue());
+  await form.getByRole('button', { name: '2 · Генерація' }).click();
+  const fields = form.getByTestId('workflow-field');
+  await expect(fields).toHaveCount(1);
+  await expect(form.getByLabel('Кількість кроків')).toHaveValue('20');
+  await expect(form.getByText('Файл моделі')).toHaveCount(0);
+  await fields.fill('24');
+  await fields.press('Tab');
+  await form.getByRole('button', { name: 'Усі кроки' }).click();
+  await expect(fields).toHaveCount(2);
+  const [saved] = await Promise.all([
+    page.waitForRequest(request => request.method() === 'PUT' && request.url().includes('/api/workflows/image/real.json')),
+    editor.getByRole('button', { name: 'Зберегти', exact: true }).click(),
+  ]);
+  const updated = saved.postDataJSON();
   expect(updated['2'].inputs.steps).toBe(24);
   expect(updated['1'].inputs.ckpt_name).toBe('example.safetensors');
   expect(updated['2'].inputs.model).toEqual(['1', 0]);

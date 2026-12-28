@@ -1,13 +1,99 @@
 import { TPipe } from '../../core/i18n/t.pipe';
-import { Component, computed, signal, ChangeDetectionStrategy } from '@angular/core';
+import { Component, computed, inject, signal, ChangeDetectionStrategy } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { RouterModule } from '@angular/router';
 import { LoadingStateComponent } from '../../shared/loading-state.component';
 import { ErrorStateComponent } from '../../shared/error-state.component';
 
-import { Workflow } from '../../core/models';
+import { Workflow, WorkflowFormSchema } from '../../core/models';
+import { I18nService } from '../../core/i18n/i18n.service';
 import { WorkflowsController } from '../../workflows/workflows.controller';
+
+/** Plain names of ComfyUI steps and parameters; an unknown one keeps its own name. */
+const NODE_LABELS: Record<string, string> = {
+  CheckpointLoaderSimple: 'Модель',
+  UNETLoader: 'Модель відео',
+  VAELoader: 'Декодер зображення',
+  CLIPLoader: 'Модель тексту',
+  CLIPVisionLoader: 'Модель розпізнавання зображення',
+  CLIPTextEncode: 'Опис сцени',
+  EmptyLatentImage: 'Розмір зображення',
+  EmptyHunyuanLatentVideo: 'Розмір відео',
+  EmptyLTXVLatentVideo: 'Розмір відео',
+  Wan22ImageToVideoLatent: 'Розмір відео',
+  IPAdapterAdvanced: 'Схожість із персонажем',
+  IPAdapterModelLoader: 'Модель схожості',
+  KSampler: 'Генерація',
+  KSamplerAdvanced: 'Генерація',
+  KSamplerSelect: 'Метод генерації',
+  LatentUpscale: 'Збільшення зображення',
+  LoadImage: 'Зображення-референс',
+  LoraLoaderModelOnly: 'Доповнення моделі (LoRA)',
+  RandomNoise: 'Випадковість',
+  SaveImage: 'Збереження зображення',
+  VAEDecode: 'Створення зображення',
+  VAEDecodeTiled: 'Створення кадрів',
+  VHS_VideoCombine: 'Збереження відео',
+  CFGGuider: 'Відповідність опису',
+  ManualSigmas: 'Розклад кроків',
+  ModelSamplingSD3: 'Налаштування руху',
+  LTXAVTextEncoderLoader: 'Модель тексту',
+  LTXVConditioning: 'Частота кадрів',
+  LTXVEmptyLatentAudio: 'Довжина звуку',
+  LTXVAudioVAELoader: 'Декодер звуку',
+};
+const FIELD_LABELS: Record<string, string> = {
+  ckpt_name: 'Файл моделі',
+  unet_name: 'Файл моделі',
+  vae_name: 'Файл декодера',
+  clip_name: 'Файл моделі тексту',
+  text_encoder: 'Файл моделі тексту',
+  ipadapter_file: 'Файл моделі',
+  lora_name: 'Файл доповнення',
+  strength_model: 'Сила доповнення',
+  text: 'Текст опису',
+  width: 'Ширина, px',
+  height: 'Висота, px',
+  batch_size: 'Кількість за раз',
+  length: 'Кількість кадрів',
+  frames_number: 'Кількість кадрів',
+  frame_rate: 'Кадрів за секунду',
+  steps: 'Кількість кроків',
+  cfg: 'Відповідність опису',
+  denoise: 'Сила змін (0–1)',
+  seed: 'Число випадковості',
+  noise_seed: 'Число випадковості',
+  sampler_name: 'Метод генерації',
+  scheduler: 'Розклад кроків',
+  weight: 'Сила схожості',
+  weight_type: 'Спосіб впливу',
+  start_at: 'Початок впливу (0–1)',
+  end_at: 'Кінець впливу (0–1)',
+  start_at_step: 'Початковий крок',
+  end_at_step: 'Кінцевий крок',
+  add_noise: 'Додавати шум',
+  return_with_leftover_noise: 'Залишати шум',
+  image: 'Файл зображення',
+  filename_prefix: 'Початок назви файлу',
+  format: 'Формат файлу',
+  loop_count: 'Кількість повторів',
+  pingpong: 'Програвати вперед і назад',
+  save_output: 'Зберігати файл',
+  upscale_method: 'Метод збільшення',
+  crop: 'Обрізання',
+  shift: 'Зсув',
+  sigmas: 'Значення кроків',
+  device: 'Пристрій',
+  type: 'Тип моделі',
+  weight_dtype: 'Точність обчислень',
+  tile_size: 'Розмір частини, px',
+  overlap: 'Перекриття, px',
+  temporal_size: 'Кадрів у частині',
+  temporal_overlap: 'Перекриття кадрів',
+  combine_embeds: 'Поєднання референсів',
+  embeds_scaling: 'Масштаб впливу',
+};
 
 @Component({
   selector: 'app-mc-workflows',
@@ -90,7 +176,6 @@ import { WorkflowsController } from '../../workflows/workflows.controller';
           <div class="flex flex-wrap items-center justify-between mb-4 border-b border-border gap-2 pb-3">
             <h3 class="text-base font-semibold text-foreground">{{ (editingWf ? 'Редагувати' : 'Новий') | t }} {{ 'сценарій' | t }}</h3>
             <div class="flex items-center gap-2">
-              <button (click)="activeTab.set('json')" [class.bg-primary]="activeTab() === 'json'" [class.text-primary-foreground]="activeTab() === 'json'" [class.bg-secondary]="activeTab() !== 'json'" class="px-3 py-1.5 rounded-lg text-xs font-medium">JSON</button>
               <button (click)="openFormTab()" [class.bg-primary]="activeTab() === 'form'" [class.text-primary-foreground]="activeTab() === 'form'" [class.bg-secondary]="activeTab() !== 'form'" class="px-3 py-1.5 rounded-lg text-xs font-medium">{{ 'Форма' | t }}</button>
               <button (click)="activeTab.set('report')" [class.bg-primary]="activeTab() === 'report'" [class.text-primary-foreground]="activeTab() === 'report'" [class.bg-secondary]="activeTab() !== 'report'" class="px-3 py-1.5 rounded-lg text-xs font-medium">{{ 'Звіт валідації' | t }}</button>
             </div>
@@ -112,8 +197,16 @@ import { WorkflowsController } from '../../workflows/workflows.controller';
           </div>
 
           <div class="flex-1 overflow-y-auto min-h-0">
-            @if (activeTab() === 'json') {
-              <div class="space-y-3">
+            @if (activeTab() === 'form') {
+              <div class="space-y-4" data-testid="workflow-form-view">
+                <div class="flex flex-wrap items-center gap-3 rounded-xl border border-dashed border-border p-3 text-sm">
+                  <label class="cursor-pointer rounded-lg border border-border px-3 py-2 font-medium hover:border-primary focus-within:ring-2 focus-within:ring-primary">
+                    {{ (editorForm.content ? 'Замінити файлом' : 'Завантажити файл шаблону') | t }}
+                    <input type="file" accept=".json,application/json" class="sr-only" data-testid="workflow-file" (change)="importTemplate($event)">
+                  </label>
+                  <span class="text-xs text-muted-foreground">{{ 'Файл, експортований із ComfyUI у форматі API.' | t }}</span>
+                </div>
+                @if (workflowGraph(); as graph) {
                 <details class="rounded-xl border border-border bg-secondary p-3" data-testid="workflow-graph">
                   <summary class="cursor-pointer font-semibold">{{ 'Схема процесу' | t }}</summary>
                   @if (workflowGraph(); as graph) {
@@ -127,18 +220,13 @@ import { WorkflowsController } from '../../workflows/workflows.controller';
                           <g [attr.transform]="'translate(' + node.x + ',' + node.y + ')'" class="cursor-pointer" (click)="selectNode(node.id)">
                             <rect width="156" height="58" rx="8" class="workflow-graph-node" />
                             <text x="10" y="21" fill="currentColor" font-size="12" font-weight="600">{{ node.id }}</text>
-                            <text x="10" y="42" fill="currentColor" font-size="11">{{ node.kind.length > 21 ? node.kind.slice(0, 20) + '…' : node.kind }}</text>
-                            <title>{{ node.id }} · {{ node.kind }}</title>
+                            <text x="10" y="42" fill="currentColor" font-size="11">{{ short(nodeLabel(node.kind) | t) }}</text>
+                            <title>{{ node.id }} · {{ nodeLabel(node.kind) | t }}</title>
                           </g>
                         }
                       </svg>
                     </div>
-                    @if (graph.total > graph.nodes.length) { <p class="text-xs text-muted-foreground">{{ 'Великі схеми показано частково. Повний вміст доступний у JSON.' | t }}</p> }
-                    <div class="mt-3 flex flex-wrap gap-2" [attr.aria-label]="'Вузли' | t">
-                      @for (node of graph.nodes; track node.id) {
-                        <button type="button" class="rounded-md border border-border px-2 py-1 text-xs hover:border-primary" (click)="selectNode(node.id)">{{ node.id }} · {{ node.kind }}</button>
-                      }
-                    </div>
+                    @if (graph.total > graph.nodes.length) { <p class="text-xs text-muted-foreground">{{ 'Великі схеми показано частково.' | t }}</p> }
                     <ul class="sr-only">
                       @for (edge of graph.edges; track $index) { <li>{{ edge.from }} → {{ edge.to }} ({{ edge.input }})</li> }
                     </ul>
@@ -146,31 +234,36 @@ import { WorkflowsController } from '../../workflows/workflows.controller';
                     <p class="text-sm text-muted-foreground mt-2">{{ 'Немає даних' | t }}</p>
                   }
                 </details>
-                <label class="block text-sm font-medium text-foreground mb-1">{{ 'Конфігурація (JSON)' | t }}</label>
-                <textarea [(ngModel)]="editorForm.content" (ngModelChange)="onJsonChange()" rows="18" class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary text-xs font-mono resize-none" spellcheck="false"></textarea>
-              </div>
-            } @else if (activeTab() === 'form') {
-              <div class="space-y-4" data-testid="workflow-form-view">
-                @if (workflowGraph(); as graph) {
-                  <div class="flex flex-wrap gap-2" data-testid="workflow-node-list" [attr.aria-label]="'Вузли' | t">
-                    <button type="button" class="rounded-md border border-border px-2 py-1 text-xs" [class.bg-primary]="selectedNode() === null" [class.text-primary-foreground]="selectedNode() === null" [attr.aria-pressed]="selectedNode() === null" (click)="selectNode(null)">{{ 'Усі вузли' | t }}</button>
+                  <div class="flex flex-wrap gap-2" data-testid="workflow-node-list" [attr.aria-label]="'Кроки' | t">
+                    <button type="button" class="rounded-md border border-border px-2 py-1 text-xs" [class.bg-primary]="selectedNode() === null" [class.text-primary-foreground]="selectedNode() === null" [attr.aria-pressed]="selectedNode() === null" (click)="selectNode(null)">{{ 'Усі кроки' | t }}</button>
                     @for (node of graph.nodes; track node.id) {
-                      <button type="button" class="rounded-md border border-border px-2 py-1 text-xs" [class.bg-primary]="selectedNode() === node.id" [class.text-primary-foreground]="selectedNode() === node.id" [attr.aria-pressed]="selectedNode() === node.id" (click)="selectNode(node.id)">{{ node.id }} · {{ node.kind }}</button>
+                      <button type="button" class="rounded-md border border-border px-2 py-1 text-xs" [class.bg-primary]="selectedNode() === node.id" [class.text-primary-foreground]="selectedNode() === node.id" [attr.aria-pressed]="selectedNode() === node.id" (click)="selectNode(node.id)">{{ node.id }} · {{ nodeLabel(node.kind) | t }}</button>
                     }
                   </div>
                 }
-                @if (visibleInputs().length > 0) {
-                  <h4 class="text-sm font-semibold text-foreground">{{ 'Редаговані входи нод' | t }}</h4>
-                  <div class="space-y-3">
-                    @for (item of visibleInputs(); track item.node_id + '_' + item.input_name) {
-                      <div class="p-3 border border-border rounded-lg bg-secondary text-xs">
-                        <div class="font-semibold text-foreground">{{ 'Нода' | t }} {{ item.node_id }} ({{ item.class_type }}) — {{ item.input_name }}</div>
-                        <input [(ngModel)]="item.current_value" (change)="updateJsonFromForm(item)" class="mt-1 w-full px-2 py-1 border border-border rounded text-xs">
-                      </div>
-                    }
-                  </div>
-                } @else {
-                  <div class="text-muted-foreground text-sm py-6 text-center">{{ 'Немає доступних генеративних полів у формі для цього сценарію.' | t }}</div>
+                @for (step of visibleSteps(); track step.id) {
+                  <fieldset class="rounded-xl border border-border bg-secondary p-4" data-testid="workflow-step">
+                    <legend class="px-1 text-sm font-semibold text-foreground">{{ step.id }} · {{ nodeLabel(step.kind) | t }}</legend>
+                    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      @for (item of step.inputs; track item.input_name) {
+                        <label class="block text-xs text-muted-foreground" [class.sm:col-span-2]="item.input_name === 'text'" [title]="step.kind + ' · ' + item.input_name">
+                          <span class="mb-1 block">{{ fieldLabel(item.input_name) | t }}</span>
+                          @if (item.type === 'bool') {
+                            <input type="checkbox" [(ngModel)]="item.current_value" (change)="updateJsonFromForm(item)" data-testid="workflow-field" class="h-4 w-4">
+                          } @else if (item.input_name === 'text') {
+                            <textarea rows="3" [(ngModel)]="item.current_value" (change)="updateJsonFromForm(item)" data-testid="workflow-field" class="w-full rounded border border-border px-2 py-1 text-sm text-foreground"></textarea>
+                          } @else if (item.type === 'int' || item.type === 'float') {
+                            <input type="number" step="any" [(ngModel)]="item.current_value" (change)="updateJsonFromForm(item)" data-testid="workflow-field" class="w-full rounded border border-border px-2 py-1 text-sm text-foreground">
+                          } @else {
+                            <input [(ngModel)]="item.current_value" (change)="updateJsonFromForm(item)" data-testid="workflow-field" class="w-full rounded border border-border px-2 py-1 text-sm text-foreground">
+                          }
+                          @if (isAutomatic(item.current_value)) { <span class="mt-1 block">{{ 'Vertep підставить значення автоматично' | t }}</span> }
+                        </label>
+                      }
+                    </div>
+                  </fieldset>
+                } @empty {
+                  <div class="text-muted-foreground text-sm py-6 text-center">{{ (editorForm.content ? 'У цьому кроці немає параметрів для зміни.' : 'Завантажте файл шаблону, щоб налаштувати його параметри.') | t }}</div>
                 }
               </div>
             } @else if (activeTab() === 'report') {
@@ -202,12 +295,12 @@ import { WorkflowsController } from '../../workflows/workflows.controller';
                     </div>
                   }
                   <div class="p-3 bg-secondary border border-border rounded-lg space-y-1">
-                    <div><span class="font-medium">{{ 'Кількість нод:' | t }}</span> {{ validationReport()!.schema.node_count }}</div>
-                    <div><span class="font-medium">{{ 'Типи нод:' | t }}</span> {{ validationReport()!.schema.node_types.join(', ') || '—' }}</div>
-                    <div><span class="font-medium">{{ 'Плейсхолдери:' | t }}</span> {{ validationReport()!.schema.has_placeholders.join(', ') || '—' }}</div>
+                    <div><span class="font-medium">{{ 'Кількість кроків:' | t }}</span> {{ validationReport()!.schema.node_count }}</div>
+                    <div><span class="font-medium">{{ 'Типи кроків:' | t }}</span> {{ stepNames(validationReport()!.schema.node_types) }}</div>
+                    <div><span class="font-medium">{{ 'Підставляється автоматично:' | t }}</span> {{ validationReport()!.schema.has_placeholders.join(', ') || '—' }}</div>
                   </div>
                 } @else if (!editorForm.content.trim()) {
-                  <div class="text-muted-foreground py-6 text-center">{{ 'Немає вмісту для валідації. Введіть JSON сценарію.' | t }}</div>
+                  <div class="text-muted-foreground py-6 text-center">{{ 'Немає вмісту для валідації. Завантажте файл шаблону.' | t }}</div>
                 } @else {
                   <div class="text-muted-foreground py-6 text-center">{{ 'Завантаження звіту валідації...' | t }}</div>
                 }
@@ -312,8 +405,27 @@ export class McWorkflowsComponent extends WorkflowsController {
   readonly kinds = computed(() => [...new Set(this.workflows().map(workflow => workflow.kind))].sort());
   readonly visibleWorkflows = computed(() => this.workflows().filter(workflow => !this.kindFilter() || workflow.kind === this.kindFilter()));
   readonly selectedNode = signal<string | null>(null);
-  readonly visibleInputs = computed(() => (this.formSchema()?.schema?.editable_inputs || [])
-    .filter(input => this.selectedNode() === null || input.node_id === this.selectedNode()));
+  readonly visibleSteps = computed(() => {
+    const steps = new Map<string, { id: string; kind: string; inputs: NonNullable<WorkflowFormSchema['schema']['editable_inputs']> }>();
+    for (const input of this.formSchema()?.schema?.editable_inputs || []) {
+      if (this.selectedNode() !== null && input.node_id !== this.selectedNode()) continue;
+      const step = steps.get(input.node_id) ?? { id: input.node_id, kind: input.class_type, inputs: [] };
+      step.inputs.push(input);
+      steps.set(input.node_id, step);
+    }
+    return [...steps.values()];
+  });
+  private readonly i18n = inject(I18nService);
+  nodeLabel = (kind: string): string => NODE_LABELS[kind] || kind;
+  fieldLabel = (name: string): string => FIELD_LABELS[name] || name;
+  stepNames = (kinds: string[]): string => kinds.map(kind => this.i18n.t(this.nodeLabel(kind))).join(', ') || '—';
+  isAutomatic = (value: unknown): boolean => typeof value === 'string' && /\{\{\w+\}\}/.test(value);
+  short = (text: string): string => text.length > 21 ? text.slice(0, 20) + '…' : text;
+
+  importTemplate(event: Event): void {
+    this.selectedNode.set(null);
+    void this.importFile(event);
+  }
 
   override openEditor(): void {
     this.selectedNode.set(null);
@@ -352,7 +464,7 @@ export class McWorkflowsComponent extends WorkflowsController {
   }
 }
 
-/** Read-only graph projection of real ComfyUI API-format input references. JSON and forms remain authoritative. */
+/** Read-only graph projection of real ComfyUI API-format input references. The form remains authoritative. */
 type GraphNode = { id: string; kind: string; x: number; y: number };
 type GraphEdge = { from: string; to: string; input: string; path: string };
 export function buildWorkflowGraph(content: string): { nodes: GraphNode[]; edges: GraphEdge[]; width: number; height: number; total: number } | null {

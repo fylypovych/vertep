@@ -99,6 +99,21 @@ def test_invalid_upload_is_rejected_without_calls(monkeypatch, patch):
     assert sent == []
 
 
+def test_oversized_upload_is_reported_as_too_large(monkeypatch):
+    client, sent, _ = _app(monkeypatch, brands=None)
+    data = base64.b64encode(b"x" * (upload.MAX_UPLOAD_BYTES + 5 * 1024 * 1024)).decode()
+    assert client.post("/api/characters/c1/knowledge/upload?brand_id=b1", json={**BODY, "data_base64": data}).status_code == 413
+    assert sent == []
+
+
+def test_canon_upload_marks_the_source(monkeypatch):
+    client, sent, _ = _app(monkeypatch, brands=None)
+    for canon in (True, False):
+        client.post("/api/characters/c1/knowledge/upload?brand_id=b1", json={**BODY, "canon": canon})
+    assert sent[0][2]["json_body"]["metadata"] == {"canon": True}
+    assert "metadata" not in sent[1][2]["json_body"]
+
+
 def test_busy_or_missing_worker_keeps_source_and_reports_not_queued(monkeypatch):
     client, sent, _ = _app(monkeypatch, brands=None, lane=FakeQueue(knowledge_dispatch.ExtractionNotQueued("No worker")))
     answer = client.post("/api/characters/c1/knowledge/upload?brand_id=b1", json=BODY)

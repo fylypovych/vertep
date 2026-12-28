@@ -18,7 +18,7 @@ from core.configuration import BrandConfig
 from core.job_status_text import job_status_text, scene_status_text
 from core.models import JobStatus
 from core.operations import get_operation
-from core.api.job_helpers.actions import claim_revision
+from core.api.job_helpers.actions import claim_revision, revision_awaited
 from core.pipeline import _finalize_video_regenerate
 from core.state import (
     _telegram_pending_brands,
@@ -172,8 +172,9 @@ def _topic_operation(chat_id, source_id, text, message):
         if revised is not None:
             return revised
     revision_job = next((job for job in store.jobs.values()
-                         if job.storyboard_revision_chat_id == chat_id), None)
-    if revision_job and revision_job.storyboard_revision_version:
+                         if job.storyboard_revision_chat_id == chat_id
+                         and revision_awaited(job, "storyboard")), None)
+    if revision_job:
         version = revision_job.storyboard_revision_version
         if not claim_revision(revision_job, "storyboard", chat_id):
             return TelegramAdapter().send_message(chat_id, "Ці правки вже прийнято.")
@@ -183,7 +184,7 @@ def _topic_operation(chat_id, source_id, text, message):
     # --- Script revision text ---
     script_rev_job = next((job for job in store.jobs.values()
                            if job.script_revision_chat_id == chat_id
-                           and job.script_revision_pending), None)
+                           and revision_awaited(job, "script")), None)
     if script_rev_job:
         if not claim_revision(script_rev_job, "script", chat_id):
             return TelegramAdapter().send_message(chat_id, "Ці правки вже прийнято.")
@@ -198,7 +199,7 @@ def _topic_operation(chat_id, source_id, text, message):
     # --- Video revision text ---
     video_rev_job = next((job for job in store.jobs.values()
                           if job.video_revision_chat_id == chat_id
-                          and job.video_revision_pending), None)
+                          and revision_awaited(job, "video")), None)
     if video_rev_job:
         if not claim_revision(video_rev_job, "video", chat_id):
             return TelegramAdapter().send_message(chat_id, "Ці правки вже прийнято.")

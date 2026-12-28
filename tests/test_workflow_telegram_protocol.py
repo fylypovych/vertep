@@ -96,3 +96,6 @@ def test_telegram_revision_reexecutes_and_rejects_old_approval(tmp_path, monkeyp
     final = telegram.handle_action({}, "chat", f"a:{job}:0:2")
     assert final["status"] == "COMPLETED"
     assert final["tasks"]["script"]["output"] == [{"text": "revised external output"}]
+    # A leftover request of a finished or cancelled workflow must not block new topics.
+    runtime.engine._jobs[job]["pending_revision"] = {"chat_id": "chat", "task_id": "script", "revision": 2}
+    assert telegram.apply_revision("chat", "Нова тема") is None

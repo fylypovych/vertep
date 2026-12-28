@@ -53,11 +53,21 @@ test('картка персонажа: вкладка «Пам\'ять» з тр
   expect(calls.length).toBe(0);
 
   await mem.getByTestId('memory-upload-title').fill('Рецепти');
+  await expect(mem.getByTestId('memory-upload-rights').locator('option')).toHaveText(['Канон', 'Власні', 'Загальні', 'Не підтверджені']);
+  const hint = mem.getByTestId('memory-rights-hint');
+  await expect(hint).toContainText('створили ви або ваша команда');
+  await mem.getByTestId('memory-upload-rights').selectOption('unverified');
+  await expect(hint).toContainText('в карантині');
   await mem.getByTestId('memory-upload-rights').selectOption('licensed');
   await mem.getByTestId('memory-upload-file').setInputFiles({ name: 'book.md', mimeType: 'text/markdown', buffer: Buffer.from('# hi') });
   await expect.poll(() => calls.length).toBe(1);
   expect(calls[0].p).toBe('/api/characters/hero/knowledge/upload');
-  expect(calls[0].body).toEqual({ title: 'Рецепти', filename: 'book.md', source_type: 'markdown', data_base64: Buffer.from('# hi').toString('base64'), rights_status: 'licensed' });
+  expect(calls[0].body).toEqual({ title: 'Рецепти', filename: 'book.md', source_type: 'markdown', data_base64: Buffer.from('# hi').toString('base64'), rights_status: 'licensed', canon: true });
+
+  // A file above the limit is explained before anything is sent.
+  await mem.getByTestId('memory-upload-file').setInputFiles({ name: 'big.pdf', mimeType: 'application/pdf', buffer: Buffer.alloc(25 * 1024 * 1024 + 1) });
+  await expect(mem.getByTestId('memory-message')).toContainText('більший за 25 МБ');
+  expect(calls.length).toBe(1);
 
   await mem.getByTestId('memory-approve').click();
   await expect.poll(() => calls.some(c => c.p === `${CH}/knowledge/items/c1/approve`)).toBe(true);
@@ -69,6 +79,31 @@ test('картка персонажа: вкладка «Пам\'ять» з тр
   await expect(mem.getByTestId('memory-acquired-item')).toHaveCount(0);
   await page.getByRole('tab', { name: 'Профіль' }).click();
   await expect(page.getByTestId('character-name')).toHaveValue('Незбережене');
+});
+
+test('канон: «Погодити всі» погоджує лише записи, що чекають, а відхилені не показуються', async ({ page }) => {
+  const approved: string[] = [];
+  const items = [['c1', 'draft'], ['c2', 'draft'], ['c3', 'approved'], ['c4', 'blocked'], ['c5', 'deleted']];
+  await page.addInitScript(() => { localStorage.setItem('vertep_ui_version', 'mc'); });
+  await page.route('**/api/**', route => {
+    const p = new URL(route.request().url()).pathname;
+    if (p === '/api/session') return route.fulfill({ json: { authenticated: true, user: 'admin', role: 'admin', brands: null } });
+    if (p === '/api/setup') return route.fulfill({ json: { configured: true } });
+    if (p === CH) return route.fulfill({ json: character });
+    if (p === `${CH}/knowledge/items`) return route.fulfill({ json: items.map(([item_id, status]) => ({ item_id, title: item_id, content: item_id, status: approved.includes(item_id) ? 'approved' : status })) });
+    if (p.endsWith('/approve')) { approved.push(p.split('/').at(-2)!); return route.fulfill({ json: {} }); }
+    return route.fulfill({ json: route.request().method() === 'GET' ? [] : {} });
+  });
+  await activeModules(page);
+  await page.goto('/mc/characters/hero?brand=vertep');
+  await page.getByRole('tab', { name: "Пам'ять", exact: true }).click({ timeout: 20000 });
+  const mem = page.getByTestId('character-memory');
+  await expect(mem.getByTestId('memory-canon-item')).toHaveCount(3);
+  await mem.getByTestId('memory-approve-all').click();
+  expect(approved).toEqual([]);
+  await page.getByRole('dialog').getByRole('button', { name: 'Погодити всі' }).click();
+  await expect(mem.getByTestId('memory-approve-all')).toHaveCount(0);
+  expect(approved).toEqual(['c1', 'c2']);
 });
 
 test('картка персонажа: «Перенести в канон» і недоступний модуль', async ({ page }) => {

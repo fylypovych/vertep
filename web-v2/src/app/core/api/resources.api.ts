@@ -273,7 +273,7 @@ export interface KnowledgeItem {
 }
 export interface AcquiredMemory { item_id: string; body: string; occurred_at: string; }
 export interface KnowledgeUploadBody {
-  title: string; filename: string; source_type: string; data_base64: string; rights_status: string;
+  title: string; filename: string; source_type: string; data_base64: string; rights_status: string; canon?: boolean;
 }
 
 /** The Characters module acts for the owner brand given as `brand_id` (#499); it refuses changes without it. */

@@ -16,7 +16,9 @@ import { ModuleExtensionController } from '../../modules/module-extension.contro
           {{ 'Розширення модуля недоступне. Інші розділи панелі працюють.' | t }}
         </div>
       } @else {
-        <iframe #frame data-testid="module-extension-frame" class="w-full h-[calc(100dvh-9.5rem)] min-h-80 rounded-xl bg-card border border-border "
+        <iframe #frame data-testid="module-extension-frame" class="w-full"
+                [class]="contentHeight() === null ? 'h-[calc(100dvh-9.5rem)] min-h-80 rounded-xl bg-card border border-border' : 'border-0 bg-transparent'"
+                [style.height.px]="contentHeight()"
                 sandbox="allow-scripts" referrerpolicy="no-referrer" [src]="frameUrl()" [title]="moduleId()" (load)="syncTheme()"></iframe>
       }
     </div>

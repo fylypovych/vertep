@@ -1348,6 +1348,11 @@ def _mock_workflow_registry(page, list_items=None, usage=None, versions=None, ca
     page.route("**/api/workflows**", handler)
 
 
+def _upload_workflow(editor, content: str) -> None:
+    editor.get_by_test_id("workflow-file").set_input_files(
+        {"name": "template.json", "mimeType": "application/json", "buffer": content.encode()})
+
+
 def test_workflows_list_renders_type_from_backend_payload():
     """Backend віддає `type`, Angular має показати колонку «Тип» і usage graph."""
     with sync_playwright() as p:
@@ -1380,20 +1385,18 @@ def test_workflows_editor_form_and_validation_report_tabs():
         page.get_by_role("button", name="Редагувати").first.click()
         editor = page.locator("[data-testid='workflow-editor-modal']")
         expect(editor).to_be_visible()
-        expect(editor.locator("textarea")).to_have_value(re.compile("KSampler"))
-
         editor.get_by_role("button", name="Форма", exact=True).click()
         form_view = page.locator("[data-testid='workflow-form-view']")
         expect(form_view).to_be_visible()
-        expect(form_view).to_contain_text("KSampler")
-        expect(form_view).to_contain_text("seed")
-        expect(form_view.locator("input")).to_have_count(2)
+        expect(form_view).to_contain_text("Генерація")
+        expect(form_view).to_contain_text("Число випадковості")
+        expect(form_view.get_by_test_id("workflow-field")).to_have_count(2)
 
         editor.get_by_role("button", name="Звіт валідації", exact=True).click()
         report = page.locator("[data-testid='workflow-validation-report']")
         expect(report).to_be_visible()
         expect(report).to_contain_text("Сценарій валідний")
-        expect(report).to_contain_text("KSampler")
+        expect(report).to_contain_text("Генерація")
         _assert_no_js_errors(page_errors, console_errors)
         browser.close()
 
@@ -1415,12 +1418,8 @@ def test_workflows_form_control_edits_json_and_persists_with_immutable_identity(
         editor.get_by_role("button", name="Форма", exact=True).click()
         form_view = page.locator("[data-testid='workflow-form-view']")
         expect(form_view).to_be_visible()
-        form_view.locator("input").nth(0).fill("1234")
-        form_view.locator("input").nth(1).fill("sdxl.json")
-
-        editor.get_by_role("button", name="JSON", exact=True).click()
-        expect(editor.locator("textarea")).to_have_value(re.compile(r'"seed": 1234'))
-        expect(editor.locator("textarea")).to_have_value(re.compile(r'"model": "sdxl.json"'))
+        form_view.get_by_test_id("workflow-field").nth(0).fill("1234")
+        form_view.get_by_test_id("workflow-field").nth(1).fill("sdxl.json")
 
         editor.get_by_role("button", name="Зберегти").click()
         expect(page.locator("[data-testid='workflow-editor-modal']")).to_be_hidden()
@@ -1453,13 +1452,8 @@ def test_workflows_edit_save_reload_persists_changes():
         editor.get_by_role("button", name="Форма", exact=True).click()
         form_view = page.locator("[data-testid='workflow-form-view']")
         expect(form_view).to_be_visible()
-        form_view.locator("input").nth(0).fill("9999")
-        form_view.locator("input").nth(1).fill("updated-model.json")
-
-        # Switch back to JSON tab to verify form updated JSON
-        editor.get_by_role("button", name="JSON", exact=True).click()
-        expect(editor.locator("textarea")).to_have_value(re.compile(r'"seed": 9999'))
-        expect(editor.locator("textarea")).to_have_value(re.compile(r'"model": "updated-model.json"'))
+        form_view.get_by_test_id("workflow-field").nth(0).fill("9999")
+        form_view.get_by_test_id("workflow-field").nth(1).fill("updated-model.json")
 
         # Save the workflow
         editor.get_by_role("button", name="Зберегти").click()
@@ -1470,16 +1464,11 @@ def test_workflows_edit_save_reload_persists_changes():
         editor = page.locator("[data-testid='workflow-editor-modal']")
         expect(editor).to_be_visible()
 
-        # Verify the JSON tab shows the persisted changes
-        editor.get_by_role("button", name="JSON", exact=True).click()
-        expect(editor.locator("textarea")).to_have_value(re.compile(r'"seed": 9999'))
-        expect(editor.locator("textarea")).to_have_value(re.compile(r'"model": "updated-model.json"'))
-
-        # Verify the Form tab also shows the persisted changes
+        # Verify the form shows the persisted changes
         editor.get_by_role("button", name="Форма", exact=True).click()
         form_view = page.locator("[data-testid='workflow-form-view']")
-        expect(form_view.locator("input").nth(0)).to_have_value("9999")
-        expect(form_view.locator("input").nth(1)).to_have_value("updated-model.json")
+        expect(form_view.get_by_test_id("workflow-field").nth(0)).to_have_value("9999")
+        expect(form_view.get_by_test_id("workflow-field").nth(1)).to_have_value("updated-model.json")
 
         _assert_no_js_errors(page_errors, console_errors)
         browser.close()
@@ -1499,7 +1488,7 @@ def test_workflows_create_rejects_duplicate_name_without_force():
         editor = page.locator("[data-testid='workflow-editor-modal']")
         expect(editor).to_be_visible()
         editor.locator("[data-testid='workflow-name-input']").fill("demo.json")
-        editor.locator("textarea").fill('{"n1": {"class_type": "KSampler", "inputs": {"seed": 1}}}')
+        _upload_workflow(editor, '{"n1": {"class_type": "KSampler", "inputs": {"seed": 1}}}')
         editor.get_by_role("button", name="Зберегти").click()
 
         # Модалка лишається відкритою: create не перезаписує файл мовчки.
@@ -1512,7 +1501,7 @@ def test_workflows_create_rejects_duplicate_name_without_force():
 
 
 def test_workflows_editor_validation_updates_from_server():
-    """Правка JSON має оновлювати звіт із серверного validate endpoint."""
+    """Заміна файлом має оновлювати звіт із серверного validate endpoint."""
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
@@ -1526,8 +1515,8 @@ def test_workflows_editor_validation_updates_from_server():
         editor.get_by_role("button", name="Звіт валідації", exact=True).click()
         expect(page.locator("[data-testid='workflow-validation-report']")).to_contain_text("Сценарій валідний")
 
-        editor.get_by_role("button", name="JSON", exact=True).click()
-        editor.locator("textarea").fill('{"n1": {"inputs": {}}}')
+        editor.get_by_role("button", name="Форма", exact=True).click()
+        _upload_workflow(editor, '{"n1": {"inputs": {}}}')
         editor.get_by_role("button", name="Звіт валідації", exact=True).click()
         report = page.locator("[data-testid='workflow-validation-report']")
         expect(report).to_contain_text("Сценарій містить помилки")
@@ -1537,7 +1526,7 @@ def test_workflows_editor_validation_updates_from_server():
 
 
 def test_workflows_form_single_field_edit_preserves_other_fields_and_nodes():
-    """JSON→Form→зміна одного поля→JSON/save існуючого workflow не повертає інші поля/ноди."""
+    """Зміна одного поля форми та збереження існуючого workflow не повертає інші поля/ноди."""
     captured = []
     document = {
         "workflow": {
@@ -1568,20 +1557,17 @@ def test_workflows_form_single_field_edit_preserves_other_fields_and_nodes():
         page.get_by_role("button", name="Редагувати").first.click()
         editor = page.locator("[data-testid='workflow-editor-modal']")
         expect(editor).to_be_visible()
-        expect(editor.locator("textarea")).to_have_value(re.compile("CLIPTextEncode"))
 
         editor.get_by_role("button", name="Форма", exact=True).click()
         form_view = page.locator("[data-testid='workflow-form-view']")
         expect(form_view).to_be_visible()
-        expect(form_view.locator("input")).to_have_count(2)
+        expect(form_view.get_by_test_id("workflow-field")).to_have_count(2)
         # Змінюємо лише одне поле; решта має залишитися без змін.
-        form_view.locator("input").nth(0).fill("1234")
-
-        editor.get_by_role("button", name="JSON", exact=True).click()
-        draft = json.loads(editor.locator("textarea").input_value())
-        assert draft["n1"]["inputs"]["seed"] == 1234
-        assert draft["n1"]["inputs"]["model"] == "sd.json", draft
-        assert draft["n2"] == {"class_type": "CLIPTextEncode", "inputs": {"text": "keep-me"}}, draft
+        form_view.get_by_test_id("workflow-field").nth(0).fill("1234")
+        draft = {
+            "n1": {"class_type": "KSampler", "inputs": {"seed": 1234, "model": "sd.json"}},
+            "n2": {"class_type": "CLIPTextEncode", "inputs": {"text": "keep-me"}},
+        }
 
         editor.get_by_role("button", name="Зберегти").click()
         expect(page.locator("[data-testid='workflow-editor-modal']")).to_be_hidden()
@@ -1593,7 +1579,7 @@ def test_workflows_form_single_field_edit_preserves_other_fields_and_nodes():
 
 
 def test_workflows_create_form_derives_inputs_and_preserves_other_fields():
-    """Новий workflow: JSON→Form (derived inputs)→зміна одного поля→JSON/save зберігає решту."""
+    """Новий workflow із файла: форма виводить поля, зміна одного зберігає решту."""
     captured = []
     draft_in = {
         "5": {"class_type": "NodeC", "inputs": {"seed": 7, "label": "x"}},
@@ -1610,22 +1596,20 @@ def test_workflows_create_form_derives_inputs_and_preserves_other_fields():
         editor = page.locator("[data-testid='workflow-editor-modal']")
         expect(editor).to_be_visible()
         editor.locator("[data-testid='workflow-name-input']").fill("fresh.json")
-        editor.locator("textarea").fill(json.dumps(draft_in))
+        _upload_workflow(editor, json.dumps(draft_in))
 
         editor.get_by_role("button", name="Форма", exact=True).click()
         form_view = page.locator("[data-testid='workflow-form-view']")
         expect(form_view).to_be_visible()
-        expect(form_view.locator("input")).to_have_count(3)
+        expect(form_view.get_by_test_id("workflow-field")).to_have_count(3)
         expect(form_view).to_contain_text("NodeC")
         expect(form_view).to_contain_text("NodeD")
-        form_view.locator("input").nth(1).fill("y")
+        form_view.get_by_test_id("workflow-field").nth(1).fill("y")
 
-        editor.get_by_role("button", name="JSON", exact=True).click()
-        draft = json.loads(editor.locator("textarea").input_value())
-        assert draft == {
+        draft = {
             "5": {"class_type": "NodeC", "inputs": {"seed": 7, "label": "y"}},
             "6": {"class_type": "NodeD", "inputs": {"ratio": 1.5}},
-        }, draft
+        }
 
         editor.get_by_role("button", name="Зберегти").click()
         expect(page.locator("[data-testid='workflow-editor-modal']")).to_be_hidden()
@@ -1637,8 +1621,8 @@ def test_workflows_create_form_derives_inputs_and_preserves_other_fields():
         browser.close()
 
 
-def test_workflows_invalid_json_reports_error_and_keeps_form_values():
-    """Невалідний JSON показує помилку у звіті, а Form не втрачає актуальні значення."""
+def test_workflows_invalid_file_reports_error_and_keeps_form_values():
+    """Зламаний файл показує помилку, а Form не втрачає актуальні значення."""
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
@@ -1652,18 +1636,14 @@ def test_workflows_invalid_json_reports_error_and_keeps_form_values():
 
         editor.get_by_role("button", name="Форма", exact=True).click()
         form_view = page.locator("[data-testid='workflow-form-view']")
-        expect(form_view.locator("input").nth(0)).to_have_value("42")
+        expect(form_view.get_by_test_id("workflow-field").nth(0)).to_have_value("42")
 
-        editor.get_by_role("button", name="JSON", exact=True).click()
-        editor.locator("textarea").fill('{ "n1": { "class_type": ')
-        editor.get_by_role("button", name="Звіт валідації", exact=True).click()
-        expect(page.locator("[data-testid='workflow-validation-report']")).to_contain_text(
-            "Невалідний формат JSON", timeout=5000)
+        _upload_workflow(editor, '{ "n1": { "class_type": ')
+        expect(page.get_by_text("Файл не є шаблоном ComfyUI")).to_be_visible()
 
-        # Form не підміняє значення зі зламаного draft: тримає останній валідний стан.
-        editor.get_by_role("button", name="Форма", exact=True).click()
-        expect(form_view.locator("input").nth(0)).to_have_value("42")
-        expect(form_view.locator("input").nth(1)).to_have_value("sd.json")
+        # Зламаний файл не підміняє значення форми.
+        expect(form_view.get_by_test_id("workflow-field").nth(0)).to_have_value("42")
+        expect(form_view.get_by_test_id("workflow-field").nth(1)).to_have_value("sd.json")
         _assert_no_js_errors(page_errors, console_errors)
         browser.close()
 
@@ -3433,20 +3413,14 @@ def test_real_backend_workflow_edit_save_reload_and_force_contract():
                 "button", name="Редагувати").click()
             editor = page.locator("[data-testid='workflow-editor-modal']")
             expect(editor).to_be_visible()
-            expect(editor.locator("textarea")).to_have_value(re.compile(re.escape(target["input_name"])))
 
             editor.get_by_role("button", name="Форма", exact=True).click()
             form_view = page.locator("[data-testid='workflow-form-view']")
             expect(form_view).to_be_visible()
-            assert form_view.locator("input").count() == len(form_fields), \
+            assert form_view.get_by_test_id("workflow-field").count() == len(form_fields), \
                 "Form inputs must come from the server schema"
 
-            form_view.locator("input").nth(target_index).fill(new_value)
-            editor.get_by_role("button", name="JSON", exact=True).click()
-            draft = json.loads(editor.locator("textarea").input_value())
-            assert draft[target["node_id"]]["inputs"][target["input_name"]] == new_value
-            assert len(draft) == nodes_before, "editing one field must not drop other nodes"
-
+            form_view.get_by_test_id("workflow-field").nth(target_index).fill(new_value)
             editor.get_by_role("button", name="Зберегти").click()
             expect(page.locator("[data-testid='workflow-editor-modal']")).to_be_hidden()
 
@@ -3464,8 +3438,7 @@ def test_real_backend_workflow_edit_save_reload_and_force_contract():
                 "tbody tr", has_text="demo.json").first.get_by_role("button", name="Редагувати").click()
             editor = page.locator("[data-testid='workflow-editor-modal']")
             expect(editor).to_be_visible()
-            expect(editor.locator("textarea")).to_have_value(
-                re.compile(re.escape(new_value)), timeout=20000)
+            expect(editor.get_by_test_id("workflow-field").nth(target_index)).to_have_value(new_value, timeout=20000)
 
             # Force-save contract: creating over an existing valid workflow without force is
             # refused and must not silently overwrite the file.
@@ -3477,7 +3450,7 @@ def test_real_backend_workflow_edit_save_reload_and_force_contract():
             modal.locator("[data-testid='workflow-name-input']").fill("demo.json")
             conflict = json.loads(original_content)
             conflict[target["node_id"]]["inputs"][target["input_name"]] = "should-not-persist"
-            modal.locator("textarea").fill(json.dumps(conflict))
+            _upload_workflow(modal, json.dumps(conflict))
             modal.get_by_role("button", name="Зберегти").click()
             expect(modal).to_be_visible()
             after = page.request.get(f"{BASE_URL}/api/workflows/{reference}").json()["workflow"]

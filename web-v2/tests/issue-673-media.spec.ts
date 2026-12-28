@@ -41,6 +41,11 @@ test('unified media views use only authorized storage paths and preserve file-ma
   await expect(panel.getByTestId('media-entry-book.pdf')).toHaveCount(0);
   await expect(panel.getByTestId('media-entry-private.json')).toHaveCount(0);
   await panel.getByTestId('media-entry-portrait.png').click();
+  await expect(panel.getByRole('heading', { name: 'portrait.png' })).toBeVisible();
+  // One picture only: the tile already shows it, the list does not.
+  await expect(panel.getByRole('img', { name: 'portrait.png' })).toHaveCount(1);
+  await expect(panel.getByTestId('media-image-preview')).toHaveCount(0);
+  await panel.getByTestId('media-layout-list').click();
   await expect(panel.getByTestId('media-image-preview')).toBeVisible();
   await expect(panel.locator('input[type=file]')).toHaveCount(0);
 

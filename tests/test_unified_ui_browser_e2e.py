@@ -91,7 +91,8 @@ def test_unified_ui_real_core_workflow_mutation(access_backend):
                 editor = page.get_by_test_id("workflow-editor-modal")
                 expect(editor).to_be_visible()
                 editor.get_by_test_id("workflow-name-input").fill(name)
-                editor.locator("textarea").fill(json.dumps(WORKFLOW_BODY))
+                editor.get_by_test_id("workflow-file").set_input_files(
+                    {"name": name, "mimeType": "application/json", "buffer": json.dumps(WORKFLOW_BODY).encode()})
                 # Prefer the visible action, not an injected request.
                 with page.expect_response(
                     lambda response: "/api/workflows/" in response.url

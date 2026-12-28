@@ -75,6 +75,29 @@ def check_gpu() -> dict:
     return {"nvidia_smi": not run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"]).startswith("ERROR")}
 
 
+# Services of docker-compose.nvidia.yml.
+GPU_SERVICES = ("worker", "comfyui", "ollama", "stt", "musetalk", "lora-trainer")
+GPU_ACCESS_PROBE = "for d in /dev/dxg /dev/nvidiactl; do [ ! -c $d ] || (: <$d) 2>/dev/null || exit 42; done"
+
+
+def lost_gpu_access(root: Path, services: list[str]) -> list[str]:
+    """Running services that still have the GPU device but may no longer open it.
+
+    systemd drops the device permission Docker gave a container when it reloads or re-executes
+    (unattended upgrades of the host); only a restart of the container returns it.
+    """
+    lost = []
+    for service in services:
+        try:
+            result = subprocess.run([*compose_command(root), "exec", "-T", service, "sh", "-c", GPU_ACCESS_PROBE],
+                                    capture_output=True, timeout=20)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if result.returncode == 42:
+            lost.append(service)
+    return lost
+
+
 def check_core_api(core_url: str) -> dict:
     url = core_url.rstrip("/") + "/api/health"
     result = run(["curl", "-kfsS", "--connect-timeout", "5", url])
@@ -217,6 +240,12 @@ def main() -> None:
         checks["restart_output"] = restart_output
         print(f"{now()} WATCHDOG: restart result: {restart_output}", file=sys.stderr)
     checks["restarted"] = bool(failed and required)
+    if checks.get("nvidia_smi") and not checks["restarted"] and not update_in_progress():
+        lost = lost_gpu_access(root, [name for name in required if name in GPU_SERVICES and checks.get(name)])
+        if lost:
+            print(f"{now()} WATCHDOG: GPU access lost, restarting {', '.join(lost)}", file=sys.stderr)
+            checks["restart_output"] = restart_containers(root, lost)
+            checks["restarted"] = True
     state = {"last_check": now(), "checks": checks, "restarted": checks["restarted"]}
     state_path = root / "config" / "watchdog-state.json"
     state_path.parent.mkdir(parents=True, exist_ok=True)

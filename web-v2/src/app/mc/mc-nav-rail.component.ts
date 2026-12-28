@@ -11,8 +11,7 @@ import { MC_SECTIONS } from './mc-settings-tabs';
 /** CORE API major this panel build is written for (#504 AC3). */
 const PANEL_API_MAJOR = 1;
 
-type MediaView = 'files' | 'gallery' | 'library' | 'knowledge';
-interface NavItem { label: string; path: string; adminOnly?: boolean; tab?: string; view?: MediaView; iconPath?: string; children?: NavItem[]; }
+interface NavItem { label: string; path: string; adminOnly?: boolean; tab?: string; view?: 'files' | 'knowledge'; iconPath?: string; children?: NavItem[]; }
 
 // Reuse Vertep's existing sidebar icon paths for the compact rail.
 const MODULE_ICON = 'M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4';
@@ -244,9 +243,8 @@ export class McNavRailComponent {
     const [path, query = ''] = this.url().split('#')[0].split('?');
     const params = new URLSearchParams(query);
     if (item.view) {
-      const rawView = params.get('view');
-      const view = ['gallery', 'library', 'knowledge'].includes(rawView ?? '') ? rawView : 'files';
-      return path === item.path && view === item.view;
+      // Files, gallery and library are switched inside the media page.
+      return path === item.path && (params.get('view') === 'knowledge') === (item.view === 'knowledge');
     }
     if (item.tab) return path === item.path && params.get('tab') === item.tab;
     if (item.path === '/mc' || item.path === '/mc/modules') return path === item.path;
@@ -347,11 +345,7 @@ export class McNavRailComponent {
       { label: 'Контент', items: [
         ...moduleItems.filter(item => !published.includes(item) && !extensions.includes(item)),
         { label: 'Шаблони обробки', path: '/mc/workflows' },
-        { label: 'Медіатека', path: '/mc/files', children: [
-          { label: 'Файловий менеджер', path: '/mc/files', view: 'files' },
-          { label: 'Галерея', path: '/mc/files', view: 'gallery' },
-          { label: 'Бібліотека', path: '/mc/files', view: 'library' },
-        ] },
+        { label: 'Медіатека', path: '/mc/files', view: 'files' },
         { label: 'Знання', path: '/mc/files', view: 'knowledge' },
       ] },
       { label: 'Система', items: [

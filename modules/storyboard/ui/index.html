@@ -184,6 +184,11 @@
     }
   }
   /* vertep:glass-module:end */
+  /* The panel sizes the frame to this page (vertep-module-size): no page inside a page. */
+  :root[data-mc-seamless], :root[data-mc-seamless] body { background: transparent !important; }
+  :root[data-mc-seamless] body { margin: 0; padding: 1px 0; overflow: hidden; }
+  .job-actions { display: none; }
+  :root[data-mc-seamless] .job-actions { display: flex; }
   @media (prefers-reduced-motion: reduce) {
     :root[data-mc-theme] :is(button,a,input,select,textarea,.card,.bg-white) { transition-duration: .01ms !important; animation-duration: .01ms !important; }
   }
@@ -203,6 +208,11 @@
     const palette = parseFloat(tokens.background.split(' ')[2]) < 50 ? 'void' : 'light';
     root.setAttribute('data-mc-palette', palette);
     root.style.colorScheme = palette === 'void' ? 'dark' : 'light';
+    if (event.data.seamless === true && !root.hasAttribute('data-mc-seamless')) {
+      root.setAttribute('data-mc-seamless', '');
+      new ResizeObserver(() => window.parent.postMessage({ type: 'vertep-module-size',
+        height: Math.ceil(document.body.getBoundingClientRect().height) }, '*')).observe(document.body);
+    }
   });
 </script>
 </head>
@@ -278,7 +288,7 @@
   <!-- #501 Job Storyboards -->
   <section data-testid="job-storyboards">
     <h2>Розкадровки завдань</h2>
-    <p class="muted">Розкадровки завдань ваших брендів. Погодження й правки робляться на сторінці завдання.</p>
+    <p class="muted">Розкадровки завдань ваших брендів.</p>
     <div id="list"></div>
   </section>
 
@@ -776,6 +786,40 @@
     }
 
     // -- #501 Job Storyboards -------------------------------------------------
+    // The jobs belong to CORE: a button only asks the panel, which re-checks the job and
+    // the user's rights, confirms with the user and calls CORE itself.
+    const JOB_STATUS = {
+      SCRIPT_PENDING_APPROVAL: 'Сценарій очікує затвердження', STORYBOARD_QUEUED: 'Розкадровка в черзі',
+      STORYBOARD_GENERATING: 'Створення розкадровки', STORYBOARD_PENDING_APPROVAL: 'Очікує затвердження',
+      STORYBOARD_READY: 'Готова до перегляду', STORYBOARD_REVISION_REQUESTED: 'Запитані правки',
+      STORYBOARD_REJECTED: 'Відхилено', STORYBOARD_FAILED: 'Помилка розкадровки', STORYBOARD_APPROVED: 'Затверджено',
+      ASSET_GENERATION: 'Створення матеріалів', VIDEO_GENERATION: 'Створення відео', ASSEMBLY: 'Монтаж',
+      VIDEO_PENDING_APPROVAL: 'Відео очікує затвердження', READY: 'Готове', PUBLISHED: 'Опубліковано',
+      FAILED: 'Помилка', PAUSED: 'Призупинено', CANCELLED: 'Скасовано',
+    };
+    const REVIEW = ['STORYBOARD_PENDING_APPROVAL', 'STORYBOARD_READY'];
+    const JOB_ACTIONS = [
+      ['approve', 'Затвердити', 'btn-primary', REVIEW],
+      ['revision', 'Запросити правки', '', REVIEW],
+      ['reject', 'Відхилити', 'btn-danger', REVIEW],
+      ['retry', 'Повторити', '', ['FAILED', 'SCRIPT_FAILED', 'STORYBOARD_FAILED']],
+      ['open', 'Відкрити завдання', '', null],
+      ['delete', 'Видалити', 'btn-danger', ['PAUSED', 'READY', 'FAILED', 'CANCELLED', 'PUBLISHED',
+        'STORYBOARD_REJECTED', 'STORYBOARD_FAILED', 'SCRIPT_FAILED', 'SCRIPT_REVISION_REQUESTED']],
+    ];
+    const jobActions = (item) => '<div class="row job-actions" data-testid="job-actions">' + JOB_ACTIONS
+      .filter(([, , , statuses]) => !statuses || statuses.includes(item.status))
+      .map(([action, label, style]) => '<button type="button" class="btn ' + style + '" data-job-action="' + action +
+        '" data-job-id="' + text(item.job_id) + '">' + label + '</button>').join('') + '</div>';
+    document.getElementById('list').addEventListener('click', (event) => {
+      const button = event.target.closest('[data-job-action]');
+      if (button) window.parent.postMessage({ type: 'vertep-module-job', job_id: button.dataset.jobId,
+        action: button.dataset.jobAction }, '*');
+    });
+    window.addEventListener('message', (event) => {
+      if (event.source === window.parent && event.data?.type === 'vertep-module-job-done') loadJobStoryboards();
+    });
+
     async function loadJobStoryboards() {
       const root = document.getElementById('list');
       try {
@@ -787,8 +831,8 @@
           const scenes = (active ? active.scenes : []).map(s => '<li>' + text(s.prompt) + ' <span class="muted">' + text(s.duration) + ' с</span></li>').join('');
           const src = item.scenario_source ? ' · сценарій ' + text(item.scenario_source.scenario_id) + ' v' + text(item.scenario_source.version) : '';
           parts.push('<div class="card"><strong>' + text(item.topic) + '</strong> <span class="muted">' + text(item.job_id) + ' · ' +
-            text(item.brand_id) + ' · ' + text(item.character_id) + ' · версія ' + text(item.active_version) + ' · ' + text(item.active_status) + src +
-            '</span><ol>' + scenes + '</ol></div>');
+            text(item.brand_id) + ' · ' + text(item.character_id) + ' · версія ' + text(item.active_version) + ' · ' + text(JOB_STATUS[item.status] || item.status) + src +
+            '</span><ol>' + scenes + '</ol>' + jobActions(item) + '</div>');
         }
         root.innerHTML = parts.join('') || '<p class="muted">Розкадровок ще немає.</p>';
       } catch (error) {

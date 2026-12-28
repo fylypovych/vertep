@@ -80,6 +80,7 @@ def handle_action(callback, chat_id, payload):
             if job["tasks"][task_id].get("revision", 1) != int(parts[3]):
                 raise ValueError("Неактуальна revision")
             if any(other.get("pending_revision", {}).get("chat_id") == str(chat_id) and key != job_id
+                   and other["status"] == "PAUSED"
                    for key, other in runtime.engine._jobs.items()):
                 raise ValueError("Спочатку завершіть попередні правки")
             runtime.engine.pause_job(job_id)
@@ -103,7 +104,7 @@ def apply_revision(chat_id, text):
         if pending.get("chat_id") != str(chat_id) or not can_access(job, principal="telegram", actor=str(chat_id)):
             continue
         if job["status"] != "PAUSED":
-            raise ValueError("Workflow більше не очікує правки")
+            continue  # resumed or cancelled: the message is not a revision of it
         definition = next(task for task in job["definition"]["tasks"] if task["id"] == pending["task_id"])
         inputs = {**definition.get("input", {}), "revision": text}
         runtime.engine.revise_task(job_id, pending["task_id"], inputs, pending["revision"])

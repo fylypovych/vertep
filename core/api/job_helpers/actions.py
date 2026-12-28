@@ -208,20 +208,38 @@ def _job_action(job_id: str, status: JobStatus, event: str):
     return store.update(job, status, event)
 
 
+def revision_awaited(job, stage: str) -> bool:
+    """Whether the Job still accepts the revision text a chat was asked for.
+
+    The request outlives a cancel or an approval made elsewhere; such a leftover
+    must not capture the next Telegram message, which is a new topic.
+    """
+    if not getattr(job, f"{stage}_revision_chat_id"):
+        return False
+    if stage == "script":
+        return job.script_revision_pending and job.status in {
+            JobStatus.SCRIPT_PENDING_APPROVAL, JobStatus.SCRIPT_REVISION_REQUESTED}
+    if stage == "video":
+        return job.video_revision_pending and job.status == JobStatus.VIDEO_PENDING_APPROVAL
+    version = job.storyboard_revision_version
+    return (job.status != JobStatus.CANCELLED and version == job.active_storyboard_version
+            and any(item.version == version and item.status == "pending_approval" for item in job.storyboards))
+
+
 def await_revision(job, stage: str, chat_id: str, version: int | None = None, *, images=False):
     """Persist the conversation that may submit the next revision of this Job."""
     from ...state import result_locks
     with result_locks[job.job_id]:
         if stage == "storyboard":
             from ...storyboard import StoryboardConflict
-            if version != job.active_storyboard_version or job.storyboard_revision_chat_id:
+            if version != job.active_storyboard_version or revision_awaited(job, "storyboard"):
                 raise StoryboardConflict("Версія змінилася або правки вже очікують на повідомлення")
             job.storyboard_revision_chat_id = chat_id
             job.storyboard_revision_version = version
             job.storyboard_image_revision_pending = images
             label = ("IMAGE " if images else "") + f"STORYBOARD {version}"
         elif stage == "script":
-            if job.script_revision_pending or job.status not in {
+            if revision_awaited(job, "script") or job.status not in {
                 JobStatus.SCRIPT_PENDING_APPROVAL, JobStatus.SCRIPT_REVISION_REQUESTED
             }:
                 raise ValueError("Сценарій не очікує правок")
@@ -229,7 +247,7 @@ def await_revision(job, stage: str, chat_id: str, version: int | None = None, *,
             job.script_revision_pending = True
             label = "SCRIPT"
         elif stage == "video":
-            if job.video_revision_pending or job.status != JobStatus.VIDEO_PENDING_APPROVAL:
+            if revision_awaited(job, "video") or job.status != JobStatus.VIDEO_PENDING_APPROVAL:
                 raise ValueError("Відео не очікує правок")
             job.video_revision_chat_id = chat_id
             job.video_revision_pending = True
@@ -243,7 +261,8 @@ def claim_revision(job, stage: str, chat_id: str) -> bool:
     """Only one message from the waiting chat can consume the pending revision."""
     from ...state import result_locks
     with result_locks[job.job_id]:
-        if stage not in {"script", "video", "storyboard"} or getattr(job, f"{stage}_revision_chat_id") != chat_id:
+        if (stage not in {"script", "video", "storyboard"} or getattr(job, f"{stage}_revision_chat_id") != chat_id
+                or not revision_awaited(job, stage)):
             return False
         setattr(job, f"{stage}_revision_chat_id", None)
         if stage == "storyboard":

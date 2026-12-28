@@ -227,6 +227,30 @@ class TestRevisionTextHandlers:
         assert job.video_revision_chat_id is None
         assert job.video_revision_pending is False
 
+    @pytest.mark.parametrize("stage, status", [
+        ("script", "CANCELLED"), ("script", "SCRIPT_APPROVED"),
+        ("video", "CANCELLED"), ("storyboard", "CANCELLED"),
+    ])
+    def test_topic_is_not_captured_by_leftover_revision_request(self, monkeypatch, stage, status):
+        adapter = Mock()
+        patch_telegram(monkeypatch, "TelegramAdapter", lambda: adapter)
+        submitted = Mock()
+        monkeypatch.setattr(_owner_core_telegram_handlers, "executor", submitted)
+        monkeypatch.setattr("core.module.navigation.inactive_job_modules", lambda: [])
+        monkeypatch.setattr("core.brand_store.list_brands", lambda: [{"id": "b1", "name": "Бренд"}])
+        job = _make_job(status)
+        setattr(job, f"{stage}_revision_chat_id", "42")
+        setattr(job, f"{stage}_revision_pending", True)
+        if stage == "storyboard":
+            job.storyboard_revision_version = job.active_storyboard_version = 1
+            job.storyboards = [SimpleNamespace(version=1, status="pending_approval")]
+        monkeypatch.setattr(_owner_core_telegram_handlers.store, "jobs", {"2026-000001": job})
+        result = _owner_core_telegram_handlers._topic_operation(
+            "42", "1", "Горілка з яблук", {"text": "Горілка з яблук"})
+        assert result == {"status": "brand_selection", "brands": ["b1"]}
+        assert job.status.value == status
+        submitted.submit.assert_not_called()
+
 
 class TestPipelineVideoApproval:
     def test_approve_video_transitions_to_ready(self):

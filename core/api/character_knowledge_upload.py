@@ -25,8 +25,9 @@ class KnowledgeUpload(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     filename: str = Field(min_length=1, max_length=255)
     source_type: Literal["text", "markdown", "pdf", "docx", "html"]
-    data_base64: str = Field(min_length=1, max_length=MAX_UPLOAD_BYTES * 4 // 3 + 8)
+    data_base64: str = Field(min_length=1)
     rights_status: Literal["owned", "licensed", "public_domain", "unverified"]
+    canon: bool = False  # fragments become canon drafts instead of reference knowledge
 
 
 def _check_access(request: Request, brand_id: str) -> None:
@@ -61,13 +62,13 @@ def upload_character_knowledge(request: Request, character_id: str, body: Knowle
                                brand_id: str = Query(..., min_length=1)):
     """Register the file in Characters; verified rights start extraction on a Worker."""
     _check_access(request, brand_id)
-    if not 0 < _decoded_size(body.data_base64) <= MAX_UPLOAD_BYTES:
+    if len(body.data_base64) > MAX_UPLOAD_BYTES * 4 // 3 + 8 or not 0 < _decoded_size(body.data_base64) <= MAX_UPLOAD_BYTES:
         raise HTTPException(413, "File is empty or larger than 25 MiB")
     source = _call(request, "POST", f"/characters/{_segment(character_id)}/knowledge/sources",
                    params={"brand_id": brand_id},
                    json_body={"title": body.title, "source_type": body.source_type,
                               "data_base64": body.data_base64, "rights_status": body.rights_status,
-                              "origin": body.filename})
+                              "origin": body.filename, **({"metadata": {"canon": True}} if body.canon else {})})
     # The module is the authority: an idempotent re-upload keeps the stored rights.
     rights = source.get("rights_status") if isinstance(source, dict) else None
     if rights not in VERIFIED_RIGHTS:

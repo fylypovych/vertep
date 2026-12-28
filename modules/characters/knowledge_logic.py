@@ -302,6 +302,11 @@ class CharacterKnowledgeStore:
             (character_id, sha256),
         )
         if existing and not payload.get("force_new_version"):
+            if isinstance(payload.get("metadata"), dict) and payload["metadata"].get("canon") is True:
+                # The same file uploaded again as canon: the next extraction makes canon drafts.
+                cl.execute("UPDATE character_knowledge_sources SET metadata = metadata || '{\"canon\": true}'::jsonb, "
+                           "updated_at = NOW() WHERE character_id = %s AND source_id = %s",
+                           (character_id, existing[0][0]))
             return self.get_source(character_id, existing[0][0], actor_brand=actor_brand, actor_role=actor_role)
 
         # Compute next version if updating an existing source_id; otherwise create new source_id.
@@ -692,22 +697,33 @@ class CharacterKnowledgeStore:
                 "injection_flagged": injection_count, "items_created": items_created, "chunks": stored}
 
     def _publish_chunk_items(self, character_id, source, chunks, injection_count, actor, actor_brand, actor_role) -> int:
-        """Re-create knowledge items from the stored chunks (idempotent per source version)."""
+        """Re-create items from the stored chunks (idempotent per source version).
+
+        A source uploaded as canon (owner decision 28.12) makes canon drafts for the usual
+        approval. Canon belongs to one character: a linked copy stays reference knowledge.
+        """
+        scope = (character_id, source["source_id"], source["version"])
         cl.execute(
             "DELETE FROM character_knowledge_items WHERE character_id = %s AND source_id = %s "
-            "AND source_version = %s AND layer = 'knowledge' AND provenance->>'from_chunk' = 'true'",
-            (character_id, source["source_id"], source["version"]),
+            "AND source_version = %s AND (layer = 'knowledge' OR layer = 'canon' AND status = 'draft') "
+            "AND provenance->>'from_chunk' = 'true'", scope,
         )
         # An injection-flagged source is quarantined by ingest: nothing may be published from it.
         if injection_count or source["rights_status"] not in VERIFIED_RIGHTS:
             return 0
+        canon = source["metadata"].get("canon") is True and not source.get("linked")
+        # A re-delivery keeps the decisions already made on canon records.
+        decided = {row[0] for row in cl.query(
+            "SELECT content FROM character_knowledge_items WHERE character_id = %s AND source_id = %s "
+            "AND source_version = %s AND layer = 'canon' AND provenance->>'from_chunk' = 'true'", scope)}
         created = 0
-        for idx, chunk in enumerate(chunks):
+        # Lists show the newest record first, so the first fragment is created last.
+        for idx, chunk in reversed(list(enumerate(chunks))):
             content = str(chunk.get("content") or "").strip()
-            if not content:
+            if not content or content in decided:
                 continue
             self.create_item(character_id, {
-                "layer": "knowledge", "source_id": source["source_id"], "page_number": chunk.get("page_number"),
+                "layer": "canon" if canon else "knowledge", "source_id": source["source_id"], "page_number": chunk.get("page_number"),
                 "title": str(chunk.get("section_title") or "").strip() or f"{source['title']} — фрагмент {idx + 1}",
                 "content": content, "provenance": {"from_chunk": True},
             }, actor=actor, actor_brand=actor_brand, actor_role=actor_role)

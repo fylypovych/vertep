@@ -92,10 +92,10 @@ test('the legacy MC storyboard link opens the module host', async ({ page }) => 
   await expect(page.getByTestId('module-extension')).toBeVisible();
   const storyboard = page.frameLocator('[data-testid="module-extension-frame"]');
   await expect(storyboard.getByRole('heading', { name: 'Бібліотека сценаріїв' })).toBeVisible();
-  await expect(storyboard.locator('body')).toHaveCSS('background-color', 'rgb(7, 10, 13)');
+  await expect(storyboard.locator('html')).toHaveAttribute('data-mc-palette', 'void');
   await page.locator('.mc-shell [data-testid="mc-theme-toggle"]').click();
   await page.getByTestId('mc-theme-light').click();
-  await expect(storyboard.locator('body')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+  await expect(storyboard.locator('html')).toHaveAttribute('data-mc-palette', 'light');
 });
 
 const panelPages: ReadonlyArray<readonly [string, string, string]> = [
@@ -270,11 +270,13 @@ for (const width of [1280, 390]) {
           for (const [theme, background] of [['void', 'rgb(7, 10, 13)'], ['light', 'rgb(255, 255, 255)']]) {
             await page.getByTestId('mc-theme-toggle').click();
             await page.getByTestId(`mc-theme-${theme}`).click();
-            await expect(body).toHaveCSS('background-color', background);
+            // Storyboard is laid out as part of the page and shows the panel background.
+            const seamless = id === 'storyboard';
+            await expect(body).toHaveCSS('background-color', seamless ? 'rgba(0, 0, 0, 0)' : background);
             await expect(root).toHaveAttribute('data-mc-palette', theme);
             await expect(root).toHaveAttribute('data-mc-layout', layout);
             if (layout === 'glass') {
-              await expect(body).not.toHaveCSS('background-image', 'none');
+              if (!seamless) await expect(body).not.toHaveCSS('background-image', 'none');
               const variables = ['--glass-fill', '--glass-edge', '--glass-wallpaper', '--glass-chart-mint'];
               const host = await page.locator('.mc-shell').evaluate((el, names) =>
                 names.map(name => getComputedStyle(el).getPropertyValue(name).replace(/\s+/g, '')), variables);
