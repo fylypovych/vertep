@@ -182,7 +182,8 @@ export abstract class WorkflowsController implements OnInit {
 
   openFormTab(): void {
     this.activeTab.set('form');
-    this.formSchema.set(this.syncFormFromContent(this.formSchema()));
+    // Existing fields already follow the content; new objects here would orphan an edit typed before the next render.
+    if (!this.formSchema()) this.formSchema.set(this.syncFormFromContent(null));
   }
 
   onJsonChange(): void {

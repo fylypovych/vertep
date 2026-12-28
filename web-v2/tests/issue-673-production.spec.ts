@@ -136,6 +136,19 @@ test('the last workflow edit is saved without leaving the field and the editor w
     el.dispatchEvent(new Event('input', { bubbles: true }));
   }, value);
   const save = editor.getByRole('button', { name: 'Зберегти', exact: true });
+
+  // The form tab is pressed and a value typed before Angular renders again: the edit must survive.
+  await editor.evaluate(el => {
+    const field = el.querySelector<HTMLInputElement>('[data-testid="workflow-field"]')!;
+    [...el.querySelectorAll('button')].find(button => button.textContent!.trim() === 'Форма')!.click();
+    field.value = '25';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await save.click();
+  await expect(editor).toHaveCount(0);
+  expect(saved.splice(0)).toEqual([{ '1': { class_type: 'KSampler', inputs: { steps: 25 } } }]);
+  await page.getByTestId('workflows-table').getByRole('button', { name: 'Редагувати', exact: true }).click();
+
   await type('');
   await save.click();
   await expect(page.getByText('Поле має містити ціле число')).toBeVisible();
