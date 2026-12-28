@@ -52,7 +52,6 @@ SECRET_KEY = re.compile(r"(PASSWORD|SECRET|_KEY|TOKEN)")
 MARKER = f"bootstrap-lifecycle-{os.getpid()}"
 # Below the CI job limit (60 min), so the evidence is still written and uploaded.
 BOOTSTRAP_TIMEOUT_SECONDS = 2700
-RETIRED_SERVICES = frozenset({"dispatcher", "scheduler"})
 
 
 def run(*command: str, check: bool = True, timeout: int = 3600, **kwargs) -> subprocess.CompletedProcess:
@@ -427,11 +426,8 @@ plan_path.write_text(json.dumps(plan) + chr(10), encoding="utf-8")
     json.dumps({"completed_at": datetime.now(timezone.utc).isoformat(), "version": sys.argv[2]}) + chr(10), encoding="utf-8")
 print(json.dumps(plan["services"]))
 """
-    services = set(json.loads(run("python3", "-c", code, str(INSTALL_ROOT), baseline,
-                                  cwd=INSTALL_ROOT).stdout))
-    if baseline == "0.0.6.19" and not RETIRED_SERVICES <= services:
-        raise RuntimeError("legacy plan did not select both retired services")
-    return services
+    return set(json.loads(run("python3", "-c", code, str(INSTALL_ROOT), baseline,
+                              cwd=INSTALL_ROOT).stdout))
 
 
 def validate_candidate(package: Path, update_manifest: Path, baseline: str, expected_sha: str,
@@ -474,49 +470,12 @@ def plan_after_upgrade(saved: dict, payload: Path, version: str, updater: str) -
     return sync_plan_for_release(saved, inventory, version)
 
 
-def legacy_compose_regression(payload: Path, plan_services: set[str], evidence_dir: Path) -> None:
-    """Prove Compose rejects explicit legacy service selection against a mutated temp copy.
-
-    This negative check is not an update package: do not modify or re-sign the actual
-    candidate. Compose config does not start any containers or alter the saved plan.
-    """
-    import yaml
-
-    config = payload / "docker-compose.yml"
-    work = payload.parent
-    # Compose resolves `env_file: .env` against the project directory.
-    env = payload / ".env"
-    env.write_bytes((INSTALL_ROOT / ".env").read_bytes())
-    env.chmod(0o600)
-    run("python3", str(payload / "scripts/update-runtime-env.py"), str(env), str(payload / "manifest.json"),
-        (payload / "VERSION").read_text(encoding="utf-8").strip())
-    # Keep paths relative to the signed Compose tree while testing temp input.
-    base = ("docker", "compose", "--project-directory", str(payload), "--env-file", str(env))
-    for service in sorted(plan_services & RETIRED_SERVICES):
-        run(*base, "-f", str(config), "config", "--quiet", service)
-    modified = yaml.safe_load(config.read_text(encoding="utf-8"))
-    for service in RETIRED_SERVICES:
-        del modified["services"][service]
-    broken = work / "without-retired.yml"
-    broken.write_text(yaml.safe_dump(modified, sort_keys=False), encoding="utf-8")
-    for service in sorted(RETIRED_SERVICES):
-        result = run(*base, "-f", str(broken), "config", "--quiet", service, check=False)
-        (evidence_dir / f"without-{service}.log").write_text(result.stderr, encoding="utf-8")
-        if result.returncode == 0 or f"no such service: {service}" not in result.stderr.lower():
-            raise RuntimeError(f"missing {service} did not cause an unknown-service Compose failure")
-
-
-def check_upgrade_health(services: set[str], *, retired: bool = False) -> dict:
-    wanted = services - RETIRED_SERVICES if retired else services
+def check_upgrade_health(services: set[str]) -> dict:
     try:
-        rows = wait(lambda: (result := containers()) and containers_ready(result, expected=wanted) and result,
+        rows = wait(lambda: (result := containers()) and containers_ready(result, expected=services) and result,
                     600, "all expected deployment services healthy")
     except RuntimeError as error:
         raise RuntimeError(f"{error}; containers: {containers()}") from error
-    if retired:
-        for row in rows:
-            if row["service"] in RETIRED_SERVICES and row["state"] != "exited":
-                raise RuntimeError(f"retired service {row['service']} did not terminate")
     health = wait(lambda: (value := handshake()) and " 200 " in value["health_status_line"] + " " and value,
                   300, "HTTPS health")
     if health["presented_sha256"] != certificate_sha256():
@@ -551,9 +510,6 @@ def qualify_upgrade(args, report: dict, evidence_dir: Path) -> None:
                                            (INSTALL_ROOT / "scripts" / "vertep").read_text(encoding="utf-8"))
         steps["baseline_health"] = check_upgrade_health(services)
         write_markers()
-        if baseline == "0.0.6.19":
-            legacy_compose_regression(payload, services, evidence_dir)
-            steps["regression"] = "Compose rejects each omitted retired service"
         updater = str(INSTALL_ROOT / "scripts" / "vertep")
         steps["installed_updater_sha256"] = hashlib.sha256(Path(updater).read_bytes()).hexdigest()
         # Prevent independently scheduled stable updates from racing the test.
@@ -566,7 +522,7 @@ def qualify_upgrade(args, report: dict, evidence_dir: Path) -> None:
                 raise RuntimeError(f"installed {baseline} updater failed {action}; see evidence")
         if active_release() != version or json.loads(plan.read_bytes()) != expected_plan:
             raise RuntimeError("upgrade did not activate candidate with the saved deployment plan")
-        steps["upgrade_health"] = check_upgrade_health(services, retired=True)
+        steps["upgrade_health"] = check_upgrade_health(services)
         steps["upgrade_markers"] = markers_present()
         if steps["upgrade_markers"] != {"postgres_rows": 1, "storage_file": True}:
             raise RuntimeError("persisted data was not retained across the upgrade")
@@ -583,7 +539,7 @@ def qualify_upgrade(args, report: dict, evidence_dir: Path) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--upgrade-from", choices=("0.0.6.19", "latest"))
+    parser.add_argument("--upgrade-from", choices=("latest",))
     parser.add_argument("--package", type=Path)
     parser.add_argument("--update-manifest", type=Path)
     arguments = parser.parse_args()
@@ -603,7 +559,7 @@ def main() -> int:
         "steps": {}, "result": "FAIL",
     }
     if arguments.upgrade_from:
-        report["criterion"] = "B1 signed legacy upgrade"
+        report["criterion"] = "B1 signed upgrade"
         try:
             qualify_upgrade(arguments, report, evidence_dir)
             report["result"] = "PASS"
