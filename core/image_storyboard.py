@@ -11,10 +11,13 @@ def _image_task_for(job: Job, storyboard_version: int, scene, image_version: int
         from .configuration import job_character
         ch = job_character(job)
         # Same order as job creation, so frames and scenes use one template.
-        workflow = (getattr(ch, "generation", None) or {}).get("workflow") or getattr(ch, "workflow", None)
+        from .workflows import character_workflow
+        workflow = character_workflow(ch, "image")
     except Exception:
         workflow = None
-    workflow = workflow or job.workflow or "workflows/image/demo.json"
+    workflow = workflow or (job.workflow if (job.workflow or "").startswith("workflows/image/") else None) or "workflows/image/demo.json"
+    from .workflows import workflow_min_vram_mb, workflow_metadata
+    meta = workflow_metadata(workflow)
     prompt = scene.image_prompt or scene.prompt or job.topic
     from .api.job_helpers.scene_tasks import reference_task_fields
     return {
@@ -23,7 +26,8 @@ def _image_task_for(job: Job, storyboard_version: int, scene, image_version: int
         "image_version": image_version, "scene_index": scene.index,
         "scene_id": getattr(scene, "scene_id", None) or f"sb-{storyboard_version}-{scene.index}",
         "prompt": prompt, "topic": prompt, "workflow": workflow,
-        "priority": job.priority, "min_vram_mb": job.min_vram_mb, "task_id": None,
+        "priority": job.priority, "min_vram_mb": max(workflow_min_vram_mb(workflow), 0 if job.task_type == "video" else job.min_vram_mb), "task_id": None,
+        "translate_to_english": meta.get("translate_to_english", True),
         # Same references as the scene images, only for frames that name the character.
         **reference_task_fields(job.character_id, workflow, "image", job=job, prompt=prompt),
     }

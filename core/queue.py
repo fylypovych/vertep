@@ -19,7 +19,7 @@ for i=1,100 do
     table.insert(deferred, {raw=row[1], score=row[2]})
   else
     for _,held in ipairs(deferred) do redis.call('ZADD', KEYS[1], held['score'], held['raw']) end
-    if item['kind'] == 'image_storyboard' and ARGV[3] ~= '' then
+    if (item['kind'] == 'image_storyboard' or item['kind'] == 'workflow_probe') and ARGV[3] ~= '' then
       item['_preview_claim_owner'] = ARGV[3]
     end
     redis.call('HSET', KEYS[2], item['task_id'], cjson.encode({lease_until=tonumber(ARGV[2]), task=item}))
@@ -239,7 +239,7 @@ return cjson.encode(task)
             if item is None:
                 return None
             leased_item = dict(item)
-            if item.get("kind") == "image_storyboard" and node_name:
+            if item.get("kind") in {"image_storyboard", "workflow_probe"} and node_name:
                 leased_item["_preview_claim_owner"] = node_name
             self._inflight[item["task_id"]] = (time.time() + lease, leased_item)
             self._bump()

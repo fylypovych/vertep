@@ -475,10 +475,47 @@ def _english_prompt(text: str) -> str:
     return text
 
 
+def _check_workflow_probe(task: dict):
+    if task.get("kind") != "workflow_probe":
+        return
+    if os.getenv("DEMO_MODE", "false").lower() == "true":
+        raise RuntimeError("Demo mode cannot verify a ComfyUI template")
+    from core.workflow_probe import digest
+    from core.workflows import WorkflowRegistry
+    parts = str(task.get("workflow") or "").split("/")
+    if len(parts) != 3 or parts[0] != "workflows":
+        raise ValueError("Invalid probe workflow")
+    document = WorkflowRegistry(os.getenv("WORKFLOWS_ROOT", "workflows")).load(parts[1], parts[2])
+    if digest(document["workflow"]) != task.get("workflow_sha256"):
+        raise ValueError("Template changed before Worker probe")
+    from core.comfyui_model_downloads import require_models
+    require_models(document["meta"].get("required_models", []))
+
+
+def _workflow_probe_input(task: dict):
+    raw = task.get("probe_reference") or task.get("workflow_input_image")
+    if not raw:
+        return []
+    import base64
+    from core.file_validation import validate_media_integrity
+    data = base64.b64decode(raw, validate=True)
+    if len(data) > 10 * 1024 * 1024:
+        raise ValueError("Workflow input image exceeds limit")
+    suffix = ".jpeg" if data.startswith(b"\xff\xd8") else ".webp" if data.startswith(b"RIFF") else ".png"
+    validate_media_integrity(data, suffix)
+    import hashlib
+    return [(f"vertep-{hashlib.sha256(data).hexdigest()}{suffix}", data)]
+
+
+def _workflow_prompt(task, text):
+    return _english_prompt(text) if task.get("translate_to_english", True) else text
+
+
 def execute_image(task: dict) -> list[dict]:
     _check_compute_cancelled(task)
+    _check_workflow_probe(task)
     adapter = providers.compute()
-    references = _fetch_character_references(task)
+    references = _workflow_probe_input(task) or _fetch_character_references(task)
     if references:
         real_generate = adapter.generate_output
 
@@ -494,7 +531,7 @@ def execute_image(task: dict) -> list[dict]:
         artifacts = []
         for index, scene in enumerate(scenes, 1):
             _check_compute_cancelled(task)
-            prompt = _english_prompt(scene.get("prompt") or topic)
+            prompt = _workflow_prompt(task, scene.get("prompt") or topic)
             _check_compute_cancelled(task)
             data, filename, kind = migration_external(("compute", workflow, prompt, "image"), lambda: adapter.generate_output(workflow, prompt, "image"))
             _check_compute_cancelled(task)
@@ -503,7 +540,7 @@ def execute_image(task: dict) -> list[dict]:
             artifacts.append(_media_artifact(f"scene-{index:03d}{Path(filename).suffix or '.png'}",
                                             "image", data, workflow=workflow, task_type="image"))
         return artifacts
-    topic = _english_prompt(topic)
+    topic = _workflow_prompt(task, topic)
     _check_compute_cancelled(task)
     data, filename, kind = migration_external(("compute", workflow, topic, "image"), lambda: adapter.generate_output(workflow, topic, "image"))
     _check_compute_cancelled(task)
@@ -514,14 +551,27 @@ def execute_image(task: dict) -> list[dict]:
 
 def execute_video(task: dict) -> list[dict]:
     _check_compute_cancelled(task)
+    _check_workflow_probe(task)
     adapter = providers.compute()
     workflow = task.get("workflow") or os.getenv("COMFYUI_DEFAULT_VIDEO_WORKFLOW", "")
     topic = task.get("topic") or task.get("prompt") or ""
     if not workflow:
         # CORE accepts only real video here, so still frames could never pass.
         raise RuntimeError("Відео-workflow не налаштовано: задайте workflow або COMFYUI_DEFAULT_VIDEO_WORKFLOW")
-    data, filename, kind = migration_external(("compute", workflow, topic, "video"), lambda: adapter.generate_output(workflow, topic, "video"))
+    scenes = (task.get("script") or {}).get("scenes") or []
+    if scenes and "translate_to_english" in task:
+        topic = scenes[0].get("video_prompt") or scenes[0].get("prompt") or topic
+    # Preserve legacy video prompts; apply the explicit language preference to
+    # newly imported templates only.
+    if "translate_to_english" in task:
+        topic = _workflow_prompt(task, topic)
+    references = _workflow_probe_input(task)
+    data, filename, kind = migration_external(("compute", workflow, topic, "video"),
+        lambda: adapter.generate_output(workflow, topic, "video", references=references) if references
+        else adapter.generate_output(workflow, topic, "video"))
     _check_compute_cancelled(task)
+    if kind == "image" and task.get("kind") == "workflow_probe":
+        raise RuntimeError("Probe produced a still image instead of video")
     if kind == "image":
         # AGENTS.md §14: ComfyUI returned a frame instead of a video, so the
         # node assembles the video from it with FFmpeg (CORE accepts only video).

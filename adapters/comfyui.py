@@ -206,6 +206,11 @@ class ComfyUIAdapter:
         if not path.exists():
             raise FileNotFoundError(f"ComfyUI workflow not found: {workflow_path}")
         workflow = json.loads(path.read_text(encoding="utf-8"))
+        sidecar = path.with_name(path.name + ".meta.json")
+        if sidecar.exists():
+            from core.comfyui_model_downloads import require_models
+            meta = json.loads(sidecar.read_text(encoding="utf-8"))
+            require_models(meta.get("required_models", []))
         # API workflows may use SUPPORTED_PLACEHOLDERS in string inputs. Substitute
         # inside the workflow structure so that arbitrary ``topic`` values
         # (newlines, backslashes, quotes, Unicode) cannot corrupt serialized JSON.
@@ -221,6 +226,9 @@ class ComfyUIAdapter:
         if references:
             workflow = apply_references(
                 workflow, [self._upload_reference(name, data) for name, data in references])
+        elif any(isinstance(node, dict) and node.get("inputs", {}).get("image") == "{{REFERENCE_IMAGE}}"
+                 for node in workflow.values()):
+            raise ValueError("Workflow requires an input image")
         submitted = self.submit(workflow)
         prompt_id = submitted.get("prompt_id")
         if not prompt_id:

@@ -80,6 +80,12 @@ def _validate_profile(data: dict) -> None:
     generation = data["generation"]
     if not isinstance(generation, dict):
         raise InvalidCharacterProfile("generation must be an object")
+    import re
+    for kind in ("image", "video"):
+        value = generation.get(f"{kind}_workflow")
+        if value not in (None, "") and (not isinstance(value, str) or not re.fullmatch(
+                rf"workflows/{kind}/[A-Za-z0-9][A-Za-z0-9_.-]{{0,79}}\.json", value)):
+            raise InvalidCharacterProfile(f"generation.{kind}_workflow must reference a {kind} workflow")
     if "max_retries" in generation:
         retries = generation["max_retries"]
         if type(retries) is not int or retries < 0:

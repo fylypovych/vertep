@@ -60,7 +60,7 @@ test('референс нового персонажа завантажуєть�
 });
 
 for (const root of ['', '/mc']) {
-  test(`форма персонажа має один список шаблонів і поля на всю ширину (${root || '/v3'})`, async ({ page }) => {
+  test(`форма персонажа має окремі шаблони кадрів і відео та поля на всю ширину (${root || '/v3'})`, async ({ page }) => {
     await mockApi(page, []);
     await page.route('**/api/workflows', route => route.fulfill({ json: [
       { type: 'image', name: 'demo.json', path: 'workflows/image/demo.json' },
@@ -83,7 +83,7 @@ for (const root of ['', '/mc']) {
     const saved = page.waitForRequest(req => new URL(req.url()).pathname === charactersApi && req.method() === 'POST');
     await modal.getByRole('button', { name: 'Зберегти' }).click();
     const body = (await saved).postDataJSON();
-    expect(body.generation.workflow).toBe('workflows/image/sdxl-9x16.json');
+    expect(body.generation.image_workflow || body.generation.workflow).toBe('workflows/image/sdxl-9x16.json');
     expect(body.owner_brand_id).toBe('vertep_brand');
   });
 }

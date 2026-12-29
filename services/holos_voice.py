@@ -5,6 +5,7 @@ import io
 import os
 import re
 import textwrap
+import time
 import wave
 from functools import lru_cache
 from importlib.util import find_spec
@@ -18,6 +19,7 @@ _WORD = re.compile(r"[^\W\d_]+(?:['-][^\W\d_]+)*")
 _SENTENCE = re.compile(r"(?<=[.!?…:;])\s+")
 _LONGEST_PART = 150  # letters; the model limits the sound of one call, slow speech included
 _PAUSE = 0.15
+TIME_LIMIT = 120  # seconds, waiting for the previous line included; the same as the other engines
 _lock = Lock()  # one synthesis at a time: each already uses every core
 
 
@@ -96,12 +98,19 @@ def _parts(text: str) -> list[str]:
 def synthesize(text: str, voice_id: str, speed: float) -> bytes:
     import numpy as np
     from ipa_uk import ipa
-    with _lock:
+    deadline = time.monotonic() + TIME_LIMIT
+    if not _lock.acquire(timeout=TIME_LIMIT):
+        raise TimeoutError("HolosTTS is busy")
+    try:
         model = _model()
         pause = np.zeros(round(_PAUSE * model.sample_rate), dtype=np.float32)
         sound: list = []
         for part in _parts(text):
+            if time.monotonic() > deadline:
+                raise TimeoutError("the text takes too long")
             sound += [np.ravel(model.generate(ipa(stressed(part)), voice=VOICES[voice_id].preset, speed=speed)), pause]
+    finally:
+        _lock.release()
     if not sound:
         raise ValueError("no words to pronounce")
     samples = (np.clip(np.concatenate(sound), -1, 1) * 32767).astype("<i2")

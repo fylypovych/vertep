@@ -23,7 +23,7 @@ from ..orchestration import start_scene, transition_stage
 from ..security import _valid_worker_request
 from ..state import logger, result_locks, store, task_queue
 from ..version import worker_incompatibility
-from .. import knowledge_dispatch, voice_dispatch
+from .. import knowledge_dispatch, voice_dispatch, workflow_probe
 from ..turns import may_claim_now, record_claim
 from ..alert_store import get_alert_store
 from ..system_state import dispatch_allowed, get_system_state
@@ -139,6 +139,24 @@ def _claim_task(payload: TaskClaim):
         task = task_queue.claim(node_name=payload.node_name)
         if not task:
             break
+        if task.get("kind") == workflow_probe.KIND:
+            if not workflow_probe.pending(task["task_id"]):
+                task_queue.ack(task["task_id"])
+                continue
+            if not workflow_probe.worker_for([worker_data], task):
+                held_tasks.append(task["task_id"])
+                continue
+            if not task_queue.inflight_active(task["task_id"], preview_owner=payload.node_name):
+                continue
+            if not workflow_probe.claimed(task["task_id"], payload.node_name):
+                task_queue.ack(task["task_id"])
+                continue
+            for held_task_id in held_tasks:
+                task_queue.release(held_task_id)
+            store.workers[payload.node_name] = worker_data
+            worker_data.update(status="BUSY", current_job=None, current_task=task["task_id"])
+            store.save_worker(worker_data)
+            return {"task": task}
         if voice_dispatch.is_preview_task(task):
             # Issue i.0.0.4.70: a job-less voice preview runs on a Voice Worker.
             if not voice_dispatch.is_pending(task["task_id"]):
@@ -533,6 +551,10 @@ def _claim_task(payload: TaskClaim):
 def renew_task(payload: TaskRenew, request: Request):
     if not _valid_worker_request(payload.node_name, request):
         raise HTTPException(401, "Token is not valid for this worker")
+    if payload.task_id.startswith("workflow-probe-"):
+        if not workflow_probe.renew(payload.task_id, payload.node_name):
+            raise HTTPException(409, "Task is no longer assigned to this worker")
+        return {"renewed": True}
     if voice_dispatch.is_pending(payload.task_id):
         if voice_dispatch.owner(payload.task_id) != payload.node_name:
             raise HTTPException(
@@ -963,6 +985,10 @@ def retry_dead_letter_task(task_id: str):
 def task_result(result: TaskResult, request: Request):
     if not _valid_worker_request(result.node_name, request):
         raise HTTPException(401, "Token is not valid for this worker")
+    if result.job_id == workflow_probe.JOB_ID:
+        if not workflow_probe.complete(result):
+            raise HTTPException(409, "Workflow probe no longer awaited")
+        return {"accepted": True}
     if result.job_id == voice_dispatch.PREVIEW_JOB_ID:
         accepted = voice_dispatch.complete(
             result.task_id, result.node_name, success=result.success,

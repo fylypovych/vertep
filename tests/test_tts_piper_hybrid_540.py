@@ -5,6 +5,8 @@ from __future__ import annotations
 import base64
 import io
 import json
+import sys
+import time
 import wave
 from pathlib import Path
 from types import SimpleNamespace
@@ -246,6 +248,18 @@ def test_holos_voices_are_offered_with_their_model_and_read_prepared_text(monkey
         raise RuntimeError("model")
     monkeypatch.setattr(holos_voice, "synthesize", broken)
     assert client.post("/synthesize", json=body).status_code == 502
+    # Digits written as words may not outgrow the limit, and a slow line is refused in time.
+    assert client.post("/synthesize", json={**body, "text": "9999 " * 1000}).status_code == 422
+    monkeypatch.undo()
+    monkeypatch.setenv("HOLOS_MODEL_DIR", str(tmp_path))
+    monkeypatch.setattr(holos_voice, "TIME_LIMIT", 0.05)
+    monkeypatch.setitem(sys.modules, "ipa_uk", type(sys)("ipa_uk"))
+    sys.modules["ipa_uk"].ipa = str
+    with holos_voice._lock:
+        assert client.post("/synthesize", json=body).status_code == 503
+    monkeypatch.setattr(holos_voice, "_model", lambda: time.sleep(0.1) or type("M", (), {"sample_rate": 24000}))
+    assert client.post("/synthesize", json=body).status_code == 503
+    assert not holos_voice._lock.locked()
 
 
 def test_holos_text_is_cut_into_short_parts_without_empty_ones():

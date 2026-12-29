@@ -326,6 +326,16 @@ def _merge_legacy_storage(extracted: Path, destinations: dict[str, Path]) -> Non
 _SNAPSHOT_EXCLUDED = {"backup.key", "removal-ownership.json", RESTORE_ADMISSION_MARKER}
 
 
+def _is_host_health_state(label: str, root: Path, path: Path) -> bool:
+    """#676: host observations are runtime evidence, not restorable config.
+
+    Protect the complete directory, including the observer's temporary file,
+    even if the host timer creates/replaces it while restore is in progress.
+    Other sources may legitimately contain files with the same names.
+    """
+    return label == "config" and path.is_relative_to(root / "host-health")
+
+
 def _backup_key_paths() -> frozenset[Path]:
     """The configured key's own path and its target, if it is a link."""
     raw = os.getenv("BACKUP_ENCRYPTION_KEY_FILE", "")
@@ -670,7 +680,8 @@ def _archive(destination: Path, include_files: bool = True) -> None:
             archive.add(root, arcname=label, recursive=False)
             seen_dirs: set[str] = {label}
             for path in sorted(root.rglob("*")):
-                if path in excluded or path.name in _SNAPSHOT_EXCLUDED:
+                if (path in excluded or path.name in _SNAPSHOT_EXCLUDED
+                        or _is_host_health_state(label, root, path)):
                     continue
                 arcname_base = (Path(label) / path.relative_to(root)).as_posix()
                 if path.is_dir() and not path.is_symlink():
@@ -1107,7 +1118,7 @@ def _execute_restore(snapshot_id: str, token: str | None = None) -> dict:
                 for item in sorted(source_root.rglob("*")):
                     relative = item.relative_to(source_root)
                     target = destination / relative
-                    if target in protected:
+                    if target in protected or _is_host_health_state(label, destination, target):
                         continue
                     if item.is_dir():
                         target.mkdir(parents=True, exist_ok=True)
@@ -1119,14 +1130,16 @@ def _execute_restore(snapshot_id: str, token: str | None = None) -> dict:
                         temporary_target.replace(target)
                         snapshot_files.add(target)
                 for existing in sorted(destination.rglob("*")):
-                    if existing in snapshot_files:
+                    if existing in snapshot_files or _is_host_health_state(label, destination, existing):
                         continue
                     if existing.is_file() or (existing.is_symlink() and not existing.is_dir()):
                         existing.unlink(missing_ok=True)
                 # #442: a directory absent from the snapshot (a deleted brand) must not survive
                 # empty; stores treat the directory itself as the record. Deepest first.
                 for existing in sorted(destination.rglob("*"), key=lambda path: len(path.parts), reverse=True):
-                    if existing not in snapshot_files and existing.is_dir() and not existing.is_symlink():
+                    if (existing not in snapshot_files
+                            and not _is_host_health_state(label, destination, existing)
+                            and existing.is_dir() and not existing.is_symlink()):
                         try:
                             existing.rmdir()
                         except OSError:
@@ -1184,6 +1197,8 @@ def _set_restore_progress(snapshot_id: str, progress: int, message: str, status:
 
 
 _WORKER_HEALTH_CHECKS = frozenset({"local_worker", "gpu_worker"})
+_HOST_OBSERVATION_CHECKS = frozenset({"docker", "gpu", "cuda"})
+_PENDING_HOST_OBSERVATION = frozenset({"health_observation_expired", "health_observation_unavailable"})
 
 
 def _post_restore_health_timeout() -> float:
@@ -1225,18 +1240,23 @@ def _failing_health_checks(health: dict) -> dict[str, str]:
     }
 
 
-def _only_worker_checks_failing(failing: dict[str, str]) -> bool:
-    return bool(failing) and set(failing.keys()) <= _WORKER_HEALTH_CHECKS
+def _only_readiness_evidence_pending(failing: dict[str, str]) -> bool:
+    # A missing/expired host observation is not a negative probe result. Wait
+    # for the independently supervised host timer, just as for fresh Worker
+    # heartbeats. Do not retry actual Docker/GPU failures or other outages.
+    return bool(failing) and all(
+        name in _WORKER_HEALTH_CHECKS
+        or (name in _HOST_OBSERVATION_CHECKS and reason in _PENDING_HOST_OBSERVATION)
+        for name, reason in failing.items()
+    )
 
 
 def _post_restore_health_check(destinations: dict[str, Path]) -> None:
-    """Issue #60 / #555: post-restore check must confirm actual CORE readiness.
+    """Issue #60 / #555 / #676: confirm actual CORE readiness after restore.
 
-    If a CORE URL is configured and CORE does not report HEALTHY/OK, the restore
-    is considered failed and the caller is expected to call _set_emergency().
-    When all infrastructure checks pass and only Worker readiness checks
-    (local_worker/gpu_worker) are pending after restoring an older snapshot,
-    poll up to BACKUP_POST_RESTORE_HEALTH_TIMEOUT for a fresh Worker heartbeat.
+    Poll up to BACKUP_POST_RESTORE_HEALTH_TIMEOUT when only Worker readiness
+    or fresh host observations are pending. A real negative host probe,
+    other infrastructure failure, or timeout fails closed into EMERGENCY.
     """
     for label, destination in destinations.items():
         if not destination.exists():
@@ -1268,7 +1288,7 @@ def _post_restore_health_check(destinations: dict[str, Path]) -> None:
             return
         failing = _failing_health_checks(health)
         details = ", ".join(f"{name}={reason}" for name, reason in sorted(failing.items()))
-        if not _only_worker_checks_failing(failing):
+        if not _only_readiness_evidence_pending(failing):
             suffix = f" (failed checks: {details})" if details else ""
             raise RuntimeError(
                 f"Post-restore health check failed: CORE reported status={status!r}{suffix}"
@@ -1277,7 +1297,7 @@ def _post_restore_health_check(destinations: dict[str, Path]) -> None:
         if remaining <= 0:
             raise RuntimeError(
                 f"Post-restore health check failed: timed out after {elapsed:.1f}s waiting for "
-                f"worker readiness (status={status!r}; failed checks: {details})"
+                f"fresh host observation/worker readiness (status={status!r}; failed checks: {details})"
             )
         _refresh_restore_guard()
         time.sleep(min(poll_interval, remaining))

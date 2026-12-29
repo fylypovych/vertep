@@ -7,6 +7,7 @@ import base64
 import concurrent.futures
 import json
 import socket
+import tarfile
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -18,11 +19,15 @@ import uvicorn
 from fastapi.testclient import TestClient
 
 from core import health_checks
+from core.health_observation import MAX_AGE_SECONDS, SCHEMA, write_observation
 from core.app import app as core_app
 from core.repository import FileRepository
 from core.state import store
 from core.system_state import SystemState, set_system_state
 from services import backup_service
+
+
+_REAL_DOCKER_CHECK = health_checks.check_docker
 
 
 def _wait_for(predicate, timeout: float = 10.0, interval: float = 0.05) -> None:
@@ -450,3 +455,189 @@ def test_ac3_regression_fresh_snapshot_restores_data_and_enters_normal(restore_h
     assert not extra_file.exists()
     assert env["core_http"].get("/api/system/state").json()["state"] == "NORMAL"
     assert env["core_http"].get("/api/health").json()["status"] == "HEALTHY"
+
+
+def _host_observation_env(env, monkeypatch):
+    """Use the real host observation reader and back up the real config source."""
+    observation = env["config"] / "host-health" / "observation.json"
+    monkeypatch.setenv("HOST_HEALTH_OBSERVATION", str(observation))
+    monkeypatch.setenv("BACKUP_SOURCES", "")
+    monkeypatch.setattr(health_checks, "check_docker", _REAL_DOCKER_CHECK)
+    return observation
+
+
+def _write_expired_docker_observation(observation):
+    observation.parent.mkdir(parents=True, exist_ok=True)
+    observation.write_text(json.dumps({
+        "schema": SCHEMA, "observed_at": time.time() - MAX_AGE_SECONDS - 60,
+        "checks": {"docker": True},
+    }), encoding="utf-8")
+
+
+def _legacy_snapshot_with_observation(env, monkeypatch):
+    # Reproduce the old snapshot format, which archived this host-runtime file.
+    # On a pre-fix implementation the ordinary archive path does exactly that.
+    with monkeypatch.context() as legacy:
+        if hasattr(backup_service, "_is_host_health_state"):
+            legacy.setattr(backup_service, "_is_host_health_state", lambda *args: False)
+        response = env["backup_client"].post("/snapshots", json={"job_id": "legacy-host-health"})
+    assert response.status_code == 200, response.text
+    return response.json()["snapshot_id"]
+
+
+def test_676_legacy_snapshot_preserves_live_probe_and_waits_for_worker(
+    restore_heartbeat_env, monkeypatch,
+):
+    env = restore_heartbeat_env
+    observation = _host_observation_env(env, monkeypatch)
+    _write_expired_docker_observation(observation)
+    assert _REAL_DOCKER_CHECK() == (False, "health_observation_expired")
+    _write_worker_record(env["storage"], env["node_name"],
+                         datetime.now(timezone.utc) - timedelta(minutes=10))
+    data = env["storage"] / "record.txt"
+    data.write_text("legacy snapshot", encoding="utf-8")
+    sid = _legacy_snapshot_with_observation(env, monkeypatch)
+
+    data.write_text("mutated", encoding="utf-8")
+    write_observation(observation, {"docker": True})
+    live_probe = observation.read_bytes()
+    assert _send_heartbeat(env).status_code == 200
+    assert env["core_http"].get("/api/health").json()["status"] == "HEALTHY"
+    token = _begin_restore(env, sid)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(env["backup_client"].post,
+                             f"/snapshots/{sid}/restore/confirm", params={"token": token})
+        _wait_for(lambda: (env["core_http"].get("/api/system/state").json()["state"] == "RECOVERING"
+                           and env["core_http"].get("/api/health").json()["checks"]["local_worker"]
+                           == [False, "health_worker_not_ready"]) or future.done())
+        assert not future.done(), "A legacy probe must not overwrite live health evidence"
+        assert observation.read_bytes() == live_probe
+        assert env["core_http"].get("/api/health").json()["checks"]["docker"] == [True, "health_probe_ok"]
+        assert _send_heartbeat(env).status_code == 200
+        confirm = future.result(timeout=10)
+    assert confirm.status_code == 200, confirm.text
+    assert data.read_text(encoding="utf-8") == "legacy snapshot"
+    assert env["core_http"].get("/api/system/state").json()["state"] == "NORMAL"
+
+
+@pytest.mark.parametrize("first", ["host", "worker"])
+def test_676_expired_probe_and_heartbeat_wait_for_both_live_updates(
+    restore_heartbeat_env, monkeypatch, first,
+):
+    env = restore_heartbeat_env
+    observation = _host_observation_env(env, monkeypatch)
+    _write_expired_docker_observation(observation)
+    _write_worker_record(env["storage"], env["node_name"],
+                         datetime.now(timezone.utc) - timedelta(minutes=10))
+    sid = _legacy_snapshot_with_observation(env, monkeypatch)
+    token = _begin_restore(env, sid)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(env["backup_client"].post,
+                             f"/snapshots/{sid}/restore/confirm", params={"token": token})
+
+        def pending_both():
+            health = env["core_http"].get("/api/health").json()
+            return (env["core_http"].get("/api/system/state").json()["state"] == "RECOVERING"
+                    and health["checks"]["docker"] == [False, "health_observation_expired"]
+                    and health["checks"]["local_worker"] == [False, "health_worker_not_ready"])
+        _wait_for(lambda: pending_both() or future.done())
+        assert not future.done(), "Expired host evidence is pending, not a confirmed Docker failure"
+
+        if first == "host":
+            write_observation(observation, {"docker": True})
+            pending = "local_worker"
+        else:
+            assert _send_heartbeat(env).status_code == 200
+            pending = "docker"
+        assert env["core_http"].get("/api/health").json()["checks"][pending][0] is False
+        # Remain fenced and pending even after one independent readiness update.
+        time.sleep(0.15)
+        assert not future.done()
+        assert env["core_http"].get("/api/system/state").json()["state"] == "RECOVERING"
+        assert env["core_http"].post("/api/jobs", json={"topic": "blocked"}).status_code == 423
+        if first == "host":
+            assert _send_heartbeat(env).status_code == 200
+        else:
+            write_observation(observation, {"docker": True})
+        confirm = future.result(timeout=10)
+
+    assert confirm.status_code == 200, confirm.text
+    assert env["core_http"].get("/api/health").json()["status"] == "HEALTHY"
+    state = env["core_http"].get("/api/system/state").json()
+    assert state["state"] == "NORMAL" and state["operation_id"] is None
+    progress = env["backup_client"].get(f"/snapshots/{sid}/restore/progress").json()
+    assert progress["status"] == "done" and progress["progress"] == 100
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_676_missing_fresh_host_evidence_times_out_to_emergency(
+    restore_heartbeat_env, monkeypatch, missing,
+):
+    env = restore_heartbeat_env
+    observation = _host_observation_env(env, monkeypatch)
+    _write_expired_docker_observation(observation)
+    assert _send_heartbeat(env).status_code == 200
+    sid = _legacy_snapshot_with_observation(env, monkeypatch)
+    if missing:
+        observation.unlink()
+    token = _begin_restore(env, sid)
+    monkeypatch.setenv("BACKUP_POST_RESTORE_HEALTH_TIMEOUT", "0.4")
+    started = time.monotonic()
+    confirm = env["backup_client"].post(f"/snapshots/{sid}/restore/confirm", params={"token": token})
+    assert confirm.status_code == 500, confirm.text
+    assert 0.35 <= time.monotonic() - started < 5
+    progress = env["backup_client"].get(f"/snapshots/{sid}/restore/progress").json()
+    reason = "unavailable" if missing else "expired"
+    assert progress["status"] == "error"
+    assert "timed out" in progress["message"] and f"docker=health_observation_{reason}" in progress["message"]
+    assert env["core_http"].get("/api/system/state").json()["state"] == "EMERGENCY"
+    assert env["core_http"].get("/api/health").json()["status"] == "UNHEALTHY"
+
+
+def test_676_live_failed_probe_cannot_be_replaced_by_snapshot_success(
+    restore_heartbeat_env, monkeypatch,
+):
+    env = restore_heartbeat_env
+    observation = _host_observation_env(env, monkeypatch)
+    # A recent, positive historical probe must not mask a real live outage.
+    write_observation(observation, {"docker": True})
+    assert _send_heartbeat(env).status_code == 200
+    sid = _legacy_snapshot_with_observation(env, monkeypatch)
+    write_observation(observation, {"docker": False})
+    live_failure = observation.read_bytes()
+    token = _begin_restore(env, sid)
+    started = time.monotonic()
+    confirm = env["backup_client"].post(f"/snapshots/{sid}/restore/confirm", params={"token": token})
+    assert confirm.status_code == 500, confirm.text
+    assert time.monotonic() - started < 3
+    assert observation.read_bytes() == live_failure
+    progress = env["backup_client"].get(f"/snapshots/{sid}/restore/progress").json()
+    assert "docker=health_probe_failed" in progress["message"]
+    assert "timed out" not in progress["message"]
+    assert env["core_http"].get("/api/system/state").json()["state"] == "EMERGENCY"
+
+
+def test_676_archive_excludes_only_volatile_config_host_health(tmp_path, monkeypatch):
+    config = tmp_path / "config"
+    storage = tmp_path / "storage"
+    observation = config / "host-health" / "observation.json"
+    write_observation(observation, {"docker": True})
+    observation.with_suffix(".tmp").write_text("pending probe", encoding="utf-8")
+    (config / "persistent.json").write_text("{}", encoding="utf-8")
+    # Same basename in a different source is user data, not a host probe.
+    (storage / "host-health").mkdir(parents=True)
+    (storage / "host-health" / "observation.json").write_text("user data", encoding="utf-8")
+    monkeypatch.setenv("BACKUP_CONFIG_ROOT", str(config))
+    monkeypatch.setenv("BACKUP_STORAGE_ROOT", str(storage))
+    monkeypatch.setenv("BACKUP_SOURCES", "")
+    monkeypatch.setenv("BACKUP_PG_DUMP_CMD", "")
+    monkeypatch.setenv("BACKUP_REDIS_DUMP_CMD", "")
+    archive = tmp_path / "backup.tar.gz"
+    backup_service._archive(archive)
+    with tarfile.open(archive, "r:gz") as opened:
+        names = opened.getnames()
+    assert not any(name.startswith("config/host-health") for name in names)
+    assert "config/persistent.json" in names
+    assert "storage/host-health/observation.json" in names

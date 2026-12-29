@@ -360,19 +360,29 @@ import { CharacterDetailController } from '../../v3/pages/character-detail.contr
               </div>
               <div>
                 <label class="block text-xs font-semibold uppercase tracking-wide mb-1.5" style="color: hsl(var(--muted-foreground))">{{ 'Шаблон генерації зображень' | t }}</label>
-                @if (workflows().length) {
-                  <select [(ngModel)]="generation.workflow" [attr.data-testid]="tid('character-workflow')" class="w-full rounded-md border border-border bg-card px-2.5 py-1.5 text-sm text-foreground disabled:opacity-60">
-                    @if (generation.workflow && !hasWorkflow(generation.workflow)) {
-                      <option [value]="generation.workflow">{{ templateLabel(generation.workflow) | t }}</option>
+                <select [(ngModel)]="generation.image_workflow" [attr.data-testid]="tid('character-workflow')" class="w-full rounded-md border border-border bg-card px-2 py-1.5 text-sm">
+                  <option [ngValue]="undefined">{{ templateLabel(generation.workflow || 'workflows/image/demo.json') | t }}</option>
+                  @if (generation.image_workflow && !hasWorkflow(generation.image_workflow)) {
+                    <option [value]="generation.image_workflow">{{ generation.image_workflow }}</option>
+                  }
+                  @for (wf of workflows(); track wf.path) {
+                    @if (wf.type === 'image' && (wf.path !== (generation.workflow || 'workflows/image/demo.json') || !!generation.image_workflow)) {
+                      <option [value]="wf.path">{{ templateLabel(wf.path || '') | t }}{{ (wf.meta?.origin === 'comfyui' && !wf.meta?.verified ? ' · Неперевірений' : '') | t }}{{ (wf.meta?.origin === 'comfyui' && !wf.meta?.supports_reference ? ' · Без референсу' : '') | t }}</option>
                     }
-                    @for (wf of workflows(); track wf.path) {
-                      <option [value]="wf.path">{{ templateLabel(wf.path) | t }}</option>
+                  }
+                </select>
+                <label class="block text-xs font-medium mt-3 mb-1">{{ 'Шаблон генерації відео' | t }}</label>
+                <select [(ngModel)]="generation.video_workflow" data-testid="character-video-workflow" class="w-full rounded-md border border-border bg-card px-2 py-1.5 text-sm">
+                  <option [ngValue]="undefined">{{ 'Стандартний шаблон відео' | t }}</option>
+                  @if (generation.video_workflow && !hasWorkflow(generation.video_workflow)) {
+                    <option [value]="generation.video_workflow">{{ generation.video_workflow }}</option>
+                  }
+                  @for (wf of workflows(); track wf.path) {
+                    @if (wf.type === 'video') {
+                      <option [value]="wf.path">{{ templateLabel(wf.path || '') | t }}{{ (wf.meta?.origin === 'comfyui' && !wf.meta?.verified ? ' · Неперевірений' : '') | t }}</option>
                     }
-                  </select>
-                } @else {
-                  <input [(ngModel)]="generation.workflow" [attr.data-testid]="tid('character-workflow')" class="w-full rounded-md border border-border bg-card px-2.5 py-1.5 text-sm text-foreground disabled:opacity-60 font-mono" placeholder="workflows/image/demo.json">
-                }
-                <p class="text-xs mt-1" style="color: hsl(var(--muted-foreground))">{{ 'ComfyUI-шаблон із розділу «Шаблони обробки», яким генеруються кадри персонажа.' | t }}</p>
+                  }
+                </select>
               </div>
               <div>
                 <label class="block text-xs font-semibold uppercase tracking-wide mb-1.5" style="color: hsl(var(--muted-foreground))">{{ 'Мін. VRAM (МБ)' | t }}</label>

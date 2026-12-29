@@ -10,10 +10,13 @@
 
 Копія «лише БД» (`scope: db` у receipt, #524) містить PostgreSQL і Redis без файлових джерел; її відновлення повертає БД і не змінює `config`/`storage`. Receipt без `scope` — повна копія. `backup.key` і ownership inventory видалення (`removal-ownership.json`) у копію не входять і відновленням не замінюються.
 
+Спостереження поточного хоста `config/host-health/` (#676) не входить до snapshot. При відновленні старих snapshot цей каталог не замінюється та не очищується: актуальний host probe оновлює системний таймер незалежно.
+
 ## Операції
 
 - Створення, список (ID, час, тип, розмір, checksum/integrity), прогрес — через Web UI (**System → Zero-Shell lifecycle**) або Telegram-меню `Система` (див. `telegram.md`).
 - Restore: вибір snapshot → підтвердження → maintenance/recovery state → відновлення точного складу → **обов'язкова post-restore health verification**. Без успішного health система в `NORMAL` не повертається.
+- Якщо після restore бракує свіжого host observation (відсутній/прострочений) або актуальної готовності Worker, Backup Service лишає систему в RECOVERING і повторює перевірку до `BACKUP_POST_RESTORE_HEALTH_TIMEOUT` (типово 45 с). Свіжий негативний host probe, інша реальна несправність чи вичерпання таймауту блокують NORMAL з конкретною причиною.
 - Restore поверх активних записів у `NORMAL`/`UPDATING` заборонено; стан контролюється протягом усієї операції.
 - Помилка — контрольований перехід у безпечний системний стан з реальною зміною стану (не імітацією виклику).
 - Remote copy: результат перевіряється, помилки політики сховища показуються; receipt чесний.

@@ -275,6 +275,8 @@ export interface CharacterVisual {
 
 export interface CharacterGeneration {
   workflow?: string;
+  image_workflow?: string;
+  video_workflow?: string;
   min_vram_mb?: number;
   max_retries?: number;
   [key: string]: unknown;
@@ -453,6 +455,7 @@ export interface Workflow {
   name: string;
   type?: string;
   path?: string;
+  meta?: { origin?: string; verified?: boolean; supports_reference?: boolean; input_mode?: string; license?: string | null; min_vram_mb?: number | null };
   valid?: boolean;
   errors?: string[];
   warnings?: string[];

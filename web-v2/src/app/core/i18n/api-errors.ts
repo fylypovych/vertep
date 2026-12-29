@@ -341,4 +341,12 @@ export const API_ERRORS: Record<string, { uk: string; en: string }> = {
   "shared_storage_write_failed": { uk: "Не вдалося записати файл у спільне сховище", en: "Shared storage write failed" },
   "shared_storage_read_failed": { uk: "Не вдалося прочитати файл зі спільного сховища", en: "Shared storage read failed" },
   "shared_storage_delete_failed": { uk: "Не вдалося видалити файл зі спільного сховища", en: "Shared storage deletion failed" },
+  "workflow_probe_not_awaited": { uk: "Проба вже не очікується", en: "Workflow probe no longer awaited" },
+  "workflow_library_models_missing": { uk: "Спершу завантажте всі потрібні моделі", en: "Download all required model files first" },
+  "comfyui_unavailable": { uk: "ComfyUI недоступний", en: "Installed ComfyUI is unavailable" },
+  "comfyui_library_unavailable": { uk: "Бібліотека шаблонів ComfyUI недоступна", en: "Installed ComfyUI template library is unavailable" },
+  "workflow_library_thumbnail_unavailable": { uk: "Мініатюра шаблону недоступна", en: "Template thumbnail unavailable" },
+  "model_download_in_progress": { uk: "Інше завантаження моделей ще триває", en: "A model download is already running" },
+  "workflow_probe_not_found": { uk: "Пробу не знайдено", en: "Probe not found" },
+  "workflow_library_setting_invalid": { uk: "Некоректне значення параметра шаблону", en: "Invalid workflow setting" },
 };

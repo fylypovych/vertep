@@ -8,7 +8,9 @@ import { Router, RouterModule } from '@angular/router';
 import { SystemApiService } from '../../core/api/system.api';
 import { WorkersApiService } from '../../core/api/workers.api';
 import { JobsApiService } from '../../core/api/jobs.api';
-import { Worker, Job } from '../../core/models';
+import { OperationsApiService } from '../../core/api/operations.api';
+import { PolicyService } from '../../core/services/policy.service';
+import { Alert, Worker, Job } from '../../core/models';
 import { nodePlacementLabel, computeJobStatistics, inStatusGroup, statusLabel } from '../../core/presentation';
 import { LoadingStateComponent } from '../../shared/loading-state.component';
 import { ErrorStateComponent } from '../../shared/error-state.component';
@@ -62,7 +64,15 @@ interface StatusCounts {
   imports: [TPipe, CommonModule, RouterModule, LoadingStateComponent, ErrorStateComponent, VertepDatePipe],
   template: `
     <div class="dashboard-content" data-testid="dashboard">
-      <header><h1 class="text-xl sm:text-2xl font-semibold text-foreground">{{ 'Головна панель' | t }}</h1></header>
+      <header class="flex flex-wrap items-center justify-between gap-2">
+        <h1 class="text-xl sm:text-2xl font-semibold text-foreground">{{ 'Головна панель' | t }}</h1>
+        @if (canCreateJob) {
+          <a [routerLink]="jobsPath" [queryParams]="{ create: '1' }" data-testid="dashboard-create-job"
+             class="px-4 py-2 bg-primary text-primary-foreground rounded-lg hover:opacity-90 text-sm font-medium focus-visible:ring-2 focus-visible:ring-primary">
+            {{ 'Нове завдання' | t }}
+          </a>
+        }
+      </header>
       @if (dashboardState.loading() && !dashboardState.ready()) {
         <app-loading-state />
       } @else if (dashboardState.failed()) {
@@ -211,6 +221,24 @@ interface StatusCounts {
           </section>
         </div>
 
+        <section class="bg-card rounded-xl border border-border p-4 min-w-0" data-testid="dashboard-critical-alerts">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <h2 class="text-base font-semibold">{{ 'Критичні алерти' | t }}</h2>
+            <a [routerLink]="alertsPath" class="text-sm text-primary hover:underline">{{ 'Усі алерти' | t }}</a>
+          </div>
+          @for (alert of criticalAlerts; track alert.id || (alert.type + '-' + alert.created_at)) {
+            <a [routerLink]="alertsPath" class="flex flex-wrap items-start justify-between gap-2 border-b border-border py-3 last:border-0 hover:text-primary">
+              <div class="min-w-0">
+                <p class="font-medium break-words">{{ alert.message || alert.type }}</p>
+                <p class="text-xs text-muted-foreground">{{ alert.node_name || alert.job_id || alert.type }}</p>
+              </div>
+              <span class="rounded-md bg-void-crimson/10 text-void-crimson text-xs px-2 py-1">{{ alert.severity }}</span>
+            </a>
+          } @empty {
+            <p class="text-sm text-muted-foreground">{{ 'Немає критичних алертів' | t }}</p>
+          }
+        </section>
+
         <!-- Architecture & Job Status Panels -->
         <div class="dashboard-panels grid grid-cols-1 xl:grid-cols-12">
           <div class="bg-card rounded-xl border border-border p-4 xl:col-span-6">
@@ -334,17 +362,34 @@ export class McDashboardComponent implements OnInit {
   }
   resources: { label: string; value: number | null; color: string; detail: string | null }[] = [];
   workers: Worker[] = [];
+  alerts: Alert[] = [];
 
   private readonly router = inject(Router);
   private readonly i18n: I18nService = inject(I18nService);
   private readonly systemApi: SystemApiService = inject(SystemApiService);
   private readonly workersApi: WorkersApiService = inject(WorkersApiService);
   private readonly jobsApi: JobsApiService = inject(JobsApiService);
+  private readonly operationsApi: OperationsApiService = inject(OperationsApiService);
+  private readonly policy: PolicyService = inject(PolicyService);
   private readonly cdr = inject(ChangeDetectorRef);
   readonly jobsState = new RemoteState<Job[]>([]);
 
   protected get jobsPath(): string {
     return panelRoutePrefix(this.router.url) + '/jobs';
+  }
+
+  protected get alertsPath(): string {
+    return panelRoutePrefix(this.router.url) + '/alerts';
+  }
+
+  protected get canCreateJob(): boolean {
+    return this.policy.can('create_job').allowed;
+  }
+
+  get criticalAlerts(): Alert[] {
+    return this.alerts
+      .filter(a => ['error', 'critical'].includes(a.severity) && !a.resolved_at && a.state !== 'resolved')
+      .slice(0, 4);
   }
 
   ngOnInit(): void {
@@ -357,6 +402,16 @@ export class McDashboardComponent implements OnInit {
       firstValueFrom(this.workersApi.list()).then(workers => this.applyWorkers(workers)),
     ]), 'Не вдалося завантажити панель');
     this.loadJobs();
+    this.operationsApi.alerts().subscribe({
+      next: alerts => {
+        this.alerts = Array.isArray(alerts) ? alerts : [];
+        this.cdr.markForCheck();
+      },
+      error: () => {
+        this.alerts = [];
+        this.cdr.markForCheck();
+      },
+    });
     this.systemApi.health().subscribe({
       next: report => {
         this.healthProblem = report.status === 'UNHEALTHY';

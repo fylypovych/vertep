@@ -56,6 +56,8 @@ import { RemoteState } from '../../core/state/remote-state';
                 <tr role="row">
                   <th role="columnheader" class="px-4 py-3">ID</th>
                   <th role="columnheader" class="px-4 py-3">{{ 'Тема' | t }}</th>
+                  <th role="columnheader" class="px-4 py-3">{{ 'Пріоритет' | t }}</th>
+                  <th role="columnheader" class="px-4 py-3">{{ 'Прогрес' | t }}</th>
                   <th role="columnheader" class="px-4 py-3">{{ 'Статус' | t }}</th>
                   <th role="columnheader" class="px-4 py-3">{{ 'Створено' | t }}</th>
                   <th role="columnheader" class="px-4 py-3">{{ 'Дії' | t }}</th>
@@ -66,6 +68,21 @@ import { RemoteState } from '../../core/state/remote-state';
                   <tr role="row" class="border-t border-border">
                     <td role="cell" [attr.data-label]="'ID' | t" class="px-4 py-3 font-medium text-foreground">{{ job.job_id }}</td>
                     <td role="cell" [attr.data-label]="'Тема' | t" class="px-4 py-3 text-foreground max-w-xs truncate" [title]="job.topic || ''" data-testid="job-topic">{{ job.topic }}</td>
+                    <td role="cell" [attr.data-label]="'Пріоритет' | t" class="px-4 py-3 text-foreground tabular-nums" data-testid="job-priority">{{ job.priority ?? '—' }}</td>
+                    <td role="cell" [attr.data-label]="'Прогрес' | t" class="px-4 py-3 min-w-[120px]" data-testid="job-progress">
+                      @if (stageProgress(job); as progress) {
+                        <div class="flex items-center gap-2 text-xs">
+                          <div role="progressbar" [attr.aria-label]="'Етапи виконання' | t"
+                               [attr.aria-valuenow]="progress.done" [attr.aria-valuemax]="progress.total"
+                               class="h-2 flex-1 rounded-full bg-muted overflow-hidden">
+                            <div class="h-full rounded-full bg-primary" [style.width.%]="progress.percent"></div>
+                          </div>
+                          <span class="tabular-nums text-muted-foreground">{{ progress.done }}/{{ progress.total }}</span>
+                        </div>
+                      } @else {
+                        <span class="text-xs text-muted-foreground">—</span>
+                      }
+                    </td>
                     <td role="cell" [attr.data-label]="'Статус' | t" class="px-4 py-3">
                       <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium"
                         [class.bg-accent]="isActive(job.status)"
@@ -95,7 +112,7 @@ import { RemoteState } from '../../core/state/remote-state';
                     </td>
                   </tr>
                 } @empty {
-                  <tr role="row"><td role="cell" colspan="5" class="px-4 py-6 text-center text-muted-foreground" data-testid="jobs-empty">{{ 'Завдань не знайдено' | t }}</td></tr>
+                  <tr role="row"><td role="cell" colspan="7" class="px-4 py-6 text-center text-muted-foreground" data-testid="jobs-empty">{{ 'Завдань не знайдено' | t }}</td></tr>
                 }
               </tbody>
             </table>
@@ -277,6 +294,9 @@ export class McJobsComponent implements OnInit, OnDestroy {
       const group = params.get('group') || '';
       if (this.statusGroup !== group) this.page = 1;
       this.statusGroup = group;
+      if (params.get('create') === '1' && this.canCreateJob && !this.showCreateModal) {
+        this.openCreateModal();
+      }
       this.loadJobs();
     }));
     this.loadCharacters();
@@ -327,6 +347,13 @@ export class McJobsComponent implements OnInit, OnDestroy {
 
   isActive(status: string): boolean {
     return inStatusGroup(status, 'active');
+  }
+
+  stageProgress(job: Job): { done: number; total: number; percent: number } | null {
+    const stages = Object.values(job.stages || {});
+    if (!stages.length) return null;
+    const done = stages.filter(stage => stage.status === 'READY').length;
+    return { done, total: stages.length, percent: Math.round(done / stages.length * 100) };
   }
 
   jobStatusLabel(status: string): string { return statusLabel(status); }

@@ -31,7 +31,30 @@ def _select_worker(
 
 
 def _task_for(job, scene=None) -> dict:
-    workflow = job.workflow or "workflows/image/demo.json"
+    workflow = job.workflow or f"workflows/{job.task_type}/demo.json"
+    from ...workflows import workflow_metadata
+    meta = workflow_metadata(workflow) if job.task_type in {"image", "video"} else {}
+    input_image = None
+    if job.task_type == "video" and meta.get("input_mode") == "image_video":
+        # The approved storyboard scene, not an arbitrary character portrait.
+        import base64
+        import hashlib
+        storyboard = next((item for item in job.storyboards if item.version == job.active_storyboard_version), None)
+        frame = next((item for item in storyboard.scenes if item.scene_id == getattr(scene, "scene_id", None)
+                      or item.index == getattr(scene, "index", None)), None) if storyboard is not None else None
+        artifact = next((item for item in job.artifacts if item.artifact_id == getattr(frame, "image_artifact_id", None)), None)
+        if artifact is None:
+            raise ValueError("Image-to-video workflow requires an approved storyboard image")
+        root = (store.root / job.job_id).resolve()
+        image_path = (root / artifact.path).resolve()
+        if root not in image_path.parents:
+            raise ValueError("Invalid storyboard image path")
+        if image_path.stat().st_size > 10 * 1024 * 1024:
+            raise ValueError("Storyboard image exceeds workflow input limit")
+        data = image_path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != artifact.sha256:
+            raise ValueError("Storyboard image no longer matches approved artifact")
+        input_image = base64.b64encode(data).decode()
     script = job.script
     task_id = job.active_task_id
     scene_id = None
@@ -52,6 +75,8 @@ def _task_for(job, scene=None) -> dict:
         "script": script,
         "task_id": task_id,
         "scene_id": scene_id,
+        **({"translate_to_english": meta["translate_to_english"]} if "translate_to_english" in meta else {}),
+        **({"workflow_input_image": input_image} if input_image else {}),
         **reference_task_fields(job.character_id, workflow, job.task_type, job=job,
                                 prompt=scene.prompt if scene is not None else None)}
 
@@ -75,6 +100,10 @@ def reference_task_fields(character_id: str, workflow: str, task_type: str, *, j
     """
     if task_type != "image":
         return {}
+    from ...workflows import workflow_metadata
+    meta = workflow_metadata(workflow)
+    if meta.get("origin") == "comfyui" and not meta.get("supports_reference"):
+        return {}
     from ...character_references import job_references, list_references
     references = job_references(job) if job is not None else list_references(character_id)
     if not references:
@@ -95,7 +124,12 @@ def _validate_workflow_reference(reference: str | None, task_type: str) -> str:
     parts = Path(value).as_posix().split("/")
     if len(parts) != 3 or parts[0] != "workflows" or parts[1] != task_type:
         raise ValueError("Workflow must use workflows/<task_type>/<name>.json")
-    workflow_registry.load(parts[1], parts[2])
+    document = workflow_registry.load(parts[1], parts[2])
+    from ...comfyui_model_downloads import require_models
+    try:
+        require_models(document["meta"].get("required_models", []))
+    except RuntimeError as error:
+        raise ValueError(str(error)) from error
     return value
 
 

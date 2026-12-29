@@ -14,6 +14,8 @@ def workflow_registry():
     return state.workflow_registry
 
 router = APIRouter()
+from .workflow_library import router as library_router
+router.include_router(library_router)
 
 
 @router.get("/api/workflows")

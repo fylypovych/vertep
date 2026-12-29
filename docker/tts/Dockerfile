@@ -54,6 +54,9 @@ RUN mkdir -p /opt/holos && cd /opt/holos \
        | sha256sum -c - \
     && chmod -R a+rX /opt/holos
 
+# onnxruntime reports usage to Microsoft unless told not to.
+ENV ORT_DISABLE_TELEMETRY=1
+
 ENV PIPER_MODELS_DIR=/opt/piper-models \
     PIPER_DEFAULT_UK_VOICE=uk_UA-ukrainian_tts-medium
 

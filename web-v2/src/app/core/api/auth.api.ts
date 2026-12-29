@@ -65,7 +65,12 @@ export class AuthApiService {
     if (err instanceof HttpErrorResponse) {
       const detail = (err.error as { detail?: unknown } | null)?.detail;
       const message = typeof detail === 'string' && detail.trim() ? detail : undefined;
-      return throwError(() => Object.assign(new Error(message ?? err.message), { status: err.status }));
+      // #675: CORE's explicit response header survives the HTTPS proxy. A generic
+      // 503 is not a first-run signal, and the setup code is never part of it.
+      return throwError(() => Object.assign(new Error(message ?? err.message), {
+        status: err.status,
+        setupRequired: err.status === 503 && err.headers.get('X-Vertep-Setup') === 'required',
+      }));
     }
     return throwError(() => err);
   }

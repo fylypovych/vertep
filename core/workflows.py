@@ -19,6 +19,29 @@ def reference_workflow_path() -> str:
     return os.getenv("COMFYUI_REFERENCE_WORKFLOW", DEFAULT_REFERENCE_WORKFLOW)
 
 
+
+def character_workflow(character, kind: str) -> str | None:
+    """Prefer the typed field; preserve a compatible legacy workflow."""
+    generation = getattr(character, "generation", None) or {}
+    explicit = generation.get(f"{kind}_workflow")
+    if explicit:
+        return explicit
+    legacy = generation.get("workflow") or getattr(character, "workflow", None)
+    if isinstance(legacy, str) and legacy.startswith(f"workflows/{kind}/"):
+        return legacy
+    return None
+
+
+def workflow_metadata(reference: str | None, root: str | Path | None = None) -> dict:
+    if not isinstance(reference, str):
+        return {}
+    parts = Path(reference).as_posix().split("/")
+    if len(parts) != 3 or parts[0] != "workflows":
+        return {}
+    registry = WorkflowRegistry(root or os.getenv("WORKFLOWS_ROOT", "workflows"))
+    registry._validate_path(parts[1], parts[2])
+    return registry._load_meta(parts[1], parts[2])
+
 class WorkflowInUseError(ValueError):
     def __init__(self, message: str, usage: dict):
         super().__init__(message)
@@ -189,10 +212,13 @@ class WorkflowRegistry:
             cid = item["id"]
             profile = load_character(None, cid)
             workflow = profile.generation.get("workflow")
-            if reference in (workflow, profile.workflow):
-                dependent_characters.append({"character_id": cid,
-                                             "field": "generation" if workflow == reference else "character"})
-            elif (reference == ref_workflow and (workflow or profile.workflow or DEFAULT_IMAGE_WORKFLOW)
+            configured = {"generation": workflow, "character": profile.workflow,
+                          "image_workflow": profile.generation.get("image_workflow"),
+                          "video_workflow": profile.generation.get("video_workflow")}
+            matched = next((field for field, selected in configured.items() if selected == reference), None)
+            if matched:
+                dependent_characters.append({"character_id": cid, "field": matched})
+            elif (reference == ref_workflow and (configured["image_workflow"] or workflow or profile.workflow or DEFAULT_IMAGE_WORKFLOW)
                   == DEFAULT_IMAGE_WORKFLOW and list_references(cid)):
                 dependent_characters.append({"character_id": cid, "field": "references", "automatic": True})
 
@@ -230,9 +256,11 @@ class WorkflowRegistry:
             "meta": meta,
         }
 
-    def save(self, kind: str, name: str, workflow: dict, force: bool = False) -> dict:
+    def save(self, kind: str, name: str, workflow: dict, force: bool = False,
+             *, metadata: dict | None = None) -> dict:
         self._validate_path(kind, name)
-        validation = validate_workflow(workflow)
+        meta = dict(self._load_meta(kind, name) if metadata is None else metadata)
+        validation = validate_workflow(workflow, meta)
         if not validation["valid"]:
             raise ValueError("; ".join(validation["errors"]))
 
@@ -251,10 +279,15 @@ class WorkflowRegistry:
                 )
 
         if path.exists():
-            self._archive_version(kind, name, json.loads(path.read_text(encoding="utf-8")))
+            previous = json.loads(path.read_text(encoding="utf-8"))
+            self._archive_version(kind, name, previous)
+            if previous != workflow and metadata is None and meta.get("origin") == "comfyui":
+                meta.pop("verified_sha256", None)
+                meta["verified"] = False
 
         path.write_text(json.dumps(workflow, ensure_ascii=False, indent=2), encoding="utf-8")
-        self._save_meta(kind, name, {"updated_at": datetime.now(timezone.utc).isoformat()})
+        meta["updated_at"] = datetime.now(timezone.utc).isoformat()
+        self._save_meta(kind, name, meta)
         return {
             "type": kind,
             "name": name,
@@ -303,7 +336,7 @@ class WorkflowRegistry:
 
         self._archive_version(kind, name, json.loads(path.read_text(encoding="utf-8")), deleted=True)
         path.unlink()
-        meta_path = self.root / kind / VERSION_DIR / f"{name}.meta.json"
+        meta_path = self.root / kind / f"{name}.meta.json"
         if meta_path.exists():
             meta_path.unlink()
 
@@ -342,13 +375,14 @@ class WorkflowRegistry:
         if not vpath.exists():
             raise FileNotFoundError(f"Version {version} not found")
         workflow = json.loads(vpath.read_text(encoding="utf-8"))
-        validation = validate_workflow(workflow)
         meta_path = versions_dir / f"{name}.v{version}.meta.json"
-        meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
+        archive_meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
+        meta = archive_meta.get("workflow_metadata", {})
+        validation = validate_workflow(workflow, meta)
         return {
             "workflow": workflow,
             "validation": validation,
-            "meta": meta,
+            "meta": {**archive_meta, **meta},
         }
 
     def restore_version(self, kind: str, name: str, version: int) -> dict:
@@ -361,7 +395,15 @@ class WorkflowRegistry:
         validation = validate_workflow(workflow)
         if not validation["valid"]:
             raise ValueError(f"Archived version {version} is invalid: {validation['errors']}")
-        return self.save(kind, name, workflow, force=True)
+        meta_path = versions_dir / f"{name}.v{version}.meta.json"
+        snapshot = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
+        # Historical archives may lack workflow metadata: preserve current
+        # information instead of replacing it with archive bookkeeping.
+        return self.save(kind, name, workflow, force=True, metadata=snapshot.get("workflow_metadata"))
+
+    def copy(self, kind: str, name: str, destination: str) -> dict:
+        data = self.load(kind, name)
+        return self.save(kind, destination, data["workflow"], metadata=data["meta"])
 
     def get_form_schema(self, kind: str, name: str) -> dict:
         self._validate_path(kind, name)
@@ -418,7 +460,8 @@ class WorkflowRegistry:
         versions_dir.mkdir(parents=True, exist_ok=True)
 
         existing_versions = list(versions_dir.glob(f"{name}.v*.json"))
-        next_version = len(existing_versions) + 1
+        next_version = max((int(item.stem.rsplit(".v", 1)[-1]) for item in existing_versions
+                            if item.stem.rsplit(".v", 1)[-1].isdigit()), default=0) + 1
 
         vpath = versions_dir / f"{name}.v{next_version}.json"
         vpath.write_text(json.dumps(workflow, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -427,6 +470,7 @@ class WorkflowRegistry:
             "version": next_version,
             "archived_at": datetime.now(timezone.utc).isoformat(),
             "deleted": deleted,
+            "workflow_metadata": self._load_meta(kind, name),
         }
         meta_path = versions_dir / f"{name}.v{next_version}.meta.json"
         meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -435,7 +479,8 @@ class WorkflowRegistry:
         meta_path = self.root / kind / f"{name}.meta.json"
         if meta_path.exists():
             try:
-                return json.loads(meta_path.read_text(encoding="utf-8"))
+                value = json.loads(meta_path.read_text(encoding="utf-8"))
+                return value if isinstance(value, dict) else {}
             except Exception:
                 pass
         return {}

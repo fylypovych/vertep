@@ -478,6 +478,15 @@ export class ResourcesApiService {
     catchError(this.base.handleError),
     map((items) => (items || []).map((item): Workflow => ({ ...item, kind: item.kind || item.type || '' })))
   );
+  workflowLibrary = (): Observable<any[]> => this.http.get<any[]>(`${this.base.url}/workflows-library`, { headers: this.h() }).pipe(catchError(this.base.handleError));
+  workflowLibraryDetails = (id: string): Observable<any> => this.http.get<any>(`${this.base.url}/workflows-library/${this.base.enc(id)}`, { headers: this.h() }).pipe(catchError(this.base.handleError));
+  workflowLibraryDownload = (id: string): Observable<any> => this.http.post<any>(`${this.base.url}/workflows-library/${this.base.enc(id)}/download`, {}, { headers: this.h() }).pipe(catchError(this.base.handleError));
+  workflowLibraryDownloadStatus = (id: string): Observable<any> => this.http.get<any>(`${this.base.url}/workflows-library/${this.base.enc(id)}/download`, { headers: this.h() }).pipe(catchError(this.base.handleError));
+  workflowLibraryCancel = (id: string): Observable<any> => this.http.post<any>(`${this.base.url}/workflows-library/${this.base.enc(id)}/cancel-download`, {}, { headers: this.h() }).pipe(catchError(this.base.handleError));
+  workflowLibrarySave = (id: string, payload: any): Observable<any> => this.http.post<any>(`${this.base.url}/workflows-library/${this.base.enc(id)}/save`, payload, { headers: this.h() }).pipe(catchError(this.base.handleError));
+  workflowLibraryCopy = (kind: string, name: string, destination: string): Observable<any> => this.http.post<any>(`${this.base.url}/workflows-library/copy/${this.base.enc(kind)}/${this.base.enc(name)}`, {name: destination}, { headers: this.h() }).pipe(catchError(this.base.handleError));
+  workflowLibraryProbe = (kind: string, name: string, payload: any): Observable<any> => this.http.post<any>(`${this.base.url}/workflows-library/probe/${this.base.enc(kind)}/${this.base.enc(name)}`, payload, { headers: this.h() }).pipe(catchError(this.base.handleError));
+  workflowLibraryProbeStatus = (id: string): Observable<any> => this.http.get<any>(`${this.base.url}/workflows-library/probe/${this.base.enc(id)}/status`, { headers: this.h() }).pipe(catchError(this.base.handleError));
   validateWorkflow = (p: unknown): Observable<import('../models').WorkflowValidation> => this.http.post<import('../models').WorkflowValidation>(`${this.base.url}/workflows/validate`, p, { headers: this.h() }).pipe(catchError(this.base.handleError));
   workflow = (kind: string, name: string): Observable<import('../models').WorkflowDocument> => this.http.get<import('../models').WorkflowDocument>(`${this.base.url}/workflows/${this.base.enc(kind)}/${this.base.enc(name)}`, { headers: this.h() }).pipe(catchError(this.base.handleError));
   saveWorkflow = (kind: string, name: string, p: Record<string, unknown>, force = false): Observable<WorkflowSaveResponse> => this.http.put<WorkflowSaveResponse>(`${this.base.url}/workflows/${this.base.enc(kind)}/${this.base.enc(name)}${force ? '?force=true' : ''}`, p, { headers: this.h() }).pipe(catchError(this.base.handleError));

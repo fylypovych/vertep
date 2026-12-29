@@ -50,6 +50,7 @@ jobs:
       - name: Install disposable recovery and enrollment dependencies
         run: |
           sudo apt-get update && sudo apt-get install -y redis-server postgresql openssl
+          docker pull nginx:1.27-alpine # #675: actual HTTPS proxy + separate Web UI
           echo "VERTEP_TEST_POSTGRES_BIN=$(pg_config --bindir)" >> "$GITHUB_ENV"
       - name: Prepare non-secret CI configuration
         run: |

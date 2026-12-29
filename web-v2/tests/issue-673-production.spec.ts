@@ -7,7 +7,7 @@ const baseJob = { brand_id: 'brand-a', character_id: 'character-a', created_at: 
 
 test('production dashboard uses API jobs and artifact evidence, without duplicate job requests', async ({page}) => {
   const jobs = [
-    { ...baseJob, job_id: 'work', topic: 'Actual active work', status: 'ASSET_GENERATION', stages: { SCRIPT: { name: 'SCRIPT', status: 'READY', completed_at: '2026-12-15T10:01:00Z' }, ASSETS: { name: 'ASSETS', status: 'RUNNING' } } },
+    { ...baseJob, job_id: 'work', topic: 'Actual active work', priority: 8, status: 'ASSET_GENERATION', stages: { SCRIPT: { name: 'SCRIPT', status: 'READY', completed_at: '2026-12-15T10:01:00Z' }, ASSETS: { name: 'ASSETS', status: 'RUNNING' } } },
     { ...baseJob, job_id: 'approval', topic: 'Actual review', status: 'VIDEO_PENDING_APPROVAL' },
     { ...baseJob, job_id: 'done', topic: 'Actual output', status: 'READY', artifacts: [{ artifact_id: 'a', name: 'real.png', filename: 'real.png', kind: 'image', valid: true, created_at: '2026-12-15T10:02:00Z' }] },
   ];
@@ -19,6 +19,7 @@ test('production dashboard uses API jobs and artifact evidence, without duplicat
     if (url.pathname === '/api/setup') return route.fulfill({ json: { configured: true } });
     if (url.pathname === '/api/status') return route.fulfill({ json: { system: { state: 'NORMAL' } } });
     if (url.pathname === '/api/modules/navigation') return route.fulfill({ json: { items: [] } });
+    if (url.pathname === '/api/alerts') return route.fulfill({ json: [{ id: 'a1', severity: 'error', type: 'node_offline', message: 'Worker offline', node_name: 'gpu-1' }, { id: 'a2', severity: 'critical', type: 'MODULE_UPDATE_STOPPED', message: 'Update stopped' }] });
     if (url.pathname === '/api/jobs') {
       if (url.searchParams.has('page')) {
         paginatedReads++;
@@ -35,9 +36,14 @@ test('production dashboard uses API jobs and artifact evidence, without duplicat
   await expect(production.getByText('Actual review')).toBeVisible();
   await expect(production.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '1');
   await expect(page.getByTestId('dashboard-recent-artifacts').getByText('real.png')).toBeVisible();
+  await expect(page.getByTestId('dashboard-critical-alerts').getByText('Worker offline')).toBeVisible();
+  await expect(page.getByTestId('dashboard-critical-alerts').getByText('Update stopped')).toBeVisible();
+  await expect(page.getByTestId('dashboard-create-job')).toBeVisible();
   expect(jobsReads).toBe(1);
   await page.goto('/mc/jobs');
   await expect(page.getByTestId('jobs-table').getByText('Actual active work')).toBeVisible();
+  await expect(page.getByTestId('job-priority').first()).toContainText('8');
+  await expect(page.getByTestId('job-progress').first().getByRole('progressbar')).toHaveAttribute('aria-valuenow', '1');
   await expect(page.getByTestId('jobs-summary')).toContainText('3');
   expect(paginatedReads).toBe(1);
 });

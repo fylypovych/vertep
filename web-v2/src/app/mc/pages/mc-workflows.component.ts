@@ -8,6 +8,8 @@ import { ErrorStateComponent } from '../../shared/error-state.component';
 
 import { Workflow, WorkflowFormSchema } from '../../core/models';
 import { I18nService } from '../../core/i18n/i18n.service';
+import { WorkflowLibraryComponent } from './workflow-library.component';
+import { ResourcesApiService } from '../../core/api/resources.api';
 import { WorkflowsController } from '../../workflows/workflows.controller';
 
 /** Plain names of ComfyUI steps and parameters; an unknown one keeps its own name. */
@@ -98,18 +100,21 @@ const FIELD_LABELS: Record<string, string> = {
 @Component({
   selector: 'app-mc-workflows',
   standalone: true,
-  imports: [TPipe, CommonModule, FormsModule, RouterModule, LoadingStateComponent, ErrorStateComponent],
+  imports: [TPipe, CommonModule, FormsModule, RouterModule, LoadingStateComponent, ErrorStateComponent, WorkflowLibraryComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="panel-page space-y-3" data-testid="workflows-page">
       <div class="panel-page-heading flex items-center justify-between">
         <h2 class="text-base font-semibold text-foreground">{{ 'Шаблони обробки' | t }}</h2>
+        <button type="button" (click)="showLibrary.set(true)" data-testid="workflow-library-open" [disabled]="!canCreateWorkflow" class="px-3 py-2 rounded bg-primary text-primary-foreground">{{ 'Створити з бібліотеки' | t }}</button>
         <button (click)="openEditor()" data-testid="create-workflow-button" [disabled]="!canCreateWorkflow" [title]="(createWorkflowReason || 'Новий сценарій') | t"
                 class="px-4 py-2 bg-primary text-primary-foreground rounded-lg hover:opacity-90 text-sm font-medium disabled:opacity-50">
           {{ 'Новий сценарій' | t }}
         </button>
       </div>
 
+      @if (showLibrary()) { <app-workflow-library (closed)="showLibrary.set(false)" (saved)="loadWorkflows()" /> }
+      @if (libraryError()) { <p role="alert" class="text-destructive">{{ libraryError() | t }}</p> }
       <nav class="flex flex-wrap gap-2 rounded-xl border border-border bg-card p-3" [attr.aria-label]="'Категорії' | t">
         <button type="button" class="rounded-lg border border-border px-3 py-2 text-sm" [class.bg-primary]="kindFilter() === ''" [class.text-primary-foreground]="kindFilter() === ''" [attr.aria-pressed]="kindFilter() === ''" (click)="kindFilter.set('')">{{ 'Усі' | t }} · {{ workflows().length }}</button>
         @for (kind of kinds(); track kind) {
@@ -139,7 +144,11 @@ const FIELD_LABELS: Record<string, string> = {
               @for (wf of visibleWorkflows(); track wf.kind + '/' + wf.name) {
                 <tr class="border-t border-border">
                   <td class="px-4 py-3">{{ wf.kind }}</td>
-                  <td class="px-4 py-3 font-medium">{{ wf.name }}</td>
+                  <td class="px-4 py-3 font-medium">{{ wf.name }}
+                    @if (wf.meta?.origin === 'comfyui') {
+                      <div class="text-xs text-muted-foreground">{{ wf.meta?.verified ? ('Перевірений' | t) : ('Неперевірений' | t) }} · VRAM: {{ wf.meta?.min_vram_mb || ('Невідомо' | t) }}</div>
+                    }
+                  </td>
                   <td class="px-4 py-3">
                     @if (wf.valid === false) {
                       <span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-red-100 text-red-800" data-testid="workflow-validation-status">{{ 'Невалідний' | t }}</span>
@@ -160,6 +169,10 @@ const FIELD_LABELS: Record<string, string> = {
                   </td>
                   <td class="px-4 py-3 space-x-2">
                     <button (click)="editWorkflow(wf)" [disabled]="!canUpdateWorkflow" [title]="(updateWorkflowReason || 'Редагувати') | t" class="text-sm text-primary hover:underline font-medium disabled:opacity-40">{{ 'Редагувати' | t }}</button>
+                    <button (click)="openCopy(wf)" [disabled]="!canCreateWorkflow" data-testid="workflow-copy" class="text-primary hover:underline">{{ 'Копіювати' | t }}</button>
+                    @if (wf.meta?.origin === 'comfyui') {
+                      <button (click)="openProbe(wf)" [disabled]="!canUpdateWorkflow" data-testid="workflow-probe" class="text-primary hover:underline">{{ 'Проба' | t }}</button>
+                    }
                     <button (click)="viewVersions(wf)" class="text-sm text-primary hover:underline font-medium">{{ 'Історія' | t }}</button>
                     <button (click)="deleteWorkflow(wf)" [disabled]="!canDeleteWorkflow" [title]="(deleteWorkflowReason || 'Видалити') | t" class="text-sm text-destructive hover:underline font-medium disabled:opacity-40" data-testid="delete-workflow-button">{{ 'Видалити' | t }}</button>
                   </td>
@@ -170,6 +183,22 @@ const FIELD_LABELS: Record<string, string> = {
         </div>
       }
 
+      @if (copyTarget(); as target) {
+        <section class="rounded border border-border p-3 flex gap-2 items-center">
+          <input [(ngModel)]="copyName" data-testid="workflow-copy-name" class="rounded border border-border p-2" />
+          <button (click)="copyWorkflow(target)" data-testid="workflow-copy-save" class="text-primary">{{ 'Зберегти копію' | t }}</button>
+          <button (click)="copyTarget.set(null)">{{ 'Скасувати' | t }}</button>
+        </section>
+      }
+      @if (probeTarget(); as target) {
+        <section class="rounded border border-border p-3 space-y-2">
+          <input [(ngModel)]="probeTopic" data-testid="workflow-probe-topic" class="w-full rounded border border-border p-2" />
+          @if (target.meta?.supports_reference) { <input type="file" accept="image/png" (change)="readProbeImage($event)"> }
+          <button (click)="probeWorkflow(target)" [disabled]="probeRunning()" class="text-primary">{{ 'Запустити пробу' | t }}</button>
+          <button (click)="probeTarget.set(null)">{{ 'Закрити' | t }}</button>
+          <span>{{ probeLabel(probeState()?.status) | t }} {{ probeState()?.error }}</span>
+        </section>
+      }
       <!-- Editor Modal -->
       <div *ngIf="showEditor()" data-testid="workflow-editor-modal" class="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
         <div class="bg-card rounded-xl p-4 sm:p-6 w-full max-w-4xl mx-4 max-h-[90dvh] flex flex-col min-w-0 overflow-y-auto">
@@ -401,6 +430,49 @@ const FIELD_LABELS: Record<string, string> = {
   `],
 })
 export class McWorkflowsComponent extends WorkflowsController {
+  private libraryApi = inject(ResourcesApiService);
+  readonly showLibrary = signal(false);
+  readonly libraryError = signal('');
+  readonly copyTarget = signal<Workflow | null>(null);
+  copyName = '';
+  readonly probeTarget = signal<Workflow | null>(null);
+  readonly probeState = signal<any>(null);
+  probeTopic = 'A forest landscape';
+  probeReference = '';
+  openCopy(wf: Workflow) { this.copyName = wf.name.replace(/\.json$/, '-copy.json'); this.copyTarget.set(wf); }
+  copyWorkflow(wf: Workflow) {
+    this.libraryApi.workflowLibraryCopy(wf.kind,wf.name,this.copyName).subscribe({
+      next: () => {this.copyTarget.set(null);this.loadWorkflows();}, error: err => this.libraryError.set(err.message),
+    });
+  }
+  openProbe(wf: Workflow) { this.probeTarget.set(wf); this.probeState.set(null); this.probeReference = ''; }
+  probeLabel(status?: string) {
+    return ({queued: 'У черзі', running: 'Виконується', passed: 'Пробу пройдено', failed: 'Помилка'} as Record<string, string>)[status || ''] || '';
+  }
+  probeRunning() { return ['queued','running'].includes(this.probeState()?.status); }
+  async readProbeImage(event: Event) {
+    const file = (event.target as HTMLInputElement).files?.[0];
+    if (!file) return;
+    if (file.type !== 'image/png' || file.size > 10 * 1024 * 1024) { this.libraryError.set('Виберіть PNG до 10 МБ'); return; }
+    const reader = new FileReader();
+    reader.onload = () => this.probeReference = String(reader.result).split(',')[1];
+    reader.readAsDataURL(file);
+  }
+  probeWorkflow(wf: Workflow) {
+    this.libraryApi.workflowLibraryProbe(wf.kind,wf.name,{topic:this.probeTopic,reference:this.probeReference || null}).subscribe({
+      next: state => {this.probeState.set(state);this.pollProbe(state.id);}, error: err => this.libraryError.set(err.message),
+    });
+  }
+  private pollProbe(id: string) {
+    this.libraryApi.workflowLibraryProbeStatus(id).subscribe({
+      next: state => {
+        if (this.probeState()?.id !== id) return;
+        this.probeState.set(state);
+        if (this.probeRunning()) setTimeout(() => this.pollProbe(id), 1000);
+        else this.loadWorkflows();
+      }, error: err => this.libraryError.set(err.message),
+    });
+  }
   readonly kindFilter = signal('');
   readonly kinds = computed(() => [...new Set(this.workflows().map(workflow => workflow.kind))].sort());
   readonly visibleWorkflows = computed(() => this.workflows().filter(workflow => !this.kindFilter() || workflow.kind === this.kindFilter()));

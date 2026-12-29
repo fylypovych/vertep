@@ -28,6 +28,12 @@ export class AuthGuard implements CanActivate, CanActivateChild {
       // коректної identity (помилка без HTTP-статусу). За інших помилок користувач
       // лишається в системі, а policy блокує дії (fail-closed).
       catchError((error) => {
+        if (error?.status === 503 && error.setupRequired === true) {
+          this.policy.userName.set(null);
+          this.policy.userRole.set('moderator');
+          this.policy.userBrands.set([]);
+          return of(this.router.createUrlTree(['/setup']));
+        }
         if (error?.status === 401 || error?.status === undefined) {
           this.policy.userName.set(null);
           this.policy.userRole.set('moderator');

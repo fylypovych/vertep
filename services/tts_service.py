@@ -217,8 +217,11 @@ def _available_languages(installed: list[str] | None = None,
 VOICES = _available_voices()
 
 
+_LONGEST_TEXT = 10_000
+
+
 class SynthesisRequest(BaseModel):
-    text: str = Field(min_length=1, max_length=10_000)
+    text: str = Field(min_length=1, max_length=_LONGEST_TEXT)
     voice: str = Field(default="uk", max_length=64)
     speed: int = Field(default=150, ge=80, le=450)
     provider: str | None = Field(default=None, max_length=32)
@@ -417,8 +420,13 @@ def _synthesize_with_holos(request: SynthesisRequest, provider: str | None, mode
             or model not in {None, holos_voice.ENGINE} or _normalize_language(request.language or "uk") != "uk"):
         raise HTTPException(422, "Голос, мова або provider/model не підтримується HolosTTS")
     speed = max(0.5, min(2.0, request.speed / 150))
+    text = _spelled_out(request.text)
+    if len(text) > _LONGEST_TEXT:  # digits grow many times over when written as words
+        raise HTTPException(422, "Текст задовгий: числа словами перевищують дозволену довжину")
     try:
-        audio = holos_voice.synthesize(_spelled_out(request.text), request.voice, speed)
+        audio = holos_voice.synthesize(text, request.voice, speed)
+    except TimeoutError as error:
+        raise HTTPException(503, "Озвучка зайнята або текст задовгий, спробуйте ще раз") from error
     except Exception as error:
         raise HTTPException(502, "HolosTTS не зміг синтезувати аудіо") from error
     return {

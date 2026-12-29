@@ -93,7 +93,7 @@ export abstract class CharactersController implements OnInit {
       error: () => this.brands.set([]),
     });
     this.resources.workflows().subscribe({
-      next: (items) => this.workflows.set(items.filter((w) => w.path && w.valid !== false && w.type === 'image')),
+      next: (items) => this.workflows.set(items.filter((w) => w.path && w.valid !== false && (w.type === 'image' || w.type === 'video'))),
       error: () => this.workflows.set([]),
     });
   }

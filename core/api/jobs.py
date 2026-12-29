@@ -166,7 +166,8 @@ def create_job_record(request: JobCreate, http_request: Request | None = None, *
         raise HTTPException(400, f"Invalid character configuration: {error}") from error
     generation = character.generation
     if request.workflow is None:
-        request.workflow = generation.get("workflow") or character.workflow
+        from core.workflows import character_workflow
+        request.workflow = character_workflow(character, request.task_type)
     if request.min_vram_mb == 0:
         request.min_vram_mb = int(generation.get("min_vram_mb", 0))
     request.aspect_ratio = character.visual.get("aspect_ratio", request.aspect_ratio)
@@ -317,7 +318,8 @@ def create_job_from_scenario_snapshot(
     except Exception as error:
         raise HTTPException(400, f"Invalid character configuration: {error}") from error
     generation = character.generation
-    workflow = generation.get("workflow") or character.workflow
+    from core.workflows import character_workflow
+    workflow = character_workflow(character, task_type)
     min_vram_mb = int(generation.get("min_vram_mb", 0))
     resolved_aspect = character.visual.get("aspect_ratio", aspect_ratio)
     resolved_preset = character.visual.get("output_preset", output_preset)

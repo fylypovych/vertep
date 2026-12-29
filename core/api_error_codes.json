@@ -341,5 +341,13 @@
   "Ollama is unreachable": "ollama_is_unreachable",
   "Job changed; refresh and approve its current version": "job_changed_approve_current_version",
   "Character owner access required": "character_owner_access_required",
-  "Characters usage permission required": "characters_usage_permission_required"
+  "Characters usage permission required": "characters_usage_permission_required",
+  "Workflow probe no longer awaited": "workflow_probe_not_awaited",
+  "Download all required model files first": "workflow_library_models_missing",
+  "Installed ComfyUI is unavailable": "comfyui_unavailable",
+  "Installed ComfyUI template library is unavailable": "comfyui_library_unavailable",
+  "Template thumbnail unavailable": "workflow_library_thumbnail_unavailable",
+  "A model download is already running": "model_download_in_progress",
+  "Probe not found": "workflow_probe_not_found",
+  "Invalid workflow setting": "workflow_library_setting_invalid"
 }
