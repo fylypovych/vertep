@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from core import file_store, shared_storage
 from core.module import gateway
+from core.request_limit import FILE_LIMITS, MB
 
 router = APIRouter(prefix="/api/modules/self/character-files")
 _ID = re.compile(r"[a-z0-9][a-z0-9_-]{1,63}")
@@ -33,7 +34,8 @@ def _valid_filename(kind: str, filename: str) -> bool:
     )
 
 
-MAX = {"references": 10 * 1024 * 1024, "knowledge": 25 * 1024 * 1024}
+# Transport ceiling, not the administrator's upload limit: files saved before the limit was lowered stay readable.
+MAX = {"references": 10 * 1024 * 1024, "knowledge": FILE_LIMITS["max_knowledge_mb"][1] * MB}
 
 
 class Upload(BaseModel):

@@ -18,6 +18,7 @@ from starlette.background import BackgroundTask
 from core import file_store, shared_storage
 from core.first_run import config_root
 from core.module.gateway import audit
+from core.request_limit import max_file_bytes, max_knowledge_bytes
 from core.share_settings import _brand_folders
 from core.configuration import SAFE_ID
 from .characters import _call, _segment
@@ -226,7 +227,7 @@ def upload(request: Request, path: str, file: UploadFile = File(...), scope: str
     def operation(root, names):
         managed = _managed(names)
         if managed:
-            limit = (10 if managed[1] == "references" else 25) * 1024 * 1024
+            limit = 10 * 1024 * 1024 if managed[1] == "references" else max_knowledge_bytes()
             data = file.file.read(limit + 1)
             if not data or len(data) > limit:
                 raise OverflowError
@@ -241,7 +242,7 @@ def upload(request: Request, path: str, file: UploadFile = File(...), scope: str
                 pass
             with file_store.directory(root, folder):
                 pass
-        return file_store.upload(root, names, file.file, stage)
+        return file_store.upload(root, names, file.file, stage, max_file_bytes())
     return _perform(request, "upload", scope, path, operation, write=True)
 
 

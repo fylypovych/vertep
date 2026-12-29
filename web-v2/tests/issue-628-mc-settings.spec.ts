@@ -18,7 +18,7 @@ const settingsFixtures: Record<string, unknown> = {
     stt: { backend: 'faster-whisper', options: ['faster-whisper'], configured: false },
   } },
   '/api/settings/dispatch': { worker_turn_timeout_seconds: 73, require_self_test: true, allow_core_worker_execution: false, capability_nodes: { image_generation: ['fixture-node'] } },
-  '/api/settings/request-limit': { max_request_mb: 64, min_mb: 1, max_mb: 128 },
+  '/api/settings/request-limit': { max_request_mb: 64, min_mb: 1, max_mb: 128, max_file_mb: 40, max_knowledge_mb: 30 },
   '/api/settings/workflow-mode': { mode: 'static', dynamic_available: true, active_dynamic_jobs: 0 },
   '/api/settings/share': { enabled: false, share: 'vertep_share', users: [] },
   '/api/telegram/status': { configured: false },
@@ -93,7 +93,11 @@ for (const width of [1280, 390]) for (const theme of ['void', 'light']) {
         await expect(section.getByTestId('dispatch-binding-image_generation')).toContainText('fixture-node');
         await expect(section.getByTestId('turn-timeout')).toHaveCount(0);
       }
-      if (tab === 'request-limit') await expect(section.getByTestId('request-limit-mb')).toHaveValue('64');
+      if (tab === 'request-limit') {
+        await expect(section.getByTestId('request-limit-mb')).toHaveValue('64');
+        await expect(section.getByTestId('file-limit-mb')).toHaveValue('40');
+        await expect(section.getByTestId('knowledge-limit-mb')).toHaveValue('30');
+      }
       if (tab === 'workflow-mode') await expect(section.getByTestId('workflow-mode-select')).toHaveValue('static');
       if (tab === 'telegram') await expect(section.getByTestId('telegram-access-save')).toBeDisabled();
       if (tab === 'secrets') await expect(section.getByTestId('secrets-publishing-moved')).toHaveCount(0);

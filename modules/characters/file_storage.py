@@ -11,7 +11,7 @@ from urllib.parse import quote
 _ID = re.compile(r"[a-z0-9][a-z0-9_-]{1,63}")
 _REF = re.compile(r"[a-f0-9]{16}\.(png|jpg|webp)")
 _BOOK = re.compile(r"[a-z0-9][a-z0-9_-]{1,100}_v[0-9]+\.(txt|md|pdf|docx|html)")
-_LIMITS = {"references": 10 * 1024 * 1024, "knowledge": 25 * 1024 * 1024}
+_LIMITS = {"references": 10 * 1024 * 1024, "knowledge": 50 * 1024 * 1024}  # ceiling; CORE applies the administrator's limit
 # Characters has a single owner/container. Serialize file metadata mutations
 # with the verified migration; the CORE callback only reads profile metadata.
 _FILE_LOCK = threading.RLock()

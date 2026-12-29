@@ -191,7 +191,16 @@ export interface DispatchPolicy {
   capability_nodes: Record<string, string[]>;
 }
 
-export interface RequestLimitSettings { max_request_mb: number; min_mb?: number; max_mb?: number; }
+export interface RequestLimitSettings {
+  max_request_mb: number;
+  min_mb?: number;
+  max_mb?: number;
+  /** Largest file in the media library and largest knowledge book. */
+  max_file_mb?: number;
+  max_knowledge_mb?: number;
+  max_file_mb_ceiling?: number;
+  max_knowledge_mb_ceiling?: number;
+}
 
 export interface ShareSettings {
   enabled: boolean;

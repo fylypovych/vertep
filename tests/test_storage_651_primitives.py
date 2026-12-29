@@ -12,7 +12,7 @@ def test_file_operations(tmp_path):
     root.mkdir()
     stage.mkdir()
     fs.mkdir(root, ("folder",))
-    result = fs.upload(root, ("folder", "doc.txt"), io.BytesIO(b"abc"), stage)
+    result = fs.upload(root, ("folder", "doc.txt"), io.BytesIO(b"abc"), stage, 100)
     assert result["size"] == 3
     # A brand moderator reads these over SMB as an ordinary account.
     assert (root / "folder").stat().st_mode & 0o777 == 0o755
@@ -148,6 +148,6 @@ def test_upload_staging_parent_cannot_escape_through_symlink(tmp_path):
     (outside / "tmp").mkdir(parents=True)
     (root / "tmp_work").symlink_to(outside, target_is_directory=True)
     with pytest.raises(OSError):
-        fs.upload(root, ("target.txt",), io.BytesIO(b"data"), root / "tmp_work/tmp")
+        fs.upload(root, ("target.txt",), io.BytesIO(b"data"), root / "tmp_work/tmp", 100)
     assert not (root / "target.txt").exists()
     assert not list((outside / "tmp").iterdir())

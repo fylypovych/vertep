@@ -19,6 +19,7 @@ test('картка персонажа: вкладка «Пам\'ять» з тр
     if (req.method() !== 'GET') calls.push({ m: req.method(), p, body: req.postDataJSON() });
     if (p === '/api/session') return route.fulfill({ json: { authenticated: true, user: 'admin', role: 'admin', brands: null } });
     if (p === '/api/setup') return route.fulfill({ json: { configured: true } });
+    if (p === '/api/settings/request-limit') return route.fulfill({ json: { max_request_mb: 256, max_knowledge_mb: 30 } });
     if (p === CH) return route.fulfill({ json: character });
     if (p === `${CH}/knowledge/sources`) return route.fulfill({ json: [
       { source_id: 's1', title: 'Книга самогоноваріння', source_type: 'pdf', rights_status: 'owned', page_count: 12 },
@@ -65,8 +66,8 @@ test('картка персонажа: вкладка «Пам\'ять» з тр
   expect(calls[0].body).toEqual({ title: 'Рецепти', filename: 'book.md', source_type: 'markdown', data_base64: Buffer.from('# hi').toString('base64'), rights_status: 'licensed', canon: true });
 
   // A file above the limit is explained before anything is sent.
-  await mem.getByTestId('memory-upload-file').setInputFiles({ name: 'big.pdf', mimeType: 'application/pdf', buffer: Buffer.alloc(25 * 1024 * 1024 + 1) });
-  await expect(mem.getByTestId('memory-message')).toContainText('більший за 25 МБ');
+  await mem.getByTestId('memory-upload-file').setInputFiles({ name: 'big.docx', mimeType: 'application/octet-stream', buffer: Buffer.alloc(30 * 1024 * 1024 + 1) });
+  await expect(mem.getByTestId('memory-message')).toContainText('більший за 30 МБ');
   expect(calls.length).toBe(1);
 
   await mem.getByTestId('memory-approve').click();
@@ -180,4 +181,47 @@ test('shared Knowledge is attached by source ID and blocked physical deletion is
   await expect(mem.getByTestId('memory-source').filter({hasText:'Donor book'})).toContainText('Від’єднано');
   await expect(mem.getByTestId('memory-detach')).toHaveCount(0);
   expect(calls[1]).toEqual({unlink_source_id:'src-linked'});
+});
+
+test('PDF надсилається файлом, показує обробку, потім джерело або причину невдачі', async ({ page }) => {
+  let state: 'none' | 'processing' | 'failed' | 'done' = 'none';
+  let sent = '';
+  await page.addInitScript(() => { localStorage.setItem('vertep_ui_version', 'mc'); });
+  await page.route('**/api/**', route => {
+    const req = route.request();
+    const p = new URL(req.url()).pathname;
+    if (p === '/api/session') return route.fulfill({ json: { authenticated: true, user: 'admin', role: 'admin', brands: null } });
+    if (p === '/api/setup') return route.fulfill({ json: { configured: true } });
+    if (p === '/api/settings/request-limit') return route.fulfill({ json: { max_request_mb: 256, max_file_mb: 2, max_knowledge_mb: 1 } });
+    if (p === CH) return route.fulfill({ json: character });
+    if (p === '/api/characters/hero/knowledge/upload-pdf') {
+      sent = `${req.headers()['content-type']} ${req.postDataBuffer()?.toString('latin1').slice(0, 900)}`;
+      state = 'processing';
+      return route.fulfill({ status: 202, json: { task_id: 't1' } });
+    }
+    if (p === '/api/characters/hero/knowledge/conversions') return route.fulfill({ json: state === 'processing' || state === 'failed'
+      ? [{ task_id: 't1', title: 'Книга', status: state, error: state === 'failed' ? 'У PDF немає тексту' : '' }] : [] });
+    if (p === `${CH}/knowledge/sources`) return route.fulfill({ json: state === 'done'
+      ? [{ source_id: 's1', title: 'Книга', source_type: 'markdown', rights_status: 'owned', page_count: 9 }] : [] });
+    return route.fulfill({ json: req.method() === 'GET' ? [] : {} });
+  });
+  await activeModules(page);
+  await page.goto('/mc/characters/hero?brand=vertep');
+  await page.getByRole('tab', { name: "Пам'ять" }).click({ timeout: 20000 });
+  const mem = page.getByTestId('character-memory');
+  const file = mem.getByTestId('memory-upload-file');
+  await file.setInputFiles({ name: 'big.pdf', mimeType: 'application/pdf', buffer: Buffer.alloc(2 * 1024 * 1024 + 1) });
+  await expect(mem.getByTestId('memory-message')).toContainText('більший за 2 МБ');
+  expect(sent).toBe('');
+  // Larger than the limit of other formats, still accepted.
+  await file.setInputFiles({ name: 'Книга.pdf', mimeType: 'application/pdf', buffer: Buffer.alloc(1024 * 1024 + 1, 'x') });
+  await expect(mem.getByTestId('memory-conversion')).toContainText('Обробляється');
+  expect(sent).toContain('multipart/form-data; boundary=');
+  state = 'done';
+  await expect(mem.getByTestId('memory-source')).toContainText('markdown', { timeout: 8000 });
+  await expect(mem.getByTestId('memory-conversion')).toHaveCount(0);
+  await file.setInputFiles({ name: 'scan.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-') });
+  await expect(mem.getByTestId('memory-conversion')).toBeVisible();
+  state = 'failed';
+  await expect(mem.getByTestId('memory-conversion')).toContainText('У PDF немає тексту', { timeout: 8000 });
 });

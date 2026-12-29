@@ -333,7 +333,7 @@ class CharacterKnowledgeStore:
         if raw_bytes is not None:
             size_bytes = len(raw_bytes)
             if not 0 < size_bytes <= file_storage._LIMITS["knowledge"]:
-                raise KnowledgeError("Knowledge file is empty or larger than 25 MiB", 422)
+                raise KnowledgeError("Knowledge file is empty or larger than 50 MiB", 422)
             ext = {"markdown": ".md", "pdf": ".pdf", "docx": ".docx", "html": ".html"}.get(source_type, ".txt")
             filename = f"{source_id}_v{version}{ext}"
             # Store a canonical, share-relative path only; no copy in /data.

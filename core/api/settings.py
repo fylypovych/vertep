@@ -120,13 +120,15 @@ def get_request_limit():
 @router.put("/api/settings/request-limit")
 def put_request_limit(payload: dict, request: Request):
     from ..module.gateway import audit
-    from ..request_limit import save_request_limit
+    from ..request_limit import FILE_LIMITS, save_request_limit
     try:
-        updated = save_request_limit(payload.get("max_request_mb"))
+        updated = save_request_limit(payload.get("max_request_mb"),
+                                     {name: payload[name] for name in FILE_LIMITS if name in payload})
     except ValueError as error:
         raise HTTPException(400, str(error)) from error
     identity = getattr(request.state, "vertep_identity", None)
-    audit("settings.request_limit", "updated", actor=identity[0] if identity else None, limit_mb=updated["max_request_mb"])
+    audit("settings.request_limit", "updated", actor=identity[0] if identity else None, limit_mb=updated["max_request_mb"],
+          file_mb=updated["max_file_mb"], knowledge_mb=updated["max_knowledge_mb"])
     return updated
 
 

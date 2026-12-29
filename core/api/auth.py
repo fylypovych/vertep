@@ -436,7 +436,7 @@ def _moderator_may_change(request, brands) -> bool:
                 "/api/publisher/photo-posts/approve", "/api/publisher/photo-posts/schedule"} or re.fullmatch(
                     r"/api/publisher/photo-posts/[0-9a-f]{64}/(cancel|retry)", path):
         return True  # each endpoint checks the brand and binds the exact draft
-    if re.fullmatch(r"/api/characters/[^/]+/knowledge/upload", path):
+    if re.fullmatch(r"/api/characters/[^/]+/knowledge/upload(-pdf)?", path):
         return True  # the brand is checked in the endpoint
     if path in {"/api/jobs", "/api/jobs/from-scenario"} or re.fullmatch(r"/api/jobs/[^/]+/(shared-approval(/revoke)?|shared-publications)", path):
         return True

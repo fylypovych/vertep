@@ -22,6 +22,28 @@ const MEDIA_MIME: Readonly<Record<string, string>> = {
   gif: 'image/gif', avif: 'image/avif', mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime',
 };
 const DOCUMENT_EXTENSIONS = new Set(['pdf', 'epub', 'mobi', 'azw3', 'djvu', 'doc', 'docx', 'odt', 'rtf', 'txt', 'md', 'html', 'xlsx', 'csv', 'pptx']);
+/** 24x24 stroke outlines of the toolbar. */
+const ICONS: Readonly<Record<string, string>> = {
+  up: 'M12 19V5M6 11l6-6 6 6', refresh: 'M20 11a8 8 0 1 0-2.3 6.3M20 5v6h-6',
+  folderPlus: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM12 10v6M9 13h6',
+  upload: 'M12 16V4M7 9l5-5 5 5M4 20h16', download: 'M12 4v12M7 11l5 5 5-5M4 20h16',
+  trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5', close: 'M6 6l12 12M18 6L6 18',
+  checkAll: 'M4 6l1.5 1.5L8 5M4 12l1.5 1.5L8 11M4 18l1.5 1.5L8 17M12 6h8M12 12h8M12 18h8',
+  more: 'M4.5 12a.5.5 0 1 0 1 0a.5.5 0 1 0-1 0M11.5 12a.5.5 0 1 0 1 0a.5.5 0 1 0-1 0M18.5 12a.5.5 0 1 0 1 0a.5.5 0 1 0-1 0', list: 'M4 6h6M4 12h6M4 18h6M14 6h6M14 12h6M14 18h6',
+  table: 'M4 6h16M4 12h16M4 18h16', tiles: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
+};
+/** Mark and colour of a file by its type. */
+const KINDS: { ext: string[]; css: string; d: string }[] = [
+  { ext: ['jpg', 'jpeg', 'png', 'webp', 'gif', 'avif', 'svg', 'bmp'], css: 'text-violet-400', d: 'M8 18l3-4 2 2.5 1.5-2L16.5 18zM9.5 10.5h.01' },
+  { ext: ['mp4', 'webm', 'mov', 'mkv', 'avi'], css: 'text-rose-400', d: 'M10 11v6l5-3z' },
+  { ext: ['mp3', 'wav', 'ogg', 'm4a', 'aac', 'flac'], css: 'text-teal-500', d: 'M10 17V11l5-1v6M10 17a1 1 0 1 1-2 0 1 1 0 0 1 2 0zM15 16a1 1 0 1 1-2 0 1 1 0 0 1 2 0z' },
+  { ext: ['pdf'], css: 'text-destructive', d: 'M8.5 12h7M8.5 15h7M8.5 18h4' },
+  { ext: ['xlsx', 'xls', 'csv', 'ods'], css: 'text-success', d: 'M8.5 11.5h7v6h-7zM12 11.5v6M8.5 14.5h7' },
+  { ext: ['zip', '7z', 'rar', 'gz', 'tar', 'safetensors', 'gguf'], css: 'text-warning', d: 'M12 3v2M12 7v2M12 11v2M10.5 15h3v3h-3z' },
+  { ext: ['json', 'yaml', 'yml', 'py', 'js', 'ts', 'sh', 'xml', 'html'], css: 'text-info', d: 'M10 12l-2 2.5 2 2.5M14 12l2 2.5-2 2.5' },
+];
+const DOCUMENT_KIND = { ext: [], css: 'text-info', d: 'M8.5 12h7M8.5 15h7M8.5 18h4' };
+const OTHER_KIND = { ext: [], css: 'text-muted-foreground', d: 'M14 2.5V7h5' };
 const PREVIEW_LIMIT = 25 * 1024 * 1024;
 
 @Component({
@@ -31,10 +53,18 @@ const PREVIEW_LIMIT = 25 * 1024 * 1024;
     <div class="panel-page">
       <h1 class="text-xl font-semibold text-foreground">{{ (view() === 'knowledge' ? 'Знання' : 'Медіатека') | t }}</h1>
     <section class="panel-page-card overflow-hidden rounded-xl border border-border bg-card text-sm" data-testid="file-manager">
-      <ng-template #folderIcon>
-        <svg class="h-5 w-5 shrink-0 text-warning" fill="currentColor" viewBox="0 0 20 20" aria-hidden="true"><path d="M2 5.5A1.5 1.5 0 0 1 3.5 4h4l2 2h7A1.5 1.5 0 0 1 18 7.5v7a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 2 14.5z"/></svg>
+      <ng-template #icon let-name>
+        <svg class="h-[1.125rem] w-[1.125rem] shrink-0" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="icons[name]"/></svg>
       </ng-template>
-      <header class="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3">
+      <ng-template #entryIcon let-entry let-css="css">
+        @if (entry.directory) {
+          <svg class="shrink-0 text-amber-400" [class]="css" fill="currentColor" viewBox="0 0 20 20" aria-hidden="true"><path opacity=".65" d="M2 5.5A1.5 1.5 0 0 1 3.5 4h4l2 2h7A1.5 1.5 0 0 1 18 7.5V9H2z"/><path d="M2 8h16v6.5a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 2 14.5z"/></svg>
+        } @else {
+          @let kind = kindOf(entry.name);
+          <svg class="shrink-0" [class]="css + ' ' + kind.css" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" fill-opacity=".15" d="M6 2.5h8.5L19 7v13a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 20V3.5a1 1 0 0 1 1-1z"/><path [attr.d]="kind.d"/></svg>
+        }
+      </ng-template>
+      <header class="flex flex-wrap items-center justify-between gap-2 px-3 pt-3">
         <nav class="flex flex-wrap gap-1 rounded-lg bg-secondary/60 p-1" [attr.aria-label]="'Медіатека' | t">
           @for (item of mediaViews; track item.id) {
             <button type="button" class="rounded-md px-3 py-1.5 font-medium transition-colors disabled:opacity-50"
@@ -64,56 +94,70 @@ const PREVIEW_LIMIT = 25 * 1024 * 1024;
           </div>
         }
       </header>
-      <div class="flex min-h-[3.25rem] flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2">
-        <nav class="flex min-w-0 flex-wrap items-center gap-1.5" [attr.aria-label]="'Шлях' | t">
-          <button type="button" class="hover:text-foreground" [class.text-muted-foreground]="path()" [class.font-medium]="!path()"
+      <div class="flex min-h-[3.25rem] flex-wrap items-center gap-2 border-b border-border px-3 py-2">
+        <button type="button" class="fm-tool" [disabled]="busy() || path() === rootPath()" (click)="navigate(scope(), parentPath())"
+                      [attr.aria-label]="'На рівень вище' | t" [title]="'На рівень вище' | t"><ng-container [ngTemplateOutlet]="icon" [ngTemplateOutletContext]="{ $implicit: 'up' }" /></button>
+        <nav class="flex min-h-9 min-w-40 flex-1 flex-wrap items-center gap-0.5 rounded-lg bg-secondary/60 px-1.5" [attr.aria-label]="'Шлях' | t">
+          <button type="button" class="rounded-md px-2 py-1 hover:bg-accent hover:text-foreground" [class.text-muted-foreground]="crumbs().length" [class.font-semibold]="!crumbs().length"
                   [disabled]="busy()" (click)="navigate(scope(), rootPath())">{{ 'Корінь' | t }}</button>
           @for (part of crumbs(); track $index; let last = $last) {
-            <span class="text-muted-foreground" aria-hidden="true">/</span>
-            <button type="button" class="break-all hover:text-foreground" [class.text-muted-foreground]="!last" [class.font-medium]="last"
+            <span class="text-muted-foreground" aria-hidden="true">›</span>
+            <button type="button" class="break-all rounded-md px-2 py-1 text-left hover:bg-accent hover:text-foreground" [class.text-muted-foreground]="!last" [class.font-semibold]="last"
                     [disabled]="busy()" (click)="navigate(scope(), pathAtCrumb($index))">{{ part }}</button>
           }
-          @if (busy()) { <span role="status" class="ml-2 text-xs text-muted-foreground">{{ 'Завантаження…' | t }}</span> }
+          @if (busy()) { <span role="status" class="ml-auto px-2 text-xs text-muted-foreground">{{ 'Завантаження…' | t }}</span> }
         </nav>
-        <div class="flex flex-wrap items-center gap-2">
-          <div role="group" class="flex gap-1 rounded-lg bg-secondary/60 p-1" [attr.aria-label]="'Вигляд' | t">
+        @if (view() !== 'files') {
+          <input type="search" class="h-9 w-44 max-w-full rounded-lg border border-border bg-card px-3"
+                 [attr.aria-label]="'Пошук' | t" [placeholder]="'Пошук' | t"
+                 [ngModel]="search()" (ngModelChange)="search.set($event)" data-testid="media-search"/>
+        }
+        <div class="flex min-h-9 flex-wrap items-center gap-1">
+          @if (pickedEntries().length) {
+            <div class="flex items-center gap-1 rounded-lg bg-primary/10 pl-3" data-testid="media-selection">
+              <span class="mr-1 whitespace-nowrap font-medium" role="status">{{ 'Вибрано' | t }}: {{ pickedEntries().length }}</span>
+              @if (files(pickedEntries()).length) {
+                <button type="button" class="fm-tool" [disabled]="busy()" (click)="download(pickedEntries())"
+                      [attr.aria-label]="'Скачати' | t" [title]="'Скачати' | t"><ng-container [ngTemplateOutlet]="icon" [ngTemplateOutletContext]="{ $implicit: 'download' }" /></button>
+              }
+              @if (allWritable(pickedEntries())) {
+                <button type="button" class="fm-tool text-destructive" [disabled]="busy()" (click)="startDelete(pickedEntries())"
+                      [attr.aria-label]="'Видалити' | t" [title]="'Видалити' | t"><ng-container [ngTemplateOutlet]="icon" [ngTemplateOutletContext]="{ $implicit: 'trash' }" /></button>
+              }
+              <button type="button" class="fm-tool" [disabled]="busy()" (click)="picked.set(emptyPick)"
+                      [attr.aria-label]="'Зняти виділення' | t" [title]="'Зняти виділення' | t"><ng-container [ngTemplateOutlet]="icon" [ngTemplateOutletContext]="{ $implicit: 'close' }" /></button>
+            </div>
+          } @else {
+            @if (visible().length) {
+              <button type="button" class="fm-tool" [disabled]="busy()" (click)="pickAll()"
+                      [attr.aria-label]="'Вибрати все' | t" [title]="'Вибрати все' | t"><ng-container [ngTemplateOutlet]="icon" [ngTemplateOutletContext]="{ $implicit: 'checkAll' }" /></button>
+            }
+            <button type="button" class="fm-tool" [disabled]="busy()" (click)="navigate(scope(), path())"
+                      [attr.aria-label]="'Оновити' | t" [title]="'Оновити' | t"><ng-container [ngTemplateOutlet]="icon" [ngTemplateOutletContext]="{ $implicit: 'refresh' }" /></button>
+            @if (view() === 'files' && mkdirAllowed()) {
+              <button type="button" class="fm-tool" [disabled]="busy()" (click)="startCreate()"
+                      [attr.aria-label]="'Створити теку' | t" [title]="'Створити теку' | t"><ng-container [ngTemplateOutlet]="icon" [ngTemplateOutletContext]="{ $implicit: 'folderPlus' }" /></button>
+            }
+          }
+          <div role="group" class="ml-1 flex rounded-lg bg-secondary/60" [attr.aria-label]="'Вигляд' | t">
             @for (item of layouts; track item.id) {
-              <button type="button" class="rounded-md px-2 py-1 text-xs font-medium"
-                      [class.bg-card]="layout() === item.id" [class.text-foreground]="layout() === item.id"
-                      [class.text-muted-foreground]="layout() !== item.id" [attr.aria-pressed]="layout() === item.id"
-                      [attr.data-testid]="'media-layout-' + item.id" (click)="setLayout(item.id)">{{ item.label | t }}</button>
+              <button type="button" class="fm-tool" [attr.aria-label]="item.label | t" [title]="item.label | t" [attr.aria-pressed]="layout() === item.id"
+                      [attr.data-testid]="'media-layout-' + item.id" (click)="setLayout(item.id)"><ng-container [ngTemplateOutlet]="icon" [ngTemplateOutletContext]="{ $implicit: item.id }" /></button>
             }
           </div>
-          @if (visible().length) {
-            <button type="button" class="rounded-lg border border-border px-3 py-1.5 hover:bg-accent disabled:opacity-50"
-                    [disabled]="busy()" (click)="pickAll()">{{ 'Вибрати все' | t }}</button>
-          }
-        @if (view() !== 'files') {
-            <input type="search" class="w-48 max-w-full rounded-lg border border-border bg-card px-3 py-1.5"
-                   [attr.aria-label]="'Пошук' | t" [placeholder]="'Пошук' | t"
-                   [ngModel]="search()" (ngModelChange)="search.set($event)" data-testid="media-search"/>
-            <button type="button" class="rounded-lg border border-border px-3 py-1.5 hover:bg-accent disabled:opacity-50"
-                    [disabled]="busy()" (click)="navigate(scope(), path())">{{ 'Оновити' | t }}</button>
-        }
-        @if (view() === 'files' && (writable() || mkdirAllowed())) {
-            @if (mkdirAllowed()) {
-              <button type="button" class="rounded-lg border border-border px-3 py-1.5 hover:bg-accent disabled:opacity-50"
-                      [disabled]="busy()" (click)="startCreate()">{{ 'Створити теку' | t }}</button>
-            }
-            @if (writable()) {
-            <label class="cursor-pointer rounded-lg bg-primary px-3 py-1.5 font-medium text-primary-foreground focus-within:outline-2 focus-within:outline-offset-2 hover:opacity-90"
+          @if (view() === 'files' && writable()) {
+            <label class="ml-1 flex h-9 cursor-pointer items-center gap-2 rounded-lg bg-primary px-3 font-medium text-primary-foreground focus-within:outline-2 focus-within:outline-offset-2 hover:opacity-90"
                    [class.opacity-50]="busy()">
-              {{ 'Завантажити файл' | t }}
+              <ng-container [ngTemplateOutlet]="icon" [ngTemplateOutletContext]="{ $implicit: 'upload' }" />{{ 'Завантажити файл' | t }}
               <input type="file" class="sr-only" [disabled]="busy()" (change)="upload($event)" />
             </label>
-            }
-        }
+          }
         </div>
       </div>
       @if (error()) { <p role="alert" class="border-b border-border px-4 py-2 text-destructive">{{ error() | t }}</p> }
       @if (creating()) {
         <form class="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2" (ngSubmit)="createFolder()">
-          <ng-container [ngTemplateOutlet]="folderIcon" />
+          <ng-container [ngTemplateOutlet]="icon" [ngTemplateOutletContext]="{ $implicit: 'folderPlus' }" />
           <input #operation class="min-w-0 flex-1 rounded-lg border border-border px-3 py-1" name="folderName"
                  [placeholder]="'Назва теки' | t" [attr.aria-label]="'Назва теки' | t" [(ngModel)]="folderName" />
           <button type="submit" class="rounded-lg bg-primary px-3 py-1 text-xs font-medium text-primary-foreground disabled:opacity-50" [disabled]="busy() || !folderName">{{ 'Зберегти' | t }}</button>
@@ -131,17 +175,6 @@ const PREVIEW_LIMIT = 25 * 1024 * 1024;
           <span class="mr-auto min-w-0 break-all">{{ deleteQuestion() | t }} <b>{{ names(targets) }}</b></span>
           <button type="button" class="rounded-lg border border-destructive px-3 py-1 text-xs text-destructive hover:bg-destructive/10 disabled:opacity-50" [disabled]="busy()" (click)="confirmDelete()">{{ 'Видалити' | t }}</button>
           <button #operation type="button" class="rounded-lg border border-border px-3 py-1 text-xs hover:bg-accent" (click)="pendingDelete.set(null)">{{ 'Скасувати' | t }}</button>
-        </div>
-      } @else if (pickedEntries().length) {
-        <div class="flex flex-wrap items-center gap-2 border-b border-border bg-accent/40 px-4 py-2" data-testid="media-selection">
-          <span class="mr-auto" role="status">{{ 'Вибрано' | t }}: {{ pickedEntries().length }}</span>
-          @if (files(pickedEntries()).length) {
-            <button type="button" class="rounded-lg border border-border px-3 py-1 text-xs hover:bg-accent" [disabled]="busy()" (click)="download(pickedEntries())">{{ 'Скачати' | t }}</button>
-          }
-          @if (allWritable(pickedEntries())) {
-            <button type="button" class="rounded-lg border border-destructive px-3 py-1 text-xs text-destructive hover:bg-destructive/10 disabled:opacity-50" [disabled]="busy()" (click)="startDelete(pickedEntries())">{{ 'Видалити' | t }}</button>
-          }
-          <button type="button" class="rounded-lg border border-border px-3 py-1 text-xs hover:bg-accent" (click)="picked.set(emptyPick)">{{ 'Зняти виділення' | t }}</button>
         </div>
       }
       <mat-menu #entryMenu="matMenu" class="file-actions" xPosition="before">
@@ -169,37 +202,35 @@ const PREVIEW_LIMIT = 25 * 1024 * 1024;
         </ng-template>
       </mat-menu>
       <ng-template #check let-entry>
-        <input type="checkbox" class="size-4 shrink-0 accent-primary" [checked]="picked().has(entry.name)" [disabled]="busy()"
+        <input type="checkbox" class="fm-check" [checked]="picked().has(entry.name)" [disabled]="busy()"
                [attr.aria-label]="('Вибрати' | t) + ': ' + entry.name" (change)="togglePick(entry)" />
       </ng-template>
       <ng-template #actions let-entry>
-        <button type="button" class="shrink-0 rounded-md px-2 py-1 text-muted-foreground hover:bg-accent hover:text-foreground" [disabled]="busy()"
-                [matMenuTriggerFor]="entryMenu" [matMenuTriggerData]="{ entry }" [attr.aria-label]="('Дії' | t) + ': ' + entry.name">⋯</button>
+        <button type="button" class="fm-tool fm-more" [disabled]="busy()"
+                [matMenuTriggerFor]="entryMenu" [matMenuTriggerData]="{ entry }" [attr.aria-label]="('Дії' | t) + ': ' + entry.name"><ng-container [ngTemplateOutlet]="icon" [ngTemplateOutletContext]="{ $implicit: 'more' }" /></button>
       </ng-template>
       <ng-template #nameButton let-entry>
-        <button type="button" class="flex min-w-0 flex-1 items-center gap-2 text-left hover:underline" [class.font-medium]="entry.directory"
-                [disabled]="busy()" (click)="activate(entry)" [attr.data-testid]="'media-entry-' + entry.name"
+        <button type="button" class="fm-hit flex w-full min-w-0 flex-1 items-center gap-2.5 text-left" [title]="entry.name"
+                [disabled]="busy()" (click)="activate(entry, $event)" [attr.data-testid]="'media-entry-' + entry.name"
                 [attr.aria-pressed]="entry.directory ? null : isActive(entry)">
-          @if (entry.directory) { <ng-container [ngTemplateOutlet]="folderIcon" /> } @else {
-            <svg class="h-5 w-5 shrink-0 text-muted-foreground" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 20 20" aria-hidden="true"><path stroke-linejoin="round" d="M5 2.5h6.5L15 6v11.5H5zM11.5 2.5V6H15"/></svg>
-          }
-          <span class="break-all">{{ entry.name }}</span>
+          <ng-container [ngTemplateOutlet]="entryIcon" [ngTemplateOutletContext]="{ $implicit: entry, css: 'h-5 w-5' }" />
+          <span class="truncate">{{ entry.name }}</span>
         </button>
       </ng-template>
       <ng-template #browser>
-        <div class="min-h-48 min-w-0" [matContextMenuTriggerFor]="folderMenu" [matContextMenuTriggerDisabled]="busy()" data-testid="media-items">
+        <div class="min-h-72 min-w-0 select-none p-2" [class.fm-picking]="picked().size > 1" [matContextMenuTriggerFor]="folderMenu" [matContextMenuTriggerDisabled]="busy()" data-testid="media-items">
           @if (!visible().length) {
             @if (!busy() && !error()) {
               <p class="py-10 text-center text-sm text-muted-foreground" data-testid="media-empty">{{ (view() === 'files' ? 'Тека порожня' : 'Немає відповідних матеріалів') | t }}</p>
             }
           } @else if (layout() === 'table') {
             <table class="w-full table-fixed text-left">
-              <thead class="border-b border-border bg-accent text-xs text-muted-foreground">
-                <tr>
-                  <th scope="col" class="w-10 pl-4"><input type="checkbox" class="size-4 accent-primary" [checked]="allPicked()" [disabled]="busy()"
+              <thead class="text-xs text-muted-foreground">
+                <tr class="fm-row">
+                  <th scope="col" class="w-9 pl-2.5"><input type="checkbox" class="fm-check" [checked]="allPicked()" [disabled]="busy()"
                       [attr.aria-label]="'Вибрати все' | t" (change)="allPicked() ? picked.set(emptyPick) : pickAll()" /></th>
                   @for (column of columns; track column.key) {
-                    <th scope="col" class="px-4 py-2 font-medium" [class]="column.css"
+                    <th scope="col" class="px-2 py-2 font-medium" [class]="column.css"
                         [attr.aria-sort]="sort().key !== column.key ? null : sort().down ? 'descending' : 'ascending'">
                       <button type="button" class="hover:text-foreground" (click)="sortBy(column.key)">{{ column.label | t }}
                         <span aria-hidden="true">{{ sort().key !== column.key ? '' : sort().down ? '↓' : '↑' }}</span></button>
@@ -208,23 +239,23 @@ const PREVIEW_LIMIT = 25 * 1024 * 1024;
                   <th scope="col" class="w-14"><span class="sr-only">{{ 'Дії' | t }}</span></th>
                 </tr>
               </thead>
-              <tbody class="divide-y divide-border">
+              <tbody>
                 @for (entry of visible(); track entry.name) {
-                  <tr class="h-11 hover:bg-accent/50" [class.bg-accent]="isMarked(entry)" (contextmenu)="$event.stopPropagation()"
+                  <tr class="fm-row fm-entry h-9" [class.fm-marked]="isMarked(entry)" (contextmenu)="$event.stopPropagation()"
                       [matContextMenuTriggerFor]="entryMenu" [matContextMenuTriggerData]="{ entry }" [matContextMenuTriggerDisabled]="busy()">
-                    <td class="pl-4"><ng-container [ngTemplateOutlet]="check" [ngTemplateOutletContext]="{ $implicit: entry }" /></td>
-                    <td class="px-4 py-1.5"><ng-container [ngTemplateOutlet]="nameButton" [ngTemplateOutletContext]="{ $implicit: entry }" /></td>
-                    <td class="px-4 py-1.5 text-right tabular-nums text-muted-foreground">{{ entry.directory ? '—' : size(entry.size) }}</td>
-                    <td class="hidden px-4 py-1.5 tabular-nums text-muted-foreground sm:table-cell">{{ date(entry.modified) | vertepDate }}</td>
+                    <td class="pl-2.5"><ng-container [ngTemplateOutlet]="check" [ngTemplateOutletContext]="{ $implicit: entry }" /></td>
+                    <td class="px-2"><ng-container [ngTemplateOutlet]="nameButton" [ngTemplateOutletContext]="{ $implicit: entry }" /></td>
+                    <td class="px-2 text-right tabular-nums text-muted-foreground">{{ entry.directory ? '—' : size(entry.size) }}</td>
+                    <td class="hidden px-2 pl-6 tabular-nums text-muted-foreground sm:table-cell">{{ date(entry.modified) | vertepDate }}</td>
                     <td class="px-2 text-center"><ng-container [ngTemplateOutlet]="actions" [ngTemplateOutletContext]="{ $implicit: entry }" /></td>
                   </tr>
                 }
               </tbody>
             </table>
           } @else if (layout() === 'list') {
-            <div class="grid gap-x-4 p-2 sm:grid-cols-2 2xl:grid-cols-3">
+            <div class="grid gap-x-3 sm:grid-cols-2 2xl:grid-cols-3">
               @for (entry of visible(); track entry.name) {
-                <div class="flex min-w-0 items-center gap-2 rounded-md px-2 py-0.5 hover:bg-accent/50" [class.bg-accent]="isMarked(entry)" (contextmenu)="$event.stopPropagation()"
+                <div class="fm-row fm-entry flex h-9 min-w-0 items-center gap-2.5 px-2.5" [class.fm-marked]="isMarked(entry)" (contextmenu)="$event.stopPropagation()"
                      [matContextMenuTriggerFor]="entryMenu" [matContextMenuTriggerData]="{ entry }" [matContextMenuTriggerDisabled]="busy()">
                   <ng-container [ngTemplateOutlet]="check" [ngTemplateOutletContext]="{ $implicit: entry }" />
                   <ng-container [ngTemplateOutlet]="nameButton" [ngTemplateOutletContext]="{ $implicit: entry }" />
@@ -233,27 +264,24 @@ const PREVIEW_LIMIT = 25 * 1024 * 1024;
               }
             </div>
           } @else {
-            <div class="grid grid-cols-2 gap-3 md:grid-cols-3 2xl:grid-cols-4" [class.p-4]="view() === 'files'">
+            <div class="grid grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))] gap-1.5">
               @for (entry of visible(); track entry.name) {
-                <div class="min-w-0 rounded-xl border border-border bg-card hover:bg-accent/40"
-                     [class.ring-2]="isMarked(entry)" [class.ring-primary]="isMarked(entry)" (contextmenu)="$event.stopPropagation()"
+                <div class="fm-row fm-entry min-w-0" [class.fm-marked]="isMarked(entry)" (contextmenu)="$event.stopPropagation()"
                      [matContextMenuTriggerFor]="entryMenu" [matContextMenuTriggerData]="{ entry }" [matContextMenuTriggerDisabled]="busy()">
-                  <div class="flex items-center justify-between px-3 pt-2">
-                    <ng-container [ngTemplateOutlet]="check" [ngTemplateOutletContext]="{ $implicit: entry }" />
-                    <ng-container [ngTemplateOutlet]="actions" [ngTemplateOutletContext]="{ $implicit: entry }" />
-                  </div>
-                  <button type="button" class="block w-full p-3 pt-1 text-left" [disabled]="busy()" (click)="activate(entry)"
+                  <span class="absolute left-3 top-3 z-10 flex"><ng-container [ngTemplateOutlet]="check" [ngTemplateOutletContext]="{ $implicit: entry }" /></span>
+                  <span class="absolute right-2 top-2 z-10 flex rounded-lg bg-card/80 fm-more"><ng-container [ngTemplateOutlet]="actions" [ngTemplateOutletContext]="{ $implicit: entry }" /></span>
+                  <button type="button" class="block w-full rounded-lg p-2 text-center" [disabled]="busy()" (click)="activate(entry, $event)" [title]="entry.name"
                           [attr.aria-pressed]="entry.directory ? null : isActive(entry)" [attr.data-testid]="'media-entry-' + entry.name">
-                    <span class="mb-2 flex aspect-video items-center justify-center rounded-lg border border-border bg-secondary/60 text-primary">
-                      @if (entry.directory) {
-                        <ng-container [ngTemplateOutlet]="folderIcon"/>
-                      } @else {
+                    <span class="mb-2 flex aspect-[4/3] items-center justify-center overflow-hidden rounded-md">
+                      @if (!entry.directory && mediaMime(entry.name).startsWith('image/')) {
                         <app-media-thumbnail [scope]="scope()" [path]="child(entry.name)" [name]="entry.name"
-                                             [mime]="activeView() === 'library' ? '' : mediaMime(entry.name)" [bytes]="entry.size" />
+                                             [mime]="mediaMime(entry.name)" [bytes]="entry.size" />
+                      } @else {
+                        <ng-container [ngTemplateOutlet]="entryIcon" [ngTemplateOutletContext]="{ $implicit: entry, css: 'h-16 w-16' }" />
                       }
                     </span>
-                    <span class="block break-all font-medium text-foreground">{{ entry.name }}</span>
-                    <span class="mt-1 block text-xs text-muted-foreground">{{ entry.directory ? ('Тека' | t) : size(entry.size) }}</span>
+                    <span class="line-clamp-2 [overflow-wrap:anywhere] text-[0.8125rem] leading-snug text-foreground">{{ entry.name }}</span>
+                    <span class="mt-0.5 block text-xs text-muted-foreground">{{ entry.directory ? ('Тека' | t) : size(entry.size) }}</span>
                   </button>
                 </div>
               }
@@ -262,9 +290,9 @@ const PREVIEW_LIMIT = 25 * 1024 * 1024;
         </div>
       </ng-template>
       @if (view() !== 'files') {
-        <div class="grid min-w-0 gap-4 p-4 xl:grid-cols-[minmax(0,1fr)_16rem]" data-testid="media-browser">
+        <div class="grid min-w-0 xl:grid-cols-[minmax(0,1fr)_17rem]" data-testid="media-browser">
           <ng-container [ngTemplateOutlet]="browser" />
-          <aside class="min-w-0 space-y-3 rounded-xl border border-border bg-card p-3" [attr.aria-label]="'Деталі' | t">
+          <aside class="min-w-0 space-y-3 border-t border-border p-4 xl:border-l xl:border-t-0" [attr.aria-label]="'Деталі' | t">
             <h2 class="text-sm font-semibold text-foreground">{{ 'Деталі' | t }}</h2>
             @if (selected(); as entry) {
               @if (previewUrl(); as url) {
@@ -304,7 +332,7 @@ const PREVIEW_LIMIT = 25 * 1024 * 1024;
                       [attr.aria-expanded]="node.expanded" [attr.aria-selected]="node.path === path()"
                       [disabled]="busy()" (click)="navigate(scope(), node.path)">
                 <svg class="h-3 w-3 shrink-0 text-muted-foreground" [class.rotate-90]="node.expanded" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 12 12" aria-hidden="true"><path d="M4 2l4 4-4 4"/></svg>
-                <ng-container [ngTemplateOutlet]="folderIcon" /><span class="truncate" [title]="node.name">{{ node.name }}</span>
+                <ng-container [ngTemplateOutlet]="entryIcon" [ngTemplateOutletContext]="{ $implicit: { directory: true }, css: 'h-5 w-5' }" /><span class="truncate" [title]="node.name">{{ node.name }}</span>
               </button>
             }
           </div>
@@ -312,10 +340,40 @@ const PREVIEW_LIMIT = 25 * 1024 * 1024;
         <ng-container [ngTemplateOutlet]="browser" />
       </div>
       }
+      <footer class="flex flex-wrap gap-x-4 border-t border-border px-4 py-2 text-xs text-muted-foreground" data-testid="media-status">
+        <span>{{ 'Елементів' | t }}: {{ visible().length }}</span>
+        @if (files(pickedEntries()).length) { <span>{{ 'Вибрано' | t }}: {{ size(totalSize(pickedEntries())) }}</span> }
+      </footer>
     </section>
     @if (view() === 'knowledge') { <app-knowledge-catalog /> }
     </div>
-  `
+  `,
+  styles: `
+    .fm-tool { display: inline-flex; height: 2.25rem; min-width: 2.25rem; align-items: center; justify-content: center; border-radius: 0.5rem; }
+    .fm-tool:not(.text-destructive) { color: hsl(var(--muted-foreground)); }
+    .fm-tool:hover:not(:disabled) { background: hsl(var(--accent)); }
+    .fm-tool:not(.text-destructive):hover:not(:disabled) { color: hsl(var(--foreground)); }
+    .fm-tool:disabled { opacity: 0.4; }
+    .fm-tool[aria-pressed="true"] { background: hsl(var(--primary) / 0.15); color: hsl(var(--primary)); }
+    .fm-row { position: relative; border-radius: 0.5rem; }
+    .fm-entry:hover { background: hsl(var(--accent) / 0.6); }
+    .fm-entry.fm-marked { background: hsl(var(--primary) / 0.14); }
+    tr.fm-row > :first-child { border-radius: 0.5rem 0 0 0.5rem; }
+    tr.fm-row > :last-child { border-radius: 0 0.5rem 0.5rem 0; }
+    /* The whole row is the click target; the check box and the menu stay above it. */
+    .fm-hit::after { content: ''; position: absolute; inset: 0; border-radius: 0.5rem; }
+    .fm-check, .fm-row .fm-tool { position: relative; z-index: 1; }
+    .fm-row .fm-tool { height: 1.75rem; min-width: 1.75rem; }
+    .fm-check { appearance: none; display: block; flex: none; width: 1.125rem; height: 1.125rem; margin: 0; cursor: pointer;
+      border: 1.5px solid hsl(var(--muted-foreground) / 0.7); border-radius: 0.3125rem; background: hsl(var(--card)); }
+    .fm-check:checked { border-color: hsl(var(--primary)); background: hsl(var(--primary)); }
+    .fm-check:checked::after { content: ''; position: absolute; left: 0.3125rem; top: 0.09rem; width: 0.3rem; height: 0.6rem;
+      border: solid hsl(var(--primary-foreground)); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+    @media (hover: hover) {
+      .fm-check, .fm-more { opacity: 0; transition: opacity 120ms; }
+      .fm-row:hover :is(.fm-check, .fm-more), .fm-row:focus-within :is(.fm-check, .fm-more), .fm-picking .fm-check, .fm-check:checked { opacity: 1; }
+    }
+  `,
 })
 export class FileManagerComponent implements OnInit, OnDestroy {
   private http = inject(HttpClient);
@@ -359,6 +417,9 @@ export class FileManagerComponent implements OnInit, OnDestroy {
     const saved = this.savedLayouts()[this.view()];
     return this.layouts.find(item => item.id === saved)?.id ?? (this.view() === 'files' ? 'table' : 'tiles');
   });
+  readonly icons = ICONS;
+  readonly parentPath = computed(() => this.pathAtCrumb(this.crumbs().length - 2));
+  private pickAnchor = '';
   readonly emptyPick: ReadonlySet<string> = new Set();
   readonly picked = signal(this.emptyPick);
   readonly pickedEntries = computed(() => this.visible().filter(entry => this.picked().has(entry.name)));
@@ -396,7 +457,7 @@ export class FileManagerComponent implements OnInit, OnDestroy {
   readonly columns: { key: SortKey; label: string; css: string }[] = [
     { key: 'name', label: 'Назва', css: '' },
     { key: 'size', label: 'Розмір', css: 'w-24 text-right' },
-    { key: 'modified', label: 'Змінено', css: 'hidden w-48 sm:table-cell' }
+    { key: 'modified', label: 'Змінено', css: 'hidden w-48 pl-6 sm:table-cell' }
   ];
   readonly sorted = computed(() => {
     const { key, down } = this.sort();
@@ -419,6 +480,7 @@ export class FileManagerComponent implements OnInit, OnDestroy {
     if (entry) void this.selectEntry(entry);
   }
   togglePick(entry: Entry) {
+    this.pickAnchor = entry.name;
     this.picked.update(names => {
       const next = new Set(names);
       if (!next.delete(entry.name)) next.add(entry.name);
@@ -428,15 +490,26 @@ export class FileManagerComponent implements OnInit, OnDestroy {
   pickAll() { this.picked.set(new Set(this.visible().map(entry => entry.name))); }
   /** A menu opened on one of several selected entries acts on the whole selection. */
   targetsOf(entry: Entry): Entry[] { return this.picked().has(entry.name) ? this.pickedEntries() : [entry]; }
+  totalSize(entries: Entry[]) { return this.files(entries).reduce((sum, entry) => sum + entry.size, 0); }
+  kindOf(name: string) {
+    const ext = this.extension(name);
+    return KINDS.find(kind => kind.ext.includes(ext)) ?? (DOCUMENT_EXTENSIONS.has(ext) ? DOCUMENT_KIND : OTHER_KIND);
+  }
   files(entries: Entry[]) { return entries.filter(entry => !entry.directory); }
   allWritable(entries: Entry[]) { return entries.every(entry => entry.writable); }
   names(entries: Entry[]) { return entries.map(entry => entry.name).join(', '); }
   isActive(entry: Entry) { return this.view() === 'files' ? this.picked().has(entry.name) : this.selected() === entry; }
   isMarked(entry: Entry) { return this.picked().has(entry.name) || this.selected() === entry; }
-  activate(entry: Entry) {
-    if (entry.directory) void this.navigate(this.scope(), this.child(entry.name));
-    else if (this.view() === 'files') this.togglePick(entry);
-    else void this.selectEntry(entry);
+  /** As in a desktop file manager: Ctrl adds one entry, Shift selects up to it; a plain click opens. */
+  activate(entry: Entry, event: MouseEvent) {
+    if (event.shiftKey) {
+      const names = this.visible().map(item => item.name);
+      const [from, to] = [Math.max(0, names.indexOf(this.pickAnchor)), names.indexOf(entry.name)].sort((a, b) => a - b);
+      this.picked.set(new Set(names.slice(from, to + 1)));
+    } else if (event.ctrlKey || event.metaKey) this.togglePick(entry);
+    else if (entry.directory) void this.navigate(this.scope(), this.child(entry.name));
+    else if (this.view() === 'files') { this.pickAnchor = entry.name; this.picked.set(new Set([entry.name])); }
+    else { this.pickAnchor = entry.name; void this.selectEntry(entry); }
   }
   ngOnInit() {
     this.route.queryParamMap.pipe(takeUntilDestroyed(this.destroyRef)).subscribe(params => {

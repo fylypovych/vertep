@@ -114,3 +114,20 @@ test('images above 2 MiB have a thumbnail and selected files are downloaded toge
   await panel.getByTestId('media-selection').getByRole('button', { name: 'Скачати' }).click();
   await expect.poll(() => names.sort()).toEqual(['a.png', 'c.png']);
 });
+
+test('a click selects one file, Ctrl adds and Shift selects a range; Ctrl does not open a folder', async ({ page }) => {
+  const { panel } = await open(page, 'files');
+  const item = (name: string) => panel.getByTestId('media-entry-' + name);
+  const selection = panel.getByTestId('media-selection');
+  await item('a.png').click();
+  await item('b.png').click();
+  await expect(selection).toContainText('Вибрано: 1');
+  await item('folder').click({ modifiers: ['Control'] });
+  await expect(selection).toContainText('Вибрано: 2');
+  await item('a.pdf').click();
+  await item('b.pdf').click({ modifiers: ['Shift'] }); // sorted: a.pdf, a.png, b.pdf
+  await expect(selection).toContainText('Вибрано: 3');
+  await expect(panel.getByTestId('media-status')).toContainText('6.3 MB');
+  await selection.getByRole('button', { name: 'Зняти виділення' }).click();
+  await expect(selection).toHaveCount(0);
+});

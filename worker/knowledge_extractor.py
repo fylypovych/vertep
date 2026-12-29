@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import textwrap
 import unicodedata
 import pyexpat
 import xml.etree.ElementTree as ET
@@ -46,6 +47,7 @@ _SAFETY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 MAX_SOURCE_BYTES = 50 * 1024 * 1024  # 50 MB
+PDF_TIMEOUT_SECONDS = 1800
 MAX_DOCX_UNCOMPRESSED_BYTES = 20 * 1024 * 1024  # Billion-laughs / zip-bomb guard
 
 
@@ -153,6 +155,24 @@ def _run_tesseract_ocr(image_or_pdf: bytes, language: str = "ukr+eng") -> tuple[
         return proc.stdout, 0.85
 
 
+def pdf_text_pages(path: Path) -> list[dict[str, Any]]:
+    """Text of every page, read by poppler's pdftotext (installed in the Worker image)."""
+    proc = subprocess.run(["pdftotext", "-enc", "UTF-8", str(path), "-"],
+                          capture_output=True, timeout=PDF_TIMEOUT_SECONDS, check=False)
+    if proc.returncode != 0:
+        reason = proc.stderr.decode("utf-8", errors="replace").strip()[-300:]
+        raise ValueError(f"PDF cannot be read (damaged or password-protected): {reason}")
+    # Every page ends with a form feed, so the last piece is empty.
+    pages = proc.stdout.decode("utf-8", errors="replace").split("\f")[:-1]
+    return [{"page_number": number, "text": text, "ocr_used": False, "ocr_confidence": None}
+            for number, text in enumerate(pages, 1)]
+
+
+def pages_markdown(pages: list[dict[str, Any]]) -> str:
+    return "\n\n".join(f"## Сторінка {page['page_number']}\n\n"
+                       f"{sanitize_text(page['text']) or '*(на сторінці немає тексту)*'}" for page in pages) + "\n"
+
+
 def _extract_pdf_pages(
     data: bytes,
     *,
@@ -160,50 +180,13 @@ def _extract_pdf_pages(
     ocr_language: str = "ukr+eng",
     ocr_runner: Callable[[bytes, str], tuple[str, float]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Fallback PDF extraction chain (pypdf -> pdftotext) + optional OCR for scanned pages."""
+    """PDF text extraction + optional OCR for scanned pages."""
     if not data.startswith(b"%PDF-"):
         raise ValueError("Invalid PDF signature")
-    pages: list[dict[str, Any]] = []
-    # 1. Try pypdf if available in environment.
-    try:
-        import pypdf  # type: ignore
-        reader = pypdf.PdfReader(io.BytesIO(data))
-        if reader.is_encrypted:
-            raise ValueError("Encrypted PDF is not supported")
-        for idx, page in enumerate(reader.pages, 1):
-            text = page.extract_text() or ""
-            pages.append({"page_number": idx, "text": text, "ocr_used": False, "ocr_confidence": None})
-    except ImportError:
-        pages = []
-    except ValueError:
-        raise
-    except Exception as error:
-        raise ValueError(f"Corrupted PDF: {error}") from error
-
-    # 2. Fallback to pdftotext subprocess if pypdf was not installed.
-    if not pages and shutil.which("pdftotext"):
-        with tempfile.TemporaryDirectory(prefix="vertep-pdf-") as tmp:
-            pdf_path = Path(tmp) / "doc.pdf"
-            pdf_path.write_bytes(data)
-            proc = subprocess.run(
-                ["pdftotext", str(pdf_path), "-"],
-                capture_output=True,
-                text=True,
-                timeout=60,
-                check=False,
-            )
-            if proc.returncode == 0:
-                for idx, chunk in enumerate(proc.stdout.split("\f"), 1):
-                    if chunk.strip() or idx == 1:
-                        pages.append({"page_number": idx, "text": chunk, "ocr_used": False, "ocr_confidence": None})
-
-    # 3. Minimal deterministic fallback for simple text-stream PDFs when neither pypdf nor pdftotext is installed.
-    if not pages:
-        raw_latin = data.decode("latin-1", errors="ignore")
-        # Extract literal strings inside PDF BT...ET blocks (simple uncompressed PDF streams).
-        literals = re.findall(r"\(([^()]{2,})\)", raw_latin)
-        text = "\n".join(literals)
-        pages = [{"page_number": 1, "text": text, "ocr_used": False, "ocr_confidence": None}]
+    with tempfile.TemporaryDirectory(prefix="vertep-pdf-") as tmp:
+        pdf_path = Path(tmp) / "doc.pdf"
+        pdf_path.write_bytes(data)
+        pages = pdf_text_pages(pdf_path)
 
     # Optional OCR for image-only / scanned pages (no extracted text).
     if enable_ocr:
@@ -233,7 +216,9 @@ def chunk_pages(
         cleaned = sanitize_text(str(page.get("text") or ""))
         if not cleaned:
             continue
-        paragraphs = [p.strip() for p in cleaned.split("\n\n") if p.strip()]
+        # A PDF page often has no blank lines: without the split it would be one huge fragment.
+        paragraphs = [part for p in cleaned.split("\n\n") if p.strip()
+                      for part in ([p.strip()] if len(p) <= max_chars else textwrap.wrap(p, max_chars))]
         buffer = ""
         for para in paragraphs:
             heading = re.match(r"^#{1,4}\s+(.+)$", para)
@@ -313,8 +298,20 @@ def extract_document(
     else:
         raise ValueError(f"Unsupported source_type: {source_type}")
 
+    return _extraction(pages, source_sha256=hashlib.sha256(raw_bytes).hexdigest(), kind=kind,
+                       language=language, max_chars=max_chars)
+
+
+def extract_pdf_file(path: Path, *, sha256: str, language: str = "uk") -> dict[str, Any]:
+    """A downloaded book: its fragments plus the readable Markdown CORE keeps instead of the PDF."""
+    pages = pdf_text_pages(path)
+    return {**_extraction(pages, source_sha256=sha256, kind="pdf", language=language, max_chars=800),
+            "markdown": pages_markdown(pages)}
+
+
+def _extraction(pages: list[dict[str, Any]], *, source_sha256: str, kind: str, language: str,
+                max_chars: int) -> dict[str, Any]:
     chunks = chunk_pages(pages, max_chars=max_chars)
-    source_sha256 = hashlib.sha256(raw_bytes).hexdigest()
     return {
         "source_sha256": source_sha256,
         "source_type": kind,

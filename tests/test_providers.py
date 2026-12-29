@@ -152,3 +152,21 @@ def test_request_limit_defaults_to_256_mb_and_is_saved_by_the_administrator(tmp_
     for bad in (0, 257, "64", True, 1.5):
         with pytest.raises(ValueError):
             limit.save_request_limit(bad)
+
+
+def test_file_limits_are_saved_and_always_fit_the_request(tmp_path, monkeypatch):
+    import core.request_limit as limit
+    monkeypatch.setattr(limit, "config_root", lambda: tmp_path)
+    monkeypatch.delenv("MAX_REQUEST_BYTES", raising=False)
+    monkeypatch.setattr(limit, "_cached", None)
+    assert (limit.max_file_bytes(), limit.max_knowledge_bytes()) == (100 * limit.MB, 25 * limit.MB)
+    limit.save_request_limit(256, {"max_file_mb": 250, "max_knowledge_mb": 50})
+    assert (limit.max_file_bytes(), limit.max_knowledge_bytes()) == (250 * limit.MB, 50 * limit.MB)
+    for files in ({"max_file_mb": 251}, {"max_knowledge_mb": 51}, {"max_knowledge_mb": None}, {"max_file_mb": True}):
+        with pytest.raises(ValueError):
+            limit.save_request_limit(256, files)
+    with pytest.raises(ValueError, match="не вміститься"):
+        limit.save_request_limit(64, {"max_knowledge_mb": 50})  # base64 of 50 MB needs 67 MB
+    assert limit.save_request_limit(41)["max_file_mb"] == 40  # an old client: saved values are kept, but fit
+    assert limit.max_knowledge_bytes() == 30 * limit.MB
+    assert limit.save_request_limit(256)["max_file_mb"] == 250

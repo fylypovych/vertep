@@ -159,6 +159,15 @@ def _ready_instance(registry, module_id: str, node_id: str | None = None):
     return None
 
 
+def _call_timeout(body: object) -> int:
+    if isinstance(body, dict):
+        if "data_base64" in body:
+            return 60  # the module stores the file through CORE before it answers
+        if "chunks" in body:
+            return 600  # a whole book: thousands of fragments, several statements each
+    return 10
+
+
 def call_module(module_id: str, method: str, route: str, params: dict | None = None,
                 json_body: object | None = None,
                 extra_headers: dict[str, str] | None = None,
@@ -180,7 +189,8 @@ def call_module(module_id: str, method: str, route: str, params: dict | None = N
                "x-vertep-caller": "core"}
     if extra_headers:
         headers.update(extra_headers)
-    response = httpx.request(method, f"{instance.endpoint}{route}", params=params, json=json_body, timeout=10,
+    response = httpx.request(method, f"{instance.endpoint}{route}", params=params, json=json_body,
+                             timeout=_call_timeout(json_body),
                              headers=headers)
     audit("module.core_call", "allowed", module=module_id, path=route, status=response.status_code)
     if raw:

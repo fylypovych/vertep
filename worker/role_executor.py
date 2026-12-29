@@ -1039,10 +1039,36 @@ def execute_lipsync(task: dict) -> list[dict]:
     return [artifact]
 
 
+def _download_book(task: dict, destination: Path) -> None:
+    """Stream the PDF to disk: it can be hundreds of MB."""
+    from worker.enrollment import core_client_tls_options
+    base = _core_base_url()
+    node_name = str(os.getenv("NODE_NAME") or os.getenv("WORKER_NAME") or "")
+    digest = hashlib.sha256()
+    url = f"{base}/api/tasks/{task['task_id']}/inputs/{task['pdf']['name']}"
+    with httpx.Client(timeout=httpx.Timeout(60.0, read=600.0), **core_client_tls_options(base)) as client, \
+            client.stream("GET", url, headers=_worker_auth_headers(node_name)) as response:
+        if response.status_code != 200:
+            raise RuntimeError(f"CORE refused to deliver the PDF: HTTP {response.status_code}")
+        with destination.open("wb") as target:
+            for chunk in response.iter_bytes(1024 * 1024):
+                digest.update(chunk)
+                target.write(chunk)
+    if digest.hexdigest() != task["pdf"]["sha256"]:
+        raise RuntimeError("Delivered PDF does not match its digest")
+
+
 def execute_knowledge_extract(task: dict) -> list[dict]:
     """Deterministic document extraction, sanitization, and optional OCR on CPU Worker (#506 K2)."""
-    from worker.knowledge_extractor import extract_from_task
-    result = extract_from_task(task)
+    from worker.knowledge_extractor import extract_from_task, extract_pdf_file
+    if task.get("pdf"):
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix="vertep-pdf-") as folder:
+            book = Path(folder) / "book.pdf"
+            _download_book(task, book)
+            result = extract_pdf_file(book, sha256=task["pdf"]["sha256"], language=task["language"])
+    else:
+        result = extract_from_task(task)
     payload = json.dumps(result, ensure_ascii=False).encode("utf-8")
     return [_artifact("knowledge_extract.json", "knowledge_extract", payload)]
 

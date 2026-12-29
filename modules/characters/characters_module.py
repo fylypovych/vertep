@@ -519,7 +519,9 @@ class Handler(BaseHTTPRequestHandler):
                 if not _brand_in_caller_scope(self.headers, brand_id):
                     return self._send(403, {"error": "brand access required"})
                 return self._handle_knowledge_post(parts, brand_id, self._read_body())
-            is_core_item = len(parts) == 4 and parts[2:] == ["knowledge", "items"] and _caller_role(self.headers) == "core"
+            # CORE has no user role: it delivers items, a book read by a Worker and its fragments.
+            is_core_item = _caller_role(self.headers) == "core" and parts[2] == "knowledge" and (
+                parts[3:] in (["items"], ["sources"]) or len(parts) == 6 and parts[3] == "sources" and parts[5] == "chunks")
             if is_core_item:
                 return self._handle_knowledge_post(parts, brand_id, self._read_body())
             if is_incident:

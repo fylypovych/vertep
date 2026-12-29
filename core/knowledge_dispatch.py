@@ -40,7 +40,25 @@ def _active(task_queue) -> int:
     return sum(1 for t in [*task_queue.ready_tasks(), *task_queue.inflight_tasks()] if is_extract_task(t))
 
 
+def pdf_tasks() -> list[dict]:
+    from .state import task_queue
+    return [task for task in [*task_queue.ready_tasks(), *task_queue.inflight_tasks()]
+            if is_extract_task(task) and task.get("pdf")]
+
+
+def enqueue_pdf(character_id: str, brand_id: str, pdf: dict) -> str:
+    """The Worker downloads the file: a book of hundreds of MB does not fit into the queue."""
+    return _enqueue({"character_id": character_id, "brand_id": brand_id, "source_id": None, "pdf": pdf,
+                     "source_type": "pdf", "language": "uk"})
+
+
 def enqueue(meta: dict, *, data_base64: str, source_type: str, language: str = "uk") -> str:
+    return _enqueue({"data_base64": data_base64, "source_type": source_type, "language": language,
+                     "character_id": meta["character_id"], "brand_id": meta["brand_id"],
+                     "source_id": meta["source_id"]})
+
+
+def _enqueue(fields: dict) -> str:
     from .state import store, task_queue
     from .system_state import dispatch_allowed
 
@@ -51,9 +69,7 @@ def enqueue(meta: dict, *, data_base64: str, source_type: str, language: str = "
     if _active(task_queue) >= MAX_ACTIVE:
         raise ExtractionNotQueued("knowledge extraction is busy")
     task = {"task_id": f"knowledge-extract-{uuid.uuid4().hex}", "job_id": JOB_ID, "kind": TASK_KIND,
-            "task": TASK_KIND, "priority": 9, "min_vram_mb": 0, "workflow": "",
-            "data_base64": data_base64, "source_type": source_type, "language": language,
-            "character_id": meta["character_id"], "brand_id": meta["brand_id"], "source_id": meta["source_id"]}
+            "task": TASK_KIND, "priority": 9, "min_vram_mb": 0, "workflow": "", **fields}
     task_queue.enqueue(task)
     return task["task_id"]
 
@@ -72,9 +88,12 @@ def finish(task_id: str, node_name: str, *, success: bool, artifacts: list):
     task = task_queue.find(task_id)
     if not is_extract_task(task) or not owned_by(task_id, node_name):
         return None
+    if task.get("pdf"):
+        from . import pdf_knowledge
+        pdf_knowledge.saving(task_id, task)  # before ack: the person must not see it vanish
     task_queue.ack(task_id)
     voice_dispatch.release_worker(node_name, task_id)
-    meta = {key: task[key] for key in ("character_id", "brand_id", "source_id")}
+    meta = {key: task[key] for key in ("character_id", "brand_id", "source_id", "pdf") if key in task}
     return meta, (parse_result(artifacts) if success else None)
 
 
@@ -83,6 +102,9 @@ def expired(task: dict) -> None:
     from .state import store, task_queue
     task_queue.discard(task["task_id"])
     logger.warning("Knowledge extraction lease expired: source_id=%s", task.get("source_id"))
+    if task.get("pdf"):
+        from . import pdf_knowledge
+        pdf_knowledge.fail(task["task_id"], task, pdf_knowledge.TIMED_OUT)
     for worker in list(store.workers.values()):
         if worker.get("current_task") == task["task_id"]:
             voice_dispatch.release_worker(worker["node_name"], task["task_id"])

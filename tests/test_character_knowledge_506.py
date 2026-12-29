@@ -388,6 +388,8 @@ def test_k2_worker_extraction_formats_sanitization_injection_and_ukrainian_ocr(m
     # 5. Scanned PDF + Ukrainian OCR with injectable runner and CER check (< 5%)
     expected_ukr = "Старовинний вертеп на Поділлі збирав глядачів щозими біля теплої печі."
     fake_scanned_pdf = b"%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\n%%EOF\n"
+    monkeypatch.setattr(knowledge_extractor, "pdf_text_pages",
+                        lambda path: [{"page_number": 1, "text": "", "ocr_used": False, "ocr_confidence": None}])
     res_ocr = extract_document(
         data=fake_scanned_pdf,
         source_type="pdf",
@@ -1594,3 +1596,28 @@ def test_651_cross_brand_managed_knowledge_requires_reciprocal_policy(knowledge_
     assert defend() == (200, {"allowed": True})
     assert _mod_call(env, "POST", "/characters/owner/managed-files?brand_id=brand-b",
                      role="moderator", brands="brand-b", body={"kind": "references", "action": "access"})[0] == 403
+
+
+def test_pdf_book_ends_as_markdown_file_and_character_items(knowledge_env):
+    """The real Characters module accepts what CORE makes of a PDF, twice without duplicates."""
+    from core import pdf_knowledge
+    env = knowledge_env
+    assert _mod_call(env, "POST", "/characters?brand_id=brand01", body=complete_profile("pdf_hero", "Герой"))[0] == 201
+    pages = [{"page_number": 1, "text": "Перша сторінка книги про вертеп."}, {"page_number": 2, "text": ""},
+             {"page_number": 3, "text": "Третя сторінка книги."}]
+    task = {"character_id": "pdf_hero", "brand_id": "brand01", "pdf": {
+        "name": "knowledge-" + "a" * 32 + ".pdf", "title": "Книга", "filename": "book.pdf", "actor": "olena",
+        "rights_status": "owned", "canon": False}}
+    extraction = {**knowledge_extractor._extraction(pages, source_sha256="0" * 64, kind="pdf", language="uk", max_chars=800),
+                  "markdown": knowledge_extractor.pages_markdown(pages)}
+    for _ in range(2):
+        pdf_knowledge.complete("t1", task, extraction)
+        assert pdf_knowledge.conversions("pdf_hero", "brand01") == []
+    status, sources = _mod_call(env, "GET", "/characters/pdf_hero/knowledge/sources?brand_id=brand01")
+    (source,) = sources
+    assert status == 200 and source["source_type"] == "markdown" and source["page_count"] == 3
+    assert source["origin"] == "book.pdf"
+    text = (env["shared_root"] / source["file_path"]).read_text(encoding="utf-8")
+    assert source["file_path"].endswith(".md") and "## Сторінка 3\n\nТретя сторінка книги." in text
+    items = _mod_call(env, "GET", "/characters/pdf_hero/knowledge/items?brand_id=brand01&layer=knowledge")[1]
+    assert sorted(item["page_number"] for item in items) == [1, 3]

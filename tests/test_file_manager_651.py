@@ -140,3 +140,20 @@ def test_managed_files_delegate_and_filter_knowledge(api, monkeypatch):
     assert client.post("/api/files/mkdir", json={"path": "knowledge/hero/nested"}, auth=auth).status_code == 409
     assert client.post("/api/files/upload", params={"path": "knowledge/private/document.txt"}, files={"file": ("doc.txt", b"new")}, auth=auth).status_code == 403
     assert "data_base64" not in audit.read_text()
+
+
+def test_upload_obeys_the_administrators_file_limit(api, monkeypatch):
+    from core import request_limit
+    client, share, _ = api
+    auth = ("admin", "Admin-pass-9")
+    monkeypatch.setattr(request_limit, "_cached", None)
+
+    def send():
+        return client.post("/api/files/upload", params={"path": "inbox/big.bin"},
+                           files={"file": ("big.bin", b"x" * (request_limit.MB + 1))}, auth=auth).status_code
+
+    limits = {"max_request_mb": 256, "max_file_mb": 1, "max_knowledge_mb": 25}
+    assert client.put("/api/settings/request-limit", json=limits, auth=auth).status_code == 200
+    assert send() == 413 and not (share / "inbox/big.bin").exists()
+    saved = client.put("/api/settings/request-limit", json={**limits, "max_file_mb": 2}, auth=auth).json()
+    assert saved["max_file_mb"] == 2 and send() == 200

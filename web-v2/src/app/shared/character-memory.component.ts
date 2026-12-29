@@ -1,16 +1,17 @@
-import { ChangeDetectionStrategy, Component, Input, OnChanges, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, Input, OnChanges, OnDestroy, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { concatMap, finalize, from, Observable } from 'rxjs';
 import { TPipe } from '../core/i18n/t.pipe';
-import { AcquiredMemory, KnowledgeItem, KnowledgeSource, ModuleCharacter, ResourcesApiService } from '../core/api/resources.api';
+import { AcquiredMemory, KnowledgeItem, KnowledgeSource, ModuleCharacter, PdfConversion, ResourcesApiService } from '../core/api/resources.api';
+import { SettingsApiService } from '../core/api/settings.api';
+import { I18nService } from '../core/i18n/i18n.service';
 import { ConfirmService } from '../core/services/confirm.service';
 import { PolicyService } from '../core/services/policy.service';
 
-const SOURCE_TYPES: Record<string, string> = { txt: 'text', md: 'markdown', pdf: 'pdf', docx: 'docx', html: 'html' };
+const SOURCE_TYPES: Record<string, string> = { txt: 'text', md: 'markdown', docx: 'docx', html: 'html' };
+const POLL_MS = 3000;
 const VERIFIED = ['owned', 'licensed', 'public_domain'];
 const CONTENT_LIMIT = 200;
-const UPLOAD_LIMIT = 25 * 1024 * 1024;
-const SIZE_MESSAGE = 'Файл порожній або більший за 25 МБ. Зменште його чи розділіть на частини.';
 /** Rejected and removed records are not waiting for approval. */
 const CLOSED = ['blocked', 'revoked', 'deleted'];
 
@@ -37,6 +38,13 @@ const CLOSED = ['blocked', 'revoked', 'deleted'];
         <div class="min-w-0 space-y-3 rounded-xl border border-border bg-card p-4 xl:col-span-2" data-testid="memory-knowledge">
           <h4 class="text-sm font-medium">{{ 'Знання' | t }}</h4>
           <p class="text-xs text-muted-foreground">{{ 'Книги й документи, якими персонаж користується як довідкою. Це не факти.' | t }}</p>
+          @for (c of conversions(); track c.task_id) {
+            <div class="break-words rounded-lg border border-border bg-secondary/30 p-3 text-sm" role="status" data-testid="memory-conversion">
+              <div class="font-medium">{{ c.title }} <span class="text-xs text-muted-foreground">PDF</span></div>
+              @if (c.status === 'failed') { <div class="text-xs text-destructive">{{ c.error | t }}</div> }
+              @else { <div class="text-xs text-muted-foreground">{{ 'Обробляється: текст з PDF з’явиться тут, сам PDF буде видалено' | t }}</div> }
+            </div>
+          }
           @for (s of sources(); track $index) {
             <div class="break-words rounded-lg border border-border bg-secondary/30 p-3 text-sm" data-testid="memory-source">
               <div class="font-medium">{{ s.title }} <span class="text-xs text-muted-foreground">{{ s.source_type }}</span></div>
@@ -78,6 +86,7 @@ const CLOSED = ['blocked', 'revoked', 'deleted'];
           <p id="memory-rights-hint" class="text-xs text-muted-foreground" data-testid="memory-rights-hint">
             @for (item of rightsOptions; track item.id) { @if (item.id === rights) { {{ item.hint | t }} } }
           </p>
+          <p class="text-xs text-muted-foreground">{{ 'З PDF зберігається лише текст, сам файл після обробки видаляється.' | t }}</p>
           @if (canManageSources()) {
           <button type="button" class="rounded-md border border-border px-3 py-1 text-sm" [disabled]="linkBusy()" (click)="showLinkPicker()" data-testid="memory-link-picker">{{ 'Підключити наявну книгу' | t }}</button>
           @if (linkPicker()) {
@@ -149,12 +158,17 @@ const CLOSED = ['blocked', 'revoked', 'deleted'];
     </section>
   `,
 })
-export class CharacterMemoryComponent implements OnChanges {
+export class CharacterMemoryComponent implements OnChanges, OnDestroy {
   @Input({ required: true }) characterId!: string;
   @Input() brandId = '';
   readonly api = inject(ResourcesApiService);
   private confirm = inject(ConfirmService);
   private policy = inject(PolicyService);
+  private i18n = inject(I18nService);
+  private readonly limitMb = signal(25);
+  private readonly pdfLimitMb = signal(100);
+  readonly conversions = signal<PdfConversion[]>([]);
+  private pollTimer?: ReturnType<typeof setTimeout>;
   readonly sources = signal<KnowledgeSource[]>([]);
   readonly canon = signal<KnowledgeItem[]>([]);
   readonly acquired = signal<AcquiredMemory[]>([]);
@@ -173,7 +187,16 @@ export class CharacterMemoryComponent implements OnChanges {
   title = '';
   rights = 'owned';
 
-  ngOnChanges(): void { this.pickerGeneration++; this.linkPicker.set(false); this.linkBusy.set(false); this.load(); }
+  constructor() {
+    inject(SettingsApiService).requestLimitSettings().subscribe({
+      next: value => { this.limitMb.set(value.max_knowledge_mb ?? 25); this.pdfLimitMb.set(value.max_file_mb ?? 100); },
+      error: () => undefined, // the server still checks the size
+    });
+  }
+
+  ngOnChanges(): void { this.pickerGeneration++; this.linkPicker.set(false); this.linkBusy.set(false); this.conversions.set([]); this.load(); }
+  ngOnDestroy(): void { clearTimeout(this.pollTimer); this.pollTimer = undefined; this.destroyed = true; }
+  private destroyed = false;
   readonly rightsOptions = [
     { id: 'licensed', label: 'Канон',
       hint: 'Офіційний матеріал, на який ви маєте дозвіл або ліцензію. Після обробки його фрагменти з’являться в розділі «Канон» і діятимуть після погодження.' },
@@ -192,15 +215,39 @@ export class CharacterMemoryComponent implements OnChanges {
     this.guard(this.api.moduleCharacterKnowledgeSources(this.characterId, this.brandId), v => this.sources.set(v ?? []));
     this.guard(this.api.moduleCharacterCanon(this.characterId, this.brandId), v => this.canon.set((v ?? []).filter(i => !CLOSED.includes(i.status))));
     this.guard(this.api.moduleCharacterAcquired(this.characterId, this.brandId), v => this.acquired.set(v ?? []));
+    this.pollConversions();
+  }
+
+  /** While a PDF is being read, look again; when one is done, show its new source. */
+  private pollConversions(): void {
+    clearTimeout(this.pollTimer);
+    const target = this.characterId;
+    const again = () => { if (!this.destroyed) this.pollTimer = setTimeout(() => this.pollConversions(), POLL_MS); };
+    this.api.characterPdfConversions(target, this.brandId).subscribe({
+      next: value => {
+        if (this.destroyed || target !== this.characterId) return;
+        const items = value ?? [];
+        const done = this.conversions().some(old => old.status === 'processing' && !items.some(i => i.task_id === old.task_id));
+        this.conversions.set(items);
+        if (done) this.load();
+        else if (items.some(i => i.status === 'processing')) again();
+      },
+      error: () => { if (target === this.characterId && this.conversions().some(i => i.status === 'processing')) again(); },
+    });
   }
 
   private guard<T>(req: Observable<T>, ok: (v: T) => void): void {
     req.subscribe({ next: ok, error: (e: { status?: number }) => this.fail(e) });
   }
 
+  private sizeMessage(limit: number): string {
+    const t = (text: string) => this.i18n.t(text);
+    return `${t('Файл порожній або більший за')} ${limit} ${t('МБ')}. ${t('Зменште його чи розділіть на частини.')}`;
+  }
+
   private fail(e: { status?: number }): void {
     if (e.status === 404 || e.status === 503) this.unavailable.set(true);
-    else this.message.set(e.status === 413 ? SIZE_MESSAGE : 'Не вдалося виконати дію з пам\'яттю');
+    else this.message.set(e.status === 413 ? this.sizeMessage(this.limitMb()) : 'Не вдалося виконати дію з пам\'яттю');
   }
 
   act(req: Observable<unknown>): void {
@@ -321,8 +368,9 @@ export class CharacterMemoryComponent implements OnChanges {
     input.value = '';
     const ext = file?.name.split('.').pop()?.toLowerCase() ?? '';
     if (!file) return;
+    if (ext === 'pdf') { this.uploadPdf(file); return; }
     if (!SOURCE_TYPES[ext]) { this.message.set('Непідтримуваний тип файлу'); return; }
-    if (!file.size || file.size > UPLOAD_LIMIT) { this.message.set(SIZE_MESSAGE); return; }
+    if (!file.size || file.size > this.limitMb() * 1024 * 1024) { this.message.set(this.sizeMessage(this.limitMb())); return; }
     const reader = new FileReader();
     reader.onload = () => {
       this.uploading.set(true);
@@ -338,5 +386,24 @@ export class CharacterMemoryComponent implements OnChanges {
       });
     };
     reader.readAsDataURL(file);
+  }
+
+  private uploadPdf(file: File): void {
+    const limit = this.pdfLimitMb();
+    if (!file.size || file.size > limit * 1024 * 1024) { this.message.set(this.sizeMessage(limit)); return; }
+    const form = new FormData();
+    form.append('title', (this.title.trim() || file.name.replace(/\.pdf$/i, '')).slice(0, 200));
+    form.append('rights_status', this.rights);
+    form.append('canon', String(this.rights === 'licensed'));
+    form.append('file', file);
+    this.uploading.set(true);
+    this.message.set('');
+    this.api.characterPdfUpload(this.characterId, form, this.brandId).subscribe({
+      next: () => { this.uploading.set(false); this.title = ''; this.load(); },
+      error: (e: { status?: number; message?: string }) => {
+        this.uploading.set(false);
+        this.message.set(e.status === 413 ? this.sizeMessage(limit) : e.message || 'Не вдалося виконати дію з пам\'яттю');
+      },
+    });
   }
 }

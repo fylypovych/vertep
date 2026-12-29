@@ -10,7 +10,8 @@ import hashlib
 import re
 from pathlib import Path
 
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
+from starlette.background import BackgroundTask
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 from ..knowledge_context import (
@@ -751,6 +752,19 @@ def task_input(task_id: str, reference: str, request: Request):
     node_name = request.headers.get("x-vertep-node", "")
     if not node_name or not _valid_worker_request(node_name, request):
         raise HTTPException(401, "Token is not valid for this worker")
+    book = task_queue.find(task_id)
+    if knowledge_dispatch.is_extract_task(book) and book.get("pdf"):
+        if not knowledge_dispatch.owned_by(task_id, node_name) or not task_queue.inflight_active(task_id):
+            raise HTTPException(409, "Task is not owned by this worker")
+        if reference != book["pdf"]["name"]:
+            raise HTTPException(403, "Input is not approved for this attempt")
+        from ..pdf_knowledge import open_source
+        try:
+            handle = open_source(reference)
+        except OSError:
+            raise HTTPException(404, "Input is not available for delivery") from None
+        return StreamingResponse(iter(lambda: handle.read(1024 * 1024), b""), media_type="application/pdf",
+                                 background=BackgroundTask(handle.close))
     job = next((item for item in store.jobs.values()
                if task_id in item.assembly_task_ids), None)
     publish_job = next((item for item in store.jobs.values()
@@ -963,7 +977,10 @@ def task_result(result: TaskResult, request: Request):
                                          artifacts=result.artifacts)
         if done is None:
             raise HTTPException(409, "Knowledge extraction is no longer awaited")
-        if done[1] is None:
+        if done[0].get("pdf"):
+            from ..pdf_knowledge import complete
+            threading.Thread(target=complete, args=(result.task_id, *done), daemon=True).start()
+        elif done[1] is None:
             logger.warning("Knowledge extraction failed: source_id=%s", done[0]["source_id"])
         else:  # ingest calls the module over HTTP: keep it out of the result lock
             from ..module.knowledge_extraction import ingest

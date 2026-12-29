@@ -81,7 +81,7 @@ def _core(method: str, path: str, body: dict | None = None) -> dict:
         data=json.dumps(body).encode() if body is not None else None,
         headers={"x-vertep-module-token": TOKEN, "content-type": "application/json"},
     )
-    with urllib.request.urlopen(request, timeout=10) as response:
+    with urllib.request.urlopen(request, timeout=60 if body and "data_base64" in body else 10) as response:
         return json.loads(response.read())
 
 

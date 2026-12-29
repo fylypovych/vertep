@@ -14,7 +14,6 @@ import stat
 from pathlib import Path
 from typing import BinaryIO
 
-MAX_FILE_BYTES = 100 * 1024 * 1024
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
 
@@ -131,7 +130,7 @@ def _rename_no_replace(src_fd: int, source: str, dest_fd: int, destination: str)
 
 
 def upload(root: Path, names: tuple[str, ...], source: BinaryIO, tmp_root: Path,
-           limit: int = MAX_FILE_BYTES, *, overwrite: bool = True) -> dict:
+           limit: int, *, overwrite: bool = True) -> dict:
     _checked(names)
     if not names:
         raise ValueError("File required")
