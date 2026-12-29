@@ -364,16 +364,28 @@ def test_long_page_without_blank_lines_is_split_into_fragments():
     assert {c["page_number"] for c in chunks} == {7}
 
 
-def test_pdftotext_pages_and_errors(monkeypatch, tmp_path):
+def test_pdftotext_pages_errors_and_bounds(monkeypatch, tmp_path):
+    """A stand-in pdftotext under the real prlimit: the kernel stops a PDF that unpacks endlessly."""
     from worker import knowledge_extractor as ke
-    out = SimpleNamespace(returncode=0, stdout="Перша\f\fТретя\f".encode(), stderr=b"")
-    monkeypatch.setattr(ke.subprocess, "run", lambda *a, **k: out)
-    result = ke.extract_pdf_file(tmp_path / "x.pdf", sha256="s")
+    tool = tmp_path / "pdftotext"
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+
+    def extract(script):
+        tool.write_text("#!/bin/sh\nfor out; do :; done\n" + script, encoding="utf-8")
+        tool.chmod(0o755)
+        return ke.extract_pdf_file(tmp_path / "x.pdf", sha256="s")
+
+    result = extract("printf 'Перша\\f\\fТретя\\f' > \"$out\"")
     assert result["page_count"] == 3 and [c["page_number"] for c in result["chunks"]] == [1, 3]
     assert "## Сторінка 2\n\n*(на сторінці немає тексту)*" in result["markdown"]
-    out.returncode, out.stderr = 1, b"Incorrect password"
     with pytest.raises(ValueError, match="password"):
-        ke.extract_pdf_file(tmp_path / "x.pdf", sha256="s")
+        extract("echo 'Incorrect password' >&2; exit 1")
+    monkeypatch.setattr(ke, "MAX_PDF_TEXT_BYTES", 64 * 1024)
+    with pytest.raises(ValueError, match="size limit"):
+        extract("exec cat /dev/zero > \"$out\"")
+    monkeypatch.setattr(ke, "MAX_PDF_PAGES", 2)
+    with pytest.raises(ValueError, match="too many pages"):
+        extract("printf '\\f\\f\\f' > \"$out\"")
 
 
 def test_worker_downloads_the_book_and_verifies_it(monkeypatch, tmp_path):

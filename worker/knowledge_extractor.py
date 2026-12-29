@@ -48,6 +48,10 @@ _SAFETY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 
 MAX_SOURCE_BYTES = 50 * 1024 * 1024  # 50 MB
 PDF_TIMEOUT_SECONDS = 1800
+# A small PDF can unpack into gigabytes. The text travels twice (fragments and Markdown) in a 32 MB result.
+MAX_PDF_TEXT_BYTES = 12 * 1024 * 1024
+MAX_PDF_PAGES = 20_000
+MAX_PDF_MEMORY_BYTES = 2 * 1024 * 1024 * 1024
 MAX_DOCX_UNCOMPRESSED_BYTES = 20 * 1024 * 1024  # Billion-laughs / zip-bomb guard
 
 
@@ -157,13 +161,24 @@ def _run_tesseract_ocr(image_or_pdf: bytes, language: str = "ukr+eng") -> tuple[
 
 def pdf_text_pages(path: Path) -> list[dict[str, Any]]:
     """Text of every page, read by poppler's pdftotext (installed in the Worker image)."""
-    proc = subprocess.run(["pdftotext", "-enc", "UTF-8", str(path), "-"],
-                          capture_output=True, timeout=PDF_TIMEOUT_SECONDS, check=False)
-    if proc.returncode != 0:
-        reason = proc.stderr.decode("utf-8", errors="replace").strip()[-300:]
-        raise ValueError(f"PDF cannot be read (damaged or password-protected): {reason}")
+    with tempfile.TemporaryDirectory(prefix="vertep-text-") as folder:
+        output, errors = Path(folder) / "text", Path(folder) / "errors"
+        with errors.open("wb") as stderr:
+            # prlimit replaces itself with pdftotext, so the kernel stops an oversized output.
+            proc = subprocess.run(["prlimit", f"--fsize={MAX_PDF_TEXT_BYTES}", f"--as={MAX_PDF_MEMORY_BYTES}",
+                                   "pdftotext", "-enc", "UTF-8", str(path), str(output)],
+                                  stdout=subprocess.DEVNULL, stderr=stderr, timeout=PDF_TIMEOUT_SECONDS, check=False)
+        size = output.stat().st_size if output.exists() else 0
+        if size >= MAX_PDF_TEXT_BYTES:
+            raise ValueError("PDF text exceeds size limit")
+        if proc.returncode != 0:
+            reason = errors.read_bytes()[-300:].decode("utf-8", errors="replace").strip()
+            raise ValueError(f"PDF cannot be read (damaged or password-protected): {reason}")
+        data = output.read_bytes() if size else b""
+    if data.count(b"\f") > MAX_PDF_PAGES:
+        raise ValueError("PDF has too many pages")
     # Every page ends with a form feed, so the last piece is empty.
-    pages = proc.stdout.decode("utf-8", errors="replace").split("\f")[:-1]
+    pages = data.decode("utf-8", errors="replace").split("\f")[:-1]
     return [{"page_number": number, "text": text, "ocr_used": False, "ocr_confidence": None}
             for number, text in enumerate(pages, 1)]
 
