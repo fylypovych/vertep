@@ -61,13 +61,13 @@ def start(kind, name, topic, reference=None):
             "task": kind, "kind": KIND, "workflow": f"workflows/{kind}/{name}",
             "workflow_sha256": digest(document["workflow"]), "priority": 5,
             "min_vram_mb": meta.get("min_vram_mb") or 0, "topic": topic[:1000],
-            "translate_to_english": meta.get("translate_to_english", True), "probe_reference": reference}
+            "translate_to_english": meta.get("translate_to_english", True)}
     if worker_for(list(state.store.workers.values()), task) is None:
         raise ValueError("Немає готового вузла, який може виконати цю пробу")
     with _lock:
         if any(p["status"] in {"queued", "running"} for p in _probes.values()):
             raise ValueError("Інша проба ще виконується")
-        _probes[task["task_id"]] = {"task": task, "status": "queued", "created": time.monotonic(),
+        _probes[task["task_id"]] = {"task": task, "reference": reference, "status": "queued", "created": time.monotonic(),
                                    "owner": None, "error": None}
     state.task_queue.enqueue(task)
     # A probe is never silently left in the queue forever.
@@ -115,6 +115,12 @@ def claimed(task_id, node_name):
             state.task_queue.request_cancel(previous, task_id)
         probe.update(status="running", owner=node_name)
         return True
+
+
+def delivery(task):
+    """The probe as its Worker receives it; the queue never holds the uploaded image."""
+    with _lock:
+        return {**task, "probe_reference": _probes[task["task_id"]].get("reference")}
 
 
 def renew(task_id, node_name):

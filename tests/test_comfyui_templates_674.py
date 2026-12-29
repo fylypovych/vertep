@@ -257,3 +257,37 @@ def test_model_download_follows_hugging_face_storage(tmp_path):
     for url in ("https://evilhf.co/file", "https://hf.co.evil.com/file", "http://us.aws.cdn.hf.co/file"):
         with pytest.raises(ValueError):
             _validate_url(url)
+
+
+def test_storyboard_frame_reaches_only_the_assigned_worker(monkeypatch, tmp_path):
+    import base64
+    import json
+    from types import SimpleNamespace as NS
+    from core import workflow_probe, workflows
+    from core.api.job_helpers import scene_tasks
+    raw = b"approved frame"
+    (tmp_path / "job").mkdir()
+    (tmp_path / "job/frame.png").write_bytes(raw)
+    monkeypatch.setattr(scene_tasks, "store", NS(root=tmp_path))
+    monkeypatch.setattr(workflows, "workflow_metadata", lambda _path: {"input_mode": "image_video"})
+    scene = NS(scene_id="s1", index=1, task_id="t1", prompt="p", video_prompt="v", voiceover="", duration=3)
+    artifact = NS(artifact_id="a1", path="frame.png", sha256=hashlib.sha256(raw).hexdigest())
+    job = NS(job_id="job", task_type="video", workflow="workflows/video/v.json", active_storyboard_version=1,
+             storyboards=[NS(version=1, scenes=[NS(scene_id="s1", index=1, image_artifact_id="a1")])],
+             artifacts=[artifact], script=None, active_task_id=None, priority=5, min_vram_mb=0,
+             topic="t", character_id="c")
+    task = scene_tasks._task_for(job, scene)
+    encoded = base64.b64encode(raw).decode()
+    assert task["workflow_input_artifact"] == {"artifact_id": "a1", "sha256": artifact.sha256}
+    assert encoded not in json.dumps(task)
+    assert scene_tasks.with_workflow_input(job, task)["workflow_input_image"] == encoded
+    assert "workflow_input_image" not in task
+    (tmp_path / "job/frame.png").write_bytes(b"replaced")
+    assert "workflow_input_image" not in scene_tasks.with_workflow_input(job, task)
+    with pytest.raises(ValueError, match="no longer matches"):
+        scene_tasks._task_for(job, scene)
+
+    probe = {"task_id": "workflow-probe-x"}
+    monkeypatch.setattr(workflow_probe, "_probes", {"workflow-probe-x": {"task": probe, "reference": encoded}})
+    assert workflow_probe.delivery(probe)["probe_reference"] == encoded
+    assert "probe_reference" not in probe

@@ -33,6 +33,7 @@ from .job_helpers import (
     _redact_payload,
     _scene_for_task,
     _select_worker,
+    with_workflow_input,
     _serialize_job_result,
     assembly_worker_mismatch,
     engine_release_hold)
@@ -156,7 +157,7 @@ def _claim_task(payload: TaskClaim):
             store.workers[payload.node_name] = worker_data
             worker_data.update(status="BUSY", current_job=None, current_task=task["task_id"])
             store.save_worker(worker_data)
-            return {"task": task}
+            return {"task": workflow_probe.delivery(task)}
         if voice_dispatch.is_preview_task(task):
             # Issue i.0.0.4.70: a job-less voice preview runs on a Voice Worker.
             if not voice_dispatch.is_pending(task["task_id"]):
@@ -541,7 +542,7 @@ def _claim_task(payload: TaskClaim):
         store.save_worker(store.workers[payload.node_name])
         store.event(job, f"{payload.node_name} ASSIGNED TO {scene.scene_id}")
         store.repository.record_task(task, "CLAIMED", payload.node_name)
-        return {"task": task}
+        return {"task": with_workflow_input(job, task)}
     for held_task_id in held_tasks:
         task_queue.release(held_task_id)
     return {"task": None}

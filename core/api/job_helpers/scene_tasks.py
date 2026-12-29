@@ -1,5 +1,7 @@
 """Scene task construction, Worker selection and queueing."""
 
+import base64
+import hashlib
 import os
 import re
 import time
@@ -9,6 +11,7 @@ from pathlib import Path
 from ...dispatcher import available_worker
 from ...models import StageName
 from ...state import (
+    logger,
     store,
     task_queue,
     workflow_registry,
@@ -30,31 +33,51 @@ def _select_worker(
                             voice_requirements=voice_requirements)
 
 
+def workflow_input_image(job, reference: dict) -> bytes:
+    """Bytes of the approved storyboard frame, still the ones that were approved."""
+    artifact = next((item for item in job.artifacts if item.artifact_id == reference["artifact_id"]), None)
+    if artifact is None:
+        raise ValueError("Image-to-video workflow requires an approved storyboard image")
+    root = (store.root / job.job_id).resolve()
+    image_path = (root / artifact.path).resolve()
+    if root not in image_path.parents:
+        raise ValueError("Invalid storyboard image path")
+    if image_path.stat().st_size > 10 * 1024 * 1024:
+        raise ValueError("Storyboard image exceeds workflow input limit")
+    data = image_path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != reference["sha256"]:
+        raise ValueError("Storyboard image no longer matches approved artifact")
+    return data
+
+
+def with_workflow_input(job, task: dict) -> dict:
+    """The task as its assigned Worker receives it: the queue and history keep only the frame's id."""
+    reference = task.get("workflow_input_artifact")
+    if not reference:
+        return task
+    try:
+        return {**task, "workflow_input_image": base64.b64encode(workflow_input_image(job, reference)).decode()}
+    except (ValueError, OSError) as error:
+        # Without the image the Worker fails the task and names the missing input.
+        logger.warning("workflow input image unavailable task=%s: %s", task.get("task_id"), error)
+        return task
+
+
 def _task_for(job, scene=None) -> dict:
     workflow = job.workflow or f"workflows/{job.task_type}/demo.json"
     from ...workflows import workflow_metadata
     meta = workflow_metadata(workflow) if job.task_type in {"image", "video"} else {}
-    input_image = None
+    input_artifact = None
     if job.task_type == "video" and meta.get("input_mode") == "image_video":
         # The approved storyboard scene, not an arbitrary character portrait.
-        import base64
-        import hashlib
         storyboard = next((item for item in job.storyboards if item.version == job.active_storyboard_version), None)
         frame = next((item for item in storyboard.scenes if item.scene_id == getattr(scene, "scene_id", None)
                       or item.index == getattr(scene, "index", None)), None) if storyboard is not None else None
         artifact = next((item for item in job.artifacts if item.artifact_id == getattr(frame, "image_artifact_id", None)), None)
         if artifact is None:
             raise ValueError("Image-to-video workflow requires an approved storyboard image")
-        root = (store.root / job.job_id).resolve()
-        image_path = (root / artifact.path).resolve()
-        if root not in image_path.parents:
-            raise ValueError("Invalid storyboard image path")
-        if image_path.stat().st_size > 10 * 1024 * 1024:
-            raise ValueError("Storyboard image exceeds workflow input limit")
-        data = image_path.read_bytes()
-        if hashlib.sha256(data).hexdigest() != artifact.sha256:
-            raise ValueError("Storyboard image no longer matches approved artifact")
-        input_image = base64.b64encode(data).decode()
+        input_artifact = {"artifact_id": artifact.artifact_id, "sha256": artifact.sha256}
+        workflow_input_image(job, input_artifact)
     script = job.script
     task_id = job.active_task_id
     scene_id = None
@@ -76,7 +99,7 @@ def _task_for(job, scene=None) -> dict:
         "task_id": task_id,
         "scene_id": scene_id,
         **({"translate_to_english": meta["translate_to_english"]} if "translate_to_english" in meta else {}),
-        **({"workflow_input_image": input_image} if input_image else {}),
+        **({"workflow_input_artifact": input_artifact} if input_artifact else {}),
         **reference_task_fields(job.character_id, workflow, job.task_type, job=job,
                                 prompt=scene.prompt if scene is not None else None)}
 

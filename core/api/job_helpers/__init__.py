@@ -52,6 +52,7 @@ from .assembly import (
 from .scene_tasks import (
     _enqueue_job_task,
     _select_worker,
+    with_workflow_input,
     _task_for,
     _validate_workflow_reference,
     reference_task_fields,
