@@ -245,6 +245,7 @@ def test_character_create_and_edit_use_localized_form():
         page.route("**/api/modules/characters/v1/characters/did_samogon/references", lambda route: route.fulfill(json=[]))
         # «Пам'ять» of the profile: an unmocked request answers 401 and leads to the login page.
         page.route(re.compile(r".*/characters/did_samogon/(knowledge|memory)/.*"), lambda route: route.fulfill(json=[]))
+        page.route("**/api/models/voices", lambda route: route.fulfill(json={"voices": []}))
         page.goto(f"{BASE_URL}/characters")
         expect(page.locator("[data-testid='characters-page']")).to_be_visible()
 

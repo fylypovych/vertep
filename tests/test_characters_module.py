@@ -590,25 +590,27 @@ def test_651_module_update_migrates_files_while_the_database_is_read_only(charac
 
 def test_a_character_gets_the_voice_of_its_gender_its_brand_hears_least(characters_db):
     from modules.characters import characters_logic
-    from services import tts_service
+    from services import holos_voice, tts_service
 
-    for gender, voices in characters_logic.VOICES.items():
-        assert set(voices) == {key for key, voice in tts_service.SPEAKER_VOICES.items() if voice.gender == gender}
+    for engine, known in (("piper", tts_service.SPEAKER_VOICES), ("holos", holos_voice.VOICES)):
+        for gender, voices in characters_logic.VOICES[engine].items():
+            assert set(voices) == {key for key, voice in known.items() if voice.gender == gender}
 
     def create(number, gender, brand="brand-a", **voice):
         return characters_db.create_character(brand, {
             **complete_profile(f"hero-{number}"), "voice": {"provider": "piper", "gender": gender, **voice}})["voice"]
 
-    men = characters_logic.VOICES["male"]
+    men, women = (characters_logic.VOICES["piper"][gender] for gender in ("male", "female"))
     assert [create(number, "male")["voice"] for number in range(3)] == list(men)
-    assert create(3, "female")["voice"] == characters_logic.VOICES["female"][0]
+    assert create(3, "female")["voice"] == women[0]
     assert create(4, "male")["voice"] == men[0]  # every male voice of the brand is taken
     assert create(5, "male", "brand-b")["voice"] == men[1]  # free in the brand and rarer elsewhere
     assert create(6, "male", voice="uk-mykyta")["voice"] == "uk-mykyta"
     assert "voice" not in create(7, "male", provider="none")
     assert "voice" not in create(8, "male", language="en")
+    assert create(9, "female", provider="holos")["voice"] == characters_logic.VOICES["holos"]["female"][0]
 
     same = characters_db.update_character("hero-2", "brand-a", {"voice": {"provider": "piper", "gender": "male", "voice": ""}})
     assert same["voice"]["voice"] == men[2]  # saving again keeps the voice
     changed = characters_db.update_character("hero-2", "brand-a", {"voice": {"provider": "piper", "gender": "female"}})
-    assert changed["voice"]["voice"] == characters_logic.VOICES["female"][1]
+    assert changed["voice"]["voice"] == women[1]

@@ -236,6 +236,7 @@ import { CharactersController } from '../../characters/characters.controller';
                 <select [(ngModel)]="form.voice.provider" class="w-full rounded-md border border-border bg-card px-2 py-1.5 text-sm">
                   <option value="none">{{ 'Немає (тимчасово)' | t }}</option>
                   <option value="mock">{{ 'Mock (тест)' | t }}</option>
+                  <option value="holos">HolosTTS (MIT)</option>
                   <option value="piper">Piper (MIT)</option>
                   <option value="kokoro">Kokoro (Apache-2.0)</option>
                 </select>

@@ -313,6 +313,7 @@ import { CharacterDetailController } from '../../v3/pages/character-detail.contr
                 <select [(ngModel)]="voice.provider" class="w-full rounded-md border border-border bg-card px-2.5 py-1.5 text-sm text-foreground disabled:opacity-60">
                   <option value="none">{{ 'Немає (тимчасово)' | t }}</option>
                   <option value="mock">{{ 'Mock (тест)' | t }}</option>
+                  <option value="holos">HolosTTS (MIT)</option>
                   <option value="piper">Piper (MIT)</option>
                   <option value="kokoro">Kokoro (Apache-2.0)</option>
                 </select>

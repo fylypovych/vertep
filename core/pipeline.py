@@ -792,9 +792,12 @@ def _scene_narration(store: JobStore, job: Job, durations: list[float]) -> tuple
             if sound not in (None, current):
                 raise ValueError("Scene voices have different audio formats")
             sound = current
+            channels, width, rate = current
+            if channels > 2 or width != 2 or not 8000 <= rate <= 48000:
+                raise ValueError("Unsupported scene voice format")
+            # The length comes from the sound itself: a header may claim any number of frames.
             chunks.append(source.readframes(source.getnframes()))
-            fitted[index] = max(durations[index], round(source.getnframes() / source.getframerate() + 0.3, 2))
-    channels, width, rate = sound
+            fitted[index] = max(durations[index], round(len(chunks[-1]) / (channels * width * rate) + 0.3, 2))
     path = root / "audio" / "narration.wav"
     with wave.open(str(path), "wb") as target:
         target.setnchannels(channels)

@@ -32,6 +32,28 @@ RUN mkdir -p /opt/piper-models \
        | sha256sum -c - \
     && chmod -R a+rX /opt/piper-models
 
+# HolosTTS (MIT): natural Ukrainian voices on the CPU. The stress packages are installed
+# without dependencies: Stanza is trained on non-commercial data and is not used.
+RUN pip install --no-cache-dir torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu \
+    && pip install --no-cache-dir marisa-trie==1.4.2 six==1.17.0 \
+    && pip install --no-cache-dir --no-deps holos-tts-onnx==0.4 \
+         https://github.com/patriotyk/ukrainian-word-stress/archive/d5b37ea0abe9711930d9c3b0b13edec5a0675512.zip \
+         https://github.com/patriotyk/ipa-uk/archive/3faf05ec50fd4880965b6c76f8e479a4f82117f5.zip \
+         https://github.com/egorsmkv/ukrainian-accentor/archive/3dff5ecd2ac91e879086c0e2a7f1ce079603c9f1.zip
+
+ARG HOLOS_BASE=https://huggingface.co/patriotyk/HolosTTS/resolve/5d40fbaa99e55ebd3359a161bc86728ffdbd5c5f/onnx-int8
+RUN mkdir -p /opt/holos && cd /opt/holos \
+    && for file in holos_onnx.json voices.npz encoder.onnx prosody.onnx decoder.onnx; do \
+         curl -fsSL "${HOLOS_BASE}/${file}" -o "${file}" || exit 1; done \
+    && printf '%s\n' \
+         'a9480fa95168180683d5502694227ffa6518743f3ef2352ae02aac46bb6c407d  holos_onnx.json' \
+         '5124ef2311e03c89228cc62ffdf8cefd88f8c07f0d8161063a03538af8f1b436  voices.npz' \
+         '1dbb302b305c57c40a77d08b512214fa1714561aba9dda188b45da2e79d1b1a9  encoder.onnx' \
+         '2d2b33b32bf5584c837af24c4c8b4cf4f7a0370256ea72908a4cc3216d2f650c  prosody.onnx' \
+         'e112001b5d1bb3849545e8df814cfdeb1060eabeb3e60e197e7d1c3cbbd925c3  decoder.onnx' \
+       | sha256sum -c - \
+    && chmod -R a+rX /opt/holos
+
 ENV PIPER_MODELS_DIR=/opt/piper-models \
     PIPER_DEFAULT_UK_VOICE=uk_UA-ukrainian_tts-medium
 

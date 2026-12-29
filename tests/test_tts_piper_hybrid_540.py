@@ -218,3 +218,38 @@ def test_one_model_gives_male_and_female_voices_and_reads_capitals_and_numbers(m
 
     client.post("/synthesize", json={"text": "Томос 5", "voice": "uk_UA-lada-x_low", "provider": "piper"})
     assert calls[-1][1] == "Томос 5" and "--speaker" not in calls[-1][0]
+
+
+def test_holos_voices_are_offered_with_their_model_and_read_prepared_text(monkeypatch, tmp_path):
+    from services import holos_voice
+    monkeypatch.setattr(tts_service, "VOICES", ["uk"])
+    monkeypatch.setattr(tts_service.shutil, "which", lambda name: None)
+    monkeypatch.setenv("HOLOS_MODEL_DIR", str(tmp_path))
+    client = TestClient(tts_service.app)
+    assert "holos" not in client.get("/voices").json()["providers"]
+    assert client.post("/synthesize", json={"text": "Тест", "voice": "holos-24"}).status_code == 422
+
+    (tmp_path / "holos_onnx.json").write_text("{}")
+    said = []
+    monkeypatch.setattr(holos_voice, "synthesize", lambda *args: said.append(args) or _make_wav_bytes())
+    catalog = client.get("/voices").json()
+    assert {v["id"]: v["gender"] for v in catalog["voices"] if v["engine"] == "holos"} == {
+        key: voice.gender for key, voice in holos_voice.VOICES.items()}
+    assert "holos" in catalog["providers"] and "holos" in catalog["models"]
+    body = {"text": "Томос’ 2019", "voice": "holos-24", "provider": "holos", "language": "uk", "speed": 225}
+    assert client.post("/synthesize", json=body).json()["engine"] == "holos"
+    assert said == [("Томос' дві тисячі дев'ятнадцять", "holos-24", 1.5)]
+    for wrong in ({"provider": "piper"}, {"language": "en"}, {"voice": "holos-999"}, {"model": "other"}):
+        assert client.post("/synthesize", json={**body, **wrong}).status_code == 422
+
+    def broken(*_args):
+        raise RuntimeError("model")
+    monkeypatch.setattr(holos_voice, "synthesize", broken)
+    assert client.post("/synthesize", json=body).status_code == 502
+
+
+def test_holos_text_is_cut_into_short_parts_without_empty_ones():
+    from services.holos_voice import _parts
+    assert _parts("Перше речення. Друге!  ... — ?") == ["Перше речення.", "Друге!"]
+    parts = _parts("слово " * 100)
+    assert max(map(len, parts)) <= 150 and " ".join(parts).split() == ["слово"] * 100

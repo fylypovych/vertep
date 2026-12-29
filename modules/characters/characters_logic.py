@@ -44,19 +44,25 @@ class InvalidCharacterProfile(ValueError):
     """Invalid generation configuration; must fail before any write."""
 
 
-# Voices of services/tts_service.py by gender, the most distinct first.
+# Voices of services/tts_service.py by engine and gender, the most distinct first.
 VOICES = {
-    "male": ("uk-mykyta-low", "uk-mykyta", "uk-mykyta-high"),
-    "female": ("uk-tetiana", "uk-lada", "uk-tetiana-low", "uk-lada-low"),
+    "holos": {
+        "male": tuple(f"holos-{n}" for n in (24, 69, 16, 0, 1, 84, 11, 21, 56, 35, 34, 53, 36, 29, 18, 42)),
+        "female": tuple(f"holos-{n}" for n in (30, 37, 59, 43, 78, 12, 3, 67, 26, 17)),
+    },
+    "piper": {
+        "male": ("uk-mykyta-low", "uk-mykyta", "uk-mykyta-high"),
+        "female": ("uk-tetiana", "uk-lada", "uk-tetiana-low", "uk-lada-low"),
+    },
 }
 
 
 def _with_voice(data: dict, character_id: str, brand_id: str, current: dict | None = None) -> dict:
     """Give a narrated Ukrainian character without a voice the one its brand hears least."""
     voice = data.get("voice")
-    if not isinstance(voice, dict) or voice.get("voice") or voice.get("provider") != "piper":
+    if not isinstance(voice, dict) or voice.get("voice"):
         return data
-    options = VOICES.get(voice.get("gender"), ())
+    options = VOICES.get(voice.get("provider"), {}).get(voice.get("gender"), ())
     if not options or str(voice.get("language") or data.get("language") or "uk")[:2].lower() != "uk":
         return data
     chosen = ((current or {}).get("voice") or {}).get("voice")

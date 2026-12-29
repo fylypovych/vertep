@@ -1,4 +1,4 @@
-"""Локальний гібридний TTS runtime: Piper (основний для uk_UA) + espeak-ng (запасний)."""
+"""Локальний TTS runtime: HolosTTS і Piper (українська) + espeak-ng (інші мови)."""
 
 from __future__ import annotations
 
@@ -14,6 +14,8 @@ from typing import NamedTuple
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
+
+from services import holos_voice
 
 
 app = FastAPI(title="Vertep TTS", version="2")
@@ -46,8 +48,7 @@ class SpeakerVoice(NamedTuple):
     pitch: float = 1.0
 
 
-# One multi-speaker model gives every Ukrainian voice; pitch tells characters of one
-# speaker apart. modules/characters assigns these ids to characters by gender.
+# One multi-speaker model gives every Piper voice; pitch tells characters of one speaker apart.
 _SPEAKER_MODEL = "uk_UA-ukrainian_tts-medium"
 SPEAKER_VOICES: dict[str, SpeakerVoice] = {
     "uk-mykyta-low": SpeakerVoice("Микита, нижчий", "male", "mykyta", 0.86),
@@ -105,14 +106,17 @@ def _piper_config(model_path: Path) -> dict:
     return config if isinstance(config, dict) else {}
 
 
-def _spoken_text(text: str, config: dict) -> str:
-    """Text for a letter-based model: it silently drops capitals, digits and ’."""
-    if config.get("phoneme_type") != "text":
-        return text
+def _spelled_out(text: str) -> str:
+    """Numbers as words and one kind of apostrophe: Ukrainian models silently drop the rest."""
     from num2words import num2words
     # shortcut: numbers are read as plain cardinals, inflect them when scripts need "у 2019 році"
     text = _NUMBER.sub(lambda match: num2words(int(re.sub(r"\D", "", match[0])), lang="uk"), text)
-    return re.sub("[’ʼ`]", "'", text.replace("%", " відсотків")).lower()
+    return re.sub("[’ʼ`]", "'", text.replace("%", " відсотків"))
+
+
+def _spoken_text(text: str, config: dict) -> str:
+    """Text for a letter-based Piper model, which also drops capitals."""
+    return _spelled_out(text).lower() if config.get("phoneme_type") == "text" else text
 
 
 def _piper_voice_language(voice_id: str, model_path: Path) -> str:
@@ -229,6 +233,8 @@ def health() -> dict:
     engines: list[str] = []
     if piper_voices:
         engines.append("piper")
+    if holos_voice.available():
+        engines.append(holos_voice.ENGINE)
     if espeak_executable:
         engines.append("espeak-ng")
     if not engines:
@@ -247,7 +253,12 @@ def voices() -> dict:
     espeak_voices = VOICES or _available_voices()
     languages = _available_languages(espeak_voices, piper_voices)
 
-    entries: list[dict[str, str]] = []
+    holos_voices = holos_voice.available()
+
+    entries: list[dict[str, str]] = [
+        {"id": voice_id, "name": voice.name, "engine": holos_voice.ENGINE, "provider": holos_voice.ENGINE,
+         "model": holos_voice.ENGINE, "language": "uk", "gender": voice.gender}
+        for voice_id, voice in holos_voices.items()]
     for voice_id, path in sorted(piper_voices.items()):
         entries.append({
             "id": voice_id,
@@ -273,6 +284,11 @@ def voices() -> dict:
         engines.append("piper")
         models.extend(sorted({path.stem for path in piper_voices.values()}))
         models.append("piper")
+    if holos_voices:
+        providers.append(holos_voice.ENGINE)
+        engines.append(holos_voice.ENGINE)
+        models.append(holos_voice.ENGINE)
+        languages = sorted({*languages, "uk"})
     if espeak_voices:
         providers.append("espeak-ng")
         engines.append("espeak-ng")
@@ -396,6 +412,23 @@ def _synthesize_with_piper(request: SynthesisRequest, voice_id: str, model_path:
     }
 
 
+def _synthesize_with_holos(request: SynthesisRequest, provider: str | None, model: str | None) -> dict:
+    if (request.voice not in holos_voice.available() or provider not in {None, holos_voice.ENGINE}
+            or model not in {None, holos_voice.ENGINE} or _normalize_language(request.language or "uk") != "uk"):
+        raise HTTPException(422, "Голос, мова або provider/model не підтримується HolosTTS")
+    speed = max(0.5, min(2.0, request.speed / 150))
+    try:
+        audio = holos_voice.synthesize(_spelled_out(request.text), request.voice, speed)
+    except Exception as error:
+        raise HTTPException(502, "HolosTTS не зміг синтезувати аудіо") from error
+    return {
+        "audio_base64": base64.b64encode(audio).decode("ascii"),
+        "mime_type": "audio/wav",
+        "engine": holos_voice.ENGINE,
+        "voice": request.voice,
+    }
+
+
 def _synthesize_with_espeak(request: SynthesisRequest, installed: list[str]) -> dict:
     _validate_espeak_voice(request.voice, installed)
     _validate_espeak_language(request.language, installed)
@@ -459,6 +492,10 @@ def synthesize(request: SynthesisRequest) -> dict:
         if model not in {None, "espeak-ng"}:
             raise HTTPException(422, "Provider/model не підтримується цим espeak runtime")
         return _synthesize_with_espeak(request, espeak_voices)
+
+    # HolosTTS: chosen by provider or by one of its voice ids.
+    if provider == holos_voice.ENGINE or request.voice in holos_voice.available():
+        return _synthesize_with_holos(request, provider, model)
 
     # 2. Explicit Piper request (by provider, model, or Piper voice id).
     if provider == "piper" or model == "piper" or (model and model in piper_voices) or request.voice in piper_voices:

@@ -52,14 +52,14 @@ export class CharacterVoiceComponent implements OnInit {
 
   setGender(gender: CharacterVoice['gender']): void {
     this.voiceChange.emit(gender
-      ? { ...this.voice, gender, provider: 'piper', language: 'uk', model: undefined, voice: '' }
+      ? { ...this.voice, gender, provider: 'holos', language: 'uk', model: undefined, voice: '' }
       : { ...this.voice, gender: undefined });
   }
 
   setVoice(id: string): void {
     const gender = this.voices().find(item => item.id === id)?.gender;
     this.voiceChange.emit(gender
-      ? { ...this.voice, gender, provider: 'piper', language: 'uk', model: undefined, voice: id }
+      ? { ...this.voice, gender, provider: id.startsWith('holos-') ? 'holos' : 'piper', language: 'uk', model: undefined, voice: id }
       : { ...this.voice, voice: id });
   }
 }

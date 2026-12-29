@@ -12,7 +12,7 @@ from core.models import JobStatus, SceneRecord
 from core.repository import FileRepository
 
 pytestmark = pytest.mark.usefixtures("video_revision_profile")
-RATE = 1000
+RATE = 8000
 
 
 def _job(tmp_path, voices: dict[int, float]):
@@ -39,8 +39,8 @@ def test_every_line_starts_with_its_scene_and_a_short_scene_grows(tmp_path):
     assert plan["durations"] == [2, 3.3, 2]
     with wave.open(str(plan["audio"]), "rb") as track:
         samples = track.readframes(track.getnframes())[::2]
-    assert len(samples) == 7300
-    assert [samples[at] for at in (0, 999, 1000, 2000, 4999, 5000, 5300, 6299, 6300)] == [1, 1, 0, 2, 2, 0, 3, 3, 0]
+    assert len(samples) == 7300 * 8
+    assert [samples[at * 8] for at in (0, 999, 1000, 2000, 4999, 5000, 5300, 6299, 6300)] == [1, 1, 0, 2, 2, 0, 3, 3, 0]
     assert "00:00:02,000 --> 00:00:05,300" in plan["subtitles"].read_text(encoding="utf-8")
 
 
@@ -48,7 +48,7 @@ def test_a_scene_without_a_voice_stays_silent_and_no_voice_changes_nothing(tmp_p
     store, job = _job(tmp_path, {2: 1})
     with wave.open(str(pipeline.assembly_plan(store, job, [])["audio"]), "rb") as track:
         samples = track.readframes(track.getnframes())[::2]
-    assert samples[1999] == 0 and samples[2000] == 2
+    assert samples[15999] == 0 and samples[16000] == 2
     store, job = _job(tmp_path / "silent", {})
     plan = pipeline.assembly_plan(store, job, [])
     assert plan["audio"] is None and plan["durations"] == [2, 2, 2]
@@ -78,3 +78,18 @@ def test_telegram_says_that_the_video_has_no_narration(monkeypatch, kinds, warne
         job_id="j", source="telegram:42:1", active_video_version=1, scenes=[SimpleNamespace(voiceover="репліка")],
         artifacts=[SimpleNamespace(kind=kind) for kind in kinds]))
     assert ("без озвучки" in telegram.send_message.call_args.args[1]) is warned
+
+
+def test_a_voice_header_cannot_stretch_the_track(tmp_path):
+    store, job = _job(tmp_path, {1: 1})
+    path = store.root / job.job_id / job.artifacts[0].path
+    sound = bytearray(path.read_bytes())
+    honest = bytes(sound)
+    sound[40:44] = (2**31 - 2).to_bytes(4, "little")  # claims 37 hours of sound
+    path.write_bytes(sound)
+    assert pipeline.assembly_plan(store, job, [])["durations"] == [2, 2, 2]
+    sound = bytearray(honest)
+    sound[24:28] = (1).to_bytes(4, "little")  # one sample a second
+    path.write_bytes(sound)
+    with pytest.raises(ValueError, match="Unsupported scene voice format"):
+        pipeline.assembly_plan(store, job, [])
