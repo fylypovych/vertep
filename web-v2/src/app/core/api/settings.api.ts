@@ -68,7 +68,7 @@ export interface ModelCatalog {
 }
 
 /** A TTS runtime voice: ``id`` is sent to synthesis, ``name`` is shown (#455). */
-export interface VoiceOption { id: string; name: string }
+export interface VoiceOption { id: string; name: string; gender?: 'male' | 'female' }
 
 export interface VoiceCatalog {
   voices: VoiceOption[];

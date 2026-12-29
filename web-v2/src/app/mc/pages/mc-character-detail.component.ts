@@ -3,6 +3,7 @@ import { CommonModule } from '@angular/common';
 import { CharacterMemoryComponent } from '../../shared/character-memory.component';
 import { CharacterHistoryComponent } from '../../shared/character-history.component';
 import { FormsModule } from '@angular/forms';
+import { CharacterVoiceComponent } from '../../shared/character-voice.component';
 import { RouterModule } from '@angular/router';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { LoadingStateComponent } from '../../shared/loading-state.component';
@@ -13,6 +14,7 @@ import { CharacterDetailController } from '../../v3/pages/character-detail.contr
   selector: 'app-mc-character-detail',
   standalone: true,
   imports: [
+    CharacterVoiceComponent,
     CommonModule,
     CharacterMemoryComponent,
     CharacterHistoryComponent,
@@ -305,6 +307,7 @@ import { CharacterDetailController } from '../../v3/pages/character-detail.contr
               <h3 class="text-sm font-semibold text-foreground">{{ 'Налаштування голосу' | t }}</h3>
             </header>
             <div class="grid grid-cols-1 md:grid-cols-3 gap-4 pt-3">
+              <app-character-voice [(voice)]="voice" />
               <div>
                 <label class="block text-xs font-semibold uppercase tracking-wide mb-1.5" style="color: hsl(var(--muted-foreground))">{{ 'Провайдер' | t }}</label>
                 <select [(ngModel)]="voice.provider" class="w-full rounded-md border border-border bg-card px-2.5 py-1.5 text-sm text-foreground disabled:opacity-60">
@@ -322,10 +325,6 @@ import { CharacterDetailController } from '../../v3/pages/character-detail.contr
                   <option value="pl">Polski</option>
                   <option value="de">Deutsch</option>
                 </select>
-              </div>
-              <div>
-                <label class="block text-xs font-semibold uppercase tracking-wide mb-1.5" style="color: hsl(var(--muted-foreground))">{{ 'Голос (voice ID)' | t }}</label>
-                <input [(ngModel)]="voice.voice" class="w-full rounded-md border border-border bg-card px-2.5 py-1.5 text-sm text-foreground disabled:opacity-60" placeholder="uk_Kyiv">
               </div>
             </div>
           </section>

@@ -181,3 +181,40 @@ def test_piper_provider_supports_vertep_tts_synthesize_json_endpoint(monkeypatch
     assert captured["json"] == {"text": "Привіт", "provider": "piper", "voice": "uk_UA-ukrainian_tts-medium"}
     assert result["provider"] == "piper"
     assert out.read_bytes() == wav
+
+
+def test_one_model_gives_male_and_female_voices_and_reads_capitals_and_numbers(monkeypatch, tmp_path):
+    models_dir = _install_fake_piper_models(tmp_path)
+    config = models_dir / "uk_UA-ukrainian_tts-medium.onnx.json"
+    config.write_text(json.dumps({"language": {"family": "uk"}, "phoneme_type": "text",
+                                  "speaker_id_map": {"lada": 0, "mykyta": 1, "tetiana": 2}}), encoding="utf-8")
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append((command, kwargs.get("input", b"").decode()))
+        Path(command[command.index("--output_file") + 1]).write_bytes(_make_wav_bytes(rate=22050))
+        return SimpleNamespace(stdout=b"", stderr=b"")
+
+    monkeypatch.setenv("PIPER_MODELS_DIR", str(models_dir))
+    monkeypatch.setattr(tts_service, "VOICES", ["uk"])
+    monkeypatch.setattr(tts_service.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(tts_service.subprocess, "run", fake_run)
+    client = TestClient(tts_service.app)
+
+    catalog = client.get("/voices").json()
+    assert {v["id"]: v["gender"] for v in catalog["voices"] if "gender" in v} == {
+        key: voice.gender for key, voice in tts_service.SPEAKER_VOICES.items()}
+    assert not set(tts_service.SPEAKER_VOICES) & set(catalog["models"])
+
+    answer = client.post("/synthesize", json={"text": "Томос з’явився 6 січня 2019, 10 000 громад.", "language": "uk",
+                                              "voice": "uk-mykyta-low", "provider": "piper", "speed": 150}).json()
+    command, spoken = calls[-1]
+    assert command[command.index("--speaker") + 1] == "1"
+    assert command[command.index("--length-scale") + 1] == "0.860"
+    assert spoken == "томос з'явився шість січня дві тисячі дев'ятнадцять, десять тисяч громад."
+    with wave.open(io.BytesIO(base64.b64decode(answer["audio_base64"]))) as audio:
+        assert audio.getframerate() == round(22050 * 0.86)
+        assert audio.getnframes() == 1600
+
+    client.post("/synthesize", json={"text": "Томос 5", "voice": "uk_UA-lada-x_low", "provider": "piper"})
+    assert calls[-1][1] == "Томос 5" and "--speaker" not in calls[-1][0]

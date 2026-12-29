@@ -313,8 +313,9 @@ export abstract class CharacterDetailController implements OnInit, CanComponentD
         );
 
     req.subscribe({
-      next: () => {
+      next: saved => {
         this.saving.set(false);
+        if (saved?.voice) this.voice = { ...this.voice, ...saved.voice }; // the module may have picked the voice
         this.originalSnapshot = this.snapshot();
         this.toast.show(this.isEdit() ? 'Персонаж збережено' : 'Персонаж створено', 'success');
         if (!this.isEdit()) {

@@ -9,7 +9,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends espeak-ng curl 
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --home /nonexistent vertep
 
-RUN pip install --no-cache-dir fastapi==0.115.6 uvicorn[standard]==0.34.0 piper-tts==1.8.0
+RUN pip install --no-cache-dir fastapi==0.115.6 uvicorn[standard]==0.34.0 piper-tts==1.8.0 num2words==0.5.14
 
 # Offline Ukrainian Piper voice models verified by SHA256:
 # - uk_UA-ukrainian_tts-medium (CC0-1.0)

@@ -1028,6 +1028,9 @@ def scene_result(job, result: TaskResult):
                 "TTS GENERATION STARTED")
             _dispatch_tts(store, job, character=character)
             return job
+        if character is not None:
+            store.event(job, "TTS SKIPPED; " + ("NO VOICE WORKER" if _character_voice_enabled(
+                job, character=character) else "VOICE DISABLED"))
         ordered_images = _ordered_scene_files(job)
         executor.submit(_finalize_and_notify, job, ordered_images)
     return store.event(

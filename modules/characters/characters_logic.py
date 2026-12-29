@@ -44,6 +44,30 @@ class InvalidCharacterProfile(ValueError):
     """Invalid generation configuration; must fail before any write."""
 
 
+# Voices of services/tts_service.py by gender, the most distinct first.
+VOICES = {
+    "male": ("uk-mykyta-low", "uk-mykyta", "uk-mykyta-high"),
+    "female": ("uk-tetiana", "uk-lada", "uk-tetiana-low", "uk-lada-low"),
+}
+
+
+def _with_voice(data: dict, character_id: str, brand_id: str, current: dict | None = None) -> dict:
+    """Give a narrated Ukrainian character without a voice the one its brand hears least."""
+    voice = data.get("voice")
+    if not isinstance(voice, dict) or voice.get("voice") or voice.get("provider") != "piper":
+        return data
+    options = VOICES.get(voice.get("gender"), ())
+    if not options or str(voice.get("language") or data.get("language") or "uk")[:2].lower() != "uk":
+        return data
+    chosen = ((current or {}).get("voice") or {}).get("voice")
+    if chosen not in options:
+        used = query("""SELECT p.voice->>'voice', c.owner_brand_id = %s FROM character_profiles p
+                        JOIN characters c ON c.id = p.character_id WHERE c.id <> %s""", (brand_id, character_id))
+        chosen = min(options, key=lambda item: (sum(1 for name, own in used if own and name == item),
+                                                sum(1 for name, _own in used if name == item)))
+    return {**data, "voice": {**voice, "voice": chosen}}
+
+
 def _validate_profile(data: dict) -> None:
     if "generation" not in data:
         return
@@ -502,6 +526,7 @@ class CharactersModule:
         # Check if exists
         if query("SELECT 1 FROM characters WHERE id = %s", (character_id,)):
             raise ValueError("Character already exists")
+        data = _with_voice(data, character_id, brand_id)
         execute("""
             INSERT INTO characters (id, name, language, enabled, workflow, owner_brand_id, active)
             VALUES (%s, %s, %s, %s, %s, %s, FALSE)
@@ -551,6 +576,7 @@ class CharactersModule:
         if not char or char["owner_brand_id"] != brand_id:
             raise ValueError("Not owner or character not found")
         _validate_profile(data)
+        data = _with_voice(data, character_id, brand_id, char)
         execute("""
             UPDATE characters SET name = %s, language = %s, enabled = %s, workflow = %s, updated_at = NOW()
             WHERE id = %s

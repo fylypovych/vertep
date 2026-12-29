@@ -2,6 +2,7 @@ import { Component } from '@angular/core';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import { CharacterVoiceComponent } from '../../shared/character-voice.component';
 import { Router, RouterModule } from '@angular/router';
 import { LoadingStateComponent } from '../../shared/loading-state.component';
 import { ErrorStateComponent } from '../../shared/error-state.component';
@@ -10,7 +11,7 @@ import { CharactersController } from '../../characters/characters.controller';
 @Component({
   selector: 'app-mc-characters',
   standalone: true,
-  imports: [TPipe, CommonModule, FormsModule, RouterModule, LoadingStateComponent, ErrorStateComponent],
+  imports: [CharacterVoiceComponent, TPipe, CommonModule, FormsModule, RouterModule, LoadingStateComponent, ErrorStateComponent],
   template: `
     <div class="panel-page space-y-3" data-testid="characters-page">
       <div class="panel-page-heading flex flex-wrap items-center justify-between gap-3">
@@ -229,6 +230,7 @@ import { CharactersController } from '../../characters/characters.controller';
           <div class="rounded-xl border border-border bg-card p-3">
             <h4 class="text-xs font-medium opacity-70 mb-2">{{ 'Налаштування голосу' | t }}</h4>
             <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <app-character-voice [(voice)]="form.voice" />
               <div>
                 <label class="block text-sm font-medium  mb-1">{{ 'Провайдер' | t }}</label>
                 <select [(ngModel)]="form.voice.provider" class="w-full rounded-md border border-border bg-card px-2 py-1.5 text-sm">
@@ -246,10 +248,6 @@ import { CharactersController } from '../../characters/characters.controller';
                   <option value="pl">Polski</option>
                   <option value="de">Deutsch</option>
                 </select>
-              </div>
-              <div class="md:col-span-2">
-                <label class="block text-sm font-medium  mb-1">{{ 'Голос (voice ID)' | t }}</label>
-                <input [(ngModel)]="form.voice.voice" placeholder="{{ 'наприклад, uk_Kyiv (або залиште порожнім для дефолту)' | t }}" class="w-full rounded-md border border-border bg-card px-2 py-1.5 text-sm">
               </div>
             </div>
           </div>

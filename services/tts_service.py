@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
+from typing import NamedTuple
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
@@ -36,6 +37,28 @@ PIPER_VOICE_LABELS: dict[str, str] = {
     "uk_UA-ukrainian_tts-medium": "Ukrainian (Piper medium)",
     "uk_UA-lada-x_low": "Ukrainian Lada (Piper x_low)",
 }
+
+
+class SpeakerVoice(NamedTuple):
+    name: str
+    gender: str
+    speaker: str
+    pitch: float = 1.0
+
+
+# One multi-speaker model gives every Ukrainian voice; pitch tells characters of one
+# speaker apart. modules/characters assigns these ids to characters by gender.
+_SPEAKER_MODEL = "uk_UA-ukrainian_tts-medium"
+SPEAKER_VOICES: dict[str, SpeakerVoice] = {
+    "uk-mykyta-low": SpeakerVoice("Микита, нижчий", "male", "mykyta", 0.86),
+    "uk-mykyta": SpeakerVoice("Микита", "male", "mykyta"),
+    "uk-mykyta-high": SpeakerVoice("Микита, вищий", "male", "mykyta", 1.12),
+    "uk-tetiana": SpeakerVoice("Тетяна", "female", "tetiana"),
+    "uk-lada": SpeakerVoice("Лада", "female", "lada"),
+    "uk-tetiana-low": SpeakerVoice("Тетяна, нижча", "female", "tetiana", 0.9),
+    "uk-lada-low": SpeakerVoice("Лада, нижча", "female", "lada", 0.9),
+}
+_NUMBER = re.compile(r"(?<!\d)\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?!\d)|\d{1,15}")
 
 
 def _normalize_language(tag: str) -> str:
@@ -67,7 +90,29 @@ def _available_piper_voices() -> dict[str, Path]:
         voice_id = entry.stem
         if VOICE_RE.fullmatch(voice_id):
             found[voice_id] = entry
+    if _SPEAKER_MODEL in found:
+        speakers = _piper_config(found[_SPEAKER_MODEL]).get("speaker_id_map") or {}
+        found.update({voice_id: found[_SPEAKER_MODEL] for voice_id, voice in SPEAKER_VOICES.items()
+                      if voice.speaker in speakers})
     return found
+
+
+def _piper_config(model_path: Path) -> dict:
+    try:
+        config = json.loads(Path(f"{model_path}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return config if isinstance(config, dict) else {}
+
+
+def _spoken_text(text: str, config: dict) -> str:
+    """Text for a letter-based model: it silently drops capitals, digits and ’."""
+    if config.get("phoneme_type") != "text":
+        return text
+    from num2words import num2words
+    # shortcut: numbers are read as plain cardinals, inflect them when scripts need "у 2019 році"
+    text = _NUMBER.sub(lambda match: num2words(int(re.sub(r"\D", "", match[0])), lang="uk"), text)
+    return re.sub("[’ʼ`]", "'", text.replace("%", " відсотків")).lower()
 
 
 def _piper_voice_language(voice_id: str, model_path: Path) -> str:
@@ -87,6 +132,8 @@ def _piper_voice_language(voice_id: str, model_path: Path) -> str:
 
 
 def _piper_voice_label(voice_id: str, model_path: Path) -> str:
+    if voice_id in SPEAKER_VOICES:
+        return SPEAKER_VOICES[voice_id].name
     if voice_id in PIPER_VOICE_LABELS:
         return PIPER_VOICE_LABELS[voice_id]
     config_path = Path(f"{model_path}.json")
@@ -207,8 +254,9 @@ def voices() -> dict:
             "name": _piper_voice_label(voice_id, path),
             "engine": "piper",
             "provider": "piper",
-            "model": voice_id,
+            "model": path.stem,
             "language": _piper_voice_language(voice_id, path),
+            **({"gender": SPEAKER_VOICES[voice_id].gender} if voice_id in SPEAKER_VOICES else {}),
         })
     for voice in espeak_voices:
         entries.append({
@@ -223,7 +271,7 @@ def voices() -> dict:
     if piper_voices:
         providers.append("piper")
         engines.append("piper")
-        models.extend(sorted(piper_voices))
+        models.extend(sorted({path.stem for path in piper_voices.values()}))
         models.append("piper")
     if espeak_voices:
         providers.append("espeak-ng")
@@ -300,19 +348,38 @@ def normalize_wav(audio: bytes) -> bytes:
     return fixed
 
 
+def _shift_pitch(audio: bytes, pitch: float) -> bytes:
+    """Play the same samples at another rate; the length scale already keeps the tempo."""
+    if pitch == 1.0:
+        return audio
+    import wave
+    from io import BytesIO
+    with wave.open(BytesIO(audio)) as source:
+        params, frames = source.getparams(), source.readframes(source.getnframes())
+    shifted = BytesIO()
+    with wave.open(shifted, "wb") as target:
+        target.setparams(params._replace(framerate=round(params.framerate * pitch)))
+        target.writeframes(frames)
+    return shifted.getvalue()
+
+
 def _synthesize_with_piper(request: SynthesisRequest, voice_id: str, model_path: Path) -> dict:
     executable = _piper_executable()
     if not executable:
         raise HTTPException(503, "Piper runtime недоступний")
-    length_scale = max(0.33, min(2.0, 150.0 / float(request.speed)))
+    config = _piper_config(model_path)
+    variant = SPEAKER_VOICES.get(voice_id)
+    pitch = variant.pitch if variant else 1.0
+    length_scale = max(0.33, min(2.0, 150.0 / float(request.speed))) * pitch
+    speaker = ["--speaker", str(config["speaker_id_map"][variant.speaker])] if variant else []
     try:
         with tempfile.TemporaryDirectory(prefix="vertep-piper-") as tmp_dir:
             output_path = Path(tmp_dir) / "speech.wav"
             subprocess.run(
                 [executable, "--model", str(model_path),
-                 "--length-scale", f"{length_scale:.3f}",
+                 "--length-scale", f"{length_scale:.3f}", *speaker,
                  "--output_file", str(output_path)],
-                input=request.text.encode("utf-8"),
+                input=_spoken_text(request.text, config).encode("utf-8"),
                 check=True,
                 capture_output=True,
                 timeout=120,
@@ -320,7 +387,7 @@ def _synthesize_with_piper(request: SynthesisRequest, voice_id: str, model_path:
             audio = output_path.read_bytes()
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as error:
         raise HTTPException(502, "Piper TTS engine не зміг синтезувати аудіо") from error
-    audio = normalize_wav(audio)
+    audio = _shift_pitch(normalize_wav(audio), pitch)
     return {
         "audio_base64": base64.b64encode(audio).decode("ascii"),
         "mime_type": "audio/wav",
@@ -370,7 +437,7 @@ def _select_piper_voice(request: SynthesisRequest, piper_voices: dict[str, Path]
     else:
         raise HTTPException(422, f"Голос {request.voice!r} не підтримується цим Piper runtime")
 
-    if request.model not in {None, "piper", target}:
+    if request.model not in {None, "piper", target, piper_voices[target].stem}:
         raise HTTPException(422, "Provider/model не підтримується цим Piper runtime")
     if request.language and _normalize_language(request.language) != _piper_voice_language(target, piper_voices[target]):
         raise HTTPException(422, "Мова не відповідає вибраному голосу")

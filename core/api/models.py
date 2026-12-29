@@ -28,7 +28,7 @@ def voice_catalog() -> dict:
 
 
 def _normalized_catalog() -> dict:
-    """Runtime catalog as {id, name} voices and speed bounds (#455).
+    """Runtime catalog as {id, name, gender?} voices and speed bounds (#455).
 
     The runtime answers ``{"id": "uk", "name": "Ukrainian"}`` items; older shapes
     (a bare string or only ``name``) are accepted. The id is what synthesis uses.
@@ -43,7 +43,8 @@ def _normalized_catalog() -> dict:
         if not isinstance(ident, str) or not ident:
             raise ValueError("voice without identifier")
         name = item.get("name") if isinstance(item, dict) and isinstance(item.get("name"), str) else ident
-        voices.append({"id": ident, "name": name or ident})
+        gender = item.get("gender") if isinstance(item, dict) else None
+        voices.append({"id": ident, "name": name or ident, **({"gender": gender} if gender in {"male", "female"} else {})})
     speed = (document.get("speed_range") if isinstance(document, dict) else None) or {"min": 1, "max": 500}
     speed_range = {"min": int(speed.get("min", 1)), "max": int(speed.get("max", 500))}
     return {"voices": voices, "default_voice": DEFAULT_VOICE, "speed_range": speed_range,

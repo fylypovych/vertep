@@ -9,7 +9,7 @@ def test_source_chat_only_gets_working_video_actions(tmp_path, monkeypatch, capl
     output = tmp_path / "synthetic.mp4"
     output.touch()
     job = SimpleNamespace(job_id="job-1", source="telegram:42:111", active_video_version=2,
-                          output_path=str(output))
+                          output_path=str(output), scenes=[], artifacts=[])
     sent = Mock()
     sent.configured.return_value = True
 

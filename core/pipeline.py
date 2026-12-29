@@ -2,6 +2,7 @@ import json
 import os
 import shutil
 import threading
+import wave
 from pathlib import Path
 from .models import Job, JobEvent, JobStatus, utc_now, job_transition_allowed, VideoVersion, VideoRevision
 from adapters.providers import providers
@@ -388,7 +389,7 @@ def queue_storyboard(store: JobStore, job: Job, revision: str | None = None) -> 
     service.queue(job, revision)
     return job
 
-def _write_subtitles(store: JobStore, job: Job) -> Path | None:
+def _write_subtitles(store: JobStore, job: Job, durations: list[float]) -> Path | None:
     scenes = (job.script or {}).get("scenes", [])
     if not scenes:
         return None
@@ -398,7 +399,7 @@ def _write_subtitles(store: JobStore, job: Job) -> Path | None:
     cursor = 0.0
     blocks = []
     for index, scene in enumerate(scenes, 1):
-        duration = float(scene.get("duration", 5))
+        duration = durations[index - 1]
         text = scene.get("voiceover") or scene.get("text") or ""
         if text:
             blocks.append(f"{index}\n{stamp(cursor)} --> {stamp(cursor + duration)}\n{text}\n")
@@ -409,6 +410,12 @@ def _write_subtitles(store: JobStore, job: Job) -> Path | None:
     path.write_text("\n".join(blocks), encoding="utf-8")
     return path
 
+def _narration_missing(job: Job) -> bool:
+    """The script has lines to speak, but no scene was ever voiced."""
+    return (any(scene.voiceover for scene in job.scenes)
+            and not any(artifact.kind == "audio" for artifact in job.artifacts))
+
+
 def _send_video_approval_to_telegram(job: Job) -> None:
     """Only the source chat has authority to use Telegram video approval buttons."""
     chat_id = job.source.split(":", 2)[1]
@@ -417,6 +424,8 @@ def _send_video_approval_to_telegram(job: Job) -> None:
     delivered = send_video_for_approval(chat_id, job)
     text = (f"🎥 Відео {job.job_id} зібрано. Затвердити для публікації?" if delivered else
             f"⚠️ MP4 для {job.job_id} не доставлено в Telegram. Перегляньте відео у Web UI.")
+    if _narration_missing(job):
+        text += "\n🔇 Відео без озвучки. Увімкніть голос у картці персонажа й перегенеруйте відео."
     try:
         TelegramAdapter().send_message(chat_id, text, keyboard if delivered else None)
     except Exception:
@@ -660,6 +669,20 @@ def _notify_video_regeneration(job, prefix: str) -> None:
         pass
 
 
+def _narrate_before_reassembly(store: JobStore, job: Job) -> bool:
+    """Voice a silent Job whose character got a voice later; the TTS result then assembles it."""
+    from .api.job_helpers.dispatch import (
+        CharacterVoiceUnavailable, _character_voice_enabled, _dispatch_tts, _has_voice_worker)
+    try:
+        if not (_narration_missing(job) and _has_voice_worker(store) and _character_voice_enabled(job)):
+            return False
+    except CharacterVoiceUnavailable:
+        return False  # a re-assembly never needed the Characters module
+    store.transition(job, JobStatus.TTS_GENERATING, "TTS GENERATION STARTED")
+    _dispatch_tts(store, job)
+    return True
+
+
 def _finalize_video_regenerate(job) -> None:
     """Re-run assembly for video revision using registered scene artifacts.
 
@@ -682,7 +705,8 @@ def _finalize_video_regenerate(job) -> None:
                 job.status = JobStatus.ASSETS_READY
                 job.video_regenerating = True
                 store._save(job)
-            finalize_job_safe(store, job, images)
+            if not _narrate_before_reassembly(store, job):
+                finalize_job_safe(store, job, images)
         else:
             # store.update acquires the store lock itself (non-reentrant).
             job.video_regenerating = False
@@ -744,6 +768,43 @@ def _do_publish_single(job: Job, channel: str) -> dict:
     return publisher.publish(channel, video_path, metadata)
 
 
+def _scene_narration(store: JobStore, job: Job, durations: list[float]) -> tuple[Path | None, list[float]]:
+    """Join the per-scene voices into one track, each line starting with its scene.
+
+    A scene shorter than its line grows to fit it, so no line is cut or overlaps the next.
+    shortcut: finished video clips keep their own length, so a line longer than its clip
+    shifts the following ones; stretch the clips if that becomes audible.
+    """
+    root = store.root / job.job_id
+    voices = {artifact.scene_id: root / artifact.path for artifact in job.artifacts
+              if artifact.kind == "audio" and artifact.scene_id}
+    scenes = sorted(job.scenes, key=lambda scene: scene.index)[:len(durations)]
+    lines = [voices.get(scene.scene_id) if scene.voiceover else None for scene in scenes]
+    if not any(lines):
+        return None, durations
+    fitted, chunks, sound = list(durations), [], None
+    for index, line in enumerate(lines):
+        if line is None:
+            chunks.append(b"")
+            continue
+        with wave.open(str(line), "rb") as source:
+            current = (source.getnchannels(), source.getsampwidth(), source.getframerate())
+            if sound not in (None, current):
+                raise ValueError("Scene voices have different audio formats")
+            sound = current
+            chunks.append(source.readframes(source.getnframes()))
+            fitted[index] = max(durations[index], round(source.getnframes() / source.getframerate() + 0.3, 2))
+    channels, width, rate = sound
+    path = root / "audio" / "narration.wav"
+    with wave.open(str(path), "wb") as target:
+        target.setnchannels(channels)
+        target.setsampwidth(width)
+        target.setframerate(rate)
+        for chunk, duration in zip(chunks, fitted):
+            target.writeframes(chunk.ljust(round(duration * rate) * channels * width, b"\0"))
+    return path, fitted
+
+
 def assembly_plan(job_store: JobStore, job: Job, images: list[Path]) -> dict:
     """Resolve the approved inputs of one assembly attempt (Issue #122 §9.3).
 
@@ -754,11 +815,12 @@ def assembly_plan(job_store: JobStore, job: Job, images: list[Path]) -> dict:
     image_list = [images] if isinstance(images, Path) else list(images)
     scenes = (job.script or {}).get("scenes", [])
     durations = [float(scene.get("duration", 5)) for scene in scenes]
+    voice, durations = _scene_narration(job_store, job, durations)
     audio_files = [path for path in (job_store.root / job.job_id / "audio").glob("*")
                    if path.suffix.lower() in {".wav", ".mp3", ".aac", ".m4a", ".ogg"}]
-    voice = next((path for path in audio_files if path.stem.startswith("voice")), None)
+    voice = voice or next((path for path in audio_files if path.stem.startswith("voice")), None)
     music = next((path for path in audio_files if path.stem.startswith("music")), None)
-    subtitles = _write_subtitles(job_store, job)
+    subtitles = _write_subtitles(job_store, job, durations)
     from .configuration import job_brand
     brand = job_brand(job)
     watermark_value = brand.get("metadata", {}).get("watermark")

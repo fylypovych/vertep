@@ -255,6 +255,7 @@ export interface StoryboardVersion {
 }
 
 export interface CharacterVoice {
+  gender?: 'male' | 'female';
   provider?: string;
   voice?: string;
   language?: string;
