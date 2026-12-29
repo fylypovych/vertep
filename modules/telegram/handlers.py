@@ -6,7 +6,7 @@ import sys
 def callback_route(action):
     if action.startswith("sys_"):
         return "system"
-    if action in {"select_brand", "select_character"}:
+    if action in {"select_brand", "select_character", "select_duration"}:
         return "selection"
     if action in {"wf", "select_workflow"}:
         return "workflow"
@@ -56,6 +56,12 @@ def character_menu(characters):
     return {"inline_keyboard": [
         [{"text": f"👤 {char['name']}", "callback_data": f"select_character:{char['id']}"}]
         for char in characters
+    ]}
+
+
+def duration_menu(options):
+    return {"inline_keyboard": [
+        [{"text": f"⏱ {seconds} с", "callback_data": f"select_duration:{seconds}"} for seconds in options]
     ]}
 
 

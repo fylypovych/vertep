@@ -52,6 +52,42 @@ def test_image_task_uses_references_by_default(characters, monkeypatch):
     assert job_helpers.reference_task_fields("other", "workflows/image/demo.json", "image") == {}
 
 
+@pytest.mark.parametrize(("prompt", "attached"), [
+    ("Отець Панасій стоїть біля вівтаря", True),
+    ("Камера наближається до Панасія", True),
+    ("Анімація карти Європи з ключовими подіями", False),
+    ("Отець Василь говорить із вірянами", False),
+])
+def test_only_frames_that_name_the_character_get_its_references(monkeypatch, prompt, attached):
+    from types import SimpleNamespace
+    monkeypatch.setattr(refs, "job_references", lambda job: [{"filename": "a.png", "sha256": "0" * 64}])
+    monkeypatch.setattr("core.configuration.job_character", lambda job: SimpleNamespace(name="Отець Панасій"))
+    fields = job_helpers.reference_task_fields("hero", "workflows/image/demo.json", "image",
+                                               job=SimpleNamespace(), prompt=prompt)
+    assert bool(fields) is attached
+
+
+@pytest.mark.parametrize(("answers", "expected"), [
+    (['{"english": "A map of Europe (ПЦУ)."}'], "A map of Europe."),
+    (['{"english": "Мапа Європи"}', "not json", '{"english": "A map"}'], "A map"),
+    (['{"english": "Мапа Європи"}'] * 3, "Мапа Європи (ПЦУ)"),
+    ([OSError("no text model")], "Мапа Європи (ПЦУ)"),
+])
+def test_worker_gives_the_image_model_an_english_description(monkeypatch, answers, expected):
+    from unittest.mock import Mock
+    from worker import model_memory, role_executor
+    llm = Mock()
+    llm.complete.side_effect = answers
+    monkeypatch.setattr(role_executor.providers, "llm", lambda: llm)
+    released = []
+    monkeypatch.setattr(model_memory, "make_room", released.append)
+    assert role_executor._english_prompt("Мапа Європи (ПЦУ)") == expected
+    assert released == ["text", "image"]
+    llm.reset_mock()
+    assert role_executor._english_prompt("A map") == "A map"
+    llm.complete.assert_not_called()
+
+
 def _workflow():
     return json.loads(Path("workflows/image/ip-adapter.json").read_text(encoding="utf-8"))
 
@@ -114,7 +150,8 @@ def test_storyboard_preview_task_carries_the_character_references(characters, mo
     from core import image_storyboard
     refs.save_reference("hero", PNG_VALID)
     job = SimpleNamespace(job_id="J", created_at="test", brand_id="brand", character_id="hero", workflow=None, topic="t", priority=5, min_vram_mb=0)
-    scene = SimpleNamespace(index=1, scene_id="sb-1-1", image_prompt=None, prompt="p")
+    monkeypatch.setattr("core.configuration.job_character", lambda job: SimpleNamespace(name="Герой"))
+    scene = SimpleNamespace(index=1, scene_id="sb-1-1", image_prompt=None, prompt="Герой на площі")
     task = image_storyboard._image_task_for(job, 1, scene, 1)
     assert task["workflow"] == "workflows/image/ip-adapter.json"
     assert [item["filename"] for item in task["character_references"]] == \

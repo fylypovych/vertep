@@ -61,6 +61,10 @@ test('картка персонажа: вкладка «Пам\'ять» з тр
   await expect(hint).toContainText('в карантині');
   await mem.getByTestId('memory-upload-rights').selectOption('licensed');
   await mem.getByTestId('memory-upload-file').setInputFiles({ name: 'book.md', mimeType: 'text/markdown', buffer: Buffer.from('# hi') });
+  // Choosing a file sends nothing until the person presses the button.
+  await expect(mem.getByTestId('memory-upload-chosen')).toContainText('book.md');
+  expect(calls.length).toBe(0);
+  await mem.getByTestId('memory-upload-submit').click();
   await expect.poll(() => calls.length).toBe(1);
   expect(calls[0].p).toBe('/api/characters/hero/knowledge/upload');
   expect(calls[0].body).toEqual({ title: 'Рецепти', filename: 'book.md', source_type: 'markdown', data_base64: Buffer.from('# hi').toString('base64'), rights_status: 'licensed', canon: true });
@@ -68,6 +72,7 @@ test('картка персонажа: вкладка «Пам\'ять» з тр
   // A file above the limit is explained before anything is sent.
   await mem.getByTestId('memory-upload-file').setInputFiles({ name: 'big.docx', mimeType: 'application/octet-stream', buffer: Buffer.alloc(30 * 1024 * 1024 + 1) });
   await expect(mem.getByTestId('memory-message')).toContainText('більший за 30 МБ');
+  await expect(mem.getByTestId('memory-upload-submit')).toBeDisabled();
   expect(calls.length).toBe(1);
 
   await mem.getByTestId('memory-approve').click();
@@ -155,8 +160,7 @@ test('shared Knowledge is attached by source ID and blocked physical deletion is
         attached = !detached;
         return route.fulfill({json:{}});
       }
-      return route.fulfill({json:attached ? [original,{...donor,source_id:'src-linked',linked:true}] : detached ?
-        [original,{...donor,source_id:'src-linked',linked:false,rights_status:'revoked',file_path:null,quarantine_reason:'deleted: linked source detached'}] : [original]});
+      return route.fulfill({json:attached ? [original,{...donor,source_id:'src-linked',linked:true}] : [original]});
     }
     if (p === CH + '/knowledge/sources/src-own' && req.method() === 'DELETE') {
       return route.fulfill({status:409,json:{error:'Knowledge file is linked to another source or character'}});
@@ -178,13 +182,13 @@ test('shared Knowledge is attached by source ID and blocked physical deletion is
   await expect(mem.getByTestId('memory-message')).toContainText('Файл використовується іншим персонажем');
   await mem.getByTestId('memory-detach').click();
   await page.getByRole('dialog').getByRole('button',{name:'Від’єднати'}).click();
-  await expect(mem.getByTestId('memory-source').filter({hasText:'Donor book'})).toContainText('Від’єднано');
+  await expect(mem.getByTestId('memory-source')).toHaveCount(1);
   await expect(mem.getByTestId('memory-detach')).toHaveCount(0);
   expect(calls[1]).toEqual({unlink_source_id:'src-linked'});
 });
 
 test('PDF надсилається файлом, показує обробку, потім джерело або причину невдачі', async ({ page }) => {
-  let state: 'none' | 'processing' | 'failed' | 'done' = 'none';
+  let state: 'none' | 'queued' | 'processing' | 'failed' | 'done' = 'none';
   let sent = '';
   await page.addInitScript(() => { localStorage.setItem('vertep_ui_version', 'mc'); });
   await page.route('**/api/**', route => {
@@ -196,10 +200,10 @@ test('PDF надсилається файлом, показує обробку, 
     if (p === CH) return route.fulfill({ json: character });
     if (p === '/api/characters/hero/knowledge/upload-pdf') {
       sent = `${req.headers()['content-type']} ${req.postDataBuffer()?.toString('latin1').slice(0, 900)}`;
-      state = 'processing';
+      state = 'queued';
       return route.fulfill({ status: 202, json: { task_id: 't1' } });
     }
-    if (p === '/api/characters/hero/knowledge/conversions') return route.fulfill({ json: state === 'processing' || state === 'failed'
+    if (p === '/api/characters/hero/knowledge/conversions') return route.fulfill({ json: state !== 'none' && state !== 'done'
       ? [{ task_id: 't1', title: 'Книга', status: state, error: state === 'failed' ? 'У PDF немає тексту' : '' }] : [] });
     if (p === `${CH}/knowledge/sources`) return route.fulfill({ json: state === 'done'
       ? [{ source_id: 's1', title: 'Книга', source_type: 'markdown', rights_status: 'owned', page_count: 9 }] : [] });
@@ -215,12 +219,17 @@ test('PDF надсилається файлом, показує обробку, 
   expect(sent).toBe('');
   // Larger than the limit of other formats, still accepted.
   await file.setInputFiles({ name: 'Книга.pdf', mimeType: 'application/pdf', buffer: Buffer.alloc(1024 * 1024 + 1, 'x') });
-  await expect(mem.getByTestId('memory-conversion')).toContainText('Обробляється');
+  await mem.getByTestId('memory-upload-submit').click();
+  await expect(mem.getByTestId('memory-conversion')).toContainText('У черзі');
+  await expect(mem.getByTestId('memory-upload-submit')).toBeDisabled();
+  state = 'processing';
+  await expect(mem.getByTestId('memory-conversion')).toContainText('Обробляється', { timeout: 8000 });
   expect(sent).toContain('multipart/form-data; boundary=');
   state = 'done';
   await expect(mem.getByTestId('memory-source')).toContainText('markdown', { timeout: 8000 });
   await expect(mem.getByTestId('memory-conversion')).toHaveCount(0);
   await file.setInputFiles({ name: 'scan.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-') });
+  await mem.getByTestId('memory-upload-submit').click();
   await expect(mem.getByTestId('memory-conversion')).toBeVisible();
   state = 'failed';
   await expect(mem.getByTestId('memory-conversion')).toContainText('У PDF немає тексту', { timeout: 8000 });

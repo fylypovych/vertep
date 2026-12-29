@@ -1,5 +1,5 @@
 import { NgTemplateOutlet } from '@angular/common';
-import { STUDIO_SPRITES, STUDIO_THEMES, StudioFrame } from './virtual-studio-theme';
+import { STUDIO_THEMES } from './virtual-studio-theme';
 import { HttpClient } from '@angular/common/http';
 import { Component, computed, DestroyRef, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -14,7 +14,7 @@ type Job = { job_id: string; topic: string; status: string; lane: string; charac
   progress?: { ready_scenes?: number; total_scenes?: number };
   tasks: Task[]; channels: { channel: string; status: string; version?: number | null }[] };
 type Snapshot = { observed_at: string; jobs: Job[]; incomplete?: boolean };
-type Actor = { id: string; name: string; sprite: string | null; frame?: StudioFrame };
+type Actor = { id: string; name: string; still?: string; moving?: string };
 const TERMINAL = new Set(['terminal', 'failed']);
 
 @Component({
@@ -73,14 +73,10 @@ export class VirtualStudioComponent {
       this.snapshot.set(catalog ? data : null);
       this.characters.set(catalog?.items.flatMap(c => {
         if (!c.id) return [];
-        const sprite = c.visual?.studio_sprite;
-        const frame = STUDIO_SPRITES.find(option => option.id === sprite)?.frame;
-        const url = typeof sprite === 'string' && sprite && !frame
-          ? (catalog.source === 'module'
-            ? this.resources.moduleCharacterReferenceUrl(c.id, sprite)
-            : this.resources.characterReferenceUrl(c.id, sprite))
-          : null;
-        return [{ id: c.id, name: c.name, sprite: url, frame }];
+        const id = c.id;
+        const sprites = 'sprites' in c ? c.sprites : undefined;
+        const url = (name?: string) => name && this.resources.moduleCharacterReferenceUrl(id, name);
+        return [{ id, name: c.name, still: url(sprites?.static), moving: url(sprites?.dynamic) }];
       }) ?? []);
     });
   }
@@ -116,6 +112,13 @@ export class VirtualStudioComponent {
     if (jobs.some(job => job.lane === 'unknown' || (job.lane === 'active' &&
       !job.tasks.some(task => task.worker || task.status === 'QUEUED')))) return 'Стан невідомий';
     return 'Є незавершена робота';
+  }
+
+  /** Animated while the character has work; reduced motion prefers the still image. */
+  protected spriteFor(actor: Actor): string | undefined {
+    const working = this.stateFor(actor.id) === 'Є незавершена робота' && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const [first, second] = working ? [actor.moving, actor.still] : [actor.still, actor.moving];
+    return first && !this.badSprites().has(first) ? first : second && !this.badSprites().has(second) ? second : undefined;
   }
 
   protected markBadSprite(url: string): void {

@@ -1,6 +1,6 @@
 schema_version: "2.0"
 name: telegram
-version: "0.0.0.2"
+version: "0.0.0.3"
 min_core_version: "0.0.6.9"
 label: Telegram
 capabilities: [telegram]

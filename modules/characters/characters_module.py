@@ -612,7 +612,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not data:
                     return self._send(422, {"error": "image file required"})
                 module = CharactersModule()
-                result = module.upload_reference(char_id, brand_id, data)
+                result = module.upload_reference(char_id, brand_id, data,
+                                                 _query_params(self.path).get("purpose", "reference"))
                 return self._send(201, result)
             except ValueError as error:
                 return self._send(422, {"error": str(error)})

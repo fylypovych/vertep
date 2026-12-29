@@ -1,4 +1,3 @@
-import { STUDIO_SPRITES } from './virtual-studio-theme';
 import { ChangeDetectionStrategy, Component, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { CharacterMemoryComponent } from '../../shared/character-memory.component';
@@ -166,6 +165,35 @@ import { CharacterDetailController } from '../../v3/pages/character-detail.contr
             }
           </section>
 
+          @if (isEdit() && sprites(); as current) {
+            <section class="min-w-0 rounded-xl border border-border bg-card p-3 md:p-4" data-testid="mc-character-sprites">
+              <header class="border-b border-border pb-2">
+                <p class="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Virtual Studio</p>
+                <h3 class="text-sm font-semibold text-foreground">{{ 'Спрайти персонажа' | t }}</h3>
+              </header>
+              <div class="grid grid-cols-2 gap-3 pt-3">
+                @for (kind of spriteKinds; track kind.id) {
+                  <div class="min-w-0" [attr.data-testid]="'mc-character-sprite-' + kind.id">
+                    <p class="text-xs font-semibold text-foreground">{{ kind.label | t }}</p>
+                    <div class="relative my-2 aspect-square rounded-lg overflow-hidden border border-border flex items-center justify-center">
+                      @if (current[kind.id]; as filename) {
+                        <img [src]="referenceUrl(filename)" [alt]="kind.label | t" class="w-full h-full object-contain">
+                        <button type="button" (click)="deleteSprite(kind.id, filename)" [disabled]="!canSave || saving()"
+                                [attr.aria-label]="('Видалити спрайт' | t) + ': ' + (kind.label | t)"
+                                class="absolute top-1 right-1 w-5 h-5 rounded-full bg-card border border-border text-foreground text-xs leading-none flex items-center justify-center">×</button>
+                      } @else {
+                        <span class="text-xs text-muted-foreground">{{ 'Не завантажено' | t }}</span>
+                      }
+                    </div>
+                    <p class="mb-2 text-xs text-muted-foreground">{{ kind.hint | t }}</p>
+                    <input type="file" [accept]="kind.accept" [disabled]="!canSave || saving()"
+                           (change)="uploadSprite(kind.id, $event)" [attr.aria-label]="kind.label | t" class="text-xs w-full">
+                  </div>
+                }
+              </div>
+            </section>
+          }
+
           </aside>
           <div class="min-w-0 space-y-3 lg:col-span-8" [hidden]="tab() === 'references'">
           <!-- Right column: Structured configuration sections -->
@@ -197,25 +225,6 @@ import { CharacterDetailController } from '../../v3/pages/character-detail.contr
                   <option value="en">English</option>
                   <option value="pl">Polski</option>
                   <option value="de">Deutsch</option>
-                </select>
-              </div>
-              <div>
-                <label for="mc-studio-sprite" class="block text-xs font-semibold uppercase tracking-wide mb-1.5">
-                  {{ 'Спрайт Virtual Studio' | t }}
-                </label>
-                <select id="mc-studio-sprite" [(ngModel)]="visual.studio_sprite" [disabled]="!canSave || saving()"
-                        data-testid="mc-character-studio-sprite"
-                        class="w-full rounded-md border border-border bg-card px-2.5 py-1.5 text-sm text-foreground">
-                  <option [ngValue]="undefined">{{ 'Не призначено' | t }}</option>
-                  @for (sprite of studioSprites; track sprite.id) {
-                    <option [ngValue]="sprite.id">{{ sprite.label | t }}</option>
-                  }
-                  @if (visual.studio_sprite && !hasStudioSpriteReference()) {
-                    <option [ngValue]="visual.studio_sprite">{{ visual.studio_sprite }}</option>
-                  }
-                  @for (ref of references(); track ref.filename) {
-                    <option [ngValue]="ref.filename">{{ ref.filename }}</option>
-                  }
                 </select>
               </div>
               <div>
@@ -405,12 +414,10 @@ export class McCharacterDetailComponent extends CharacterDetailController {
     return this.tabs.filter(item => item.id !== 'history' || (this.useModuleApi() && this.canReadHistory));
   }
 
-  protected readonly studioSprites = STUDIO_SPRITES;
-
-  hasStudioSpriteReference(): boolean {
-    return this.studioSprites.some(sprite => sprite.id === this.visual.studio_sprite)
-      || this.references().some(ref => ref.filename === this.visual.studio_sprite);
-  }
+  protected readonly spriteKinds = [
+    { id: 'static', label: 'Статичний', hint: 'Коли персонаж відпочиває. PNG, JPEG або WebP.', accept: 'image/png,image/jpeg,image/webp' },
+    { id: 'dynamic', label: 'Динамічний', hint: 'Коли персонаж працює. Анімований GIF, WebP або PNG.', accept: 'image/gif,image/webp,image/png,image/apng' },
+  ] as const;
 
   initialsForProfile(): string {
     const words = this.name.trim().split(/\s+/).filter(Boolean);

@@ -1,6 +1,7 @@
 """Scene task construction, Worker selection and queueing."""
 
 import os
+import re
 import time
 from pathlib import Path
 
@@ -51,10 +52,22 @@ def _task_for(job, scene=None) -> dict:
         "script": script,
         "task_id": task_id,
         "scene_id": scene_id,
-        **reference_task_fields(job.character_id, workflow, job.task_type, job=job)}
+        **reference_task_fields(job.character_id, workflow, job.task_type, job=job,
+                                prompt=scene.prompt if scene is not None else None)}
 
 
-def reference_task_fields(character_id: str, workflow: str, task_type: str, *, job=None) -> dict:
+def _character_in_frame(name: str, prompt: str) -> bool:
+    """Whether the description names the character, in any Ukrainian case ending.
+
+    shortcut: compares the stem of the longest word of the name, store an explicit
+    flag per scene if characters with similar names appear in one video.
+    """
+    word = max(re.findall(r"\w+", name.lower()), key=len, default="")
+    return word[:max(4, len(word) - 2)] in prompt.lower()
+
+
+def reference_task_fields(character_id: str, workflow: str, task_type: str, *, job=None,
+                          prompt: str | None = None) -> dict:
     """Attach the character's references to its image tasks by default.
 
     A character with references must not be rendered by the plain default workflow, which
@@ -66,6 +79,11 @@ def reference_task_fields(character_id: str, workflow: str, task_type: str, *, j
     references = job_references(job) if job is not None else list_references(character_id)
     if not references:
         return {}
+    if job is not None and prompt:
+        # A crowd, a map or another person must not be drawn with the character's face.
+        from ...configuration import job_character
+        if not _character_in_frame(job_character(job).name, prompt):
+            return {}
     if workflow == "workflows/image/demo.json":
         workflow = os.getenv("COMFYUI_REFERENCE_WORKFLOW", "workflows/image/ip-adapter.json")
     return {"workflow": workflow, "character_references": [

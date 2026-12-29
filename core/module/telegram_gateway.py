@@ -6,7 +6,7 @@ from . import gateway
 # The chat, callback ID, action and target always come from the original update.
 # The module can request a route but cannot supply arguments for a CORE action.
 _ACTIONS = {
-    "/callbacks/selection": {"select_brand", "select_character"},
+    "/callbacks/selection": {"select_brand", "select_character", "select_duration"},
     "/callbacks/workflow": {"wf", "select_workflow"},
     "/callbacks/approval": {"approve", "reject"},
     "/callbacks/publication": {"publish_channel", "publish_all"},
@@ -16,6 +16,8 @@ _ACTIONS = {
     "/callbacks/video": {"vid_ok", "vid_regen", "vid_edit", "vid_reject"},
     "/callbacks/job": {"status", "cancel"},
 }
+# Video lengths offered for a new Job, in seconds.
+_DURATIONS = (30, 60, 90)
 # A durable CLAIMED entry is resumable after a crash. A simultaneous delivery
 # in the same process must wait for the first handler to finish.
 _claims = RLock()
@@ -43,7 +45,9 @@ def callback(update):
     if not admin and route not in {"/callbacks/selection", "/callbacks/video"} and action != "status":
         return reject("Доступ заборонено: лише для адміністраторів.")
     if route == "/callbacks/selection":
-        handler = api._handle_brand_selection if action == "select_brand" else api._handle_character_selection
+        handler = {"select_brand": api._handle_brand_selection,
+                   "select_character": api._handle_character_selection,
+                   "select_duration": api._handle_duration_selection}[action]
         return handler(update, chat, target)
     if route == "/callbacks/workflow":
         return api._workflow_operation(update, chat, action, target)
@@ -139,7 +143,7 @@ def message(chat, source_id, text, original):
     return adapter.send_message(chat, "Доступ заборонено.")
 
 
-def selection(callback, chat, *, brand=None, character=None):
+def selection(callback, chat, *, brand=None, character=None, duration=None):
     """Offer the dialog one capability bound to the previously authorized chat and selection."""
     from core.telegram import job_callbacks as api
     from core.api.jobs import _check_character_module
@@ -151,6 +155,10 @@ def selection(callback, chat, *, brand=None, character=None):
     job = None
     selected = False
     started = False
+    if duration is not None:
+        # The character was offered and checked in this chat before its length question.
+        character = (api._telegram_pending_character.get(chat) or {}).get("character", "")
+        duration = int(duration) if duration in map(str, _DURATIONS) else None
 
     def request(route, text=None):
         nonlocal job, selected, started
@@ -176,15 +184,20 @@ def selection(callback, chat, *, brand=None, character=None):
         elif character is not None:
             state = api._telegram_pending_character.get(chat)
             if route == "/selection/pending":
-                return bool(state)
+                return bool(state) and bool(character)
             if route == "/selection/create" and state and job is None:
                 owner = state["brand_id"]
                 try:
                     _check_character_module(character, owner)
                     offered = offer_workflows(chat, state, character)
                     if offered is not None:
-                        return {"workflow": offered}
-                    job = api._create_job_from_telegram(state["pending"], owner, character)
+                        return {"next": offered}
+                    if duration is None:
+                        state["character"] = character
+                        text, keyboard, result = dialog.durations(_DURATIONS)
+                        adapter.send_message(chat, text, keyboard)
+                        return {"next": result}
+                    job = api._create_job_from_telegram(state["pending"], owner, character, duration)
                 except Exception as error:
                     return {"error": api._sanitize_creation_error(error)}
                 api._telegram_pending_character.pop(chat, None)

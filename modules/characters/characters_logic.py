@@ -253,6 +253,17 @@ def _load_character_profile(character_id: str, characters_root: Path) -> dict | 
     return base
 
 
+_SPRITES = {"sprite_static": "static", "sprite_dynamic": "dynamic"}
+
+
+def _character_images(character_id: str) -> dict:
+    """References feed generation; the Virtual Studio sprites are listed apart from them."""
+    rows = query("SELECT filename, sha256, size, purpose FROM character_references WHERE character_id = %s "
+                 "ORDER BY uploaded_at, filename", (character_id,))
+    return {"references": [{"filename": r[0], "sha256": r[1], "size": r[2]} for r in rows if r[3] == "reference"],
+            "sprites": {_SPRITES[r[3]]: r[0] for r in rows if r[3] in _SPRITES}}
+
+
 class CharactersModule:
     """Characters Application Module business logic."""
 
@@ -329,7 +340,8 @@ class CharactersModule:
                     )
                 """)
                 # Knowledge & Memory tables (#506 m002_knowledge_memory), epistemic state (#575 m003_epistemic_state)
-                for name in ("m002_knowledge_memory.sql", "m003_epistemic_state.sql", "m005_shared_files.sql"):
+                for name in ("m002_knowledge_memory.sql", "m003_epistemic_state.sql", "m005_shared_files.sql",
+                             "m006_studio_sprites.sql"):
                     migration_path = Path(__file__).resolve().parent / "migrations" / name
                     if not migration_path.is_file():
                         continue
@@ -382,7 +394,7 @@ class CharactersModule:
         for row in rows:
             char_id = row[0]
             profile = query("SELECT system_prompt, voice, visual, generation, publishing FROM character_profiles WHERE character_id = %s", (char_id,))
-            refs = query("SELECT filename, sha256, size FROM character_references WHERE character_id = %s", (char_id,))
+            images = _character_images(char_id)
             p = profile[0] if profile else (None, {}, {}, {}, {})
             result.append({
                 "id": char_id,
@@ -399,7 +411,7 @@ class CharactersModule:
                 "visual": p[2] or {},
                 "generation": p[3] or {},
                 "publishing": p[4] or {},
-                "references": [{"filename": r[0], "sha256": r[1], "size": r[2]} for r in refs],
+                **images,
                 "is_owner": brand_id is not None and row[5] == brand_id,
             })
         return result
@@ -427,7 +439,7 @@ class CharactersModule:
         if brand_id and row[5] != brand_id and not row[6]:
             return None
         profile = query("SELECT system_prompt, voice, visual, generation, publishing FROM character_profiles WHERE character_id = %s", (character_id,))
-        refs = query("SELECT filename, sha256, size FROM character_references WHERE character_id = %s", (character_id,))
+        images = _character_images(character_id)
         p = profile[0] if profile else (None, {}, {}, {}, {})
         return {
             "id": row[0],
@@ -444,7 +456,7 @@ class CharactersModule:
             "visual": p[2] or {},
             "generation": p[3] or {},
             "publishing": p[4] or {},
-            "references": [{"filename": r[0], "sha256": r[1], "size": r[2]} for r in refs],
+            **images,
             "is_owner": brand_id is not None and row[5] == brand_id,
         }
 
@@ -613,8 +625,10 @@ class CharactersModule:
         return self.get_character(character_id, brand_id) or {}
 
     @file_storage.serialized
-    def upload_reference(self, character_id: str, brand_id: str, data: bytes) -> dict:
-        """Upload reference image (owner only)."""
+    def upload_reference(self, character_id: str, brand_id: str, data: bytes, purpose: str = "reference") -> dict:
+        """Upload a reference image or replace a Virtual Studio sprite (owner only)."""
+        if purpose not in ("reference", *_SPRITES):
+            raise ValueError("Unknown image purpose")
         char = self.get_character(character_id, brand_id)
         if not char or char["owner_brand_id"] != brand_id:
             raise ValueError("Not owner or character not found")
@@ -628,12 +642,17 @@ class CharactersModule:
             suffix = ".jpg"
         elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
             suffix = ".webp"
+        elif purpose == "sprite_dynamic" and data[:6] in (b"GIF87a", b"GIF89a"):
+            suffix = ".gif"
         else:
             raise ValueError("Only PNG, JPEG, WebP supported")
+        # PNG and WebP declare animation in a chunk before the image data.
+        if purpose == "sprite_dynamic" and suffix != ".gif" and not re.search(rb"acTL|ANIM", data[:4096]):
+            raise ValueError("Dynamic sprite must be an animated GIF, WebP or PNG")
         digest = hashlib.sha256(data).hexdigest()
         canonical = f"{digest[:16]}{suffix}"
         refs = query("SELECT filename, sha256, size, storage_filename FROM character_references "
-                     "WHERE character_id = %s", (character_id,))
+                     "WHERE character_id = %s AND purpose = %s", (character_id, purpose))
         # A manager rename keeps the logical reference ID. Re-uploading the
         # same bytes must not recreate its old physical name or orphan the
         # renamed file.
@@ -642,24 +661,27 @@ class CharactersModule:
                 file_storage.read(character_id, "references", stored, sha, size)
                 return {"filename": logical, "sha256": sha, "size": size}
         legacy = next((row for row in refs if row[0] == canonical and row[1] == digest and not row[3]), None)
-        if legacy is None and len(refs) >= 5:
+        if purpose == "reference" and legacy is None and len(refs) >= 5:
             raise ValueError("Maximum 5 references allowed")
         filename = canonical
         # A replaced reference may retain the old logical id; allocate a new
         # logical and storage identity rather than overwriting that reference.
-        if legacy is None and any(row[0] == canonical or row[3] == canonical for row in refs):
+        if purpose != "reference" or legacy is None and any(row[0] == canonical or row[3] == canonical for row in refs):
             import uuid
             filename = f"{digest[:16]}-{uuid.uuid4().hex[:12]}{suffix}"
             file_storage.replace(character_id, "references", filename, data, None)
         else:
             file_storage.put(character_id, "references", filename, data)
         execute("""
-            INSERT INTO character_references (character_id, filename, sha256, size, storage_filename)
-            VALUES (%s, %s, %s, %s, %s)
+            INSERT INTO character_references (character_id, filename, sha256, size, storage_filename, purpose)
+            VALUES (%s, %s, %s, %s, %s, %s)
             ON CONFLICT (character_id, filename) DO UPDATE SET sha256 = EXCLUDED.sha256,
                 size = EXCLUDED.size, storage_filename = EXCLUDED.storage_filename
-        """, (character_id, filename, digest, len(data), filename))
+        """, (character_id, filename, digest, len(data), filename, purpose))
         self._audit(character_id, "reference_upload", brand_id, {"filename": filename})
+        if purpose != "reference":
+            for old, *_ in refs:
+                self.delete_reference(character_id, brand_id, old)
         return {"filename": filename, "sha256": digest, "size": len(data)}
 
     @file_storage.serialized

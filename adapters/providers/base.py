@@ -32,6 +32,7 @@ class LLMProvider(ABC):
         timeout: float | None = None,
         post=None,
         checkpoint=None,
+        target_duration: int | None = None,
     ) -> dict:
         ...
 

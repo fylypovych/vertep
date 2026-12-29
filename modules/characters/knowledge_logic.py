@@ -35,6 +35,8 @@ VALID_TRUTH_STATUSES = frozenset({"fictional_canon", "verified", "belief", "rumo
 #: What the character itself knows about an item (#575 D1), independent of truth_status.
 VALID_EPISTEMIC_STATES = frozenset({"knows", "suspects", "believes_false", "unaware", "conceals"})
 VALID_RISK_LEVELS = frozenset({"low", "medium", "high", "critical"})
+# A deleted or detached source keeps its row for audit and provenance only.
+NOT_DELETED = "NOT (rights_status = 'revoked' AND starts_with(COALESCE(quarantine_reason, ''), 'deleted:'))"
 VALID_REVOCATION_ACTIONS = frozenset({"block", "revoke", "correct", "delete", "restore"})
 
 # Context profiles define allowed layers, layer priority order, and default token budgets.
@@ -298,7 +300,7 @@ class CharacterKnowledgeStore:
         # Idempotent re-import check for identical fingerprint within the same character.
         existing = cl.query(
             "SELECT source_id, version, rights_status FROM character_knowledge_sources "
-            "WHERE character_id = %s AND sha256 = %s ORDER BY version DESC LIMIT 1",
+            f"WHERE character_id = %s AND sha256 = %s AND {NOT_DELETED} ORDER BY version DESC LIMIT 1",
             (character_id, sha256),
         )
         if existing and not payload.get("force_new_version"):
@@ -562,7 +564,7 @@ class CharacterKnowledgeStore:
             "SELECT source_id, character_id, title, source_type, language, version, sha256, origin, "
             "license_info, rights_status, quarantine_reason, file_path, size_bytes, page_count, "
             "metadata, created_by, created_at, updated_at, shared_file "
-            "FROM character_knowledge_sources WHERE character_id = %s ORDER BY created_at DESC",
+            f"FROM character_knowledge_sources WHERE character_id = %s AND {NOT_DELETED} ORDER BY created_at DESC",
             (character_id,),
         )
         return [self._row_to_source(r) for r in rows]

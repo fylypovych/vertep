@@ -75,7 +75,7 @@ export function computeJobStatistics(jobs: Job[]): JobStatistics {
 
 export const JOB_ACTION_STATES: Record<string, readonly string[]> = {
   pause: [...JOB_STATUS_GROUPS.active, 'NEW', 'SCRIPT_QUEUED', 'STORYBOARD_QUEUED'],
-  resume: ['PAUSED'],
+  resume: ['PAUSED', 'CANCELLED'],
   retry: ['FAILED', 'SCRIPT_FAILED', 'STORYBOARD_FAILED'],
   regenerate: ['READY', 'ASSETS_READY', 'VIDEO_READY', 'SCRIPT_FAILED', 'STORYBOARD_FAILED'],
   cancel: [...JOB_STATUS_GROUPS.active, ...JOB_STATUS_GROUPS.queued, ...JOB_STATUS_GROUPS.waiting, 'SCRIPT_READY', 'SCRIPT_APPROVED', 'STORYBOARD_APPROVED', 'ASSETS_READY', 'VIDEO_READY'],

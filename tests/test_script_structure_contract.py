@@ -94,6 +94,6 @@ def test_task_prompt_is_an_additional_brief_not_a_prompt_override():
 
 
 def test_core_script_task_sets_no_prompt():
-    job = type("Job", (), {"job_id": "j", "priority": 5, "topic": "t"})()
+    job = type("Job", (), {"job_id": "j", "priority": 5, "topic": "t", "target_duration": None})()
     task = _script_task_for(job, "system", {"name": "c"})
     assert "prompt" not in task

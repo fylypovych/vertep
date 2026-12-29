@@ -3,7 +3,7 @@ import { ActivatedRoute, Router } from '@angular/router';
 import { forkJoin, Observable, of } from 'rxjs';
 import { catchError } from 'rxjs/operators';
 import { characterAvatarReference, imageTemplateLabel } from '../../core/presentation';
-import { brandRosterIds, CharacterReference, ResourcesApiService } from '../../core/api/resources.api';
+import { brandRosterIds, CharacterReference, CharacterSprites, ResourcesApiService, SpriteKind } from '../../core/api/resources.api';
 import { ToastService } from '../../core/services/toast.service';
 import { ConfirmService } from '../../core/services/confirm.service';
 import { PolicyService } from '../../core/services/policy.service';
@@ -31,6 +31,8 @@ export abstract class CharacterDetailController implements OnInit, CanComponentD
   useModuleApi = signal(false);
   references = signal<CharacterReference[]>([]);
   primaryReference = signal<string | undefined>(undefined);
+  /** null: the installed Characters module has no sprites yet. */
+  sprites = signal<CharacterSprites | null>(null);
   /** Picked before the first save: the module accepts references only for an existing character. */
   pendingReferences = signal<File[]>([]);
   brands = signal<Brand[]>([]);
@@ -190,6 +192,7 @@ export abstract class CharacterDetailController implements OnInit, CanComponentD
         this.primaryReference.set(typeof primary === 'string' ? primary : undefined);
         this.generation = { workflow: c.workflow || 'workflows/image/demo.json', min_vram_mb: 4096, max_retries: 3, ...(c.generation || {}) };
         this.publishing = { enabled: false, channels: '', ...(c.publishing || {}) };
+        this.sprites.set(('sprites' in c && c.sprites) || null);
         if ('references' in c && Array.isArray(c.references)) {
           this.references.set(c.references);
         } else {
@@ -237,6 +240,25 @@ export abstract class CharacterDetailController implements OnInit, CanComponentD
       });
     }
     input.value = '';
+  }
+
+  uploadSprite(kind: SpriteKind, event: Event): void {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    this.resources.moduleUploadCharacterSprite(this.formId, kind, file, this.ownerBrandId || undefined).subscribe({
+      next: saved => this.sprites.update(all => ({ ...all, [kind]: saved.filename })),
+      error: err => this.toast.show(err?.status === 422 ? 'Файл не підійшов. Статичний спрайт: PNG, JPEG або WebP; динамічний: анімований GIF, WebP або PNG. До 10 МБ.'
+        : err?.error?.detail || err?.message || 'Не вдалося завантажити зображення', 'error'),
+    });
+  }
+
+  deleteSprite(kind: SpriteKind, filename: string): void {
+    this.resources.moduleDeleteCharacterReference(this.formId, filename, this.ownerBrandId || undefined).subscribe({
+      next: () => this.sprites.update(all => ({ ...all, [kind]: undefined })),
+      error: err => this.toast.show(err?.error?.detail || err?.message || 'Не вдалося видалити зображення', 'error'),
+    });
   }
 
   deleteReference(filename: string): void {

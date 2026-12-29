@@ -107,6 +107,7 @@ from .dispatch import (
 )
 from .actions import (
     _job_action,
+    restore_cancelled,
 )
 
 __all__ = [
@@ -188,4 +189,5 @@ __all__ = [
     "_pending_voice_scenes",
     "_prepare_and_dispatch",
     "_job_action",
+    "restore_cancelled",
 ]

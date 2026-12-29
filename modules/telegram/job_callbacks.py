@@ -1,5 +1,5 @@
 """Presentation of the results of authorized Gateway operations."""
-from .handlers import channel_menu, character_menu
+from .handlers import channel_menu, character_menu, duration_menu
 
 
 def characters(choices, brand_id):
@@ -9,6 +9,10 @@ def characters(choices, brand_id):
         return "Для цього бренду немає персонажів. Створіть персонажа в модулі «Персонажі».", None, None
     return ("Оберіть персонажа для цього завдання:", character_menu(choices),
             {"status": "character_selection", "brand_id": brand_id, "characters": [c["id"] for c in choices]})
+
+
+def durations(options):
+    return "Оберіть довжину ролика:", duration_menu(options), {"status": "duration_selection", "durations": list(options)}
 
 
 def approved(job_id, brand_id, channels):
@@ -74,8 +78,8 @@ def select_character(request):
         return request("/answer", "Сесію закрито. Почніть спочатку.")
     request("/answer", "Перевіряю персонажа…")
     result = request("/selection/create")
-    if "workflow" in result:
-        return result["workflow"]
+    if "next" in result:
+        return result["next"]
     if "error" in result:
         detail = result["error"]
         request("/message", f"❌ Не вдалося завершити створення завдання: {detail}\nПеревірте конфігурацію персонажа та сховище. Вибір збережено — можна повторити спробу.")

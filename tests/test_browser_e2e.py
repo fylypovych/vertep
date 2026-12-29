@@ -3643,7 +3643,7 @@ def test_virtual_studio_keyboard_inspector_uses_current_jobs_and_character_sprit
         page_errors, console_errors = _attach_error_collector(page)
         _mock_session(page)
         page.route("**/api/modules/characters/v1/characters", lambda route: route.fulfill(json=[
-            {"id": "one", "name": "Перший", "visual": {"studio_sprite": "custom.png"}},
+            {"id": "one", "name": "Перший", "visual": {}, "sprites": {"static": "custom.png"}},
             {"id": "two", "name": "Другий", "visual": {}},
         ]))
         page.route("**/api/modules/characters/v1/characters/one/references/custom.png", lambda route: route.fulfill(

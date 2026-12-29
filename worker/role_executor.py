@@ -135,7 +135,7 @@ def execute_script(task: dict) -> list[dict]:
     script = providers.llm().generate_script(
         task["topic"], task.get("system_prompt", ""), task.get("character"),
         revision=task.get("revision"), brief=task.get("prompt"), timeout=timeout,
-        post=post, checkpoint=budget.check)
+        post=post, checkpoint=budget.check, target_duration=task.get("target_duration"))
     return [_artifact("script.json", "script", json.dumps(script, ensure_ascii=False).encode("utf-8"))]
 
 
@@ -163,7 +163,7 @@ def execute_storyboard(task: dict) -> list[dict]:
     script = normalize_script(data, task["topic"])
     scenes = [StoryboardScene(index=index, **scene)
               for index, scene in enumerate(script["scenes"], 1)]
-    target = float(os.getenv("STORYBOARD_TARGET_DURATION", "60"))
+    target = float(task.get("target_duration") or os.getenv("STORYBOARD_TARGET_DURATION", "60"))
     tolerance = float(os.getenv("STORYBOARD_DURATION_TOLERANCE", "0.15"))
     total_duration = sum(scene.duration for scene in scenes)
     if abs(total_duration - target) > target * tolerance:
@@ -440,6 +440,41 @@ def _check_compute_cancelled(task: dict) -> None:
         raise PromptCancelledError("GPU task cancelled by CORE or lease lost")
 
 
+def _english_prompt(text: str) -> str:
+    """SDXL text encoders read English only: a Cyrillic description is noise to them.
+
+    shortcut: without a text model on this node the original text is used, translate
+    on a text Worker when image-only nodes become common.
+    """
+    if not re.search("[\u0400-\u04ff]", text):
+        return text
+    from worker.model_memory import make_room
+    request = ('Translate this image description into English for an image generator. Reply with JSON '
+               '{"english": "..."} containing only the English translation, at most 60 words.\n\n'
+               f"Description: {text}")
+    # Both engines together exhaust the host memory, so ComfyUI leaves first.
+    make_room("text")
+    try:
+        for _ in range(3):
+            try:
+                answer = json.loads(providers.llm().complete(
+                    request, format_json=True, purpose="storyboard", timeout=180,
+                    post=lambda url, **kwargs: migration_post(httpx, url, **kwargs)))
+            except ValueError:
+                continue
+            english = answer.get("english") if isinstance(answer, dict) else None
+            # The model may keep one original word, such as an abbreviation in brackets.
+            if isinstance(english, str) and len(re.findall("[A-Za-z]", english)) > 3 * len(
+                    re.findall("[\u0400-\u04ff]", english)):
+                return re.sub(r"\s*\(?[\u0400-\u04ff][\u0400-\u04ff'’-]*\)?", "", english).strip()
+        logger.warning("Image description was not translated into English")
+    except Exception as error:  # noqa: BLE001 - the picture is still generated from the original text
+        logger.warning("Image description was not translated into English: %s", type(error).__name__)
+    finally:
+        make_room("image")
+    return text
+
+
 def execute_image(task: dict) -> list[dict]:
     _check_compute_cancelled(task)
     adapter = providers.compute()
@@ -459,7 +494,8 @@ def execute_image(task: dict) -> list[dict]:
         artifacts = []
         for index, scene in enumerate(scenes, 1):
             _check_compute_cancelled(task)
-            prompt = scene.get("prompt") or topic
+            prompt = _english_prompt(scene.get("prompt") or topic)
+            _check_compute_cancelled(task)
             data, filename, kind = migration_external(("compute", workflow, prompt, "image"), lambda: adapter.generate_output(workflow, prompt, "image"))
             _check_compute_cancelled(task)
             if kind != "image":
@@ -467,6 +503,7 @@ def execute_image(task: dict) -> list[dict]:
             artifacts.append(_media_artifact(f"scene-{index:03d}{Path(filename).suffix or '.png'}",
                                             "image", data, workflow=workflow, task_type="image"))
         return artifacts
+    topic = _english_prompt(topic)
     _check_compute_cancelled(task)
     data, filename, kind = migration_external(("compute", workflow, topic, "image"), lambda: adapter.generate_output(workflow, topic, "image"))
     _check_compute_cancelled(task)

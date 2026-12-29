@@ -175,14 +175,10 @@ def test_queued_task_is_claimed_by_text_worker_and_really_extracted(stand):
     assert extraction["chunks"] and "Персик" in extraction["chunks"][0]["content"]
 
 
-def test_enqueue_is_refused_without_text_worker_or_when_busy(stand):
-    store.workers["n1"]["capabilities"] = ["image_generation"]
-    with pytest.raises(knowledge_dispatch.ExtractionNotQueued, match="Text Worker"):
-        knowledge_dispatch.enqueue(META, data_base64=TEXT, source_type="text")
-    store.workers["n1"]["capabilities"] = ["text_generation"]
+def test_enqueue_is_refused_only_when_the_queue_is_full(stand):
     for _ in range(knowledge_dispatch.MAX_ACTIVE):
         knowledge_dispatch.enqueue(META, data_base64=TEXT, source_type="text")
-    with pytest.raises(knowledge_dispatch.ExtractionNotQueued, match="busy"):
+    with pytest.raises(knowledge_dispatch.ExtractionNotQueued, match="full"):
         knowledge_dispatch.enqueue(META, data_base64=TEXT, source_type="text")
 
 
@@ -295,8 +291,9 @@ def test_pdf_becomes_markdown_source_and_is_removed(pdf_stand, monkeypatch):
     monkeypatch.setattr("core.module.gateway.call_module", lambda *a, **k: calls.append((a, k)) or (
         200, {"source_id": "src-9", "rights_status": "owned"}))
     assert _send_pdf(pdf_stand, canon="true").status_code == 202
-    assert len(pdf_stand.files()) == 1 and _conversions(pdf_stand)[0]["status"] == "processing"
+    assert len(pdf_stand.files()) == 1 and _conversions(pdf_stand)[0]["status"] == "queued"
     task = _claim(pdf_stand.worker)
+    assert _conversions(pdf_stand)[0]["status"] == "processing"
     assert "data_base64" not in task
     url, node = f"/api/tasks/{task['task_id']}/inputs/", {"x-vertep-node": "n1"}
     assert pdf_stand.worker.get(url + task["pdf"]["name"], headers=node).content == b"%PDF-1.4 book"
@@ -327,7 +324,7 @@ def test_failed_pdf_is_explained_and_not_left_behind(pdf_stand, monkeypatch, ext
     assert shown["status"] == "failed" and shown["error"] == getattr(pdf_knowledge, reason)
     assert pdf_stand.files() == []
     _send_pdf(pdf_stand)  # a new attempt replaces the old failure
-    assert [c["status"] for c in _conversions(pdf_stand)] == ["processing"]
+    assert [c["status"] for c in _conversions(pdf_stand)] == ["queued"]
 
 
 def test_unverified_pdf_is_saved_in_quarantine_without_fragments(pdf_stand, monkeypatch):
@@ -345,6 +342,30 @@ def test_expired_pdf_is_reported_and_removed(pdf_stand):
     assert _conversions(pdf_stand)[0]["status"] == "failed" and pdf_stand.files() == []
 
 
+def test_books_wait_for_the_busy_worker_and_survive_a_core_restart(pdf_stand, monkeypatch):
+    import os
+    from core import pdf_knowledge
+    monkeypatch.setattr("core.module.gateway.call_module", lambda *a, **k: (200, {"source_id": "s", "rights_status": "unverified"}))
+    assert _send_pdf(pdf_stand, title="Перша").status_code == 202
+    first = _claim(pdf_stand.worker)
+    monkeypatch.setattr("core.system_state.dispatch_allowed", lambda: False)  # maintenance: the book still waits
+    assert _send_pdf(pdf_stand, title="Друга").status_code == 202
+    assert [(c["title"], c["status"]) for c in _conversions(pdf_stand)] == [("Перша", "processing"), ("Друга", "queued")]
+    assert _claim(pdf_stand.worker) is None  # one book at a time
+
+    monkeypatch.setattr(tasks_api.threading, "Thread", tasks_api.threading.Timer.__base__)  # the real one
+    with TestClient(app):  # CORE starts again and drops the tasks of deleted Jobs
+        pass
+    assert len(knowledge_dispatch.pdf_tasks()) == 2
+    for name in pdf_stand.files():
+        os.utime(pdf_knowledge.shared_storage.SHARE_ROOT / "tmp_work" / "tmp" / name, (0, 0))
+    pdf_knowledge._drop_abandoned()
+    assert len(pdf_stand.files()) == 2  # a long wait does not make a book abandoned
+    _result(pdf_stand, first, _artifact(PDF_EXTRACTION))
+    store.workers["n1"].update(status="READY", last_seen=datetime.now(timezone.utc).isoformat())
+    assert _claim(pdf_stand.worker)["pdf"]["title"] == "Друга"
+
+
 def test_refused_pdf_leaves_no_file(pdf_stand, monkeypatch):
     assert _send_pdf(pdf_stand, brand="b2").status_code == 403  # the character belongs to b1
     assert _send_pdf(pdf_stand, brand="b3").status_code == 403
@@ -352,7 +373,7 @@ def test_refused_pdf_leaves_no_file(pdf_stand, monkeypatch):
     monkeypatch.setattr(upload, "max_file_bytes", lambda: 8)
     assert _send_pdf(pdf_stand).status_code == 413
     monkeypatch.setattr(upload, "max_file_bytes", lambda: 1000)
-    store.workers["n1"]["capabilities"] = []
+    monkeypatch.setattr(knowledge_dispatch, "MAX_PDF", 0)
     assert _send_pdf(pdf_stand).status_code == 409
     assert pdf_stand.files() == [] and knowledge_dispatch.pdf_tasks() == []
 
@@ -362,6 +383,15 @@ def test_long_page_without_blank_lines_is_split_into_fragments():
     chunks = chunk_pages([{"page_number": 7, "text": "\n".join(["слово " * 12] * 40)}])
     assert len(chunks) > 3 and max(len(c["content"]) for c in chunks) <= 900
     assert {c["page_number"] for c in chunks} == {7}
+
+
+def test_one_huge_word_is_split_quickly():
+    import time
+    from worker.knowledge_extractor import chunk_pages
+    started = time.monotonic()
+    chunks = chunk_pages([{"page_number": 1, "text": "x" * (8 << 20)}])
+    assert max(len(c["content"]) for c in chunks) <= 900 and len(chunks) > 10_000
+    assert time.monotonic() - started < 30
 
 
 def test_pdftotext_pages_errors_and_bounds(monkeypatch, tmp_path):
@@ -383,6 +413,8 @@ def test_pdftotext_pages_errors_and_bounds(monkeypatch, tmp_path):
     monkeypatch.setattr(ke, "MAX_PDF_TEXT_BYTES", 64 * 1024)
     with pytest.raises(ValueError, match="size limit"):
         extract("exec cat /dev/zero > \"$out\"")
+    with pytest.raises(ValueError, match="size limit"):  # 30 KB that normalize into 330 KB
+        extract("i=0; while [ $i -lt 10000 ]; do printf '\ufdfa'; i=$((i+1)); done > \"$out\"; printf '\\f' >> \"$out\"")
     monkeypatch.setattr(ke, "MAX_PDF_PAGES", 2)
     with pytest.raises(ValueError, match="too many pages"):
         extract("printf '\\f\\f\\f' > \"$out\"")

@@ -193,19 +193,61 @@ def _job_action(job_id: str, status: JobStatus, event: str):
             release_video_regeneration(store, job)
     elif status == JobStatus.NEW:
         for scene in job.scenes:
-            if scene.status == StageStatus.PAUSED:
+            if scene.status in {StageStatus.PAUSED, StageStatus.CANCELLED}:
                 scene.status = StageStatus.PENDING
+        # Attempts stopped by the pause or cancel are fenced by their cleared task IDs;
+        # the flag must not refuse the attempts of the resumed Job.
+        job.assembly_cancel_requested = False
         # Issue i.0.0.1.5: a resumed/retried Job re-dispatches its TTS scenes
         # from scratch, so the per-scene attempt budget is reset with it.  A
         # budget spent before the pause must not keep a legitimately resumed Job
         # permanently blocked.
         job.tts_attempts = {}
         if job.stages:
+            for stage in job.stages.values():
+                if stage.status == StageStatus.CANCELLED:
+                    stage.status = StageStatus.PENDING
             if job.stages[StageName.ASSETS.value].status == StageStatus.PAUSED:
                 transition_stage(job, StageName.ASSETS, StageStatus.RUNNING)
             if job.stages[StageName.TTS.value].status == StageStatus.PAUSED:
                 transition_stage(job, StageName.TTS, StageStatus.RUNNING)
     return store.update(job, status, event)
+
+
+# Nothing was running here: the Job returns to the same decision, never past it.
+_RESTORED_AS_IS = {
+    JobStatus.SCRIPT_PENDING_APPROVAL, JobStatus.SCRIPT_REVISION_REQUESTED, JobStatus.SCRIPT_APPROVED,
+    JobStatus.STORYBOARD_REJECTED, JobStatus.STORYBOARD_REVISION_REQUESTED,
+    JobStatus.VIDEO_PENDING_APPROVAL, JobStatus.VIDEO_REVISION_REQUESTED,
+    JobStatus.PENDING_APPROVAL, JobStatus.READY,
+}
+
+
+def restore_cancelled(job):
+    """Return a cancelled Job to the step it was cancelled at.
+
+    A plain resume treats an existing script as approved, so it would skip the
+    review that the cancelled Job was still waiting for.
+    """
+    previous = next((JobStatus(event.state) for event in reversed(job.event_log)
+                     if event.type == "status" and event.state and event.state != JobStatus.CANCELLED.value), None)
+    if previous is None or previous == JobStatus.PUBLISHED:
+        raise HTTPException(409, "Cancelled Job cannot be restored")
+    job = _job_action(job.job_id, JobStatus.NEW, "JOB RESTORED AFTER CANCEL")
+    if job.approval_status == "rejected":
+        job.approval_status = "pending"
+    if previous == JobStatus.PUBLISHING:
+        previous = JobStatus.READY
+    elif previous in {JobStatus.STORYBOARD_QUEUED, JobStatus.STORYBOARD_GENERATING}:
+        previous = JobStatus.SCRIPT_APPROVED
+    elif previous in {JobStatus.STORYBOARD_PENDING_APPROVAL, JobStatus.STORYBOARD_READY}:
+        board = next((item for item in job.storyboards if item.version == job.active_storyboard_version), None)
+        if board is None or not all(scene.image_artifact_id for scene in board.scenes):
+            return job  # the resumed Job queues the missing preview images
+        return store.update(job, previous, f"JOB RETURNED TO {previous.value}")
+    if previous in _RESTORED_AS_IS:
+        return store.update(job, previous, f"JOB RETURNED TO {previous.value}")
+    return job
 
 
 def revision_awaited(job, stage: str) -> bool:

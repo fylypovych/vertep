@@ -20,7 +20,8 @@ logger = logging.getLogger(__name__)
 
 TASK_KIND = "knowledge_extract"
 JOB_ID = "knowledge-extract"  # synthetic owner; no Job with this id exists
-MAX_ACTIVE = 8
+MAX_ACTIVE = 8  # these tasks carry the document itself
+MAX_PDF = 50
 
 
 class ExtractionNotQueued(RuntimeError):
@@ -36,20 +37,17 @@ def worker_for(workers: list[dict]) -> dict | None:
     return available_worker(workers, voice_dispatch._selection_job(), task_type="text", min_vram_mb=0)
 
 
-def _active(task_queue) -> int:
-    return sum(1 for t in [*task_queue.ready_tasks(), *task_queue.inflight_tasks()] if is_extract_task(t))
-
-
-def pdf_tasks() -> list[dict]:
+def pdf_tasks() -> list[tuple[dict, str]]:
+    """Each PDF task with its state, in the order they will be read."""
     from .state import task_queue
-    return [task for task in [*task_queue.ready_tasks(), *task_queue.inflight_tasks()]
-            if is_extract_task(task) and task.get("pdf")]
+    return [(task, status) for tasks, status in ((task_queue.inflight_tasks(), "processing"), (task_queue.ready_tasks(), "queued"))
+            for task in tasks if is_extract_task(task) and task.get("pdf")]
 
 
 def enqueue_pdf(character_id: str, brand_id: str, pdf: dict) -> str:
     """The Worker downloads the file: a book of hundreds of MB does not fit into the queue."""
     return _enqueue({"character_id": character_id, "brand_id": brand_id, "source_id": None, "pdf": pdf,
-                     "source_type": "pdf", "language": "uk"})
+                     "source_type": "pdf", "language": "uk", "priority": 5})  # a pile of books must not hold up the Jobs
 
 
 def enqueue(meta: dict, *, data_base64: str, source_type: str, language: str = "uk") -> str:
@@ -59,15 +57,14 @@ def enqueue(meta: dict, *, data_base64: str, source_type: str, language: str = "
 
 
 def _enqueue(fields: dict) -> str:
-    from .state import store, task_queue
-    from .system_state import dispatch_allowed
+    """The task waits for a free Text Worker, also through maintenance and a CORE restart."""
+    from .state import task_queue
 
-    if not dispatch_allowed():
-        raise ExtractionNotQueued("dispatch is paused")
-    if worker_for(list(store.workers.values())) is None:
-        raise ExtractionNotQueued("no ready Text Worker")
-    if _active(task_queue) >= MAX_ACTIVE:
-        raise ExtractionNotQueued("knowledge extraction is busy")
+    pdf = "pdf" in fields
+    waiting = sum(1 for task in [*task_queue.ready_tasks(), *task_queue.inflight_tasks()]
+                  if is_extract_task(task) and ("pdf" in task) == pdf)
+    if waiting >= (MAX_PDF if pdf else MAX_ACTIVE):
+        raise ExtractionNotQueued("knowledge queue is full")
     task = {"task_id": f"knowledge-extract-{uuid.uuid4().hex}", "job_id": JOB_ID, "kind": TASK_KIND,
             "task": TASK_KIND, "priority": 9, "min_vram_mb": 0, "workflow": "", **fields}
     task_queue.enqueue(task)

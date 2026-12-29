@@ -22,6 +22,9 @@ const MEDIA_MIME: Readonly<Record<string, string>> = {
   gif: 'image/gif', avif: 'image/avif', mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime',
 };
 const DOCUMENT_EXTENSIONS = new Set(['pdf', 'epub', 'mobi', 'azw3', 'djvu', 'doc', 'docx', 'odt', 'rtf', 'txt', 'md', 'html', 'xlsx', 'csv', 'pptx']);
+/** Opened as plain text: never rendered as markup. */
+const TEXT_EXTENSIONS = new Set(['md', 'txt', 'csv', 'json', 'log']);
+const TEXT_LIMIT = 4 * 1024 * 1024;
 /** 24x24 stroke outlines of the toolbar. */
 const ICONS: Readonly<Record<string, string>> = {
   up: 'M12 19V5M6 11l6-6 6 6', refresh: 'M20 11a8 8 0 1 0-2.3 6.3M20 5v6h-6',
@@ -183,6 +186,9 @@ const PREVIEW_LIMIT = 25 * 1024 * 1024;
           @if (targets.length === 1 && entry.directory) {
             <button mat-menu-item type="button" (click)="navigate(scope(), child(entry.name))">{{ 'Відкрити' | t }}</button>
           }
+          @if (targets.length === 1 && isText(entry)) {
+            <button mat-menu-item type="button" (click)="openText(entry)">{{ 'Переглянути' | t }}</button>
+          }
           @if (files(targets).length) { <button mat-menu-item type="button" (click)="download(targets)">{{ 'Скачати' | t }}</button> }
           @if (targets.length === 1 && entry.writable) {
             <button mat-menu-item type="button" (click)="startRename(entry)">{{ 'Перейменувати' | t }}</button>
@@ -211,7 +217,7 @@ const PREVIEW_LIMIT = 25 * 1024 * 1024;
       </ng-template>
       <ng-template #nameButton let-entry>
         <button type="button" class="fm-hit flex w-full min-w-0 flex-1 items-center gap-2.5 text-left" [title]="entry.name"
-                [disabled]="busy()" (click)="activate(entry, $event)" [attr.data-testid]="'media-entry-' + entry.name"
+                [disabled]="busy()" (click)="activate(entry, $event)" (dblclick)="isText(entry) && openText(entry)" [attr.data-testid]="'media-entry-' + entry.name"
                 [attr.aria-pressed]="entry.directory ? null : isActive(entry)">
           <ng-container [ngTemplateOutlet]="entryIcon" [ngTemplateOutletContext]="{ $implicit: entry, css: 'h-5 w-5' }" />
           <span class="truncate">{{ entry.name }}</span>
@@ -270,7 +276,7 @@ const PREVIEW_LIMIT = 25 * 1024 * 1024;
                      [matContextMenuTriggerFor]="entryMenu" [matContextMenuTriggerData]="{ entry }" [matContextMenuTriggerDisabled]="busy()">
                   <span class="absolute left-3 top-3 z-10 flex"><ng-container [ngTemplateOutlet]="check" [ngTemplateOutletContext]="{ $implicit: entry }" /></span>
                   <span class="absolute right-2 top-2 z-10 flex rounded-lg bg-card/80 fm-more"><ng-container [ngTemplateOutlet]="actions" [ngTemplateOutletContext]="{ $implicit: entry }" /></span>
-                  <button type="button" class="block w-full rounded-lg p-2 text-center" [disabled]="busy()" (click)="activate(entry, $event)" [title]="entry.name"
+                  <button type="button" class="block w-full rounded-lg p-2 text-center" [disabled]="busy()" (click)="activate(entry, $event)" (dblclick)="isText(entry) && openText(entry)" [title]="entry.name"
                           [attr.aria-pressed]="entry.directory ? null : isActive(entry)" [attr.data-testid]="'media-entry-' + entry.name">
                     <span class="mb-2 flex aspect-[4/3] items-center justify-center overflow-hidden rounded-md">
                       @if (!entry.directory && mediaMime(entry.name).startsWith('image/')) {
@@ -309,7 +315,12 @@ const PREVIEW_LIMIT = 25 * 1024 * 1024;
                 <div class="flex justify-between gap-2"><dt>{{ 'Розмір' | t }}</dt><dd>{{ size(entry.size) }}</dd></div>
                 <div class="flex justify-between gap-2"><dt>{{ 'Змінено' | t }}</dt><dd>{{ date(entry.modified) | vertepDate }}</dd></div>
               </dl>
-              <button type="button" class="w-full rounded-lg bg-primary px-3 py-1.5 font-medium text-primary-foreground disabled:opacity-50"
+              @if (isText(entry)) {
+                <button type="button" class="w-full rounded-lg bg-primary px-3 py-1.5 font-medium text-primary-foreground disabled:opacity-50"
+                        [disabled]="busy()" data-testid="media-open-text" (click)="openText(entry)">{{ 'Переглянути' | t }}</button>
+              }
+              <button type="button" class="w-full rounded-lg px-3 py-1.5 font-medium disabled:opacity-50"
+                      [class]="isText(entry) ? 'border border-border' : 'bg-primary text-primary-foreground'"
                       [disabled]="busy()" (click)="download([entry])">{{ 'Скачати' | t }}</button>
               @if (entry.writable) {
                 <button type="button" class="w-full rounded-lg border border-border px-3 py-1.5 disabled:opacity-50"
@@ -345,6 +356,17 @@ const PREVIEW_LIMIT = 25 * 1024 * 1024;
         @if (files(pickedEntries()).length) { <span>{{ 'Вибрано' | t }}: {{ size(totalSize(pickedEntries())) }}</span> }
       </footer>
     </section>
+    <dialog #reader class="m-auto h-[85dvh] w-[min(56rem,94vw)] flex-col rounded-xl border border-border bg-card text-foreground backdrop:bg-black/50 open:flex"
+            aria-labelledby="media-text-title" data-testid="media-text" (close)="text.set(null)">
+      @if (text(); as doc) {
+        <header class="flex items-center gap-2 border-b border-border px-4 py-2">
+          <h2 id="media-text-title" class="min-w-0 flex-1 break-all font-semibold">{{ doc.name }}</h2>
+          <button type="button" class="fm-tool" (click)="reader.close()" [attr.aria-label]="'Закрити' | t" [title]="'Закрити' | t"><ng-container [ngTemplateOutlet]="icon" [ngTemplateOutletContext]="{ $implicit: 'close' }" /></button>
+        </header>
+        @if (doc.cut) { <p role="status" class="border-b border-border px-4 py-2 text-xs text-muted-foreground">{{ 'Показано лише початок файлу. Щоб прочитати все, скачайте його.' | t }}</p> }
+        <pre tabindex="0" class="min-h-0 flex-1 overflow-auto whitespace-pre-wrap p-4 font-sans text-sm leading-relaxed [overflow-wrap:anywhere]">{{ doc.body || ('Файл порожній' | t) }}</pre>
+      }
+    </dialog>
     @if (view() === 'knowledge') { <app-knowledge-catalog /> }
     </div>
   `,
@@ -395,6 +417,8 @@ export class FileManagerComponent implements OnInit, OnDestroy {
   readonly crumbs = computed(() => this.path().split('/').filter(Boolean).slice(this.rootPath() ? 1 : 0));
   readonly search = signal('');
   readonly selected = signal<Entry | null>(null);
+  readonly text = signal<{ name: string; body: string; cut: boolean } | null>(null);
+  private readonly reader = viewChild.required<ElementRef<HTMLDialogElement>>('reader');
   readonly previewUrl = signal<string | null>(null);
   readonly previewKind = signal<'image' | 'video'>('image');
   readonly previewLoading = signal(false);
@@ -602,6 +626,22 @@ export class FileManagerComponent implements OnInit, OnDestroy {
     } finally {
       if (!this.destroyed && generation === this.previewGeneration) this.previewLoading.set(false);
     }
+  }
+  isText(entry: Entry) { return !entry.directory && TEXT_EXTENSIONS.has(this.extension(entry.name)); }
+  async openText(entry: Entry) {
+    if (this.busy()) return;
+    if (entry.size > PREVIEW_LIMIT) {
+      this.error.set('Файл завеликий для попереднього перегляду. Скористайтеся завантаженням.');
+      return;
+    }
+    const problem = await this.forEach([entry], async (path, scope, name) => {
+      const blob = await firstValueFrom(this.http.get('/api/files/download', { params: { scope, path }, responseType: 'blob' }));
+      const body = await blob.slice(0, TEXT_LIMIT).text();
+      if (this.destroyed) return;
+      this.text.set({ name, body, cut: blob.size > TEXT_LIMIT });
+      this.reader().nativeElement.showModal();
+    });
+    this.error.set(problem);
   }
   child(name: string) { return [this.path(), name].filter(Boolean).join('/'); }
 

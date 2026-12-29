@@ -41,8 +41,9 @@ export class JobsApiService {
     const headers = revision ? this.h().set('If-Match', revision) : this.h();
     return this.http.post<Job>(`${this.base.url}/jobs/${this.base.enc(jobId)}/pause`, {}, { headers }).pipe(catchError(this.base.handleError));
   }
-  resume(jobId: string): Observable<Job> {
-    return this.http.post<Job>(`${this.base.url}/jobs/${this.base.enc(jobId)}/resume`, {}, { headers: this.h() }).pipe(catchError(this.base.handleError));
+  resume(jobId: string, revision?: string): Observable<Job> {
+    const headers = revision ? this.h().set('If-Match', revision) : this.h();
+    return this.http.post<Job>(`${this.base.url}/jobs/${this.base.enc(jobId)}/resume`, {}, { headers }).pipe(catchError(this.base.handleError));
   }
   retry(jobId: string, revision?: string): Observable<Job> {
     const headers = revision ? this.h().set('If-Match', revision) : this.h();

@@ -38,12 +38,8 @@
               [attr.aria-pressed]="actor.id === selected()"
               [attr.data-testid]="'studio-actor-' + actor.id"
               (click)="selectActor(actor.id)">
-        @if (actor.frame; as frame) {
-          <ng-container [ngTemplateOutlet]="spriteFrame" [ngTemplateOutletContext]="{ $implicit: frame }"/>
-        } @else if (actor.sprite; as sprite) {
-          @if (!badSprites().has(sprite)) {
-            <img [src]="sprite" alt="" (error)="markBadSprite(sprite)">
-          } @else { <span aria-hidden="true">●</span> }
+        @if (spriteFor(actor); as sprite) {
+          <img [src]="sprite" alt="" (error)="markBadSprite(sprite)">
         } @else { <span aria-hidden="true">●</span> }
       </button>
     } @empty {

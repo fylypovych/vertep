@@ -301,6 +301,8 @@ class JobCreate(BaseModel):
     output_preset: str = "youtube"
     scheduled_for: str | None = None
     required_tags: list[str] = Field(default_factory=list)
+    # Length of the finished video in seconds; None keeps the installation default.
+    target_duration: int | None = Field(default=None, ge=10, le=600)
 
 class JobUpdate(BaseModel):
     expected_version: int | None = Field(default=None, ge=1)
@@ -393,6 +395,7 @@ class Job(BaseModel):
     completed_task_ids: list[str] = Field(default_factory=list)
     aspect_ratio: str = "16:9"
     output_preset: str = "youtube"
+    target_duration: int | None = None
     version: int = 1
     stages: dict[str, StageRecord] = Field(default_factory=dict)
     scenes: list[SceneRecord] = Field(default_factory=list)

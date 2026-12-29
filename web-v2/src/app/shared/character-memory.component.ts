@@ -42,6 +42,7 @@ const CLOSED = ['blocked', 'revoked', 'deleted'];
             <div class="break-words rounded-lg border border-border bg-secondary/30 p-3 text-sm" role="status" data-testid="memory-conversion">
               <div class="font-medium">{{ c.title }} <span class="text-xs text-muted-foreground">PDF</span></div>
               @if (c.status === 'failed') { <div class="text-xs text-destructive">{{ c.error | t }}</div> }
+              @else if (c.status === 'queued') { <div class="text-xs text-muted-foreground">{{ 'У черзі: обробка почнеться, щойно звільниться обробник' | t }}</div> }
               @else { <div class="text-xs text-muted-foreground">{{ 'Обробляється: текст з PDF з’явиться тут, сам PDF буде видалено' | t }}</div> }
             </div>
           }
@@ -51,7 +52,7 @@ const CLOSED = ['blocked', 'revoked', 'deleted'];
               @if (verified(s)) {
                 <div class="text-xs text-muted-foreground">{{ 'Права підтверджено' | t }} · {{ ((s.page_count ?? 0) > 0 ? 'розібрано' : 'розбирається…') | t }}</div>
               } @else if (s.rights_status === 'revoked') {
-                <div class="text-xs text-muted-foreground">{{ (s.quarantine_reason === 'deleted: linked source detached' ? 'Від’єднано' : 'Відкликано') | t }}</div>
+                <div class="text-xs text-muted-foreground">{{ 'Відкликано' | t }}</div>
               } @else {
                 <div class="text-xs text-destructive">{{ 'У карантині' | t }}@if (s.quarantine_reason) { : {{ s.quarantine_reason }} }</div>
               }
@@ -77,12 +78,17 @@ const CLOSED = ['blocked', 'revoked', 'deleted'];
                 @for (item of rightsOptions; track item.id) { <option [value]="item.id">{{ item.label | t }}</option> }
               </select>
             </label>
-            <label class="cursor-pointer rounded-md border border-border bg-secondary px-3 py-1 text-sm">
-              {{ (uploading() ? 'Завантаження...' : 'Завантажити файл') | t }}
+            <label class="cursor-pointer rounded-md border border-border px-3 py-1 text-sm focus-within:outline-2" [class.opacity-50]="uploading()">
+              {{ 'Вибрати файл' | t }}
               <input type="file" accept=".txt,.md,.pdf,.docx,.html" class="sr-only" [disabled]="uploading()"
-                     (change)="upload($event)" data-testid="memory-upload-file">
+                     (change)="choose($event)" data-testid="memory-upload-file">
             </label>
+            <button type="button" class="rounded-md bg-primary px-3 py-1 text-sm font-medium text-primary-foreground disabled:opacity-50" [disabled]="!chosen() || uploading()"
+                    (click)="upload()" data-testid="memory-upload-submit">{{ (uploading() ? 'Завантаження...' : 'Завантажити файл') | t }}</button>
           </div>
+          <p class="break-all text-sm" role="status" data-testid="memory-upload-chosen">
+            @if (chosen(); as file) { {{ 'Вибрано' | t }}: {{ file.name }} ({{ fileSize(file.size) }}) }
+          </p>
           <p id="memory-rights-hint" class="text-xs text-muted-foreground" data-testid="memory-rights-hint">
             @for (item of rightsOptions; track item.id) { @if (item.id === rights) { {{ item.hint | t }} } }
           </p>
@@ -175,6 +181,7 @@ export class CharacterMemoryComponent implements OnChanges, OnDestroy {
   readonly unavailable = signal(false);
   readonly message = signal('');
   readonly uploading = signal(false);
+  readonly chosen = signal<File | null>(null);
   readonly approving = signal(false);
   readonly drafts = computed(() => this.canon().filter(i => i.status === 'draft'));
   readonly linkPicker = signal(false);
@@ -194,7 +201,7 @@ export class CharacterMemoryComponent implements OnChanges, OnDestroy {
     });
   }
 
-  ngOnChanges(): void { this.pickerGeneration++; this.linkPicker.set(false); this.linkBusy.set(false); this.conversions.set([]); this.load(); }
+  ngOnChanges(): void { this.pickerGeneration++; this.linkPicker.set(false); this.linkBusy.set(false); this.conversions.set([]); this.chosen.set(null); this.load(); }
   ngOnDestroy(): void { clearTimeout(this.pollTimer); this.pollTimer = undefined; this.destroyed = true; }
   private destroyed = false;
   readonly rightsOptions = [
@@ -227,12 +234,12 @@ export class CharacterMemoryComponent implements OnChanges, OnDestroy {
       next: value => {
         if (this.destroyed || target !== this.characterId) return;
         const items = value ?? [];
-        const done = this.conversions().some(old => old.status === 'processing' && !items.some(i => i.task_id === old.task_id));
+        const done = this.conversions().some(old => old.status !== 'failed' && !items.some(i => i.task_id === old.task_id));
         this.conversions.set(items);
         if (done) this.load();
-        else if (items.some(i => i.status === 'processing')) again();
+        else if (items.some(i => i.status !== 'failed')) again();
       },
-      error: () => { if (target === this.characterId && this.conversions().some(i => i.status === 'processing')) again(); },
+      error: () => { if (target === this.characterId && this.conversions().some(i => i.status !== 'failed')) again(); },
     });
   }
 
@@ -308,7 +315,7 @@ export class CharacterMemoryComponent implements OnChanges, OnDestroy {
     const brand = this.brandId;
     const action = source.linked ? 'Від’єднати' : 'Видалити';
     this.confirm.confirm({
-      title: action, message: source.linked ? 'Від’єднати спільне джерело, зберігши оригінальний файл?' : 'Видалити джерело знань?',
+      title: action, message: source.linked ? 'Від’єднати спільне джерело, зберігши оригінальний файл?' : 'Файл, його фрагменти й створені з нього записи канону буде видалено назавжди.',
       confirmText: action,
     }).subscribe(ok => {
       if (!ok || !this.canManageSources() || this.linkBusy() || generation !== this.pickerGeneration || target !== this.characterId) return;
@@ -362,15 +369,30 @@ export class CharacterMemoryComponent implements OnChanges, OnDestroy {
     });
   }
 
-  upload(ev: Event): void {
+  private extension(file: File): string { return file.name.split('.').pop()?.toLowerCase() ?? ''; }
+  fileSize(bytes: number): string { return `${(bytes / 1024 / 1024).toFixed(1)} ${this.i18n.t('МБ')}`; }
+
+  /** Only checks and shows the file; nothing is sent until «Завантажити файл». */
+  choose(ev: Event): void {
     const input = ev.target as HTMLInputElement;
     const file = input.files?.[0];
     input.value = '';
-    const ext = file?.name.split('.').pop()?.toLowerCase() ?? '';
     if (!file) return;
+    this.chosen.set(null);
+    const ext = this.extension(file);
+    const limit = ext === 'pdf' ? this.pdfLimitMb() : this.limitMb();
+    if (ext !== 'pdf' && !SOURCE_TYPES[ext]) this.message.set('Непідтримуваний тип файлу');
+    else if (!file.size || file.size > limit * 1024 * 1024) this.message.set(this.sizeMessage(limit));
+    else { this.message.set(''); this.chosen.set(file); }
+  }
+
+  private uploaded(): void { this.uploading.set(false); this.title = ''; this.chosen.set(null); this.load(); }
+
+  upload(): void {
+    const file = this.chosen();
+    if (!file || this.uploading()) return;
+    const ext = this.extension(file);
     if (ext === 'pdf') { this.uploadPdf(file); return; }
-    if (!SOURCE_TYPES[ext]) { this.message.set('Непідтримуваний тип файлу'); return; }
-    if (!file.size || file.size > this.limitMb() * 1024 * 1024) { this.message.set(this.sizeMessage(this.limitMb())); return; }
     const reader = new FileReader();
     reader.onload = () => {
       this.uploading.set(true);
@@ -381,7 +403,10 @@ export class CharacterMemoryComponent implements OnChanges, OnDestroy {
         ...(this.rights === 'licensed' ? { canon: true } : {}),
       };
       this.api.characterKnowledgeUpload(this.characterId, body, this.brandId).subscribe({
-        next: () => { this.uploading.set(false); this.title = ''; this.load(); },
+        next: answer => {
+          this.uploaded();
+          if (answer?.extraction === 'not_queued') this.message.set('Черга книг заповнена. Завантажте цей файл ще раз пізніше');
+        },
         error: (e: { status?: number }) => { this.uploading.set(false); this.fail(e); },
       });
     };
@@ -389,8 +414,6 @@ export class CharacterMemoryComponent implements OnChanges, OnDestroy {
   }
 
   private uploadPdf(file: File): void {
-    const limit = this.pdfLimitMb();
-    if (!file.size || file.size > limit * 1024 * 1024) { this.message.set(this.sizeMessage(limit)); return; }
     const form = new FormData();
     form.append('title', (this.title.trim() || file.name.replace(/\.pdf$/i, '')).slice(0, 200));
     form.append('rights_status', this.rights);
@@ -399,10 +422,10 @@ export class CharacterMemoryComponent implements OnChanges, OnDestroy {
     this.uploading.set(true);
     this.message.set('');
     this.api.characterPdfUpload(this.characterId, form, this.brandId).subscribe({
-      next: () => { this.uploading.set(false); this.title = ''; this.load(); },
+      next: () => this.uploaded(),
       error: (e: { status?: number; message?: string }) => {
         this.uploading.set(false);
-        this.message.set(e.status === 413 ? this.sizeMessage(limit) : e.message || 'Не вдалося виконати дію з пам\'яттю');
+        this.message.set(e.status === 413 ? this.sizeMessage(this.pdfLimitMb()) : e.message || 'Не вдалося виконати дію з пам\'яттю');
       },
     });
   }

@@ -179,13 +179,19 @@ def pdf_text_pages(path: Path) -> list[dict[str, Any]]:
         raise ValueError("PDF has too many pages")
     # Every page ends with a form feed, so the last piece is empty.
     pages = data.decode("utf-8", errors="replace").split("\f")[:-1]
-    return [{"page_number": number, "text": text, "ocr_used": False, "ocr_confidence": None}
-            for number, text in enumerate(pages, 1)]
+    result, total = [], 0
+    for number, text in enumerate(pages, 1):
+        text = sanitize_text(text)
+        total += len(text.encode("utf-8"))  # one character can normalize into eighteen
+        if total > MAX_PDF_TEXT_BYTES:
+            raise ValueError("PDF text exceeds size limit")
+        result.append({"page_number": number, "text": text, "ocr_used": False, "ocr_confidence": None})
+    return result
 
 
 def pages_markdown(pages: list[dict[str, Any]]) -> str:
     return "\n\n".join(f"## Сторінка {page['page_number']}\n\n"
-                       f"{sanitize_text(page['text']) or '*(на сторінці немає тексту)*'}" for page in pages) + "\n"
+                       f"{page['text'] or '*(на сторінці немає тексту)*'}" for page in pages) + "\n"
 
 
 def _extract_pdf_pages(
@@ -215,6 +221,14 @@ def _extract_pdf_pages(
     return pages
 
 
+def _split_long(paragraph: str, max_chars: int) -> list[str]:
+    if len(paragraph) <= max_chars:
+        return [paragraph]
+    # textwrap cuts one huge word in quadratic time, so such a word is sliced here.
+    return [line[start:start + max_chars] for line in textwrap.wrap(paragraph, max_chars, break_long_words=False)
+            for start in range(0, len(line), max_chars)]
+
+
 def chunk_pages(
     pages: list[dict[str, Any]],
     *,
@@ -233,7 +247,7 @@ def chunk_pages(
             continue
         # A PDF page often has no blank lines: without the split it would be one huge fragment.
         paragraphs = [part for p in cleaned.split("\n\n") if p.strip()
-                      for part in ([p.strip()] if len(p) <= max_chars else textwrap.wrap(p, max_chars))]
+                      for part in _split_long(p.strip(), max_chars)]
         buffer = ""
         for para in paragraphs:
             heading = re.match(r"^#{1,4}\s+(.+)$", para)

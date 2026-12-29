@@ -131,7 +131,7 @@ def execute(module, character, body, *, actor, actor_brand, actor_role):
     if old == data:
         return {"filename": filename, "sha256": digest, "size": len(data)}
     if kind == "references" and not rows:
-        count = cl.query("SELECT COUNT(*) FROM character_references WHERE character_id=%s", (character,))[0][0]
+        count = cl.query("SELECT COUNT(*) FROM character_references WHERE character_id=%s AND purpose='reference'", (character,))[0][0]
         if count >= 5:
             raise KnowledgeError("Maximum 5 references allowed", 409)
     receipt = _mutation(file_storage.replace, character, kind, filename, data, rows[0][2] if rows else None)

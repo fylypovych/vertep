@@ -203,7 +203,8 @@ def _save_telegram_attachments(job, message: dict, root: Path) -> None:
                 record_input_failure(job, error)
 
 
-def _create_job_from_telegram(pending: dict, brand_id: str, character_id: str | None = None):
+def _create_job_from_telegram(pending: dict, brand_id: str, character_id: str | None = None,
+                              target_duration: int | None = None):
     text = pending["text"]
     source_id = pending["source_id"]
     message = pending["message"]
@@ -231,6 +232,7 @@ def _create_job_from_telegram(pending: dict, brand_id: str, character_id: str | 
     from core.models import JobCreate
     try:
         request = JobCreate(topic=text, character_id=character_id, brand_id=brand_id, source=source,
+                            target_duration=target_duration,
                             priority=int(os.getenv("TELEGRAM_DEFAULT_PRIORITY", "5")))
     except ValueError as error:
         raise HTTPException(422, "Перевірте тему, бренд, персонажа й пріоритет завдання.") from error
@@ -445,3 +447,8 @@ def _regenerate_storyboard_and_notify(job_id: str, version: int, chat_id: str,
 def _handle_character_selection(callback: dict, chat_id: str, character_id: str) -> dict:
     from core.module.telegram_gateway import selection
     return selection(callback, chat_id, character=character_id)
+
+
+def _handle_duration_selection(callback: dict, chat_id: str, seconds: str) -> dict:
+    from core.module.telegram_gateway import selection
+    return selection(callback, chat_id, duration=seconds)

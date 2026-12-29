@@ -106,7 +106,7 @@ def upload_character_pdf(request: Request, character_id: str, brand_id: str = Qu
     except BaseException as error:
         pdf_knowledge.discard(saved["name"])
         if isinstance(error, knowledge_dispatch.ExtractionNotQueued):
-            raise HTTPException(409, "No Worker is available to read the PDF") from error
+            raise HTTPException(409, "Knowledge queue is full") from error
         raise
     pdf_knowledge.forget_failures(character_id, brand_id)
     return {"task_id": task_id}

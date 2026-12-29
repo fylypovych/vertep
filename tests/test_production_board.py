@@ -232,6 +232,7 @@ def test_current_structured_failure_is_brand_scoped_and_secret_redacted(harness)
     ("pause", JobStatus.SCRIPT_GENERATING, JobStatus.PAUSED),
     ("cancel", JobStatus.SCRIPT_GENERATING, JobStatus.CANCELLED),
     ("retry", JobStatus.SCRIPT_FAILED, JobStatus.NEW),
+    ("resume", JobStatus.PAUSED, JobStatus.NEW),
 ])
 def test_board_job_action_uses_observed_revision_and_audits_actor(harness, action, before, after):
     client, store = harness
@@ -249,6 +250,38 @@ def test_board_job_action_uses_observed_revision_and_audits_actor(harness, actio
     assert item.event_log[-1].message == f'Production board: {action} by "alice"'
     stale = client.post(url, auth=("alice", "fixture-only"), headers={"If-Match": revision})
     assert stale.status_code == 412 and len(item.event_log) == 2
+
+
+@pytest.mark.parametrize(("cancelled_at", "restored"), [
+    (JobStatus.SCRIPT_PENDING_APPROVAL, JobStatus.SCRIPT_PENDING_APPROVAL),
+    (JobStatus.VIDEO_PENDING_APPROVAL, JobStatus.VIDEO_PENDING_APPROVAL),
+    (JobStatus.PENDING_APPROVAL, JobStatus.PENDING_APPROVAL),
+    (JobStatus.STORYBOARD_GENERATING, JobStatus.SCRIPT_APPROVED),
+    (JobStatus.STORYBOARD_PENDING_APPROVAL, JobStatus.NEW),
+    (JobStatus.ASSET_GENERATION, JobStatus.NEW),
+    (JobStatus.PUBLISHED, None),
+    (None, None),
+])
+def test_cancelled_job_returns_to_its_step_and_never_skips_a_review(harness, cancelled_at, restored):
+    client, store = harness
+    item = job("A", "Work", "brand-a", JobStatus.CANCELLED)
+    item.script = {"scenes": [{"prompt": "one"}]}
+    item.scenes = [SceneRecord(scene_id="scene-001", index=1, prompt="one", status=StageStatus.CANCELLED)]
+    item.stages = {name.value: StageRecord(name=name) for name in StageName}
+    item.stages["ASSETS"].status = StageStatus.CANCELLED
+    item.assembly_cancel_requested = True
+    if cancelled_at:
+        store.event(item, "step", type="status", state=cancelled_at.value)
+    store.event(item, "JOB CANCELLED", type="status", state="CANCELLED")
+    store.jobs = {"A": item}
+    revision = lanes(read(client))["terminal"]["cards"][0]["action_revision"]
+    reply = client.post("/api/jobs/A/resume", auth=("alice", "fixture-only"), headers={"If-Match": revision})
+    if restored is None:
+        assert reply.status_code == 409 and item.status == JobStatus.CANCELLED
+        return
+    assert reply.status_code == 200 and item.status == restored, reply.text
+    assert item.scenes[0].status == item.stages["ASSETS"].status == StageStatus.PENDING
+    assert not item.assembly_cancel_requested
 
 
 def test_same_status_new_revision_and_concurrent_clicks_are_safe(harness):

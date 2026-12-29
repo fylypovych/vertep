@@ -82,6 +82,13 @@ class ScriptBudget:
         return remaining if timeout is None else min(float(timeout), remaining)
 
 
+def host_rule(name: str | None) -> str:
+    """The frame shows the character only when its description names it (scene_tasks)."""
+    return (f"Якщо в кадрі є сам персонаж, назви його в prompt на ім'я: {name}. "
+            "Якщо сцена про інших людей, місця, предмети чи події, не згадуй його в prompt."
+            if name else "")
+
+
 def _words_per_second(character: dict | None) -> float:
     """Speech rate of the character voice (TTS ``speed`` is words per minute, default 150)."""
     try:
@@ -108,12 +115,14 @@ class ScriptAgent:
 
     def generate_script(self, topic: str, system_prompt: str = "", character: dict | None = None,
                         revision: str | None = None, brief: str | None = None,
-                        knowledge_context: str | None = None) -> dict:
+                        knowledge_context: str | None = None,
+                        target_duration: int | None = None) -> dict:
         if os.getenv("DEMO_MODE", "false").lower() == "true":
             return {"title": topic, "description": f"Коротке відео: {topic}", "hashtags": ["#vertep"],
                     "voiceover": topic, "scenes": [{"prompt": topic, "video_prompt": topic, "duration": 1}]}
         context = {"topic": topic, "system_prompt": system_prompt, "character": character,
-                   "revision": revision, "brief": brief, "knowledge_context": knowledge_context}
+                   "revision": revision, "brief": brief, "knowledge_context": knowledge_context,
+                   "target_duration": target_duration}
         structure = self._generate_structure(context)
         scenes = [self._generate_scene(context, structure, number, entry)
                   for number, entry in enumerate(structure["scenes_plan"], 1)]
@@ -130,7 +139,7 @@ class ScriptAgent:
 
     # -- Structure -----------------------------------------------------------
     def _generate_structure(self, context: dict) -> dict:
-        target = float(os.getenv("SCRIPT_TARGET_DURATION", "60"))
+        target = float(context.get("target_duration") or os.getenv("SCRIPT_TARGET_DURATION", "60"))
         prompt = self._build_prompt(context, STRUCTURE_STAGE, f"""
 Згенеруй структуру сценарію короткого українськомовного відео на тему: {context['topic']}
 Сумарна тривалість має бути близькою до {target:g} секунд.
@@ -205,6 +214,7 @@ class ScriptAgent:
 - video_prompt: короткий опис для відео-анімації
 - voiceover: текст озвучки для цієї сцени
 - duration: тривалість в секундах (додатне число, макс 600)
+{host_rule((context.get('character') or {}).get('name'))}
 """)
         attempts = self._scene_attempts or _scene_attempts()
         errors = []

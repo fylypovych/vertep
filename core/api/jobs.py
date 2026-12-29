@@ -41,7 +41,7 @@ import time
 from ..pipeline import _active_video_file
 from ..system_state import dispatch_allowed, get_system_state, jobs_may_be_created
 from .production_board import board_action_revision
-from .job_helpers import (_job_action, _job_is_due,
+from .job_helpers import (_job_action, restore_cancelled, _job_is_due,
                           _prepare_and_dispatch, _validate_workflow_reference)
 
 router = APIRouter()
@@ -110,12 +110,12 @@ def _check_character_module(character_id: str, brand_id: str) -> str:
     return owner
 
 
-def _create_with_profile(*args, profile):
+def _create_with_profile(*args, profile, **options):
     from ..brand_store import BrandStoreError
     from ..configuration import GenerationInputsUnavailable
 
     try:
-        return store.create(*args, profile=profile)
+        return store.create(*args, profile=profile, **options)
     except (BrandStoreError, GenerationInputsUnavailable) as error:
         raise HTTPException(503, "Не вдалося отримати дані Characters або Brands. Спробуйте ще раз.") from error
 
@@ -180,7 +180,7 @@ def create_job_record(request: JobCreate, http_request: Request | None = None, *
     job = _create_with_profile(request.topic, request.character_id, request.priority, request.source,
                        request.task_type, request.min_vram_mb, request.brand_id, request.workflow,
                        request.aspect_ratio, request.output_preset, request.scheduled_for,
-                       request.required_tags, profile=character)
+                       request.required_tags, profile=character, target_duration=request.target_duration)
     if character_owner and character_owner != job.brand_id:
         # Material of another brand's character: publication needs that brand's approval.
         job.character_owner_brand = character_owner
@@ -696,6 +696,7 @@ def _regenerate_job_locked(job_id: str):
 _BOARD_ACTION_STATES = {
     "pause": (STATUS_GROUPS["active"] - {"TTS_GENERATING"}) | STATUS_GROUPS["queued"],
     "retry": {"FAILED", "SCRIPT_FAILED", "STORYBOARD_FAILED"},
+    "resume": {"PAUSED", "CANCELLED"},
     "cancel": (STATUS_GROUPS["active"] - {"TTS_GENERATING"}) | STATUS_GROUPS["queued"] |
     STATUS_GROUPS["waiting"] | {"SCRIPT_READY", "SCRIPT_APPROVED", "STORYBOARD_APPROVED",
                                 "ASSETS_READY", "VIDEO_READY"},
@@ -764,9 +765,14 @@ def pause_job(job_id: str, request: Request = None):
 
 
 @router.post("/api/jobs/{job_id}/resume")
-def resume_job(job_id: str):
-    with result_locks[job_id]:
-        job = _job_action(job_id, JobStatus.NEW, "JOB RESUMED")
+def resume_job(job_id: str, request: Request = None):
+    with _job_action_guard(job_id, request, "resume") as actor:
+        job = store.jobs.get(job_id)
+        if job and job.status == JobStatus.CANCELLED:
+            job = restore_cancelled(job)
+        else:
+            job = _job_action(job_id, JobStatus.NEW, "JOB RESUMED")
+        _record_board_action(job, actor, "resume")
         executor.submit(_prepare_and_dispatch, job)
         return job
 

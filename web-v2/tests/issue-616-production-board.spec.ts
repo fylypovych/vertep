@@ -71,13 +71,20 @@ for (const width of [1280, 390]) {
   });
 }
 
-test('keyboard actions require confirmation and the observed revision; drag does not mutate', async ({ page }) => {
+test('keyboard actions and drag require confirmation and the observed revision', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.route('**/api/session', route =>
     route.fulfill({ json: { authenticated: true, user: 'operator', role: 'admin', brands: [] } }));
   let state = 'SCRIPT_FAILED';
   let revision = '"revision-1"';
   const actions: string[][] = [];
+  await page.route('**/api/jobs/P-42', route => route.fulfill({ json: { ...card, status: state, version: 7 } }));
+  const approvals: unknown[] = [];
+  await page.route('**/api/jobs/P-42/script/approve', route => {
+    approvals.push(route.request().postDataJSON().expected_version);
+    state = 'SCRIPT_APPROVED';
+    return route.fulfill({ json: { ...card, status: state } });
+  });
   await page.route('**/api/jobs/P-42/*', route => {
     const action = new URL(route.request().url()).pathname.split('/').at(-1)!;
     actions.push([action, route.request().headers()['if-match']]);
@@ -87,12 +94,12 @@ test('keyboard actions require confirmation and the observed revision; drag does
       revision = '"revision-2"';
       return route.fulfill({ status: 412, json: { detail: 'Job changed; refresh the board' } });
     }
-    state = ({ pause: 'PAUSED', cancel: 'CANCELLED' } as Record<string, string>)[action] ?? state;
+    state = ({ pause: 'PAUSED', cancel: 'CANCELLED', approve: 'SCRIPT_APPROVED', resume: 'SCRIPT_PENDING_APPROVAL' } as Record<string, string>)[action] ?? state;
     revision = '"revision-3"';
     return route.fulfill({ json: { ...card, status: state } });
   });
   await page.route(`**${endpoint}?*`, route => {
-    const laneByStatus: Record<string, string> = { SCRIPT_GENERATING: 'active', PAUSED: 'planned', SCRIPT_FAILED: 'failed', CANCELLED: 'terminal' };
+    const laneByStatus: Record<string, string> = { SCRIPT_GENERATING: 'active', PAUSED: 'planned', SCRIPT_FAILED: 'failed', CANCELLED: 'terminal', SCRIPT_PENDING_APPROVAL: 'decision', SCRIPT_APPROVED: 'active' };
     const currentLane = laneByStatus[state];
     return route.fulfill({ json: {
       lanes: ['planned', 'active', 'decision', 'terminal', 'failed'].map(id =>
@@ -106,8 +113,13 @@ test('keyboard actions require confirmation and the observed revision; drag does
   const board = page.getByTestId('production-board');
   const inLane = (id: string) => board.getByTestId('production-lane-' + id);
   const retry = inLane('failed').getByRole('button', { name: 'Перезапустити' });
-  await expect(inLane('failed').locator('.board-card')).not.toHaveAttribute('draggable', 'true');
+  // A drop only asks for the action that leads to the column, with the same confirmation.
   await inLane('failed').locator('.board-card').dragTo(inLane('planned'));
+  const dropDialog = page.getByRole('dialog', { name: 'Перезапустити завдання' });
+  await dropDialog.getByRole('button', { name: 'Скасувати', exact: true }).click();
+  await inLane('failed').locator('.board-card').dragTo(inLane('decision'));
+  await expect(board.getByRole('alert')).toContainText('немає такої дії');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
   expect(actions).toEqual([]);
   await retry.focus();
   await retry.press('Enter');
@@ -131,7 +143,30 @@ test('keyboard actions require confirmation and the observed revision; drag does
   await pauseDialog.getByRole('button', { name: 'Підтвердити' }).click();
   await expect(inLane('planned').getByText('PAUSED', { exact: true })).toBeVisible();
   expect(actions).toEqual([['retry', '"revision-1"'], ['pause', '"revision-2"']]);
-  await expect(inLane('planned').getByRole('button', { name: 'Продовжити' })).toHaveCount(0);
+  await expect(inLane('planned').getByRole('button', { name: 'Продовжити' })).toBeVisible();
+
+  state = 'SCRIPT_PENDING_APPROVAL';
+  await board.getByRole('searchbox').fill('P-4');
+  const waiting = inLane('decision').locator('.board-card');
+  await waiting.getByRole('link').dragTo(inLane('terminal'));
+  await page.getByRole('dialog', { name: 'Скасувати завдання' }).getByRole('button', { name: 'Підтвердити' }).click();
+  await expect(inLane('terminal').getByText('CANCELLED', { exact: true })).toBeVisible();
+  expect(actions.at(-1)).toEqual(['cancel', '"revision-3"']);
+
+  // A cancelled task comes back to its step, then dragging approves the script that was read.
+  await inLane('terminal').locator('.board-card').dragTo(inLane('active'));
+  const restore = page.getByRole('dialog', { name: 'Продовжити завдання' });
+  await expect(restore).toContainText('на якому його скасовано');
+  await restore.getByRole('button', { name: 'Підтвердити' }).click();
+  await expect(waiting).toBeVisible();
+  expect(actions.at(-1)).toEqual(['resume', '"revision-3"']);
+  await waiting.dragTo(inLane('active'));
+  const approve = page.getByRole('dialog', { name: 'Погодити завдання' });
+  await expect(approve).toContainText('«Репортаж» · P-42. Буде погоджено сценарій.');
+  expect(approvals).toEqual([]);
+  await approve.getByRole('button', { name: 'Підтвердити' }).click();
+  await expect(inLane('active').getByText('SCRIPT_APPROVED', { exact: true })).toBeVisible();
+  expect(approvals).toEqual([7]);
 });
 
 test('read-only system policy blocks board writes, even for an administrator', async ({ page }) => {

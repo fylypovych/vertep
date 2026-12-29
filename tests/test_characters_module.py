@@ -361,7 +361,7 @@ def test_characters_get_nested_routes_and_migration_endpoint(monkeypatch):
         def check_generation_allowed(self, character_id, brand_id=None):
             return brand_id == "brand-a", [] if brand_id == "brand-a" else ["Character is not active"]
 
-        def upload_reference(self, character_id, brand_id, data):
+        def upload_reference(self, character_id, brand_id, data, purpose="reference"):
             return {"filename": "uploaded.png", "size": len(data), "head": data[:4].hex()}
 
     monkeypatch.setattr(characters_module, "TOKEN", "module-token")

@@ -7,6 +7,7 @@ disk, restored and read again after a CORE store restart. Job/version/scene
 IDs, revision history, approval, references and image hashes must match.
 """
 
+import time
 import hashlib
 import json
 import shutil
@@ -95,6 +96,12 @@ def test_storyboard_history_is_read_back_by_the_module_after_a_backup_service_re
         harness.wait_for_status(fleet, job_id, "STORYBOARD_PENDING_APPROVAL")
         harness.submit_storyboard_previews(fleet, job_id, count=2)
         harness.approve_storyboard(fleet, job_id)
+        # The approval starts asset work in the background: back up only its saved state.
+        deadline = time.monotonic() + 15
+        while (json.loads((Path(store.root) / job_id / "job.json").read_text(encoding="utf-8"))["status"]
+               != "ASSET_GENERATION"):
+            assert time.monotonic() < deadline, "asset work did not start"
+            time.sleep(0.05)
 
         before = read(job_id)
         assert before["job_id"] == job_id and before["active_version"] == 2

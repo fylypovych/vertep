@@ -108,6 +108,7 @@ from .job_callbacks import (  # noqa: F401
     _handle_approve_job,
     _handle_brand_selection,
     _handle_character_selection,
+    _handle_duration_selection,
     _handle_publish_all,
     _handle_publish_channel,
     _handle_reject_job,

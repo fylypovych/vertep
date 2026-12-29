@@ -71,6 +71,7 @@ class StoryboardService:
             "storyboard_version": version,
             "image_version": image_version,
             "revision": job.storyboard_active_revision,
+            "target_duration": job.target_duration,
             "timeout": int(os.getenv("OLLAMA_STORYBOARD_TIMEOUT", "300")),
         }
 

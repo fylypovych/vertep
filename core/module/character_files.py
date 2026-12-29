@@ -30,7 +30,7 @@ def _valid_filename(kind: str, filename: str) -> bool:
         return False
     ext = filename.rsplit(".", 1)[-1].lower()
     return "." in filename and ext in (
-        {"png", "jpg", "jpeg", "webp"} if kind == "references" else {"txt", "md", "pdf", "docx", "html"}
+        {"png", "jpg", "jpeg", "webp", "gif"} if kind == "references" else {"txt", "md", "pdf", "docx", "html"}
     )
 
 

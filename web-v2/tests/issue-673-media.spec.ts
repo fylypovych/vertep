@@ -129,3 +129,41 @@ test('registered Knowledge lists only selected character sources and does not in
   ]);
   expect(writes).toEqual([]);
 });
+
+test('text documents open for reading in every media view and are never rendered as markup', async ({ page }) => {
+  const long = 'рядок книги\n'.repeat(200_000); // 4.4 MB: over the shown part
+  await page.route('**/api/**', route => {
+    const url = new URL(route.request().url());
+    const path = url.searchParams.get('path') ?? '';
+    if (url.pathname === '/api/session') return route.fulfill({ json: { authenticated: true, user: 'admin', role: 'admin' } });
+    if (url.pathname === '/api/setup') return route.fulfill({ json: { configured: true } });
+    if (url.pathname === '/api/files') return route.fulfill({ json: { scopes: ['share'], writable: false, entries: [entry('book.md'), entry('long.txt'), entry('scan.pdf')] } });
+    if (url.pathname === '/api/files/download') {
+      return route.fulfill({ body: path.endsWith('long.txt') ? long : '# Книга\n\n<img src=x onerror=alert(1)>', contentType: 'application/octet-stream' });
+    }
+    return route.fulfill({ json: [] });
+  });
+  await page.goto('/mc/files');
+  const panel = page.getByTestId('file-manager');
+  const reader = page.getByTestId('media-text');
+  await panel.getByTestId('media-entry-book.md').dblclick();
+  await expect(reader).toContainText('# Книга');
+  await expect(reader).toContainText('<img src=x');
+  await expect(reader.locator('img')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(reader).toBeHidden();
+
+  await panel.getByTestId('media-entry-long.txt').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Переглянути' }).click();
+  await expect(reader.getByRole('status')).toContainText('лише початок');
+  await reader.getByRole('button', { name: 'Закрити' }).click();
+  await panel.getByTestId('media-entry-scan.pdf').click({ button: 'right' });
+  await expect(page.getByRole('menuitem', { name: 'Скачати' })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: 'Переглянути' })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+
+  await panel.getByTestId('media-view-library').click();
+  await panel.getByTestId('media-entry-book.md').click();
+  await panel.getByTestId('media-open-text').click();
+  await expect(reader).toContainText('# Книга');
+});

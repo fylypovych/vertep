@@ -1524,6 +1524,15 @@ def test_651_link_existing_book_and_block_physical_deletion(knowledge_env):
                      body={"unlink_source_id": linked["source_id"]})[0] == 201
     assert _mod_call(env, "DELETE", f"{route}/{original['source_id']}?brand_id=brand-a")[0] == 200
     assert not before[0].exists()
+    # Deleted and detached sources leave the lists; the audit row stays readable by its id.
+    assert _mod_call(env, "GET", f"{route}?brand_id=brand-a") == (200, [])
+    assert _mod_call(env, "GET", f"{target}?brand_id=brand-a") == (200, [])
+    assert _mod_call(env, "GET", f"{route}/{original['source_id']}?brand_id=brand-a")[1]["rights_status"] == "revoked"
+    # The same file uploaded again is a new source, not the deleted one.
+    status, again = _mod_call(env, "POST", route+"?brand_id=brand-a", body={
+        "title": "Again", "content": "shared document", "rights_status": "owned"})
+    assert status == 201 and again["source_id"] != original["source_id"] and again["rights_status"] == "owned"
+    assert [s["source_id"] for s in _mod_call(env, "GET", f"{route}?brand_id=brand-a")[1]] == [again["source_id"]]
 
 
 def test_651_managed_book_update_clears_chunks_and_rejects_stale_extract(knowledge_env):
@@ -1575,6 +1584,36 @@ def test_651_managed_reference_renamed_keeps_logical_identity(knowledge_env):
     assert len(list((env["shared_root"] / f"library/brand-a/{hero}/references").glob("*.png"))) == 1
     assert _mod_call(env, "POST", base, body={"kind": "references", "action": "delete", "filename": "picture.png"})[0] == 200
     assert env["module"].read_reference(hero, result["filename"]) is None
+
+
+def test_studio_sprites_are_replaced_and_never_become_references(knowledge_env):
+    env = knowledge_env
+    hero = "sprite-hero"
+    assert _mod_call(env, "POST", "/characters?brand_id=brand-a", body=complete_profile(hero))[0] == 201
+    png, gif = b"\x89PNG\r\n\x1a\n", b"GIF89a"
+
+    def upload(data, purpose="reference"):
+        return _mod_call(env, "POST", f"/characters/{hero}/references?brand_id=brand-a&purpose={purpose}",
+                         body={"data_base64": base64.b64encode(data).decode()})
+
+    # The same picture may be both a reference and a sprite.
+    first = upload(png + b"0", "sprite_static")[1]["filename"]
+    for number in range(5):
+        assert upload(png + str(number).encode())[0] == 201
+    status, second = upload(png + b"new", "sprite_static")
+    assert status == 201  # five references leave room for sprites
+    status, moving = upload(gif + b"frames", "sprite_dynamic")
+    assert status == 201, moving
+    for data, purpose in ((png + b"still", "sprite_dynamic"), (gif, "sprite_static"), (gif, "reference"), (png, "other")):
+        assert upload(data, purpose)[0] == 422
+    character = _mod_call(env, "GET", f"/characters/{hero}?brand_id=brand-a")[1]
+    assert character["sprites"] == {"static": second["filename"], "dynamic": moving["filename"]}
+    assert len(character["references"]) == 5
+    listed = _mod_call(env, "GET", f"/characters/{hero}/references?brand_id=brand-a")[1]
+    assert {item["filename"] for item in listed}.isdisjoint(character["sprites"].values())
+    assert env["module"].read_reference(hero, moving["filename"]) == gif + b"frames"
+    assert env["module"].read_reference(hero, first) is None
+    assert len(list((env["shared_root"] / f"library/brand-a/{hero}/references").iterdir())) == 7
 
 
 def test_651_cross_brand_managed_knowledge_requires_reciprocal_policy(knowledge_env):

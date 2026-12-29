@@ -1,7 +1,7 @@
 schema_version: "2.0"
 name: characters
 module_id: characters
-version: "0.0.4.33"
+version: "0.0.4.34"
 kind: application
 core_compatibility: {min: "0.0.6.47"}
 dependencies: []
@@ -77,6 +77,7 @@ migrations:
   - {id: m003_epistemic_state, version: "0.0.4.22"}
   - {id: m004_conversation_memory, version: "0.0.4.24"}
   - {id: m005_shared_files, version: "0.0.4.27"}
+  - {id: m006_studio_sprites, version: "0.0.4.34"}
 services:
   - {name: api}
 health:

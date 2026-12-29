@@ -324,11 +324,20 @@ def test_telegram_deduplicates_and_worker_status(monkeypatch, tmp_path):
         assert second.get("brand_id") == "brand01"
         character_callback = {"callback_query": {"id": "cb-2", "data": "select_character:did_samogon",
                                                   "message": {"chat": {"id": 42}, "message_id": 79}}}
-        third = client.post("/api/telegram/webhook", json=character_callback, headers={"x-telegram-bot-api-secret-token": "s"}).json()
+        duration_callback = {"callback_query": {"id": "cb-3", "data": "select_duration:30",
+                                                 "message": {"chat": {"id": 42}, "message_id": 80}}}
+        offered = client.post("/api/telegram/webhook", json=character_callback, headers={"x-telegram-bot-api-secret-token": "s"}).json()
+        assert offered == {"status": "duration_selection", "durations": [30, 60, 90]}
+        assert not any(job.topic == "Telegram topic" for job in store.jobs.values())
+        # A length that was not offered asks again instead of creating a Job.
+        forged = {"callback_query": {**duration_callback["callback_query"], "id": "cb-4", "data": "select_duration:9999"}}
+        assert client.post("/api/telegram/webhook", json=forged, headers={"x-telegram-bot-api-secret-token": "s"}).json()["status"] == "duration_selection"
+        third = client.post("/api/telegram/webhook", json=duration_callback, headers={"x-telegram-bot-api-secret-token": "s"}).json()
         job_id = third.get("job_id") or third.get("job", {}).get("job_id")
         assert job_id
-        # A repeated delivery of the same character choice does not create a second Job.
-        client.post("/api/telegram/webhook", json=character_callback, headers={"x-telegram-bot-api-secret-token": "s"})
+        assert store.jobs[job_id].target_duration == 30
+        # A repeated delivery of the same length choice does not create a second Job.
+        client.post("/api/telegram/webhook", json=duration_callback, headers={"x-telegram-bot-api-secret-token": "s"})
         assert [job.job_id for job in store.jobs.values() if job.topic == "Telegram topic"] == [job_id]
         fourth = client.post("/api/telegram/webhook", json=update, headers={"x-telegram-bot-api-secret-token": "s"}).json()
         assert fourth.get("status") == "brand_selection"
@@ -381,7 +390,10 @@ def test_telegram_attachment_metadata_is_registered_as_input(monkeypatch, tmp_pa
         assert brand_response.get("brand_id") == "brand01"
         character_callback = {"callback_query": {"id": "cb-2", "data": "select_character:did_samogon",
                                                   "message": {"chat": {"id": 42}, "message_id": 78003}}}
-        job = client.post("/api/telegram/webhook", json=character_callback, headers={"x-telegram-bot-api-secret-token": "s"}).json()
+        duration_callback = {"callback_query": {"id": "cb-3", "data": "select_duration:30",
+                                                 "message": {"chat": {"id": 42}, "message_id": 80}}}
+        client.post("/api/telegram/webhook", json=character_callback, headers={"x-telegram-bot-api-secret-token": "s"})
+        job = client.post("/api/telegram/webhook", json=duration_callback, headers={"x-telegram-bot-api-secret-token": "s"}).json()
         inputs = [item for item in job.get("artifacts", []) if item.get("kind") == "input"]
         assert inputs and inputs[0]["filename"] == "telegram.json"
         assert inputs[0]["sha256"]
@@ -2069,6 +2081,9 @@ def test_telegram_webhook_creates_job_with_character_workflow(tmp_path, monkeypa
     r = client.post('/api/telegram/webhook', json=callback_payload, headers=headers)
     assert r.status_code == 200, f"Character selection callback failed: {r.status_code} {r.text}"
     data = r.json()
+    assert data.get('status') == 'duration_selection', data
+    callback_payload['callback_query'].update(id='cb-3', data='select_duration:60')
+    data = client.post('/api/telegram/webhook', json=callback_payload, headers=headers).json()
     assert data.get('job_id'), "Job should be created"
 
     # Verify the job was created with the character's workflow

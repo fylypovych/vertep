@@ -120,6 +120,7 @@ def test_installed_package_has_its_schema_files_api_and_ui(installed):
         ["m003_epistemic_state"],
         ["m004_conversation_memory"],
         ["m005_shared_files"],
+        ["m006_studio_sprites"],
     ]
     assert installed["lifecycle"].data_dir("characters").is_dir()
     status, ui = _call(installed, "GET", "/ui/index.html")

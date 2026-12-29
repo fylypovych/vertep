@@ -25,6 +25,7 @@ from tests.test_install_join_modules_e2e import SETUP, module_runtime_env  # noq
 from tests.test_node_process_acceptance import (  # noqa: F401  (fixtures)
     config_contour, module_postgres, node_dependencies, redis_url, requires_openssl)
 
+SPRITE_GIF = base64.b64decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
 PROFILE = {"name": "Герой", "language": "uk", "enabled": True, "system_prompt": "Повний профіль",
            "voice": {"provider": "none"}, "visual": {"style": "doc"}, "generation": {"steps": 20},
            "publishing": {"enabled": False}}
@@ -304,26 +305,25 @@ def test_owner_non_owner_and_admin_through_the_gateway_in_the_browser(knowledge_
                 assert edited.value.ok
                 assert admin.request.get(url + "/api/modules/characters/v1/characters/panel-made?brand_id=brand-a").json()["name"] == "З панелі 2"
 
-                # #635: save and reopen the same MC profile through the real
-                # Characters module, then check Studio reads the stored sprite.
+                # Upload a sprite through the real Characters module, reopen the
+                # profile, then check Studio reads the stored image.
                 page.goto(url + "/mc/characters/panel-made")
-                sprite = page.get_by_test_id("mc-character-studio-sprite")
-                sprite.select_option(label="Спрайт 2")
-                with page.expect_response(lambda r: r.request.method == "PUT" and "/characters/panel-made" in r.url) as saved_sprite:
-                    page.get_by_test_id("character-save-btn").click()
-                assert saved_sprite.value.ok
-                expect(page.get_by_test_id("character-save-btn")).to_be_enabled()
+                sprite = page.get_by_test_id("mc-character-sprite-dynamic")
+                with page.expect_response(lambda r: r.request.method == "POST" and "purpose=sprite_dynamic" in r.url) as saved_sprite:
+                    sprite.locator("input").set_input_files({"name": "walk.gif", "mimeType": "image/gif", "buffer": SPRITE_GIF})
+                assert saved_sprite.value.ok, saved_sprite.value.text()
                 page.goto(url + "/mc/characters")
                 page.goto(url + "/mc/characters/panel-made")
-                expect(sprite.locator("option:checked")).to_have_text("Спрайт 2")
+                expect(sprite.locator("img")).to_have_js_property("naturalWidth", 1)
                 page.get_by_test_id("character-tab-history").click()
                 expect(page.get_by_test_id("character-history")).to_be_visible(timeout=20000)
-                expect(page.get_by_test_id("character-revision").first).to_contain_text("Редагування")
+                expect(page.get_by_test_id("character-revision").first).to_contain_text("Додавання референсу")
+                expect(page.get_by_test_id("character-revision").nth(1)).to_contain_text("Редагування")
                 expect(page.get_by_test_id("character-usage-jobs")).to_have_text("0")
                 expect(page.get_by_test_id("character-usage-brands")).to_have_text("0")
                 page.goto(url + "/mc/virtual-studio")
                 actor = page.get_by_test_id("studio-actor-panel-made")
-                expect(actor.locator("image")).to_have_attribute("href", re.compile(r"/sprite-02\.jpg$"))
+                expect(actor.locator("img")).to_have_attribute("src", re.compile(r"/panel-made/references/[0-9a-f-]+\.gif$"))
                 other = mod_b.new_page()
                 other.goto(url + "/mc/virtual-studio")
                 expect(other.get_by_test_id("studio-actor-hero")).to_be_visible(timeout=20000)

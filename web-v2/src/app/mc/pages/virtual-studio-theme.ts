@@ -90,8 +90,3 @@ const WORKSHOP_STUDIO_THEME: StudioTheme = {
 };
 
 export const STUDIO_THEMES: readonly StudioTheme[] = [VERTEP_STUDIO_THEME, WORKSHOP_STUDIO_THEME];
-
-export const STUDIO_SPRITES = [
-  { id: 'studio:sprite-01', label: 'Спрайт 1', frame: frame('sprite-01.jpg', 95, 510, 210, 502, 'green') },
-  { id: 'studio:sprite-02', label: 'Спрайт 2', frame: frame('sprite-02.jpg', 125, 510, 175, 502, 'green') },
-];

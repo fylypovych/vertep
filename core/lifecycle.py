@@ -118,7 +118,10 @@ async def lifespan(_app):
             pass
     # JobStore resets interrupted scripts before Redis is constructed. Retire
     # their old leases before dispatching replacements, including durable owners.
+    from .knowledge_dispatch import is_extract_task
     for task in task_queue.ready_tasks() + task_queue.inflight_tasks():
+        if is_extract_task(task):
+            continue  # belongs to a character, not to a Job: keeps waiting for a Worker
         job = store.jobs.get(task.get("job_id"))
         if not job:
             # The Job was deleted earlier: its task can never run.

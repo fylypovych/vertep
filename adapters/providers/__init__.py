@@ -66,6 +66,7 @@ class DefaultLLMProvider(LLMProvider):
         timeout: float | None = None,
         post: Any = None,
         checkpoint: Any = None,
+        target_duration: int | None = None,
     ) -> dict:
         from adapters.llm_clients import get_llm_client
         from core.script_agent import ScriptAgent
@@ -74,7 +75,8 @@ class DefaultLLMProvider(LLMProvider):
         agent = ScriptAgent(lambda prompt: client.complete(prompt, format_json=True),
                             checkpoint=checkpoint)
         return agent.generate_script(topic, system_prompt, character,
-                                     revision=revision, brief=brief)
+                                     revision=revision, brief=brief,
+                                     target_duration=target_duration)
 
     def complete(
         self,

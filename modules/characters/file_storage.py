@@ -30,7 +30,7 @@ def valid_filename(kind: str, filename: str) -> bool:
             or "/" in filename or "\\" in filename or len(filename.encode()) > 255
             or any(ord(c) < 32 or ord(c) == 127 for c in filename)):
         return False
-    suffixes = {"references": {"png", "jpg", "jpeg", "webp"},
+    suffixes = {"references": {"png", "jpg", "jpeg", "webp", "gif"},
                 "knowledge": {"txt", "md", "pdf", "docx", "html"}}
     return "." in filename and filename.rsplit(".", 1)[-1].lower() in suffixes.get(kind, set())
 

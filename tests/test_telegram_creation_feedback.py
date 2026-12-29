@@ -14,14 +14,14 @@ def test_creation_failure_error_is_sanitized_and_keeps_retry(monkeypatch):
     module = importlib.import_module('core.app')
     adapter = Mock()
     patch_telegram(monkeypatch, 'TelegramAdapter', lambda: adapter)
-    pending = {'audit-chat': {'pending': {}, 'brand_id': 'brand01'}}
+    pending = {'audit-chat': {'pending': {}, 'brand_id': 'brand01', 'character': 'did_samogon'}}
     patch_telegram(monkeypatch, '_telegram_pending_character', pending)
     monkeypatch.setattr('core.api.jobs._check_character_module', Mock(return_value=None))
     leaky = OSError(2, "No such file or directory: "
                     "/data/storage/jobs/2024-000001/job.json api_key=sk-LEAKEDSECRET")
     patch_telegram(monkeypatch, '_create_job_from_telegram', Mock(side_effect=leaky))
     patch_telegram(monkeypatch, '_start_job', Mock())
-    result = _owner_core_telegram_handlers._handle_character_selection({'id': 'callback'}, 'audit-chat', 'did_samogon')
+    result = _owner_core_telegram_handlers._handle_duration_selection({'id': 'callback'}, 'audit-chat', '60')
     assert result['status'] == 'creation_failed'
     assert '/data/storage' not in result['error']
     assert '2024-000001' not in result['error']
@@ -38,7 +38,7 @@ def test_character_selection_reports_saved_job_or_keeps_retry(monkeypatch, failu
     module = importlib.import_module('core.app')
     adapter = Mock()
     patch_telegram(monkeypatch, 'TelegramAdapter', lambda: adapter)
-    pending = {'audit-chat': {'pending': {}, 'brand_id': 'brand01'}}
+    pending = {'audit-chat': {'pending': {}, 'brand_id': 'brand01', 'character': 'did_samogon'}}
     patch_telegram(monkeypatch, '_telegram_pending_character', pending)
     load = Mock(side_effect=ValueError('invalid') if failure == 'character' else None)
     monkeypatch.setattr('core.api.jobs._check_character_module', load)
@@ -47,7 +47,7 @@ def test_character_selection_reports_saved_job_or_keeps_retry(monkeypatch, failu
     patch_telegram(monkeypatch, '_create_job_from_telegram', create)
     queue = Mock()
     patch_telegram(monkeypatch, '_start_job', queue)
-    result = _owner_core_telegram_handlers._handle_character_selection({'id': 'callback'}, 'audit-chat', 'did_samogon')
+    result = _owner_core_telegram_handlers._handle_duration_selection({'id': 'callback'}, 'audit-chat', '60')
     messages = [call.args[1] for call in adapter.send_message.call_args_list]
     assert adapter.answer_callback.call_count == 1
     if failure:
@@ -83,6 +83,24 @@ def test_telegram_job_starts_from_the_script_stage(monkeypatch):
     assert job.storyboard_task_id is None
     callbacks._start_job(job)
     assert submitted == [(callbacks._prepare_and_dispatch, (job,))]
+
+
+def test_the_chosen_length_reaches_the_script_and_storyboard(monkeypatch):
+    monkeypatch.setenv('DEMO_MODE', 'false')
+    from core.script_agent import ScriptAgent
+    from core.storyboard_prompt import build_storyboard_prompt
+    prompts = []
+
+    def complete(prompt):
+        prompts.append(prompt)
+        return ('{"title": "T", "scenes_plan": [{"summary": "s", "estimated_duration": 30}]}' if len(prompts) == 1
+                else '{"prompt": "p", "video_prompt": "v", "voiceover": "", "duration": 30}')
+    ScriptAgent(complete=complete).generate_script('тема', target_duration=30, character={'name': 'Отець Панасій'})
+    assert 'близькою до 30 секунд' in prompts[0]
+    assert 'Отець Панасій' in prompts[1]
+    job = SimpleNamespace(topic='тема', brand_id='b', aspect_ratio='9:16', output_preset='p',
+                          knowledge_snapshot=None, script=None, target_duration=90)
+    assert '"target_duration_seconds": 90' in build_storyboard_prompt(job, {})
 
 
 def test_storyboard_prompt_is_built_from_the_approved_script():

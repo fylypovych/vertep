@@ -4,6 +4,7 @@ import { activeModules } from './module-menu';
 
 test('Сторіборд: сторінка без внутрішнього вікна, дії із завданням виконує панель', async ({ page }) => {
   const writes: string[] = [];
+  const details: string[] = [];
   let current = 2;
   const base = { brand_id: 'b1', character_id: 'hero', character_owner_brands: [], active_version: 2, active_status: 'pending_approval', versions: 1, scenes: 1 };
   let jobs = [
@@ -25,6 +26,7 @@ test('Сторіборд: сторінка без внутрішнього ві�
       headers: { 'Content-Security-Policy': "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'self'" },
       body: readFileSync('../modules/storyboard/ui/index.html', 'utf8') });
     if (path === '/api/modules/storyboard/v1/storyboards') return route.fulfill({ json: jobs });
+    if (path.startsWith('/api/modules/storyboard/v1/storyboards/')) details.push(path);
     if (path.startsWith('/api/modules/storyboard/v1/storyboards/')) return route.fulfill({ json: { active_version: 2,
       storyboards: [{ version: 2, scenes: Array.from({ length: 30 }, (_, i) => ({ prompt: `Сцена ${i}`, duration: 5 })) }] } });
     const job = jobs.find(item => path.startsWith(`/api/jobs/${item.job_id}`));
@@ -71,10 +73,15 @@ test('Сторіборд: сторінка без внутрішнього ві�
   await expect(page.getByText('Стан завдання змінився')).toBeVisible();
   expect(writes).toHaveLength(1);
 
+  // Only the deleted card goes: the others are neither requested nor drawn again.
+  await cards.nth(0).evaluate(card => card.setAttribute('data-kept', ''));
+  details.length = 0;
   await cards.nth(1).getByRole('button', { name: 'Видалити' }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Підтвердити' }).click();
   await expect(cards).toHaveCount(1);
   expect(writes).toContain('DELETE /api/jobs/j2');
+  await expect(cards.nth(0)).toHaveAttribute('data-kept', '');
+  expect(details).toEqual([]);
   await cards.nth(0).getByRole('button', { name: 'Відкрити завдання' }).click();
   await expect(page).toHaveURL(/\/mc\/jobs\/j1$/);
 });

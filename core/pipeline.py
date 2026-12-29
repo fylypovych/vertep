@@ -142,7 +142,8 @@ class JobStore:
     def create(self, topic: str, character_id: str, priority: int, source: str = "web",
                task_type: str = "image", min_vram_mb: int = 0, brand_id: str = "brand01",
                workflow: str | None = None, aspect_ratio: str = "16:9", output_preset: str = "youtube",
-               scheduled_for: str | None = None, required_tags: list[str] | None = None, *, profile=None) -> Job:
+               scheduled_for: str | None = None, required_tags: list[str] | None = None, *, profile=None,
+               target_duration: int | None = None) -> Job:
         from .configuration import generation_inputs, save_job_profile
         inputs = generation_inputs(brand_id, character_id, profile) if profile is not None else None
         with self.lock:
@@ -156,6 +157,7 @@ class JobStore:
                       brand_id=brand_id, workflow=workflow,
                       aspect_ratio=aspect_ratio,
                       output_preset=output_preset,
+                      target_duration=target_duration,
                       scheduled_for=scheduled_for,
                       required_tags=list(required_tags or []),
                       max_retries=int(os.getenv("MAX_RETRIES", "3")),

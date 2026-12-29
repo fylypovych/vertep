@@ -175,17 +175,17 @@ export abstract class ModuleExtensionController implements OnInit, OnDestroy {
     if (!chosen) return;
     const right = this.policy.can(chosen.right, job.brand_id);
     const denied = !chosen.allowed ? 'Стан завдання змінився. Список оновлено.' : right.allowed ? null : right.reason || 'Помилка дії';
-    if (denied) { this.toast.show(denied, 'error'); this.jobDone(); return; }
+    if (denied) { this.toast.show(denied, 'error'); this.jobDone(job.job_id); return; }
     (chosen.title ? this.confirm.confirm({ title: chosen.title, message: `${this.i18n.t(chosen.message)} ${target}` }) : of(true)).subscribe(ok => {
       if (!ok) return;
       this.jobActionBusy = true;
-      chosen.run().pipe(finalize(() => { this.jobActionBusy = false; this.jobDone(); })).subscribe({
+      chosen.run().pipe(finalize(() => { this.jobActionBusy = false; this.jobDone(job.job_id); })).subscribe({
         error: err => this.toast.show(err.message || 'Помилка дії', 'error'),
       });
     });
   }
 
-  private jobDone(): void {
-    this.frame()?.nativeElement.contentWindow?.postMessage({ type: 'vertep-module-job-done' }, '*');
+  private jobDone(jobId: string): void {
+    this.frame()?.nativeElement.contentWindow?.postMessage({ type: 'vertep-module-job-done', job_id: jobId }, '*');
   }
 }

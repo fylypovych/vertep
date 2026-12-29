@@ -8,7 +8,7 @@
 
 ## Контентний flow
 
-Повідомлення боту → тема → вибір персонажа (або прямий Job, якщо бренди не налаштовано) → script revision/approval → storyboard/image revision/approval → voice/video → video revision/approval → вибір publication target → receipt/URL. Callbacks перевіряють chat/роль/доступ до job до обробки; повтори idempotent; stale-кнопки до нових версій не застосовуються; публікація до approval заборонена.
+Повідомлення боту → тема → вибір персонажа (або прямий Job, якщо бренди не налаштовано) → довжина ролика (30, 60 або 90 с) → script revision/approval → storyboard/image revision/approval → voice/video → video revision/approval → вибір publication target → receipt/URL. Callbacks перевіряють chat/роль/доступ до job до обробки; повтори idempotent; stale-кнопки до нових версій не застосовуються; публікація до approval заборонена.
 
 ## Системні операції (розділ `Система`, лише admin-чати)
 

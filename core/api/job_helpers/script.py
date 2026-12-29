@@ -21,7 +21,8 @@ def _script_task_for(
     return {"job_id": job.job_id, "task": "script", "priority": job.priority,
             "topic": job.topic, "task_id": None,
             "system_prompt": system_prompt, "character": char_payload,
-            "task_type": "text", "revision": revision}
+            "task_type": "text", "revision": revision,
+            "target_duration": job.target_duration}
 
 
 def _enqueue_script_task(

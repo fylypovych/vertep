@@ -817,24 +817,27 @@
         action: button.dataset.jobAction, version: Number(button.dataset.version) }, '*');
     });
     window.addEventListener('message', (event) => {
-      if (event.source === window.parent && event.data?.type === 'vertep-module-job-done') loadJobStoryboards();
+      if (event.source === window.parent && event.data?.type === 'vertep-module-job-done') loadJobStoryboards(event.data.job_id);
     });
 
-    async function loadJobStoryboards() {
+    // With a job ID only that card changes: the rest of the list stays as it is on screen.
+    async function loadJobStoryboards(jobId) {
       const root = document.getElementById('list');
+      const shown = jobId && root.querySelector('[data-job-card="' + CSS.escape(jobId) + '"]');
       try {
         const items = await getJSON('/storyboards');
         const parts = [];
-        for (const item of items) {
+        for (const item of shown ? items.filter(job => job.job_id === jobId) : items) {
           const detail = await getJSON('/storyboards/' + encodeURIComponent(item.job_id));
           const active = detail.storyboards.find(v => v.version === detail.active_version) || detail.storyboards[detail.storyboards.length - 1];
           const scenes = (active ? active.scenes : []).map(s => '<li>' + text(s.prompt) + ' <span class="muted">' + text(s.duration) + ' с</span></li>').join('');
           const src = item.scenario_source ? ' · сценарій ' + text(item.scenario_source.scenario_id) + ' v' + text(item.scenario_source.version) : '';
-          parts.push('<div class="card"><strong>' + text(item.topic) + '</strong> <span class="muted">' + text(item.job_id) + ' · ' +
+          parts.push('<div class="card" data-job-card="' + text(item.job_id) + '"><strong>' + text(item.topic) + '</strong> <span class="muted">' + text(item.job_id) + ' · ' +
             text(item.brand_id) + ' · ' + text(item.character_id) + ' · версія ' + text(item.active_version) + ' · ' + text(JOB_STATUS[item.status] || item.status) + src +
             '</span><ol>' + scenes + '</ol>' + jobActions(item) + '</div>');
         }
-        root.innerHTML = parts.join('') || '<p class="muted">Розкадровок ще немає.</p>';
+        if (shown && items.length) shown.outerHTML = parts.join('');
+        else root.innerHTML = parts.join('') || '<p class="muted">Розкадровок ще немає.</p>';
       } catch (error) {
         root.innerHTML = '<p class="muted">Не вдалося завантажити розкадровки: ' + text(error.message) + '</p>';
       }

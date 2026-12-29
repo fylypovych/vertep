@@ -2,6 +2,7 @@ import json
 import os
 
 from .models import Job
+from .script_agent import host_rule
 
 
 PROMPT_VERSION = "1"
@@ -9,7 +10,7 @@ PROMPT_VERSION = "1"
 
 def build_storyboard_prompt(job: Job, character: dict, brand: dict | None = None,
                             revision: str | None = None) -> str:
-    target_duration = int(os.getenv("STORYBOARD_TARGET_DURATION", "60"))
+    target_duration = getattr(job, "target_duration", None) or int(os.getenv("STORYBOARD_TARGET_DURATION", "60"))
     context = {
         "topic": job.topic,
         "brand": brand or {"id": job.brand_id},
@@ -38,6 +39,7 @@ def build_storyboard_prompt(job: Job, character: dict, brand: dict | None = None
         "Кожна scene обов'язково містить prompt, video_prompt, voiceover, duration. "
         "duration має бути додатним числом; сумарна тривалість має бути близькою до target_duration_seconds. "
         f"{script_rule}"
+        f"{host_rule((character or {}).get('name'))} "
         "Дотримуйся характеру персонажа, стилю бренду та глобальних правил безпеки.\n"
         f"CONTEXT={json.dumps(context, ensure_ascii=False)}"
         f"{knowledge_block}"

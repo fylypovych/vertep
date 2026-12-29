@@ -3,7 +3,7 @@ import { activeModules } from './module-menu';
 
 const catalog = '/api/modules/characters/v1/characters';
 const character = { id: 'one', name: 'Перший', enabled: true, language: 'uk', owner_brand_id: 'brand-a',
-  visual: {} as { studio_sprite?: string }, is_owner: true, collaborations: [] as string[] };
+  visual: {}, references: [], sprites: {} as Record<string, string>, is_owner: true, collaborations: [] as string[] };
 const task = (task_id: string, scene_id: number, attempt: number, version: number) => ({
   task_id, scene_id, attempt, version, stage: 'image', status: 'RUNNING', worker: 'Worker-A',
 });
@@ -39,6 +39,17 @@ test('профіль зберігає спрайт; у Studio дві робот�
       if (req.method() === 'PUT') stored = { ...stored, ...req.postDataJSON() };
       return route.fulfill({ json: stored });
     }
+    if (path === catalog + '/one/references' && req.method() === 'POST') {
+      const purpose = new URL(req.url()).searchParams.get('purpose')!;
+      if (req.headers()['content-type'] === 'image/webp') return route.fulfill({ status: 422, json: { error: 'x' } });
+      const filename = purpose + '.gif';
+      stored = { ...stored, sprites: { ...stored.sprites, [purpose.replace('sprite_', '')]: filename } };
+      return route.fulfill({ status: 201, json: { filename } });
+    }
+    if (path.startsWith(catalog + '/one/references/')) {
+      if (req.method() === 'DELETE') { stored = { ...stored, sprites: { dynamic: stored.sprites['dynamic'] } }; return route.fulfill({ json: {} }); }
+      return route.fulfill({ contentType: 'image/gif', body: Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64') });
+    }
     if (path === '/api/production/virtual-studio') {
       const now = await page.evaluate(() => Date.now());
       return route.fulfill({ json: { observed_at: new Date(outdated ? now - 60_000 : now).toISOString(), jobs } });
@@ -47,14 +58,19 @@ test('профіль зберігає спрайт; у Studio дві робот�
   });
   await activeModules(page);
   await page.goto('/mc/characters/one');
-  await page.getByTestId('mc-character-studio-sprite').selectOption({ label: 'Спрайт 2' });
-  const put = page.waitForRequest(req => new URL(req.url()).pathname === catalog + '/one' && req.method() === 'PUT');
-  await page.getByTestId('character-save-btn').click();
-  expect((await put).postDataJSON().visual.studio_sprite).toBe('studio:sprite-02');
-  await expect(page.getByTestId('character-save-btn')).toBeEnabled();
+  // Two own images from the computer; reference photos are not offered as sprites.
+  const slot = (kind: string) => page.getByTestId('mc-character-sprite-' + kind);
+  for (const kind of ['static', 'dynamic']) {
+    await expect(slot(kind)).toContainText('Не завантажено');
+    await slot(kind).locator('input').setInputFiles({ name: 'a.gif', mimeType: 'image/gif', buffer: Buffer.from('GIF89a') });
+    await expect(slot(kind).locator('img')).toHaveAttribute('src', new RegExp(`/one/references/sprite_${kind}\\.gif$`));
+  }
+  await slot('dynamic').locator('input').setInputFiles({ name: 'b.webp', mimeType: 'image/webp', buffer: Buffer.from('RIFF') });
+  await expect(page.getByText('Файл не підійшов')).toBeVisible();
+  await expect(page.getByTestId('mc-character-ref-thumb')).toHaveCount(0);
   await page.goto('/mc/characters');
   await page.goto('/mc/characters/one');
-  await expect(page.getByTestId('mc-character-studio-sprite').locator('option:checked')).toHaveText('Спрайт 2');
+  await expect(slot('dynamic').locator('img')).toBeVisible();
 
   await page.goto('/mc/virtual-studio');
   const actor = page.getByTestId('studio-actor-one');
@@ -65,7 +81,7 @@ test('профіль зберігає спрайт; у Studio дві робот�
     await page.clock.runFor(8_100);
     await response;
   };
-  await expect(actor.locator('image')).toHaveAttribute('href', /sprite-02\.jpg$/);
+  await expect(actor.locator('img')).toHaveAttribute('src', /sprite_static\.gif$/);
   for (const size of [{ width: 1920, height: 1080 }, { width: 1533, height: 698 }, { width: 1280, height: 720 }]) {
     await page.setViewportSize(size);
     const box = (await stage.boundingBox())!;
@@ -82,6 +98,12 @@ test('профіль зберігає спрайт; у Studio дві робот�
   await expect(inspector.locator('[data-job-id]')).toHaveCount(2);
   await expect(inspector.locator('[data-job-id="scenes"]')).toContainText('storyboard');
   await expect(page.getByTestId('studio-role-artist')).toBeVisible();
+  // Reduced motion keeps the still image; otherwise a working character is animated.
+  await expect(actor.locator('img')).toHaveAttribute('src', /sprite_static\.gif$/);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await refresh();
+  await expect(actor.locator('img')).toHaveAttribute('src', /sprite_dynamic\.gif$/);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
 
   b.status = 'ASSET_GENERATION';
   b.progress = { ready_scenes: 1, total_scenes: 3 };

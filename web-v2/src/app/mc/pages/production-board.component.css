@@ -34,3 +34,5 @@ button:disabled { opacity: .55; }
 .board-overview-card { border:1px solid var(--color-border,GrayText); border-radius:.8rem; padding:.75rem; background:var(--color-card,Canvas); display:grid; gap:.3rem; min-width:0; }
 .board-overview-card span { font-size:.8rem; color:var(--color-muted-foreground,inherit); }
 .board-overview-card strong { font-size:1.5rem; font-variant-numeric:tabular-nums; }
+.board-card[draggable="true"] { cursor: grab; }
+.board-lane.board-drop { outline: 2px dashed currentColor; outline-offset: -4px; }

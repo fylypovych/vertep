@@ -1,7 +1,7 @@
 <section class="production-board" aria-labelledby="production-board-title" data-testid="production-board">
   <header>
     <h1 id="production-board-title">{{ 'Дошка завдань · Production' | t }}</h1>
-    <p>{{ 'Керуйте завданнями за доступними діями.' | t }}</p>
+    <p>{{ 'Перетягніть картку в іншу колонку або скористайтеся кнопками на ній.' | t }}</p>
   </header>
 
   @if (board(); as snapshot) {
@@ -54,6 +54,7 @@
     <div class="board-grid">
       @for (lane of data.lanes; track lane.id) {
         <section class="board-lane" [class.mobile-selected]="mobileLane() === lane.id"
+          [class.board-drop]="dropAction(lane.id)" (dragover)="dragged() && $event.preventDefault()" (drop)="drop(lane.id, $event)"
           [attr.data-testid]="'production-lane-' + lane.id" [attr.aria-labelledby]="'board-lane-' + lane.id">
           <h2 [id]="'board-lane-' + lane.id">{{ lanes[lane.id] | t }} <span>{{ lane.total }}</span></h2>
           <ng-container *ngTemplateOutlet="cardList; context: { $implicit: lane.cards, lane: lane.id, unknown: false }" />
@@ -80,8 +81,9 @@
 <ng-template #cardList let-cards let-lane="lane" let-unknown="unknown">
   <ul class="board-cards">
     @for (card of cards; track card.job_id) {
-      <li class="board-card">
-        <a [routerLink]="['/mc/jobs', card.job_id]" [attr.aria-label]="('Відкрити завдання ' | t) + card.job_id + ': ' + card.topic">
+      <li class="board-card" [attr.draggable]="!unknown && !pending() && actions(card).length ? true : null"
+        (dragstart)="dragStart(card, lane, $event)" (dragend)="dragged.set(null)">
+        <a draggable="false" [routerLink]="['/mc/jobs', card.job_id]" [attr.aria-label]="('Відкрити завдання ' | t) + card.job_id + ': ' + card.topic">
           <strong>{{ card.job_id }}</strong> · {{ card.topic }}
         </a>
         <span>{{ card.brand_id }}</span>

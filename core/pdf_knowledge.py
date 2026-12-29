@@ -70,9 +70,11 @@ def open_source(name: str) -> BinaryIO:
 
 def _drop_abandoned() -> None:
     """A CORE restart during the last step leaves a PDF nobody will ask for again."""
+    from .knowledge_dispatch import pdf_tasks
+    waiting = {task["pdf"]["name"] for task, _ in pdf_tasks()}
     for path in shared_storage.SHARE_ROOT.joinpath(*_FOLDER).glob("knowledge-*.pdf"):
         try:
-            if time.time() - path.lstat().st_mtime > _ABANDONED_SECONDS:
+            if path.name not in waiting and time.time() - path.lstat().st_mtime > _ABANDONED_SECONDS:
                 discard(path.name)
         except FileNotFoundError:
             pass
@@ -85,7 +87,7 @@ def _view(task_id: str, task: dict, status: str, error: str = "") -> dict:
 
 def conversions(character_id: str, brand_id: str) -> list[dict]:
     from .knowledge_dispatch import pdf_tasks
-    items = {task["task_id"]: _view(task["task_id"], task, "processing") for task in pdf_tasks()}
+    items = {task["task_id"]: _view(task["task_id"], task, status) for task, status in pdf_tasks()}
     items.update(_finished)
     return [{key: item[key] for key in ("task_id", "title", "status", "error")} for item in items.values()
             if item["character_id"] == character_id and item["brand_id"] == brand_id]
