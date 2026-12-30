@@ -15,8 +15,8 @@ and the Vertep Release workflow (``--base``: the changes since the last green co
   the full suite.
 
 A local run (no ``--base``) is shorter by ``local_tests`` of the registry: a listed shared file
-runs its own tests instead of the full suite, and the sequential Docker update tests (about an
-hour) always stay for CI, which runs both without these limits.
+runs its own tests instead of the full suite. The sequential tests always stay for CI, which runs
+them in parallel jobs: the Docker update tests and the browser/container lane (``--lane``, tests/conftest.py).
 
 Extra arguments are passed to pytest. Exit code is pytest's; "no tests selected" is success.
 """
@@ -107,6 +107,12 @@ def main(argv: list[str]) -> int:
     if left_to_ci:
         print("Left to CI: " + " ".join(left_to_ci), flush=True)
         pytest_args += [f"--ignore={test}" for test in left_to_ci]
+    if args.base is None:
+        print("Left to CI: the sequential browser/container lane", flush=True)
+        pytest_args.append("--lane=rest")
+    elif not paths:
+        print(f"Nothing changed since the green commit {args.base}", flush=True)
+        return 0
     untracked = [path for path in needs_full_suite(paths) if path not in mapped]
     impact = non_python_impact(untracked) if untracked else None
     if impact and impact.full_suite:

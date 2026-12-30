@@ -6,7 +6,7 @@ import { CommonModule } from '@angular/common';
 import { KeyValuePipe } from '@angular/common';
 import { SecurityApiService } from '../../core/api/security.api';
 import { ToastService } from '../../core/services/toast.service';
-import { SecurityCheck, SecurityIntegrationStatus, CertificatesResponse, SecurityEffectiveConfig } from '../../core/models';
+import { SecurityCheck, SecurityCertificateStatus, SecurityIntegrationStatus, CertificatesResponse, SecurityEffectiveConfig } from '../../core/models';
 import { LoadingStateComponent } from '../../shared/loading-state.component';
 import { ErrorStateComponent } from '../../shared/error-state.component';
 
@@ -29,6 +29,16 @@ export abstract class SecuritySectionController implements OnInit {
           : key.endsWith('_at') || key === 'not_after' || key === 'not_before' ? this.formatDate(String(value))
           : typeof value === 'object' ? JSON.stringify(value) : this.i18n.t(STATUS_LABELS[String(value)] ?? String(value)),
       }));
+  }
+
+  readonly openCertificate = signal<string | null>(null);
+
+  certificateDetails(cert: SecurityCertificateStatus): { label: string; value: string }[] {
+    return ([
+      ['Кому видано', cert.subject], ['Ким видано', cert.issuer],
+      ['Діє від', cert.issued_at && this.formatDate(cert.issued_at)], ['Діє до', cert.expires_at && this.formatDate(cert.expires_at)],
+      ['Адреси сертифіката', cert.subject_alt_names?.join(', ')], ['Серійний номер', cert.serial_number], ['SHA-256', cert.sha256],
+    ] as [string, string | undefined][]).filter(([, value]) => value).map(([label, value]) => ({ label, value: value! }));
   }
 
   formatDate(value: string): string {

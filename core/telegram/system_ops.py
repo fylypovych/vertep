@@ -436,8 +436,8 @@ def _sys_restore_execute(callback: dict, chat_id: str, action: str, payload: str
             audit_entry(op["operation_id"], "INTERNAL_CALL",
                         f"POST /api/system/backups/{snapshot_id}/restore/confirm", f"telegram:{chat_id}")
             result = _call_core_api(
-                "POST", f"/api/system/backups/{snapshot_id}/restore/confirm?token={token}",
-                {}, timeout=300)
+                "POST", f"/api/system/backups/{snapshot_id}/restore/confirm",
+                {"token": token}, timeout=300)
             if result and "_error" in result:
                 fail_operation(op["operation_id"], result["_error"])
                 audit_entry(op["operation_id"], "INTERNAL_CALL_RESULT", f"error: {result['_error'][:200]}", f"telegram:{chat_id}")

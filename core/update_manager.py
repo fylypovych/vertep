@@ -69,6 +69,21 @@ def pending_request_ids() -> set[str]:
     return {path.stem for path in requests.glob("*.json") if path.is_file()}
 
 
+def consume_recovered_request(state_dir: Path, request_id: str) -> None:
+    """Remove a completed recovery's original apply under the host update lock."""
+    import re
+    if not re.fullmatch(r"[a-f0-9]{32}", request_id):
+        raise ValueError("Invalid recovered update request id")
+    requests = state_dir / "requests"
+    (requests / f"{request_id}.json").unlink(missing_ok=True)
+    if hasattr(os, "O_DIRECTORY") and requests.is_dir():
+        directory = os.open(requests, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+
+
 def mark_request_failed(request_id: str, message: str) -> dict:
     """Move the durable update status of a lost request to a terminal state.
 

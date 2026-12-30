@@ -710,3 +710,211 @@ def test_record_claims_rendered_active_units_but_not_modified_units(install):
     assert recorded[timer] == r.digest(host.unit_path(timer))
     host.unit_path(service).write_text("locally modified")
     assert r.record(host)["units"][service] == recorded[service]
+
+
+# #682: exercise the actual slot installer/runner entrypoints, with fake
+# systemd/Docker and an isolated installation root for removal.
+def _slot_runtime(host):
+    import subprocess
+    import sys
+    root = host.root
+    (root / "scripts").mkdir(exist_ok=True)
+    (root / "scripts/update-agent.py").write_text("raise SystemExit(0)\n")
+    (root / "core").mkdir(exist_ok=True)
+    (root / "core/sample.py").write_text("version = 1\n")
+    manifest = json.loads((root / "manifest.json").read_text())
+    manifest["files"].update({"scripts/update-agent.py": {}, "core/sample.py": {}})
+    (root / "manifest.json").write_text(json.dumps(manifest))
+    r.record(host)
+
+    def cli(*args):
+        execution = subprocess.run([sys.executable, "-I", str(Path(__file__).resolve().parents[1] /
+                                                              "scripts/agent-slots.py"), *args],
+                                   capture_output=True, text=True, timeout=30)
+        assert execution.returncode == 0, execution.stderr
+        return json.loads(execution.stdout) if execution.stdout else {}
+    return cli
+
+
+def test_recorded_slots_both_versions_and_clean_reinstall(install):
+    host, _, journal = install
+    root = host.root
+    cli = _slot_runtime(host)
+    for i, slot in enumerate(("a", "b", "a"), 1):
+        (root / "core/sample.py").write_text(f"version = {i}\n")
+        assert cli("install", "--root", str(root), "--source", str(root), "--version", f"0.0.6.{i}")["slot"] == slot
+        assert cli("switch", "--root", str(root))["active"] == slot
+    receipt = json.loads((root / r.AGENT_OWNERSHIP).read_text())
+    assert receipt["installation_id"] == json.loads((root/"config/removal-ownership.json").read_text())["installation_id"]
+    assert receipt["files"]["agent/slots/a/core/sample.py"] == r.digest(root/"agent/slots/a/core/sample.py")
+    assert receipt["files"]["agent/slots/b/core/sample.py"] == r.digest(root/"agent/slots/b/core/sample.py")
+    r.record(host)
+    selected = r.plan(host, True)
+    assert set(receipt["files"]) <= set(selected["files"])
+    assert not any("ресурс агента" in item for item in selected["retained"])
+    assert r.execute(host, selected, journal)["state"] == "SUCCEEDED"
+    assert not root.exists()
+
+    # Real A/B entry point seeds a new copy, never reuses prior state.
+    (root/"config").mkdir(parents=True)
+    (root/"manifest.json").write_text('{"files": {}}')
+    cli = _slot_runtime(host)
+    (root/"VERSION").write_text("0.0.6.10\n")
+    cli("run", "--root", str(root), "--", "--self-test")
+    status = cli("status", "--root", str(root))
+    assert status["active"] == "a"
+    assert status["slots"]["a"]["version"] == "0.0.6.10"
+    assert status["slots"]["b"]["ok"] is False
+    assert status["installation_id"] != receipt["installation_id"]
+
+
+def test_modified_and_foreign_slot_files_remain_after_full_removal(install):
+    host, _, journal = install
+    root = host.root
+    cli = _slot_runtime(host)
+    for i in (1, 2):
+        cli("install", "--root", str(root), "--source", str(root), "--version", f"0.0.6.{i}")
+        cli("switch", "--root", str(root))
+    old_identity = json.loads((root/"agent/active.json").read_text())["installation_id"]
+    changed = root/"agent/slots/a/core/sample.py"
+    changed.write_text("changed by operator")
+    foreign = root/"agent/slots/b/core/foreign.py"
+    foreign.write_text("foreign")
+    outside = root.parent/"outside"
+    outside.write_text("preserve")
+    link = root/"agent/slots/b/core/foreign-link"
+    link.symlink_to(outside)
+    marker = root/"agent/active.json"
+    value = json.loads(marker.read_text())
+    value["events"].append({"event": "operator note"})
+    marker.write_text(json.dumps(value))
+    r.record(host)  # refresh Docker/runtime ledger must not adopt modified agent files
+    selected = r.plan(host, True)
+    for path in (changed, marker, foreign, link):
+        name = path.relative_to(root).as_posix()
+        assert name not in selected["files"]
+        assert any(name in note for note in selected["retained"])
+    assert "agent/slots/a/scripts/update-agent.py" in selected["files"]
+    assert r.execute(host, selected, journal)["state"] == "PARTIAL"
+    assert changed.read_text() == "changed by operator"
+    assert foreign.read_text() == "foreign"
+    assert marker.exists() and link.is_symlink() and outside.read_text() == "preserve"
+    assert not (root/"agent/slots/a/scripts/update-agent.py").exists()
+
+    # PARTIAL removal leaves genuinely unknown content. New installation uses
+    # a new identity and never executes the preserved stale active state.
+    (root/"config").mkdir(exist_ok=True)
+    (root/"manifest.json").write_text('{"files": {}}')
+    cli = _slot_runtime(host)
+    assert cli("status", "--root", str(root))["active"] is None
+    cli("run", "--root", str(root), "--", "--self-test")
+    status = cli("status", "--root", str(root))
+    assert status["active"] == "a" and status["installation_id"] != old_identity
+    assert list((root/"agent/slots").glob(".a.retained-*"))
+    assert list((root/"agent").glob(".active.json.retained-*"))
+
+
+def test_slot_replacement_preserves_unverified_content(install):
+    host, _, _ = install
+    root = host.root
+    cli = _slot_runtime(host)
+    for i in (1, 2):
+        cli("install", "--root", str(root), "--source", str(root), "--version", f"0.0.6.{i}")
+        cli("switch", "--root", str(root))
+    (root/"agent/slots/a/core/sample.py").write_text("modified")
+    (root/"agent/slots/a/unknown.txt").write_text("keep")
+    cli("install", "--root", str(root), "--source", str(root), "--version", "0.0.6.3")
+    preserved = next((root/"agent/slots").glob(".a.retained-*"))
+    assert (preserved/"core/sample.py").read_text() == "modified"
+    assert (preserved/"unknown.txt").read_text() == "keep"
+    selected = r.plan(host, True)
+    assert any(preserved.name in item for item in selected["retained"])
+    assert not any(preserved.name in name for name in selected["files"])
+
+
+def test_claims_exact_registered_host_launcher_symlink(install):
+    host, _, journal = install
+    root = host.root
+    launcher = root/"scripts/host-launcher.py"
+    launcher.write_text("launcher")
+    manifest = json.loads((root/"manifest.json").read_text())
+    manifest["files"]["scripts/host-launcher.py"] = {}
+    (root/"manifest.json").write_text(json.dumps(manifest))
+    host.cli_path().parent.mkdir(parents=True)
+    host.cli_path().symlink_to(launcher)
+    assert r.plan(host, True)["cli"] is False
+    r.record(host)
+    assert r.plan(host, True)["cli_target"] == str(launcher)
+    assert r.execute(host, r.plan(host, True), journal)["state"] == "SUCCEEDED"
+    assert not host.cli_path().is_symlink()
+
+
+# #683: docker ps/inspect races and errors are retried as a whole; old inventory
+# may never be replaced by an incomplete snapshot.
+def test_inventory_retries_disappearing_container_and_rebuilds_complete_snapshot(install, monkeypatch):
+    host, runtime, _ = install
+    run = runtime.run
+    attempts = 0
+
+    def runner(args, **kw):
+        nonlocal attempts
+        if args[:2] == ["docker", "inspect"]:
+            attempts += 1
+            if attempts == 1:
+                runtime.containers.pop("foreign")
+                return SimpleNamespace(returncode=1, stdout="[]", stderr="do-not-print-secret")
+        return run(args, **kw)
+    host.runner = runner
+    monkeypatch.setattr(r.time, "sleep", lambda delay: None)
+    ledger = r.record(host)
+    assert attempts == 2
+    assert ledger["resources"]["images"] == ["sha256:own"]
+    assert [item["Id"] for item in host.inventory()] == ["own"]
+
+
+def test_inventory_rejects_successful_partial_response_and_list_change(install, monkeypatch):
+    host, runtime, _ = install
+    run = runtime.run
+    attempts = 0
+
+    def runner(args, **kw):
+        nonlocal attempts
+        if args[:2] == ["docker", "inspect"]:
+            attempts += 1
+            if attempts == 1:
+                return SimpleNamespace(returncode=0, stdout=json.dumps([runtime.containers["own"]]), stderr="")
+            if attempts == 2:
+                response = run(args, **kw)
+                runtime.containers["new"] = {**runtime.containers["foreign"], "Id": "new"}
+                return response
+        return run(args, **kw)
+    host.runner = runner
+    monkeypatch.setattr(r.time, "sleep", lambda delay: None)
+    assert {item["Id"] for item in host.inventory()} == {"own", "foreign", "new"}
+    assert attempts == 3
+
+
+def test_inventory_permanent_failure_preserves_previous_ledger_and_safe_diagnostic(install, monkeypatch, capsys):
+    host, runtime, _ = install
+    run = runtime.run
+    old_ledger = (host.root/"config/removal-ownership.json").read_bytes()
+    attempts = 0
+
+    def runner(args, **kw):
+        nonlocal attempts
+        if args[:2] == ["docker", "inspect"]:
+            attempts += 1
+            return SimpleNamespace(returncode=1, stdout="partial-secret", stderr="daemon-secret")
+        return run(args, **kw)
+    host.runner = runner
+    monkeypatch.setattr(r.time, "sleep", lambda delay: None)
+    _as_linux_root(monkeypatch, host)
+    assert r.main(["--root", str(host.root), "--record"]) == 1
+    assert attempts == r.INVENTORY_ATTEMPTS
+    assert (host.root/"config/removal-ownership.json").read_bytes() == old_ledger
+    stderr = capsys.readouterr().err
+    assert "--record" in stderr and "Docker inventory" in stderr
+    assert "partial-secret" not in stderr and "daemon-secret" not in stderr
+    host.runner = run
+    assert r.main(["--root", str(host.root), "--record"]) == 0
+    assert r.main(["--root", str(host.root), "--scope", "keep-backups", "--dry-run"]) == 0

@@ -24,10 +24,12 @@ from contextlib import asynccontextmanager
 
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from fastapi.responses import StreamingResponse
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
 from core.restore_contract import RESTORE_ADMISSION_MARKER
+from core.restore_confirmation import (RESTORE_CONFIRMATION_BODY,
+    protect_restore_confirmation_access_logs, read_restore_confirmation_token)
 
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -38,6 +40,7 @@ async def _lifespan(_app):
     yield
 
 
+protect_restore_confirmation_access_logs()
 app = FastAPI(title="Vertep Backup", version="1", lifespan=_lifespan)
 _lock = threading.RLock()
 MAGIC = b"VERTEP-BACKUP-v1\0"
@@ -936,10 +939,8 @@ def restore_snapshot(snapshot_id: str) -> dict:
     }
 
 
-@app.post("/snapshots/{snapshot_id}/restore/confirm")
-def confirm_restore(snapshot_id: str, token: str) -> dict:
-    if not token:
-        raise HTTPException(401, "Невірний або відсутній токен підтвердження")
+@app.post("/snapshots/{snapshot_id}/restore/confirm", openapi_extra=RESTORE_CONFIRMATION_BODY)
+def confirm_restore(snapshot_id: str, token: str = Depends(read_restore_confirmation_token)) -> dict:
     now = time.time()
     with _confirm_lock:
         confirmations = _load_confirmations()

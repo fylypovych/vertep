@@ -291,3 +291,35 @@ def test_storyboard_frame_reaches_only_the_assigned_worker(monkeypatch, tmp_path
     monkeypatch.setattr(workflow_probe, "_probes", {"workflow-probe-x": {"task": probe, "reference": encoded}})
     assert workflow_probe.delivery(probe)["probe_reference"] == encoded
     assert "probe_reference" not in probe
+
+
+def test_editor_offers_only_installed_free_steps_with_typed_inputs(monkeypatch):
+    from core import comfyui_templates
+
+    monkeypatch.setattr(comfyui_templates, "_fetch_json", lambda url: {
+        "KSampler": {"display_name": "KSampler", "category": "sampling", "output": ["LATENT"], "input": {
+            "required": {"model": ["MODEL"], "steps": ["INT", {"default": 20}], "sampler_name": [["euler", "ddim"]],
+                         "scheduler": ["COMBO", {"options": ["normal", "karras"]}], "text": ["STRING", {"forceInput": True}]},
+            "optional": {"mask": ["MASK", {}]}}},
+        "PaidStep": {"api_node": True, "input": {"required": {}}, "output": ["IMAGE"]},
+        "DynamicStep": {"input": {"required": {"format": ["COMFY_DYNAMICCOMBO_V3", {"options": []}]}}, "output": []},
+    })
+
+    (step,) = comfyui_templates.steps()
+
+    inputs = {item["name"]: item for item in step["inputs"]}
+    assert step["name"] == "KSampler" and step["outputs"] == ["LATENT"]
+    assert [name for name, item in inputs.items() if item["link"]] == ["model", "text", "mask"]
+    assert inputs["steps"]["default"] == 20
+    assert inputs["sampler_name"]["default"] == "euler" and inputs["scheduler"]["choices"] == ["normal", "karras"]
+    assert inputs["mask"]["required"] is False
+
+
+def test_link_to_a_removed_step_is_rejected_by_the_server(tmp_path):
+    registry = WorkflowRegistry(tmp_path)
+    graph = {"2": {"class_type": "SaveImage", "inputs": {"images": ["1", 0], "filename_prefix": "x"}}}
+    assert registry.validate(graph)["valid"] is False
+    with pytest.raises(ValueError):
+        registry.save("image", "broken.json", graph)
+    graph["1"] = {"class_type": "LoadImage", "inputs": {"image": "a.png"}, "_meta": {"position": [10, 20]}}
+    assert registry.validate(graph)["valid"] is True

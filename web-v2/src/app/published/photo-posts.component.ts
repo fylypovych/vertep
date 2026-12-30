@@ -1,5 +1,6 @@
 import { HttpClient } from '@angular/common/http';
-import { ChangeDetectionStrategy, Component, computed, inject, OnInit, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, OnDestroy, OnInit, signal } from '@angular/core';
+import { NgTemplateOutlet } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { catchError, firstValueFrom } from 'rxjs';
 import { BaseApiService } from '../core/api/base-api.service';
@@ -46,18 +47,19 @@ interface PhotoPost {
 @Component({
   selector: 'app-photo-posts',
   standalone: true,
-  imports: [FormsModule, TPipe],
+  imports: [FormsModule, NgTemplateOutlet, TPipe],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './photo-posts.component.html',
   styles: [`
     :host { display:block; min-width:0; }
     .photo-calendar { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:.5rem; }
     .photo-calendar-day { min-width:0; min-height:7rem; }
+    .photo-post-image { width:6rem; height:6rem; object-fit:cover; }
     .photo-calendar-entry { overflow-wrap:anywhere; }
     @media(max-width:900px) { .photo-calendar { grid-template-columns:1fr; } .photo-calendar-day { min-height:0; } }
   `],
 })
-export class PhotoPostsComponent implements OnInit {
+export class PhotoPostsComponent implements OnInit, OnDestroy {
   private readonly base = inject(BaseApiService);
   private readonly i18n = inject(I18nService);
   private readonly resources = inject(ResourcesApiService);
@@ -91,6 +93,17 @@ export class PhotoPostsComponent implements OnInit {
     const date = new Date(this.weekStart());
     date.setDate(date.getDate() + days);
     this.weekStart.set(date);
+  }
+
+  protected channelNames(post: PhotoPost): string {
+    return [...new Set(post.channels.map(channel => channel.platform))].join(', ');
+  }
+
+  /** The full post, with its text, channels and actions, is in the list below the calendar. */
+  protected openPost(post: PhotoPost): void {
+    const target = globalThis.document.getElementById('photo-post-' + post.id);
+    target?.scrollIntoView({ block: 'center' });
+    target?.focus({ preventScroll: true });
   }
 
   protected resetWeek(): void { this.weekStart.set(this.monday(new Date())); }
@@ -221,6 +234,72 @@ export class PhotoPostsComponent implements OnInit {
     });
   }
 
+  protected readonly newPhoto = signal<File | null>(null);
+  protected readonly newPhotoUrl = signal('');
+  /** Changes the picture address after a replacement, so the browser loads the new one. */
+  private readonly photoRevision = signal(0);
+  protected readonly creating = signal(false);
+  protected newText = '';
+
+  ngOnDestroy(): void { URL.revokeObjectURL(this.newPhotoUrl()); }
+
+  protected pickNewPhoto(file: File | null): void {
+    URL.revokeObjectURL(this.newPhotoUrl());
+    this.newPhoto.set(file);
+    this.newPhotoUrl.set(file ? URL.createObjectURL(file) : '');
+  }
+
+  protected photoUrl(post: PhotoPost): string {
+    return `${this.api}/${this.base.enc(post.id)}/photo?brand_id=${this.base.enc(this.brandId)}&v=${this.photoRevision()}`;
+  }
+
+  private upload(path: string, fields: Record<string, string | File>): Promise<{ id: string }> {
+    const body = new FormData();
+    body.append('brand_id', this.brandId);
+    for (const [name, value] of Object.entries(fields)) body.append(name, value);
+    return firstValueFrom(this.http.post<{ id: string }>(this.api + path, body, {
+      headers: this.base.headers().delete('Content-Type'),
+    }).pipe(catchError(this.base.handleError)));
+  }
+
+  /** The draft is saved first, so a refused plan never loses the text and the photo. */
+  protected createPost(plan: boolean): void {
+    const photo = this.newPhoto();
+    const instant = this.scheduleInstant();
+    const channelIds = [...this.selectedChannels()];
+    if (!photo || !this.newText.trim() || (plan && (!instant || !channelIds.length))) return;
+    void this.run(async () => {
+      const { id } = await this.upload('', { text: this.newText, photo });
+      try {
+        if (plan) {
+          if (this.approvalRequired) await this.send('/approve', { ids: [id] });
+          await this.send('/schedule', { ids: [id], scheduled_at: instant, channel_ids: channelIds });
+        }
+        this.newText = '';
+        this.pickNewPhoto(null);
+        this.notice.set(plan ? 'План збережено' : 'Чернетку збережено');
+      } finally {
+        await this.reload();
+      }
+    });
+  }
+
+  protected canReplacePhoto(post: PhotoPost): boolean {
+    return post.state === 'draft';
+  }
+
+  protected replacePhoto(post: PhotoPost, input: HTMLInputElement): void {
+    const photo = input.files?.[0];
+    input.value = '';
+    if (!photo) return;
+    void this.run(async () => {
+      await this.upload('/' + this.base.enc(post.id) + '/photo', { photo });
+      this.photoRevision.update(value => value + 1);
+      this.notice.set('Фото замінено');
+      await this.reload();
+    });
+  }
+
   protected canSchedule(post: PhotoPost): boolean {
     return this.schedulingAvailable() && ['draft', 'approved', 'scheduled', 'pending'].includes(post.state);
   }
@@ -296,10 +375,14 @@ export class PhotoPostsComponent implements OnInit {
   private mutate(path: string, payload: object, message: string): void {
     if (!this.brandId) return;
     void this.run(async () => {
-      await firstValueFrom(this.http.post(this.api + path, { brand_id: this.brandId, ...payload },
-        { headers: this.base.headers() }).pipe(catchError(this.base.handleError)));
+      await this.send(path, payload);
       this.notice.set(message);
       await this.reload();
     });
+  }
+
+  private send(path: string, payload: object): Promise<unknown> {
+    return firstValueFrom(this.http.post(this.api + path, { brand_id: this.brandId, ...payload },
+      { headers: this.base.headers() }).pipe(catchError(this.base.handleError)));
   }
 }

@@ -349,5 +349,13 @@
   "Template thumbnail unavailable": "workflow_library_thumbnail_unavailable",
   "A model download is already running": "model_download_in_progress",
   "Probe not found": "workflow_probe_not_found",
-  "Invalid workflow setting": "workflow_library_setting_invalid"
+  "Invalid workflow setting": "workflow_library_setting_invalid",
+  "Для цього формату немає даних книги": "book_info_unsupported",
+  "Зображення бренду має бути PNG, JPEG або WebP": "brand_logo_type_invalid",
+  "Зображення бренду має бути не більше 2 МБ": "brand_logo_too_large",
+  "Не вдалося прочитати зображення бренду": "brand_logo_unreadable",
+  "photo_already_approved_or_planned": "photo_post_photo_already_approved_or_planned",
+  "unsupported_image": "photo_post_unsupported_image",
+  "Confirmation token must be in the JSON body": "restore_confirmation_token_location_invalid",
+  "Invalid confirmation body": "restore_confirmation_body_invalid"
 }

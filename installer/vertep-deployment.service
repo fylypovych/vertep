@@ -6,6 +6,7 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 WorkingDirectory=@VERTEP_ROOT@
+ExecStartPre=@VERTEP_ROOT@/scripts/host-launcher.py --check @VERTEP_ROOT@
 ExecStart=/usr/bin/python3 @VERTEP_ROOT@/scripts/apply-deployment.py --root @VERTEP_ROOT@
 UMask=0077
 PrivateTmp=true

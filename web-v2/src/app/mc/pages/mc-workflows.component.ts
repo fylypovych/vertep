@@ -8,8 +8,10 @@ import { ErrorStateComponent } from '../../shared/error-state.component';
 
 import { Workflow, WorkflowFormSchema } from '../../core/models';
 import { I18nService } from '../../core/i18n/i18n.service';
+import { buildWorkflowGraph, missingLinks, WorkflowGraphComponent } from './workflow-graph.component';
 import { WorkflowLibraryComponent } from './workflow-library.component';
-import { ResourcesApiService } from '../../core/api/resources.api';
+import { ResourcesApiService, WorkflowStep } from '../../core/api/resources.api';
+import { ToastService } from '../../core/services/toast.service';
 import { WorkflowsController } from '../../workflows/workflows.controller';
 
 /** Plain names of ComfyUI steps and parameters; an unknown one keeps its own name. */
@@ -100,7 +102,7 @@ const FIELD_LABELS: Record<string, string> = {
 @Component({
   selector: 'app-mc-workflows',
   standalone: true,
-  imports: [TPipe, CommonModule, FormsModule, RouterModule, LoadingStateComponent, ErrorStateComponent, WorkflowLibraryComponent],
+  imports: [TPipe, CommonModule, FormsModule, RouterModule, LoadingStateComponent, ErrorStateComponent, WorkflowLibraryComponent, WorkflowGraphComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="panel-page space-y-3" data-testid="workflows-page">
@@ -235,34 +237,13 @@ const FIELD_LABELS: Record<string, string> = {
                   </label>
                   <span class="text-xs text-muted-foreground">{{ 'Файл, експортований із ComfyUI у форматі API.' | t }}</span>
                 </div>
-                @if (workflowGraph(); as graph) {
-                <details class="rounded-xl border border-border bg-secondary p-3" data-testid="workflow-graph">
+                <details class="rounded-xl border border-border bg-secondary p-3" data-testid="workflow-graph" [open]="!editingWf">
                   <summary class="cursor-pointer font-semibold">{{ 'Схема процесу' | t }}</summary>
-                  @if (workflowGraph(); as graph) {
-                    <p class="text-xs text-muted-foreground mt-2">{{ 'Вузли' | t }}: {{ graph.total }} · {{ 'Зв’язки' | t }}: {{ graph.edges.length }}</p>
-                    <div class="workflow-graph-scroll mt-2 rounded-lg border border-border bg-card" tabindex="0" [attr.aria-label]="'Схема процесу' | t">
-                      <svg [attr.width]="graph.width" [attr.height]="graph.height" [attr.viewBox]="'0 0 ' + graph.width + ' ' + graph.height" role="img" [attr.aria-label]="'Схема процесу' | t">
-                        @for (edge of graph.edges; track $index) {
-                          <path [attr.d]="edge.path" fill="none" stroke="currentColor" stroke-opacity=".5" stroke-width="1.5" />
-                        }
-                        @for (node of graph.nodes; track node.id) {
-                          <g [attr.transform]="'translate(' + node.x + ',' + node.y + ')'" class="cursor-pointer" (click)="selectNode(node.id)">
-                            <rect width="156" height="58" rx="8" class="workflow-graph-node" />
-                            <text x="10" y="21" fill="currentColor" font-size="12" font-weight="600">{{ node.id }}</text>
-                            <text x="10" y="42" fill="currentColor" font-size="11">{{ short(nodeLabel(node.kind) | t) }}</text>
-                            <title>{{ node.id }} · {{ nodeLabel(node.kind) | t }}</title>
-                          </g>
-                        }
-                      </svg>
-                    </div>
-                    @if (graph.total > graph.nodes.length) { <p class="text-xs text-muted-foreground">{{ 'Великі схеми показано частково.' | t }}</p> }
-                    <ul class="sr-only">
-                      @for (edge of graph.edges; track $index) { <li>{{ edge.from }} → {{ edge.to }} ({{ edge.input }})</li> }
-                    </ul>
-                  } @else {
-                    <p class="text-sm text-muted-foreground mt-2">{{ 'Немає даних' | t }}</p>
-                  }
+                  @if (catalogError()) { <p class="mt-2 text-xs text-muted-foreground">{{ 'ComfyUI недоступний: змінювати склад кроків зараз не можна.' | t }}</p> }
+                  <app-workflow-graph [content]="editorForm.content" [catalog]="catalog()" [selected]="selectedNode()" [label]="nodeLabel"
+                                      (changed)="applyGraph($event)" (pick)="selectNode($event)" />
                 </details>
+                @if (workflowGraph(); as graph) {
                   <div class="flex flex-wrap gap-2" data-testid="workflow-node-list" [attr.aria-label]="'Кроки' | t">
                     <button type="button" class="rounded-md border border-border px-2 py-1 text-xs" [class.bg-primary]="selectedNode() === null" [class.text-primary-foreground]="selectedNode() === null" [attr.aria-pressed]="selectedNode() === null" (click)="selectNode(null)">{{ 'Усі кроки' | t }}</button>
                     @for (node of graph.nodes; track node.id) {
@@ -425,8 +406,6 @@ const FIELD_LABELS: Record<string, string> = {
   `,
   styles: [`
     :host { display:block; min-width:0; }
-    .workflow-graph-scroll { overflow:auto; max-width:100%; max-height:340px; color: var(--color-foreground, inherit); }
-    .workflow-graph-node { fill: var(--color-card, Canvas); stroke: var(--color-border, GrayText); stroke-width:1.5; }
   `],
 })
 export class McWorkflowsComponent extends WorkflowsController {
@@ -439,6 +418,37 @@ export class McWorkflowsComponent extends WorkflowsController {
   readonly probeState = signal<any>(null);
   probeTopic = 'A forest landscape';
   probeReference = '';
+  readonly catalog = signal<WorkflowStep[]>([]);
+  readonly catalogError = signal(false);
+  private readonly notices = inject(ToastService);
+
+  private loadCatalog(): void {
+    if (this.catalog().length) return;
+    this.libraryApi.workflowSteps().subscribe({
+      next: steps => { this.catalog.set(Array.isArray(steps) ? steps : []); this.catalogError.set(false); },
+      error: () => this.catalogError.set(true),
+    });
+  }
+
+  applyGraph(change: { content: string; structure: boolean }): void {
+    this.editorForm.content = change.content;
+    if (!change.structure) return;
+    // The set of fields has changed: they are read again from the template.
+    this.formSchema.set(null);
+    this.openFormTab();
+    this.onJsonChange();
+  }
+
+  override saveWorkflow(): void {
+    const missing = missingLinks(this.editorForm.content, this.catalog());
+    if (missing.length) {
+      this.selectNode(missing[0].id);
+      this.notices.show(`${this.i18n.t('Не з’єднано обов’язкові входи:')} ${missing.map(item => `${item.id} · ${item.input}`).join(', ')}`, 'error');
+      return;
+    }
+    super.saveWorkflow();
+  }
+
   openCopy(wf: Workflow) { this.copyName = wf.name.replace(/\.json$/, '-copy.json'); this.copyTarget.set(wf); }
   copyWorkflow(wf: Workflow) {
     this.libraryApi.workflowLibraryCopy(wf.kind,wf.name,this.copyName).subscribe({
@@ -501,11 +511,13 @@ export class McWorkflowsComponent extends WorkflowsController {
 
   override openEditor(): void {
     this.selectedNode.set(null);
+    this.loadCatalog();
     super.openEditor();
   }
 
   override editWorkflow(wf: Workflow): void {
     this.selectedNode.set(null);
+    this.loadCatalog();
     this.formSchema.set(null);
     super.editWorkflow(wf);
   }
@@ -534,56 +546,4 @@ export class McWorkflowsComponent extends WorkflowsController {
     }
     return this.graphCache;
   }
-}
-
-/** Read-only graph projection of real ComfyUI API-format input references. The form remains authoritative. */
-type GraphNode = { id: string; kind: string; x: number; y: number };
-type GraphEdge = { from: string; to: string; input: string; path: string };
-export function buildWorkflowGraph(content: string): { nodes: GraphNode[]; edges: GraphEdge[]; width: number; height: number; total: number } | null {
-  if (!content.trim() || content.length > 2_000_000) return null;
-  try {
-    const raw: unknown = JSON.parse(content);
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-    const records = Object.entries(raw).filter(([, value]) => !!value && typeof value === 'object' && typeof value.class_type === 'string');
-    if (!records.length) return null;
-    const limit = 100;
-    const visible = records.slice(0, limit);
-    const nodeIds = new Set(visible.map(([id]) => id));
-    const links: Omit<GraphEdge, 'path'>[] = [];
-    for (const [id, record] of visible) {
-      if (!record.inputs || typeof record.inputs !== 'object' || Array.isArray(record.inputs)) continue;
-      for (const [input, value] of Object.entries(record.inputs)) {
-        if (Array.isArray(value) && value.length === 2 && (typeof value[0] === 'string' || typeof value[0] === 'number') && Number.isInteger(value[1]) && nodeIds.has(String(value[0]))) {
-          links.push({ from: String(value[0]), to: id, input });
-        }
-      }
-    }
-    // Kahn's algorithm: dependency depth determines columns; cycles stay in the last column.
-    const incoming = new Map(visible.map(([id]) => [id, links.filter(link => link.to === id).length]));
-    const depth = new Map(visible.map(([id]) => [id, 0]));
-    const queue = visible.map(([id]) => id).filter(id => incoming.get(id) === 0);
-    for (let cursor = 0; cursor < queue.length; cursor++) {
-      const current = queue[cursor];
-      for (const link of links.filter(value => value.from === current)) {
-        depth.set(link.to, Math.max(depth.get(link.to)!, depth.get(current)! + 1));
-        incoming.set(link.to, incoming.get(link.to)! - 1);
-        if (!incoming.get(link.to)) queue.push(link.to);
-      }
-    }
-    const lastColumn = Math.max(0, ...depth.values()) + 1;
-    const rows = new Map<number, number>();
-    const nodes = visible.map(([id, record]) => {
-      const column = incoming.get(id)! > 0 ? lastColumn : depth.get(id)!;
-      const row = rows.get(column) || 0;
-      rows.set(column, row + 1);
-      return { id, kind: String(record.class_type), x: 16 + column * 205, y: 16 + row * 84 };
-    });
-    const byId = new Map(nodes.map(node => [node.id, node]));
-    const edges = links.map(link => {
-      const a = byId.get(link.from)!, b = byId.get(link.to)!;
-      const x1 = a.x + 156, y1 = a.y + 29, x2 = b.x, y2 = b.y + 29;
-      return { ...link, path: `M ${x1} ${y1} C ${x1 + 24} ${y1}, ${x2 - 24} ${y2}, ${x2} ${y2}` };
-    });
-    return { nodes, edges, width: Math.max(350, ...nodes.map(node => node.x + 172)), height: Math.max(120, ...nodes.map(node => node.y + 74)), total: records.length };
-  } catch { return null; }
 }

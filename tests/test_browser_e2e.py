@@ -3221,7 +3221,7 @@ def test_backup_restore_runs_the_two_phase_flow_through_the_ui():
 
     The mock reproduces the CORE contract: the first restore request is answered with a
     ``confirmation_required`` challenge carrying a single-use token; only the follow-up
-    ``/restore/confirm?token=`` may start the destructive work. The screen must never
+    ``/restore/confirm`` with a JSON token body may start the destructive work. The screen must never
     report the challenge itself as a completed restore.
     """
     with sync_playwright() as p:
@@ -3233,6 +3233,7 @@ def test_backup_restore_runs_the_two_phase_flow_through_the_ui():
         _mock_status(page)
 
         confirm_urls: list[str] = []
+        confirm_bodies: list[dict] = []
         progress_urls: list[str] = []
 
         page.route("**/api/system/backups", lambda route: (
@@ -3247,6 +3248,7 @@ def test_backup_restore_runs_the_two_phase_flow_through_the_ui():
 
         def handle_confirm(route):
             confirm_urls.append(route.request.url)
+            confirm_bodies.append(route.request.post_data_json)
             route.fulfill(json={"status": "running", "snapshot_id": "snap-1"})
 
         def handle_progress(route):
@@ -3269,7 +3271,9 @@ def test_backup_restore_runs_the_two_phase_flow_through_the_ui():
         # Phase 2 executes with the single-use token and is followed to a terminal state.
         expect(page.get_by_role("status", name="Сповіщення")).to_contain_text("Відновлення завершено")
         assert confirm_urls, "phase 2 (/restore/confirm) must be called after confirmation"
-        assert "token=tok-abc" in confirm_urls[0], confirm_urls[0]
+        assert urlsplit(confirm_urls[0]).query == ""
+        assert "tok-abc" not in confirm_urls[0]
+        assert confirm_bodies == [{"token": "tok-abc"}]
         assert progress_urls, "the UI must poll the restore progress endpoint"
         assert page_errors == [], f"pageerror: {page_errors}"
         _assert_no_js_errors(page_errors, console_errors)

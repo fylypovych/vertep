@@ -11,10 +11,11 @@ import re
 from datetime import datetime, timezone
 
 import httpx
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 
 from ..api._internal import _internal_api
+from ..restore_confirmation import RESTORE_CONFIRMATION_BODY, read_restore_confirmation_token
 from ..system_state import get_system_state, set_system_state, SystemState
 from ..state import store, task_queue
 
@@ -132,8 +133,8 @@ async def restore_system_backup(snapshot_id: str):
         raise
 
 
-@router.post("/api/system/backups/{snapshot_id}/restore/confirm")
-async def confirm_system_backup(snapshot_id: str, token: str):
+@router.post("/api/system/backups/{snapshot_id}/restore/confirm", openapi_extra=RESTORE_CONFIRMATION_BODY)
+async def confirm_system_backup(snapshot_id: str, token: str = Depends(read_restore_confirmation_token)):
     """Issue #137: complete the two-phase restore started by /restore.
 
     The Backup Service returns a single-use confirmation token from /restore;
@@ -142,12 +143,10 @@ async def confirm_system_backup(snapshot_id: str, token: str):
     """
     if not re.fullmatch(r"[A-Za-z0-9_-]+", snapshot_id):
         raise HTTPException(422, "Invalid snapshot identifier")
-    if not token or not re.fullmatch(r"[A-Za-z0-9_-]+", token):
-        raise HTTPException(422, "Invalid confirmation token")
     return await _internal_api(
         "POST",
         "BACKUP_URL",
         f"/snapshots/{snapshot_id}/restore/confirm",
-        params={"token": token},
+        payload={"token": token},
         propagate_client_errors=True,
     )

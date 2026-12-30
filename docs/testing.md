@@ -9,7 +9,7 @@
 | Команда | Локальні перевірки | Публікація |
 | --- | --- | --- |
 | `пуш` | `python -m compileall -q core adapters worker scripts installer tests`, `git diff --check`; без pytest, Playwright і вибіркових тестів | Версійний commit із `[skip ci]`, push у main; без tag/Release |
-| `тест` | Ті самі швидкі перевірки та `python scripts/pytest-affected.py`: зачеплені тести (pytest-testmon), а при змінах поза `.py`/документацією/файлами компонентів і списком `local_tests` — повний набір; Docker-тести оновлення завжди виконує CI ([release.md §2.9](agent-rules/release.md)) | Commit без `[skip ci]`, push; CI (зміни від останнього зеленого commit) і Browser E2E |
+| `тест` | Ті самі швидкі перевірки та `python scripts/pytest-affected.py`: зачеплені тести (pytest-testmon), а при змінах поза `.py`/документацією/файлами компонентів і списком `local_tests` — повний набір; Docker-тести оновлення та послідовні браузерні й контейнерні тести завжди виконує CI ([release.md §2.9](agent-rules/release.md)) | Commit без `[skip ci]`, push; CI (зміни від останнього зеленого commit) і Browser E2E |
 | `реліз` із локальними змінами | Повна логіка `тест` (`python scripts/pytest-affected.py`), далі release workflow | Лише після перевірок точного SHA |
 | `реліз` із чистим деревом | Без нового commit; перевірка CI/Browser gate точного SHA, release workflow виконує свої тести | Tag і Release створює лише workflow |
 
@@ -48,7 +48,7 @@ CI (на push і pull request у `main`):
 
 - `browser-e2e.yml` — Python-тести VERTEP і LAB зі справжнім CORE, артефакти доказів;
 - `playwright.yml` — специфікації `web-v2`, звіт `playwright-report`;
-- `ci.yml` — `pytest` змін від останнього commit із зеленим CI (`scripts/ci-green-base.py`, `scripts/pytest-affected.py --base`, кеш `.testmondata`), зокрема браузерні процесні тести з кешем Chromium; `full=true` — повний набір.
+- `ci.yml` — `pytest` змін від останнього commit із зеленим CI (`scripts/ci-green-base.py`, `scripts/pytest-affected.py --base`, кеш `.testmondata`), зокрема браузерні процесні тести з кешем Chromium; `full=true` — повний набір. Набір поділено на дві паралельні частини: `together` (браузери й контейнери, по черзі) і `rest`; файли, які виконує `media-acceptance`, тут не повторюються, коли її вибрано.
 
 ## Infrastructure qualification (`scripts/qualify_infrastructure.py`)
 

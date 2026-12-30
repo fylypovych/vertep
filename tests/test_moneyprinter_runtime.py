@@ -3325,7 +3325,7 @@ def _restore_via_api(client, snapshot_id: str):
     first = client.post(f"/snapshots/{snapshot_id}/restore")
     assert first.status_code == 200, first.text
     return client.post(f"/snapshots/{snapshot_id}/restore/confirm",
-                       params={"token": first.json()["confirmation_token"]})
+                       json={"token": first.json()["confirmation_token"]})
 
 
 def test_a_backup_restore_round_trip_preserves_the_moneyprinter_engine_state(

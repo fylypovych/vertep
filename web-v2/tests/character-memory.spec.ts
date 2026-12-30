@@ -22,7 +22,7 @@ test('картка персонажа: вкладка «Пам\'ять» з тр
     if (p === '/api/settings/request-limit') return route.fulfill({ json: { max_request_mb: 256, max_knowledge_mb: 30 } });
     if (p === CH) return route.fulfill({ json: character });
     if (p === `${CH}/knowledge/sources`) return route.fulfill({ json: [
-      { source_id: 's1', title: 'Книга самогоноваріння', source_type: 'pdf', rights_status: 'owned', page_count: 12 },
+      { source_id: 's1', title: 'Книга самогоноваріння', source_type: 'pdf', rights_status: 'owned', page_count: 12, created_at: new Date().toISOString() },
       { source_id: 's2', title: 'Чужий файл', source_type: 'text', rights_status: 'unverified', quarantine_reason: 'права не підтверджено' },
     ] });
     if (p === `${CH}/knowledge/items`) return route.fulfill({ json: canon });
@@ -51,6 +51,20 @@ test('картка персонажа: вкладка «Пам\'ять» з тр
   await expect(mem.getByTestId('memory-canon-item')).toContainText('на погодженні');
   await expect(mem.getByTestId('memory-canon-item')).toContainText('з ролика');
   await expect(mem.getByTestId('memory-acquired-item')).toContainText('Любить персики');
+  const timeline = mem.getByTestId('memory-timeline-entry');
+  await expect(timeline).toHaveText([/Знання.*Книга самогоноваріння/, /Набута з розмов.*Любить персики/]);
+  await mem.getByTestId('memory-period').selectOption('7');
+  await expect(timeline).toHaveText([/Книга самогоноваріння/]);
+  await expect(mem.getByTestId('memory-acquired-item')).toHaveCount(0);
+  await mem.getByTestId('memory-period').selectOption('0');
+  await mem.getByTestId('memory-search').fill('ПЕРСИК');
+  await expect(mem.getByTestId('memory-source')).toHaveCount(0);
+  await expect(mem.getByTestId('memory-canon-item')).toHaveCount(1);
+  await expect(mem.getByTestId('memory-acquired-item')).toHaveCount(1);
+  await mem.getByTestId('memory-part').selectOption('canon');
+  await expect(mem.getByTestId('memory-acquired')).toBeHidden();
+  await mem.getByTestId('memory-part').selectOption('');
+  await mem.getByTestId('memory-search').fill('');
   expect(calls.length).toBe(0);
 
   await mem.getByTestId('memory-upload-title').fill('Рецепти');

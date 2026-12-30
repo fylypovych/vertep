@@ -1253,7 +1253,7 @@ def test_backup_restore_confirmation_through_core_proxy(monkeypatch):
     calls = []
 
     async def fake_request(self, method, url, **kwargs):
-        calls.append((method, url, kwargs.get("params")))
+        calls.append((method, url, kwargs.get("params"), kwargs.get("json")))
         if "/restore/confirm" in url:
             return _FakeResponse(200, {"snapshot_id": "snap-1", "status": "done"})
         if url.endswith("/restore"):
@@ -1269,15 +1269,26 @@ def test_backup_restore_confirmation_through_core_proxy(monkeypatch):
     assert challenge.json()["status"] == "confirmation_required"
     assert challenge.json()["confirmation_token"] == "tok123"
 
-    confirm = _tc.post("/api/system/backups/snap-1/restore/confirm?token=tok123")
+    confirm = _tc.post("/api/system/backups/snap-1/restore/confirm", json={"token": "tok123"})
     assert confirm.status_code == 200
     assert confirm.json()["status"] == "done"
     assert calls[-1] == ("POST", "http://backup:8080/snapshots/snap-1/restore/confirm",
-                         {"token": "tok123"})
+                         None, {"token": "tok123"})
 
     # A missing/invalid token must be rejected before reaching the Backup Service.
     bad = _tc.post("/api/system/backups/snap-1/restore/confirm")
     assert bad.status_code == 422
+    before = len(calls)
+    for malformed in (
+        {"params": {"token": "synthetic-query-only"}},
+        {"json": {"token": {"unexpected": "synthetic-malformed-secret"}}},
+        {"json": {"token": "synthetic invalid secret"}},
+        {"content": '{"token":"synthetic-unterminated-secret'},
+    ):
+        rejected = _tc.post("/api/system/backups/snap-1/restore/confirm", **malformed)
+        assert rejected.status_code == 422
+        assert "synthetic-" not in rejected.text and "synthetic invalid secret" not in rejected.text
+    assert len(calls) == before
 
 
 def _failing_internal_request(status, body="SECRET=leaked-data\nstacktrace-here"):
@@ -1330,13 +1341,13 @@ def test_backup_restore_progress_and_confirm_client_errors_propagate(monkeypatch
     monkeypatch.setenv("BACKUP_URL", "http://backup:8080")
     targets = (
         ("get", "/api/system/backups/snap-1/restore/progress"),
-        ("post", "/api/system/backups/snap-1/restore/confirm?token=tok123"),
+        ("post", "/api/system/backups/snap-1/restore/confirm"),
     )
     for method, path in targets:
         for status in (404, 409, 422):
             monkeypatch.setattr(httpx.AsyncClient, "request",
                                 _failing_internal_request(status))
-            resp = getattr(_tc, method)(path)
+            resp = getattr(_tc, method)(path, **({"json": {"token": "tok123"}} if method == "post" else {}))
             assert resp.status_code == status, resp.text
             detail = resp.json()["detail"]
             assert f"HTTP {status}" in detail
@@ -1345,13 +1356,13 @@ def test_backup_restore_progress_and_confirm_client_errors_propagate(monkeypatch
         for status in (401, 403):
             monkeypatch.setattr(httpx.AsyncClient, "request",
                                 _failing_internal_request(status))
-            resp = getattr(_tc, method)(path)
+            resp = getattr(_tc, method)(path, **({"json": {"token": "tok123"}} if method == "post" else {}))
             assert resp.status_code == 409, resp.text
             assert "внутрішній запит" in resp.json()["detail"]
         # Upstream server failures stay a gateway error.
         monkeypatch.setattr(httpx.AsyncClient, "request",
                             _failing_internal_request(500))
-        resp = getattr(_tc, method)(path)
+        resp = getattr(_tc, method)(path, **({"json": {"token": "tok123"}} if method == "post" else {}))
         assert resp.status_code == 502, resp.text
 
 

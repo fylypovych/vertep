@@ -58,14 +58,34 @@
     <div class="mc-settings-surface bg-card rounded-xl border">
       <h3 class="text-base font-semibold mb-4">{{ 'Сертифікат системи' | t }}</h3>
       @if (secCheck()?.checks?.certificates; as certs) {
-        <div class="mc-settings-adaptive-grid mb-4" data-testid="certificates-summary">
-          @for (cert of certs | keyvalue; track cert.key) {
-            <div class="mc-settings-subcard min-w-0">
-              <p class="text-xs text-muted-foreground">{{ certName(cert.key) | t }}</p>
-              <p class="font-semibold mt-1">{{ label(cert.value.status) | t }}</p>
-              @if (cert.value.expires_at) { <p class="text-xs text-muted-foreground mt-1">{{ formatDate(cert.value.expires_at) }}</p> }
-            </div>
-          }
+        <div class="overflow-x-auto mb-4">
+          <table class="w-full text-left text-sm" data-testid="certificates-summary">
+            <thead class="text-xs text-muted-foreground"><tr>
+              <th class="p-2 font-medium">{{ 'Назва' | t }}</th><th class="p-2 font-medium">{{ 'Стан' | t }}</th>
+              <th class="p-2 font-medium">{{ 'Діє до' | t }}</th><th class="p-2 font-medium">{{ 'Залишилось днів' | t }}</th><th class="p-2"></th>
+            </tr></thead>
+            <tbody>
+              @for (cert of certs | keyvalue; track cert.key) {
+                <tr class="border-t border-border" [attr.data-testid]="'certificate-row-' + cert.key">
+                  <td class="p-2 font-medium">{{ certName(cert.key) | t }}</td>
+                  <td class="p-2" [class.text-success]="cert.value.status === 'ok'" [class.text-warning]="cert.value.status !== 'ok'">{{ label(cert.value.status) | t }}</td>
+                  <td class="p-2">{{ cert.value.expires_at ? formatDate(cert.value.expires_at) : '—' }}</td>
+                  <td class="p-2">{{ cert.value.days_remaining ?? '—' }}</td>
+                  <td class="p-2 text-right"><button type="button" class="text-primary hover:underline" [attr.aria-expanded]="openCertificate() === cert.key"
+                      (click)="openCertificate.set(openCertificate() === cert.key ? null : cert.key)">{{ 'Деталі' | t }}</button></td>
+                </tr>
+                @if (openCertificate() === cert.key) {
+                  <tr><td colspan="5" class="p-2">
+                    <dl class="grid grid-cols-1 sm:grid-cols-[12rem_minmax(0,1fr)] gap-x-4 gap-y-1 rounded-lg bg-secondary p-3" data-testid="certificate-details">
+                      @for (row of certificateDetails(cert.value); track row.label) {
+                        <dt class="text-muted-foreground">{{ row.label | t }}</dt><dd class="break-all">{{ row.value }}</dd>
+                      } @empty { <dd>{{ 'Немає даних' | t }}</dd> }
+                    </dl>
+                  </td></tr>
+                }
+              }
+            </tbody>
+          </table>
         </div>
       }
       <app-loading-state *ngIf="certLoading()" />

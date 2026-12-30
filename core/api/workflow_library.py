@@ -43,6 +43,14 @@ def library():
         raise HTTPException(503, "Installed ComfyUI template library is unavailable") from error
 
 
+@router.get("/steps")
+def steps():
+    try:
+        return templates.steps()
+    except (httpx.HTTPError, ValueError, TypeError, AttributeError) as error:
+        raise HTTPException(503, "Installed ComfyUI is unavailable") from error
+
+
 @router.get("/{name}/thumbnail")
 def thumbnail(name: str):
     try:

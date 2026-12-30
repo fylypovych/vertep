@@ -117,15 +117,17 @@ def measure_scroll(page, steps: int = 24) -> dict[str, float]:
         """async (steps) => {
             const deltas = [];
             let last = performance.now();
-            const maxY = Math.max(400, document.documentElement.scrollHeight - window.innerHeight);
+            const main = document.querySelector('.mc-main');  // the shell scrolls this, not the window
+            const maxY = main.scrollHeight - main.clientHeight;
+            if (maxY <= 0) throw new Error('Nothing to scroll: the benchmark would measure an idle page');
             for (let i = 1; i <= steps; i++) {
-                window.scrollTo(0, (maxY * i) / steps);
+                main.scrollTop = (maxY * i) / steps;
                 await new Promise(r => requestAnimationFrame(r));
                 const now = performance.now();
                 deltas.push(now - last);
                 last = now;
             }
-            window.scrollTo(0, 0);
+            main.scrollTop = 0;
             await new Promise(r => requestAnimationFrame(r));
             return deltas;
         }""",

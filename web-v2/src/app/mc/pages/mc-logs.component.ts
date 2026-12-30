@@ -1,6 +1,6 @@
 import { panelRoutePrefix } from '../../core/services/ui-version.service';
 import { TPipe } from '../../core/i18n/t.pipe';
-import { Component, OnDestroy, OnInit, inject, signal } from '@angular/core';
+import { Component, OnDestroy, OnInit, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Router, RouterModule } from '@angular/router';
 import { finalize, Subscription } from 'rxjs';
@@ -82,6 +82,21 @@ import { RemoteState } from '../../core/state/remote-state';
               </div>
             }
           </div>
+          @if (timeline(); as scale) {
+            <figure data-testid="logs-timeline">
+              <div class="flex h-20 items-end gap-px" role="img" [attr.aria-label]="'Кількість подій у часі' | t">
+                @for (bar of scale.bars; track $index) {
+                  <div class="flex h-full min-w-0 flex-1 flex-col justify-end" [title]="(bar.from | vertepDate) + ' · ' + bar.total + (bar.errors ? ' · ERROR ' + bar.errors : '')">
+                    <div class="bg-destructive" [style.height.%]="bar.errors / scale.max * 100"></div>
+                    <div class="bg-primary/60" [style.height.%]="(bar.total - bar.errors) / scale.max * 100"></div>
+                  </div>
+                }
+              </div>
+              <figcaption class="mt-1 flex justify-between gap-2 text-xs text-muted-foreground">
+                <span>{{ scale.from | vertepDate }}</span><span class="text-center">{{ 'Червоним — помилки' | t }}</span><span class="text-right">{{ scale.to | vertepDate }}</span>
+              </figcaption>
+            </figure>
+          }
           <label for="loaded-logs-search" class="text-xs text-muted-foreground">{{ 'Пошук у завантажених записах' | t }}</label>
           <input id="loaded-logs-search" type="search" [ngModel]="messageSearch()" (ngModelChange)="messageSearch.set($event)"
                  class="mt-1 w-full max-w-lg rounded-lg border border-border bg-background px-3 py-2 text-sm" [placeholder]="'Пошук' | t">
@@ -173,6 +188,24 @@ export class McLogsComponent implements OnInit, OnDestroy {
       return {level,count,percent:entries.length ? count / entries.length * 100 : 0};
     });
   }
+  /** Loaded records split into equal time slots; null when they all share one moment. */
+  readonly timeline = computed(() => {
+    const events = this.logsState.data()
+      .map(entry => ({ at: new Date(entry.timestamp ?? '').getTime(), error: ['ERROR', 'CRITICAL'].includes(entry.level.toUpperCase()) }))
+      .filter(event => !isNaN(event.at));
+    const from = events.reduce((least, event) => Math.min(least, event.at), Infinity);
+    const to = events.reduce((most, event) => Math.max(most, event.at), -Infinity);
+    if (!(to > from)) return null;
+    const slots = 30;
+    const step = (to - from) / slots;
+    const bars = Array.from({ length: slots }, (_, index) => ({ from: new Date(from + index * step), total: 0, errors: 0 }));
+    for (const event of events) {
+      const bar = bars[Math.min(slots - 1, Math.floor((event.at - from) / step))];
+      bar.total++;
+      if (event.error) bar.errors++;
+    }
+    return { bars, from: new Date(from), to: new Date(to), max: Math.max(...bars.map(bar => bar.total)) };
+  });
   readonly loadingOlder = signal(false);
   readonly hasMore = signal(false);
   readonly acknowledging = signal<string | null>(null);

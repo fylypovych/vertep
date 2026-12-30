@@ -24,41 +24,196 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 SLOTS = ("a", "b")
 PAYLOAD = ("scripts/update-agent.py", "core")
 READY_TIMEOUT = float(os.getenv("VERTEP_AGENT_READY_TIMEOUT", "60"))
+OWNERSHIP = "config/agent-slot-ownership.json"
 
 
 def _base(root: Path) -> Path:
     return root / "agent"
 
 
+def _safe_parents(root: Path, path: Path) -> None:
+    if any(parent.is_symlink() for parent in path.parents if parent.is_relative_to(root)):
+        raise RuntimeError("Unsafe symlink in agent storage path")
+
+
 def _atomic(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    temporary.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    os.chmod(temporary, 0o600)
-    temporary.replace(path)
+    if path.is_symlink():
+        raise RuntimeError("Unsafe symlink in agent metadata")
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                     prefix=f".{path.name}.", suffix=".tmp", delete=False) as output:
+        temporary = Path(output.name)
+        try:
+            os.chmod(temporary, 0o600)
+            json.dump(data, output, indent=2, sort_keys=True)
+            output.write("\n")
+            output.flush()
+            os.fsync(output.fileno())
+            temporary.replace(path)
+            descriptor = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def _fingerprint(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _installation(root: Path) -> dict:
+    try:
+        path = root / "config/removal-ownership.json"
+        _safe_parents(root, path)
+        if path.is_symlink():
+            return {}
+        value = json.loads(path.read_text(encoding="utf-8"))
+        return value if isinstance(value, dict) and value.get("root") == str(root) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _ownership(root: Path) -> dict:
+    identity = _installation(root).get("installation_id")
+    path = root / OWNERSHIP
+    _safe_parents(root, path)
+    try:
+        if path.is_symlink() or path.stat().st_uid != os.geteuid() or path.stat().st_mode & 0o077:
+            raise ValueError("untrusted receipt")
+        value = json.loads(path.read_text(encoding="utf-8"))
+        if (isinstance(value, dict) and value.get("schema") == 1 and value.get("root") == str(root)
+                and value.get("installation_id") == identity and isinstance(value.get("files"), dict)):
+            return value
+    except (OSError, ValueError):
+        pass
+    return {"schema": 1, "root": str(root), "installation_id": identity, "files": {}}
+
+
+@contextmanager
+def _ownership_lock(root: Path):
+    # The receipt is written independently of Docker inventory and has its
+    # own short lock so watchdog and slot installer cannot lose each other's entries.
+    import fcntl
+    path = root / "config/agent-slot-ownership.lock"
+    _safe_parents(root, path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "r+") as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        yield
+
+
+def _retain_unknown(path: Path) -> None:
+    """Preserve unknown/modified content rather than overwriting it on replacement."""
+    if not path.exists() and not path.is_symlink():
+        return
+    target = path.with_name(f".{path.name}.retained-{time.time_ns()}")
+    path.replace(target)
+    print(f"Agent storage: retained unverified content at {target}", file=sys.stderr)
 
 
 def state(root: Path) -> dict:
+    empty = {"active": None, "previous": None, "events": []}
+    path = _base(root) / "active.json"
     try:
-        return json.loads((_base(root) / "active.json").read_text(encoding="utf-8"))
+        _safe_parents(root, path)
+        if path.is_symlink():
+            return empty
+        value = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(value, dict) or any(value.get(key) not in (*SLOTS, None)
+                                               for key in ("active", "previous", "staged")):
+            return empty
+        installation = _installation(root)
+        identity = installation.get("installation_id")
+        if ((value.get("installation_id") is not None and value.get("installation_id") != identity)
+                or (installation.get("agent_slots_reset") and value.get("installation_id") != identity)):
+            return empty
+        expected = _ownership(root)["files"].get("agent/active.json")
+        if expected is not None and expected != _fingerprint(path):
+            return empty
+        return value
     except (OSError, ValueError):
-        return {"active": None, "previous": None, "events": []}
+        return empty
 
 
 def _save_state(root: Path, value: dict, event: str) -> dict:
-    value.setdefault("events", []).append({"at": time.time(), "event": event})
-    value["events"] = value["events"][-50:]
-    _atomic(_base(root) / "active.json", value)
+    with _ownership_lock(root):
+        ownership = _ownership(root)
+        path = _base(root) / "active.json"
+        _safe_parents(root, path)
+        if (path.exists() or path.is_symlink()) and (
+                path.is_symlink() or not path.is_file()
+                or ownership["files"].get("agent/active.json") != _fingerprint(path)):
+            _retain_unknown(path)
+        value.setdefault("events", []).append({"at": time.time(), "event": event})
+        value["events"] = value["events"][-50:]
+        value["installation_id"] = ownership["installation_id"]
+        _atomic(path, value)
+        ownership["files"]["agent/active.json"] = _fingerprint(path)
+        _atomic(root / OWNERSHIP, ownership)
     return value
+
+
+def _register_slot(root: Path, slot: str) -> None:
+    folder = _base(root) / "slots" / slot
+    prefix = f"agent/slots/{slot}/"
+    with _ownership_lock(root):
+        value = _ownership(root)
+        value["files"] = {name: fingerprint for name, fingerprint in value["files"].items()
+                          if not name.startswith(prefix)}
+        value["files"].update({prefix + name: fingerprint for name, fingerprint in _files(folder).items()})
+        value["files"][prefix + "slot.json"] = _fingerprint(folder / "slot.json")
+        _atomic(root / OWNERSHIP, value)
+
+
+def _retire_slot(root: Path, folder: Path) -> None:
+    """Replacement may remove only the previous positively identified payload."""
+    if not folder.exists() and not folder.is_symlink():
+        return
+    prefix = folder.relative_to(root).as_posix() + "/"
+    known = {name[len(prefix):]: expected for name, expected in _ownership(root)["files"].items()
+             if name.startswith(prefix)}
+    if not folder.is_dir() or folder.is_symlink() or not known:
+        _retain_unknown(folder)
+        return
+    try:
+        mounts = [Path(re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), line.split()[4]))
+                  for line in Path("/proc/self/mountinfo").read_text(encoding="utf-8").splitlines()]
+    except (OSError, ValueError, IndexError) as error:
+        raise RuntimeError("Cannot verify slot mount boundaries") from error
+    if any(mount.is_relative_to(folder) for mount in mounts):
+        raise RuntimeError("Mounted agent slot requires operator review")
+    paths = {path.relative_to(folder).as_posix(): path for path in folder.rglob("*")}
+    expected_dirs = {parent.as_posix() for name in known for parent in Path(name).parents
+                     if parent != Path(".")}
+    # Extra files, empty foreign directories, links and modified payload are
+    # carried intact into a distinct retained location, never deleted by name.
+    files = {name for name, path in paths.items() if not path.is_dir() or path.is_symlink()}
+    directories = set(paths) - files
+    if (files != set(known) or not directories <= expected_dirs
+            or any(paths[name].is_symlink() or not paths[name].is_file()
+                   or _fingerprint(paths[name]) != known[name] for name in files)):
+        _retain_unknown(folder)
+        return
+    for name in sorted(files):
+        paths[name].unlink()
+    for name in sorted(directories, key=lambda value: len(Path(value).parts), reverse=True):
+        paths[name].rmdir()
+    folder.rmdir()
 
 
 def _files(folder: Path) -> dict[str, str]:
@@ -71,8 +226,13 @@ def _files(folder: Path) -> dict[str, str]:
 
 def verify(root: Path, slot: str) -> dict:
     """Integrity of a slot: every file matches its recorded hash, nothing missing or added."""
+    if slot not in SLOTS:
+        return {"ok": False, "reason": "invalid slot name"}
     folder = _base(root) / "slots" / slot
     try:
+        _safe_parents(root, folder / "slot.json")
+        if (folder / "slot.json").is_symlink():
+            return {"ok": False, "reason": "unsafe slot metadata"}
         meta = json.loads((folder / "slot.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {"ok": False, "reason": "slot is not installed"}
@@ -88,7 +248,7 @@ def ready(root: Path, slot: str) -> dict:
         return integrity
     folder = _base(root) / "slots" / slot
     try:
-        result = subprocess.run([sys.executable, "-I", str(folder / "scripts" / "update-agent.py"), "--self-test",
+        result = subprocess.run([sys.executable, "-I", "-B", str(folder / "scripts" / "update-agent.py"), "--self-test",
                                  "--root", str(root), "--state-dir", str(root / "config" / "update")],
                                 capture_output=True, text=True, timeout=READY_TIMEOUT)
     except subprocess.TimeoutExpired:
@@ -103,24 +263,30 @@ def install(root: Path, source: Path, version: str) -> dict:
     current = state(root)
     target = next(slot for slot in SLOTS if slot != current.get("active"))
     folder = _base(root) / "slots" / target
-    staging = folder.with_name(f".{target}.staging")
-    shutil.rmtree(staging, ignore_errors=True)
-    for item in PAYLOAD:
-        origin = source / item
-        if origin.is_dir():
-            shutil.copytree(origin, staging / item, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-        elif origin.is_file():
-            (staging / item).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(origin, staging / item)
-        else:
-            shutil.rmtree(staging, ignore_errors=True)
-            raise SystemExit(f"Agent payload is missing {item}")
-    _atomic(staging / "slot.json", {"version": version, "installed_at": time.time(), "files": _files(staging)})
-    shutil.rmtree(folder, ignore_errors=True)
-    staging.replace(folder)
+    _safe_parents(root, folder)
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=f".{target}.staging-", dir=folder.parent))
+    try:
+        for item in PAYLOAD:
+            origin = source / item
+            if origin.is_dir():
+                shutil.copytree(origin, staging / item, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+            elif origin.is_file():
+                (staging / item).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(origin, staging / item)
+            else:
+                raise SystemExit(f"Agent payload is missing {item}")
+        _atomic(staging / "slot.json", {"version": version, "installed_at": time.time(), "files": _files(staging)})
+        _retire_slot(root, folder)
+        staging.replace(folder)
+    finally:
+        # Only the unique staging directory created above; never a pre-existing slot.
+        if staging.is_dir():
+            shutil.rmtree(staging)
     result = verify(root, target)
     if not result["ok"]:
         raise SystemExit(f"Installed slot {target} failed verification: {result['reason']}")
+    _register_slot(root, target)
     _save_state(root, {**current, "staged": target}, f"installed {version} into slot {target}")
     return {"slot": target, "version": version}
 
@@ -175,7 +341,7 @@ def run(root: Path, agent_args: list[str]) -> int:
     active = state(root).get("active") or active
     script = (_base(root) / "slots" / active / "scripts" / "update-agent.py") if active else root / "scripts" / "update-agent.py"
     # The slot holds only the agent code; the version and .env are those of the installation.
-    code = subprocess.call([sys.executable, str(script), *agent_args], env={**os.environ, "VERTEP_ROOT": str(root)})
+    code = subprocess.call([sys.executable, "-B", str(script), *agent_args], env={**os.environ, "VERTEP_ROOT": str(root)})
     # The run itself may have installed a newer runtime: stage its agent for the next run.
     _stage_runtime_agent(root)
     return code

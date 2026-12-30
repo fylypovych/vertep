@@ -18,7 +18,7 @@ from ..configuration import SAFE_ID
 from ..module.navigation import require_module
 from modules.publisher.photo_post_store import process_import
 from modules.publisher.photo_post_import import (
-    ARCHIVE_LIMIT, DOCUMENT_LIMIT, IMAGE_LIMIT, MAX_ROWS, PhotoImportError,
+    ARCHIVE_LIMIT, DOCUMENT_LIMIT, IMAGE_LIMIT, MAX_ROWS, PhotoImportError, photo_name, single_post, verify_jpeg,
 )
 from ..photo_post_policy import destination_plan, verified_destinations
 from ..photo_post_queue import Destination, PhotoSchedule, PhotoScheduleError
@@ -117,8 +117,37 @@ def draft_photo(request: Request, draft_id: str, brand_id: str):
         "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
     })
 
+
 DraftID = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 ChannelID = Annotated[str, Field(min_length=1, max_length=64)]
+
+
+@router.post("")
+async def create(request: Request, brand_id: Annotated[str, Form()], text: Annotated[str, Form()],
+                 photo: Annotated[UploadFile, File()]):
+    """A post typed in the panel becomes the same draft as an imported one."""
+    await run_in_threadpool(_brand, request, brand_id)
+    data = await _read(photo, IMAGE_LIMIT)
+    try:
+        row = await run_in_threadpool(single_post, text, photo.filename or "", data)
+    except PhotoImportError as error:
+        raise HTTPException(422, str(error)) from error
+    return {"id": await run_in_threadpool(_posts().add, brand_id, row)}
+
+
+@router.post("/{draft_id}/photo")
+async def replace_photo(request: Request, draft_id: DraftID, brand_id: Annotated[str, Form()],
+                        photo: Annotated[UploadFile, File()]):
+    await run_in_threadpool(_brand, request, brand_id)
+    data = await _read(photo, IMAGE_LIMIT)
+    try:
+        await run_in_threadpool(verify_jpeg, data)
+        await run_in_threadpool(_posts().replace_photo, brand_id, draft_id, photo_name(photo.filename or ""), data)
+    except PhotoImportError as error:
+        raise HTTPException(422, str(error)) from error
+    except PhotoScheduleError as error:
+        raise _schedule_error(error) from error
+    return {"id": draft_id}
 
 
 class BrandChange(BaseModel):

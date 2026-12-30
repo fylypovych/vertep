@@ -95,6 +95,7 @@ export interface ProviderMatrixEntry {
   options?: string[];
   env?: string;
   configured?: boolean;
+  connection?: { endpoint: string | null; model: string | null; key_required: boolean; key_set: boolean } | null;
   [key: string]: unknown;
 }
 

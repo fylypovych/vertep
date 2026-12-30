@@ -58,6 +58,19 @@ server {
     access_log off;
     return 404;
   }
+  # #677: legacy query confirmations are rejected before reaching CORE. Never
+  # record the original URL here; CORE's access log keeps the route and status.
+  location ~ ^/api/system/backups/[^/]+/restore/confirm/?$ {
+    access_log off;
+    if ($args != "") { return 422; }
+    set $vertep_core http://core:8080;
+    proxy_pass $vertep_core;
+    proxy_set_header Host $host;
+    proxy_set_header X-Vertep-Client-DN $vertep_client_dn;
+    proxy_set_header X-Vertep-Client-Serial $vertep_client_serial;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-Proto https;
+  }
   # CORE: the API and its other HTTP surfaces (job files, LAB lease,
   # status, the /admin alias).
   location ~ ^/(api/|jobs/[^/]+/files/|lab-lease/|status$|admin$) {

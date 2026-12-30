@@ -289,6 +289,31 @@ def test_schedule_routes_gate_delivery_and_use_real_brand_auth(tmp_path, jpeg, m
     queue.save("beta", rows)
     when = (datetime.now(timezone.utc) + timedelta(hours=2)).astimezone(timezone(timedelta(hours=2)))
     body = {"brand_id": "alpha", "ids": ids, "scheduled_at": when.isoformat(), "channel_ids": ["fb", "ig"]}
+    # #673 Q34/Q42: a post typed in the panel, and another photo before anybody approves it.
+    other = BytesIO()
+    Image.new("RGB", (8, 8), "blue").save(other, "JPEG")
+    other = other.getvalue()
+    def send(path, photo, **data):
+        return client.post(base + path, data={"brand_id": "alpha", **data}, files={"photo": ("dir/new.jpg", photo)})
+    created = send("", jpeg, text=" typed ")
+    assert created.status_code == 200, created.text
+    typed = created.json()["id"]
+    assert send("", jpeg, text="typed").json()["id"] == typed  # a repeated request adds nothing
+    assert len(queue.list("alpha")) == 3
+    assert send("", jpeg, text="  ").status_code == 422
+    assert send("", b"not a photo", text="x").status_code == 422
+    assert client.post(base, data={"brand_id": "beta", "text": "x"}, files={"photo": ("a.jpg", jpeg)}).status_code == 403
+    assert send(f"/{typed}/photo", b"not a photo").status_code == 422
+    assert send(f"/{typed}/photo", other).status_code == 200
+    assert queue.photo("alpha", typed) == other
+    assert send("", jpeg, text="typed").json()["id"] != typed  # never the draft that now shows another photo
+    queue.approve("alpha", [typed], "editor", datetime.now(timezone.utc))
+    assert send(f"/{typed}/photo", jpeg).json()["detail"] == "photo_already_approved_or_planned"
+    assert queue.photo("alpha", typed) == other
+    assert send(f"/{'0' * 64}/photo", jpeg).status_code == 404
+    with queue._connect() as db:
+        db.execute("DELETE FROM photo_drafts WHERE brand_id='alpha' AND id NOT IN (?, ?)", ids)
+
     no_auth = TestClient(app, headers={"Authorization": ""})
     assert no_auth.post(base + "/approve", json={"brand_id": "alpha", "ids": ids}).status_code == 401
     assert client.post(base + "/approve", json={"brand_id": "beta", "ids": [foreign_id]}).status_code == 403

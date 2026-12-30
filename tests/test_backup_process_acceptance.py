@@ -109,6 +109,26 @@ def challenge(api, sid):
     return response.json()["confirmation_token"]
 
 
+def _assert_confirmation_tokens_not_logged(root, tokens):
+    """#677: use actual Uvicorn access logs and persisted diagnostics/audit."""
+    assert tokens
+    logs = list(root.glob("backup-process-*.log"))
+    assert logs
+    access = "\n".join(p.read_text(encoding="utf-8") for p in logs)
+    assert "/restore/confirm HTTP/1.1" in access
+    assert "/restore/confirm?token=" not in access
+    # confirmations.json is the private, durable challenge store, not a journal.
+    diagnostics = [
+        root / "restore-state/operations.json",
+        *list((root / "telegram-operations").rglob("*.json")),
+        *list((root / "telegram-operations").rglob("*.jsonl")),
+        *list(root.glob("*-update/system-state.json")),
+    ]
+    text = access + "\n".join(p.read_text(encoding="utf-8") for p in diagnostics if p.is_file())
+    for token in tokens:
+        assert token not in text, "restore confirmation appeared in logs/diagnostic/audit"
+
+
 def _docker(command, *, timeout=120):
     return subprocess.run(["docker", *command], text=True, capture_output=True,
                           timeout=timeout, check=False)
@@ -171,26 +191,45 @@ def test_real_restore_confirmation_restart_and_tamper(backup_process):
     snapshot = api.post("/snapshots", json={"job_id": "process-proof"}).json()
     sid = snapshot["snapshot_id"]
     token = challenge(api, sid)
+    tokens = [token]
     other = api.post("/snapshots", json={"job_id": "other"}).json()["snapshot_id"]
-    assert api.post(f"/snapshots/{other}/restore/confirm", params={"token": token}).status_code == 401
+    assert api.post(f"/snapshots/{other}/restore/confirm", json={"token": token}).status_code == 401
     process.terminate()
     process.wait(timeout=15)
     process, api = backup_process["launch"]()
     data.write_bytes(b"mutated after snapshot")
-    response = api.post(f"/snapshots/{sid}/restore/confirm", params={"token": token})
+    response = api.post(f"/snapshots/{sid}/restore/confirm", json={"token": token})
     assert response.status_code == 200, response.text
     assert data.read_bytes() == original
     process.terminate()
     process.wait(timeout=15)
     _, api = backup_process["launch"]()
     assert api.get(f"/snapshots/{sid}/restore/progress").json()["status"] == "done"
-    assert api.post(f"/snapshots/{sid}/restore/confirm", params={"token": token}).status_code == 401
+    assert api.post(f"/snapshots/{sid}/restore/confirm", json={"token": token}).status_code == 401
     token = challenge(api, other)
+    tokens.append(token)
     archive = backup_process["root"] / "backups" / f"{other}.vtbackup"
     archive.write_bytes(archive.read_bytes() + b"synthetic tampering")
     before = data.read_bytes()
-    response = api.post(f"/snapshots/{other}/restore/confirm", params={"token": token})
+    response = api.post(f"/snapshots/{other}/restore/confirm", json={"token": token})
     assert response.status_code == 409 and data.read_bytes() == before
+    assert token not in response.text
+
+    # Expire another real challenge in the durable store; no five-minute sleep.
+    expired = challenge(api, sid)
+    tokens.append(expired)
+    confirmations = backup_process["root"] / "restore-state/confirmations.json"
+    durable = json.loads(confirmations.read_text())
+    durable[expired]["expires_at"] = time.time() - 1
+    confirmations.write_text(json.dumps(durable))
+    response = api.post(f"/snapshots/{sid}/restore/confirm", json={"token": expired})
+    assert response.status_code == 401 and data.read_bytes() == before
+    assert expired not in response.text
+    malformed = api.post(f"/snapshots/{sid}/restore/confirm", json={"token": {"unexpected": expired}})
+    assert malformed.status_code == 422 and expired not in malformed.text
+    legacy = api.post(f"/snapshots/{sid}/restore/confirm", params={"token": expired})
+    assert legacy.status_code == 422 and expired not in legacy.text
+    _assert_confirmation_tokens_not_logged(backup_process["root"], tokens)
 
 
 def test_core_caller_fences_writers_and_unhealthy_restore_cannot_enter_normal(backup_process):
@@ -227,7 +266,7 @@ def test_core_caller_fences_writers_and_unhealthy_restore_cannot_enter_normal(ba
     assert api.post("/api/jobs", json={"topic": "must not be written"}).status_code == 423
     assert api.post("/api/workers/heartbeat", json={"node_name": "blocked"}).status_code == 423
     data.write_bytes(b"mutated disposable record")
-    response = api.post(f"/api/system/backups/{sid}/restore/confirm", params={"token": token})
+    response = api.post(f"/api/system/backups/{sid}/restore/confirm", json={"token": token})
     # The deliberately unavailable Ollama endpoint makes actual CORE unhealthy.
     # The executor must persist failure/EMERGENCY rather than claim NORMAL.
     assert response.status_code == 502, response.text
@@ -236,6 +275,10 @@ def test_core_caller_fences_writers_and_unhealthy_restore_cannot_enter_normal(ba
     assert api.get(f"/api/system/backups/{sid}/restore/progress").json()["status"] == "error"
     operations = json.loads((root / "restore-state/operations.json").read_text(encoding="utf-8"))
     assert operations[sid]["emergency_confirmed"] is True
+    assert token not in response.text
+    legacy = api.post(f"/api/system/backups/{sid}/restore/confirm", params={"token": token})
+    assert legacy.status_code in {422, 423} and token not in legacy.text
+    _assert_confirmation_tokens_not_logged(root, [token])
     stop_process(process)
     _, restarted = backup_process["launch"](core_env, core_port, "core.app:app", "/api/session",
                                            {"Authorization": auth})
@@ -281,7 +324,7 @@ def test_connected_healthy_restore_returns_normal_after_core_restart(
     assert api.get("/api/system/state").json()["state"] == "MAINTENANCE"
     assert api.post("/api/jobs", json={"topic": "blocked during restore"}).status_code == 423
     data.write_bytes(b"mutated connected record")
-    confirmed = api.post(f"/api/system/backups/{sid}/restore/confirm", params={"token": token})
+    confirmed = api.post(f"/api/system/backups/{sid}/restore/confirm", json={"token": token})
     assert confirmed.status_code == 200, confirmed.text
     assert data.read_bytes() == original
     assert api.get(f"/api/system/backups/{sid}/restore/progress").json()["status"] == "done"
@@ -359,7 +402,7 @@ def test_core_caller_surfaces_restore_refusals_without_mutation(backup_process):
     receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
 
     def refusal(label, status_check=409):
-        response = api.post(f"/api/system/backups/{sid}/restore/confirm", params={"token": token})
+        response = api.post(f"/api/system/backups/{sid}/restore/confirm", json={"token": token})
         assert response.status_code == status_check, f"{label}: {response.text}"
         assert f"HTTP {status_check}" in response.json()["detail"], label
         assert data.read_bytes() == original, label
@@ -397,7 +440,7 @@ def test_core_caller_surfaces_restore_refusals_without_mutation(backup_process):
     # healthy completion is proven by the connected CI test.
     archive.write_bytes(pristine)
     data.write_bytes(b"changed after snapshot")
-    retried = api.post(f"/api/system/backups/{sid}/restore/confirm", params={"token": token})
+    retried = api.post(f"/api/system/backups/{sid}/restore/confirm", json={"token": token})
     assert retried.status_code == 502, retried.text
     assert data.read_bytes() == original, "the retried restore did not run"
     progress = api.get(f"/api/system/backups/{sid}/restore/progress").json()
@@ -474,9 +517,14 @@ def test_telegram_restore_caller_reports_refusals_and_retry_through_core(
     archive = root / "backups" / f"{sid}.vtbackup"
     pristine = archive.read_bytes()
 
+    tokens = set()
+
     def execute(snapshot_id: str) -> str:
         handlers._sys_restore_execute({"id": f"cb-{len(_TelegramAnswers.answers)}"}, "42",
                                       "sys_restore_execute", snapshot_id)
+        confirmation_store = root / "restore-state/confirmations.json"
+        if confirmation_store.exists():
+            tokens.update(json.loads(confirmation_store.read_text()))
         return _TelegramAnswers.answers[-1]
 
     def operation_for(snapshot_id: str) -> dict:
@@ -509,6 +557,9 @@ def test_telegram_restore_caller_reports_refusals_and_retry_through_core(
     statuses = [item["status"] for item in list_operations(200)
                 if item.get("type") == "restore" and item.get("target") == sid]
     assert statuses.count("FAILED") == 2 and "COMPLETED" not in statuses
+    assert list((root / "telegram-operations").rglob("*.audit.jsonl"))
+    _assert_confirmation_tokens_not_logged(root, tokens)
+    assert all(token not in answer for token in tokens for answer in _TelegramAnswers.answers)
 
 
 def test_core_caller_reports_a_failed_remote_copy_without_a_successful_receipt(backup_process):
@@ -550,7 +601,7 @@ def test_crash_and_competing_process_keep_restore_fence(backup_process):
     competitor_token = challenge(competitor, sid)
     data.write_text("mutation", encoding="utf-8")
     with concurrent.futures.ThreadPoolExecutor() as pool:
-        running = pool.submit(api.post, f"/snapshots/{sid}/restore/confirm", params={"token": token})
+        running = pool.submit(api.post, f"/snapshots/{sid}/restore/confirm", json={"token": token})
         try:
             wait_for(lambda: (root / "tool-started").exists())
             guard_path = root / "restore-state/restore.guard"
@@ -559,7 +610,7 @@ def test_crash_and_competing_process_keep_restore_fence(backup_process):
             guard_path.write_text(json.dumps(guard), encoding="utf-8")
             # Files are untouched until the PostgreSQL restore succeeds.
             assert data.read_text(encoding="utf-8") == "mutation"
-            response = competitor.post(f"/snapshots/{sid}/restore/confirm", params={"token": competitor_token})
+            response = competitor.post(f"/snapshots/{sid}/restore/confirm", json={"token": competitor_token})
             assert response.status_code == 409, response.text
             assert competitor.get(f"/snapshots/{sid}/restore/progress").json()["status"] == "running"
             # Crash immediately; graceful shutdown can wait for the blocked restore.
@@ -577,7 +628,7 @@ def test_crash_and_competing_process_keep_restore_fence(backup_process):
     assert operation["emergency_confirmed"] is False
     assert "CORE" in operation["emergency_error"]
     token = challenge(restarted, sid)
-    assert restarted.post(f"/snapshots/{sid}/restore/confirm", params={"token": token}).status_code == 409
+    assert restarted.post(f"/snapshots/{sid}/restore/confirm", json={"token": token}).status_code == 409
 
 
 def test_approved_media_consumer_readback_after_actual_restore_and_restart(backup_process, fleet, monkeypatch):
@@ -600,7 +651,7 @@ def test_approved_media_consumer_readback_after_actual_restore_and_restart(backu
     token = challenge(api, sid)
     for path in files:
         path.write_bytes(b"mutated own disposable render")
-    response = api.post(f"/snapshots/{sid}/restore/confirm", params={"token": token})
+    response = api.post(f"/snapshots/{sid}/restore/confirm", json={"token": token})
     assert response.status_code == 200, response.text
     process.terminate()
     process.wait(timeout=15)
@@ -692,7 +743,7 @@ def test_core_reads_back_a_restored_workflow_after_a_backup_service_restore(
     assert api.get(path).status_code == 404
 
     token = api.post(f"/api/system/backups/{sid}/restore").json()["confirmation_token"]
-    confirmed = api.post(f"/api/system/backups/{sid}/restore/confirm", params={"token": token})
+    confirmed = api.post(f"/api/system/backups/{sid}/restore/confirm", json={"token": token})
     assert confirmed.status_code == 200, confirmed.text
     assert api.get(f"/api/system/backups/{sid}/restore/progress").json()["status"] == "done"
     stop_process(process)

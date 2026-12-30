@@ -30,6 +30,8 @@
   .status-ok { background: #ecfdf5; border: 1px solid #a7f3d0; color: #065f46; }
   .status-err { background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; }
   .hidden { display: none; }
+  .frame { display: block; width: 160px; max-width: 100%; border-radius: 6px; margin: 4px 0; }
+  .frame.hidden { display: none; }
   .scene-row { border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px; margin-bottom: 8px; background: #f8fafc; }
   .field { margin-bottom: 8px; }
   .field label { display: block; font-size: 12px; font-weight: 600; color: #334155; margin-bottom: 3px; }
@@ -817,7 +819,14 @@
         action: button.dataset.jobAction, version: Number(button.dataset.version) }, '*');
     });
     window.addEventListener('message', (event) => {
-      if (event.source === window.parent && event.data?.type === 'vertep-module-job-done') loadJobStoryboards(event.data.job_id);
+      if (event.source !== window.parent) return;
+      if (event.data?.type === 'vertep-module-job-done') loadJobStoryboards(event.data.job_id);
+      if (event.data?.type === 'vertep-module-image' && String(event.data.src).startsWith('data:image/jpeg;')) {
+        for (const img of document.querySelectorAll('img[data-frame="' + CSS.escape(event.data.artifact_id) + '"]')) {
+          img.src = event.data.src;
+          img.classList.remove('hidden');
+        }
+      }
     });
 
     // With a job ID only that card changes: the rest of the list stays as it is on screen.
@@ -830,7 +839,8 @@
         for (const item of shown ? items.filter(job => job.job_id === jobId) : items) {
           const detail = await getJSON('/storyboards/' + encodeURIComponent(item.job_id));
           const active = detail.storyboards.find(v => v.version === detail.active_version) || detail.storyboards[detail.storyboards.length - 1];
-          const scenes = (active ? active.scenes : []).map(s => '<li>' + text(s.prompt) + ' <span class="muted">' + text(s.duration) + ' с</span></li>').join('');
+          const scenes = (active ? active.scenes : []).map(s => '<li>' + (s.image ? '<img class="frame hidden" alt="" data-frame="' + text(s.image.artifact_id) + '" data-frame-job="' + text(item.job_id) + '">' : '') +
+            text(s.prompt) + ' <span class="muted">' + text(s.duration) + ' с</span></li>').join('');
           const src = item.scenario_source ? ' · сценарій ' + text(item.scenario_source.scenario_id) + ' v' + text(item.scenario_source.version) : '';
           parts.push('<div class="card" data-job-card="' + text(item.job_id) + '"><strong>' + text(item.topic) + '</strong> <span class="muted">' + text(item.job_id) + ' · ' +
             text(item.brand_id) + ' · ' + text(item.character_id) + ' · версія ' + text(item.active_version) + ' · ' + text(JOB_STATUS[item.status] || item.status) + src +
@@ -838,6 +848,8 @@
         }
         if (shown && items.length) shown.outerHTML = parts.join('');
         else root.innerHTML = parts.join('') || '<p class="muted">Розкадровок ще немає.</p>';
+        for (const img of root.querySelectorAll('img[data-frame]:not([src])')) window.parent.postMessage(
+          { type: 'vertep-module-image', job_id: img.dataset.frameJob, artifact_id: img.dataset.frame }, '*');
       } catch (error) {
         root.innerHTML = '<p class="muted">Не вдалося завантажити розкадровки: ' + text(error.message) + '</p>';
       }

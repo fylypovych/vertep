@@ -513,6 +513,53 @@ preserve_installed_deployment_catalog(){
   python3 "$payload/scripts/update-runtime-env.py" --preserve-deployment-catalog \
     "$INSTALL_ROOT" "$INSTALL_ROOT/current"
 }
+atomic_bootstrap_overlay(){
+  # Bundle signature and its hashes were validated before this call. Atomic
+  # publication also works with historical signed bundles lacking the new guard.
+  python3 - "$1" "$INSTALL_ROOT" <<'PYOVERLAY'
+import os, stat, subprocess, sys, tempfile
+from pathlib import Path
+source, root = map(Path, sys.argv[1:])
+def sync_dir(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+def mkdir(path):
+    if path.is_symlink():
+        raise ValueError(f"unsafe host directory: {path}")
+    if not path.is_dir():
+        mkdir(path.parent)
+        path.mkdir(mode=0o750)
+        sync_dir(path.parent)
+def install(src, dst):
+    mkdir(dst.parent)
+    if src.is_symlink() or dst.is_symlink() or (dst.exists() and not dst.is_file()):
+        raise ValueError(f"unsafe runtime artifact: {src}")
+    with tempfile.NamedTemporaryFile(dir=dst.parent, delete=False) as out:
+        temporary = Path(out.name)
+        try:
+            out.write(src.read_bytes())
+            out.flush()
+            os.fchmod(out.fileno(), stat.S_IMODE(src.stat().st_mode))
+            os.fsync(out.fileno())
+            os.replace(temporary, dst)
+            sync_dir(dst.parent)
+        finally:
+            temporary.unlink(missing_ok=True)
+guard = source / "scripts/host-launcher.py"
+if guard.is_file() and not guard.is_symlink():
+    installed_guard = root / "scripts/host-launcher.py"
+    install(guard, installed_guard)
+    subprocess.run([sys.executable, str(installed_guard), "--install-cli", str(root)], check=True)
+for path in sorted(source.rglob("*"), key=lambda p: (p.name == "VERSION", p)):
+    if path.is_symlink():
+        raise ValueError(f"unsafe runtime artifact: {path}")
+    if path.is_file():
+        install(path, root / path.relative_to(source))
+PYOVERLAY
+}
 activate_installed_release(){
   local payload=$1 target=$2 active
   [[ -L "$INSTALL_ROOT/current" ]] || return 0
@@ -596,7 +643,7 @@ PY
   chmod -R u+rX,g+rX,o-rwx "$bundle_root"
   snapshot_installed_system "$version"
   preserve_installed_deployment_catalog "$bundle_root"
-  cp -a "$bundle_root"/. "$INSTALL_ROOT/"
+  atomic_bootstrap_overlay "$bundle_root"
   activate_installed_release "$bundle_root" "$version"
 else
   manifest_tmp=$(mktemp); trap 'bootstrap_exit "$?"; rm -f "$manifest_tmp"' EXIT
@@ -676,7 +723,7 @@ PYTHON
     install -m 0640 "$manifest_tmp" "$mirror_root/manifest.json"
     snapshot_installed_system "$version"
     preserve_installed_deployment_catalog "$mirror_root"
-    cp -a "$mirror_root"/. "$INSTALL_ROOT/"
+    atomic_bootstrap_overlay "$mirror_root"
     activate_installed_release "$mirror_root" "$version"
   else
     compose_sha=$(jq -er '.files["docker-compose.yml"].sha256' "$manifest_tmp")
@@ -727,7 +774,11 @@ PYTHON
   fi
 fi
 chmod 0750 "$INSTALL_ROOT/scripts/vertep" "$INSTALL_ROOT/scripts/"*.py
-ln -sfn "$INSTALL_ROOT/scripts/vertep" /usr/local/bin/vertep
+if [[ -x "$INSTALL_ROOT/scripts/host-launcher.py" ]]; then
+  "$INSTALL_ROOT/scripts/host-launcher.py" --install-cli "$INSTALL_ROOT"
+else
+  ln -sfn "$INSTALL_ROOT/scripts/vertep" /usr/local/bin/vertep
+fi
 planner_sha=$(jq -er '.files["runtime/deployment-plan.py"].sha256 // .files["deployment-plan.py"].sha256' "$manifest_tmp")
 monitoring_files=(
   monitoring/prometheus.yml monitoring/alerts.yml monitoring/loki.yml monitoring/promtail.yml
@@ -1214,7 +1265,16 @@ for unit in vertep-update.service vertep-update.path vertep-update-check.service
     curl -fsS "$DOWNLOAD_ORIGIN/v1/runtime/$version/$unit" -o "/tmp/$unit"
   fi
   printf '%s  %s\n' "$unit_sha" "/tmp/$unit" | sha256sum -c - >/dev/null
-  sed "s|@VERTEP_ROOT@|$INSTALL_ROOT|g" "/tmp/$unit" > "/etc/systemd/system/$unit"
+  if [[ -x "$INSTALL_ROOT/scripts/host-launcher.py" ]]; then
+    "$INSTALL_ROOT/scripts/host-launcher.py" --unit "$INSTALL_ROOT" "/tmp/$unit" "/etc/systemd/system/$unit"
+  else
+    unit_tmp=$(mktemp "/etc/systemd/system/.$unit.XXXXXX")
+    sed "s|@VERTEP_ROOT@|$INSTALL_ROOT|g" "/tmp/$unit" > "$unit_tmp"
+    chmod 0644 "$unit_tmp"
+    sync -f "$unit_tmp"
+    mv -f "$unit_tmp" "/etc/systemd/system/$unit"
+    sync -f /etc/systemd/system
+  fi
   rm -f "/tmp/$unit"
 done
 systemctl daemon-reload

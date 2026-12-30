@@ -4,6 +4,7 @@ import ipaddress
 import json
 import os
 import subprocess
+import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -94,6 +95,45 @@ def local_update_lock(state_dir: Path):
             _unlock(file)
 
 
+class UpdateLeaseBusy(RuntimeError):
+    """The local or distributed lease is owned by a different executor."""
+
+
+class UpdateRunnerBusy(RuntimeError):
+    """Startup recovery or the queue runner is already handling the host."""
+
+
+class UpdateDatabaseUnavailable(RuntimeError):
+    """The PostgreSQL fence database is temporarily unavailable."""
+
+
+@contextmanager
+def update_runner_lock(state_dir: Path):
+    """Serialize startup recovery and the queue consumer for their entire run.
+
+    This is only an orchestration lock, not permission to mutate a release.
+    Individual update/recovery operations still require UpdateLease and its
+    distributed fence. Keep it separate from update.lock: startup must also
+    exclude the queue consumer while checking/restarting the recovered stack.
+    """
+    path = state_dir / "update-runner.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + float(os.getenv("UPDATE_RUNNER_WAIT_SECONDS", "1800"))
+    with path.open("a+", encoding="utf-8") as file:
+        while True:
+            try:
+                _lock(file)
+                break
+            except BlockingIOError as error:
+                if time.monotonic() >= deadline:
+                    raise UpdateRunnerBusy("Another update or startup recovery runner is active") from error
+                time.sleep(float(os.getenv("UPDATE_LEASE_POLL_SECONDS", "5")))
+        try:
+            yield
+        finally:
+            _unlock(file)
+
+
 class UpdateLease:
     def __init__(self, state_dir: Path, operation_id: str):
         self.path = state_dir / "update.lock"
@@ -115,19 +155,23 @@ class UpdateLease:
                 else os.getenv("DATABASE_URL", ""))
 
     def _acquire_distributed(self) -> None:
-        dsn = self._dsn()
+        try:
+            dsn = self._dsn()
+        except RuntimeError as error:
+            # Docker may be up before its PostgreSQL container has joined the network.
+            raise UpdateDatabaseUnavailable("PostgreSQL update fence is unavailable") from error
         required = os.getenv("UPDATE_REQUIRE_DISTRIBUTED_FENCE", "").lower() == "true"
         if not dsn:
             if required:
                 raise RuntimeError("Distributed update fencing requires UPDATE_DATABASE_URL")
             return
+        import psycopg
         try:
-            import psycopg
-            self._database = psycopg.connect(dsn, autocommit=True)
+            self._database = psycopg.connect(dsn, autocommit=True, connect_timeout=5)
             acquired = self._database.execute(
                 "SELECT pg_try_advisory_lock(%s)", (37031809926992,)).fetchone()[0]
             if not acquired:
-                raise RuntimeError("Another CORE replica holds the distributed update fence")
+                raise UpdateLeaseBusy("Another CORE replica holds the distributed update fence")
             self._database.execute(_FENCE_TABLE)
             row = self._database.execute("""INSERT INTO update_fences(name,epoch,operation_id,owner,acquired_at)
                 VALUES('global',1,%s,%s,now()) ON CONFLICT(name) DO UPDATE SET
@@ -136,10 +180,12 @@ class UpdateLease:
                 (self.operation_id, _owner()),
             ).fetchone()
             self.fence_epoch = int(row[0])
-        except Exception:
+        except Exception as error:
             if self._database is not None:
                 self._database.close()
                 self._database = None
+            if isinstance(error, getattr(psycopg, "OperationalError", ())):
+                raise UpdateDatabaseUnavailable("PostgreSQL update fence is unavailable") from error
             raise
 
     def __enter__(self):
@@ -150,7 +196,7 @@ class UpdateLease:
         except BlockingIOError as error:
             self._file.close()
             self._file = None
-            raise RuntimeError("Another update operation holds the update lease") from error
+            raise UpdateLeaseBusy("Another update operation holds the update lease") from error
         try:
             self.handover_path.unlink(missing_ok=True)
             self._acquire_distributed()

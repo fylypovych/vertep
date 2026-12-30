@@ -5,6 +5,7 @@ ROOT=$(cd "$(dirname "$SCRIPT_PATH")/.." && pwd)
 # Helpers also run from the immutable release tree: bytecode there breaks its digest.
 export PYTHONDONTWRITEBYTECODE=1
 if [[ "${1:-}" == remove ]]; then
+  "$ROOT/scripts/host-launcher.py" --check "$ROOT"
   shift
   exec python3 "$ROOT/scripts/remove-vertep.py" --root "$ROOT" "$@"
 fi
@@ -97,19 +98,9 @@ sync_host_runtime(){
   # The host deployment executor imports this pair from the flat installation.
   # Use the installed updater before replacing it, including on rollback.
   python3 "$ROOT/scripts/update-runtime-env.py" --sync-host-worker "$ROOT" "$release_root"
-  install -d -m 0750 "$ROOT/scripts" "$ROOT/core"
-  for executor in update-agent.py update-runtime-env.py vertep vertep-cli.py safe-extract.py \
-                  release-layout.py startup-recovery.py watchdog.py status.py apply-deployment.py host-health.py remove-vertep.py \
-                  prune-images.py; do
-    [[ -f "$release_root/scripts/$executor" ]] || continue
-    install -m 0750 "$release_root/scripts/$executor" "$ROOT/scripts/$executor"
-  done
-  cp -a "$release_root/core"/. "$ROOT/core"/
-  if [[ -f "$release_root/config/deployment-services.json" &&
-        ! "$release_root/config/deployment-services.json" -ef "$ROOT/config/deployment-services.json" ]]; then
-    install -m 0640 "$release_root/config/deployment-services.json" "$ROOT/config/deployment-services.json"
-  fi
-  install -m 0640 "$release_root/VERSION" "$ROOT/VERSION"
+  # The guard is copied durably from the signed release by update-runtime-env;
+  # it survives rollback to a release which predates the guard itself.
+  "$ROOT/scripts/host-launcher.py" --sync "$ROOT" "$release_root"
   if [[ -f "$ROOT/scripts/remove-vertep.py" ]]; then
     python3 "$ROOT/scripts/remove-vertep.py" --root "$ROOT" --record
   fi
@@ -156,7 +147,13 @@ for target, data, existing in metadata:
                 os.fchmod(output.fileno(), stat.S_IMODE(existing.st_mode))
             else:
                 os.fchmod(output.fileno(), 0o640)
+            os.fsync(output.fileno())
             temporary.replace(target)
+            directory = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
         finally:
             temporary.unlink(missing_ok=True)
 PYMETA
@@ -665,7 +662,7 @@ print("\x1f".join(str(s.get(k, "")) for k in ("request_id", "state", "progress",
       archive_live "$backup/storage.tar.gz" "${backup_compose[@]}" exec -T core sh -c \
         'tar -czf - /data/storage $(for d in /vertep_share/library /vertep_share/assets /vertep_share/knowledge /vertep_share/ai/workflows /vertep_share/system/sprites; do [ -d "$d" ] && echo "$d"; done)'
       archive_live "$backup/core-config.tar.gz" "${backup_compose[@]}" exec -T core \
-        tar -czf - --exclude=data/config/host-health /data/config
+        tar -czf - --exclude=data/config/host-health --exclude=data/config/update /data/config
       "${backup_compose[@]}" exec -T postgres pg_dump -U vertep vertep > "$backup/postgres.sql"
       "${backup_compose[@]}" exec -T postgres psql -U vertep -d vertep \
         -Atc 'SELECT version, applied_at FROM schema_migrations ORDER BY applied_at' > "$backup/migrations.log" 2>/dev/null || true
@@ -780,7 +777,7 @@ print("\x1f".join(str(s.get(k, "")) for k in ("request_id", "state", "progress",
         && [[ -f "$release_root/vertep-host-health.service" ]]; then
       install -d -m 0755 "$ROOT/config/host-health"
       for unit in vertep-host-health.service vertep-host-health.timer; do
-        sed "s|@VERTEP_ROOT@|$ROOT|g" "$release_root/$unit" > "/etc/systemd/system/$unit"
+        "$ROOT/scripts/host-launcher.py" --unit "$ROOT" "$release_root/$unit" "/etc/systemd/system/$unit"
       done
       systemctl daemon-reload
       restart_gpu_containers
@@ -791,10 +788,10 @@ print("\x1f".join(str(s.get(k, "")) for k in ("request_id", "state", "progress",
       for unit in vertep-update.service vertep-update.path vertep-update-check.service \
                   vertep-deployment.service vertep-deployment.path \
                   vertep-watchdog.service vertep-startup-recovery.service; do
-        sed "s|@VERTEP_ROOT@|$ROOT|g" "$release_root/$unit" > "/etc/systemd/system/$unit"
+        "$ROOT/scripts/host-launcher.py" --unit "$ROOT" "$release_root/$unit" "/etc/systemd/system/$unit"
       done
       for unit in vertep-update.timer vertep-watchdog.timer; do
-        cp "$release_root/$unit" "/etc/systemd/system/$unit"
+        "$ROOT/scripts/host-launcher.py" --unit "$ROOT" "$release_root/$unit" "/etc/systemd/system/$unit"
       done
       systemctl daemon-reload
       restart_gpu_containers
@@ -865,6 +862,13 @@ sys.exit(0 if core_ok and not non_gpu_failed else 1)
     exit 1
     ;;
   rollback)
+    # Keep the new probe code reachable even after sync_host_runtime restores
+    # an older signed release whose own CORE readiness rejects DRAINING.
+    # Resolve before switching current; never execute code from the snapshot.
+    rollback_probe_root="$ROOT"
+    if [[ -L "$ROOT/current" ]]; then
+      rollback_probe_root=$(readlink -f "$ROOT/current")
+    fi
     [[ -f "$ROOT/.vertep-last-good" ]] || { echo "No rollback revision recorded" >&2; exit 1; }
     backup=$(cat "$ROOT/.vertep-last-good")
     if [[ -f "$backup/backup.tar.enc" ]]; then
@@ -964,7 +968,7 @@ print(plan["system_components"][0])
         # host-health is a read-only mount in CORE; older backups still contain it.
         # The deployment catalog was restored from the signed rollback release,
         # not the mutable backup (which can carry stale dispatcher/scheduler).
-        "${compose[@]}" exec -T core tar -xzf - -C / --exclude=data/config/host-health \
+        "${compose[@]}" exec -T core tar -xzf - -C / --exclude=data/config/host-health --exclude=data/config/update \
           --exclude=data/config/deployment-services.json < "$backup/core-config.tar.gz"
       fi
     fi
@@ -989,12 +993,35 @@ print(plan["system_components"][0])
         fi
       done
     fi
+    # Establish a fresh post-restore boundary: a heartbeat recovered with the
+    # database can still be within its timeout but cannot prove the live Worker.
+    if [[ "$check_core_ready" == true ]]; then
+      update_progress 90 RECOVERING "Previous release restarted; waiting for health checks"
+    fi
+    rollback_core_ready() {
+      local raw code body
+      raw=$(curl -sS --max-time 10 -w $'\n%{http_code}' "${core_tls[@]}" "$core_url/api/health/ready" 2>/dev/null) || return 1
+      code=${raw##*$'\n'}
+      body=${raw%$'\n'*}
+      [[ "$code" == "200" ]] && return 0
+      [[ "$code" == "503" && -n "${VERTEP_UPDATE_STATUS_FILE:-}" ]] || return 1
+      python3 -I -c '
+import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from core.update_drain_readiness import core_get_json, legacy_drained_health_ready, read_status
+status = read_status(Path(sys.argv[2]))
+version = Path(sys.argv[3]).read_text(encoding="utf-8").strip()
+sys.exit(0 if legacy_drained_health_ready(
+    json.load(sys.stdin), lambda path: core_get_json(sys.argv[4], path), status, version) else 1)
+' "$rollback_probe_root" "$VERTEP_UPDATE_STATUS_FILE" "$release_root/VERSION" "$core_url" <<< "$body"
+    }
     rollback_ready=false
     rollback_attempts=${VERTEP_ROLLBACK_WAIT_ATTEMPTS:-60}
     rollback_delay=${VERTEP_ROLLBACK_WAIT_SLEEP:-2}
     for ((attempt = 1; attempt <= rollback_attempts; attempt++)); do
       if [[ "$check_core_ready" == true ]]; then
-        if curl -fsS "${core_tls[@]}" "$core_url/api/health/ready" >/dev/null; then
+        if rollback_core_ready; then
           rollback_ready=true
           break
         fi

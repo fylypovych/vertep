@@ -45,6 +45,7 @@ def test_owner_non_owner_and_admin_through_the_gateway_in_the_browser(knowledge_
                                                                       tmp_path, monkeypatch, request):
     from tests.test_media_browser_e2e import sync_playwright, expect
     from tests.test_provider_process_acceptance import PASSWORD
+    from tests.test_unified_ui_browser_e2e import _select
     c = config_contour
     url, api = c["url"], c["api"]
     done = httpx.post(url + "/api/setup/complete", headers=SETUP, timeout=60, json={
@@ -328,6 +329,24 @@ def test_owner_non_owner_and_admin_through_the_gateway_in_the_browser(knowledge_
                 other.goto(url + "/mc/virtual-studio")
                 expect(other.get_by_test_id("studio-actor-hero")).to_be_visible(timeout=20000)
                 expect(other.get_by_test_id("studio-actor-panel-made")).to_have_count(0)
+                # #673: brand scope is the same in every layout and palette.
+                for viewer, sees_foreign in ((page, True), (other, False)):
+                    for layout in ("mc", "glass"):
+                        for palette in ("light", "void"):
+                            _select(viewer, "mc-layout-" + layout)
+                            _select(viewer, "mc-theme-" + palette)
+                            viewer.goto(url + "/mc/characters")
+                            root = viewer.locator("html")
+                            expect(root).to_have_attribute("data-vertep-ui-layout", layout)
+                            expect(root).to_have_attribute("data-vertep-mc-theme", palette)
+                            expect(viewer.get_by_test_id("character-card-hero")).to_be_visible(timeout=20000)
+                            expect(viewer.get_by_test_id("character-card-panel-made")).to_have_count(int(sees_foreign))
+                            viewer.goto(url + "/mc/characters/panel-made")
+                            if sees_foreign:
+                                expect(viewer.get_by_test_id("character-name")).to_have_value("З панелі 2", timeout=20000)
+                            else:
+                                expect(viewer.locator("app-error-state")).to_be_visible(timeout=20000)
+                                expect(viewer.get_by_text("З панелі 2")).to_have_count(0)
                 other.close()
                 page.goto(url + "/characters")
                 page.get_by_test_id("create-character-button").click()

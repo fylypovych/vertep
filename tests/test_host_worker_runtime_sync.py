@@ -1,4 +1,6 @@
 """Regression coverage for host Worker code across update and rollback."""
+import base64
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -11,6 +13,7 @@ import unittest
 
 REPO = Path(__file__).resolve().parents[1]
 UPDATER = REPO / "scripts" / "update-runtime-env.py"
+GUARD = REPO / "scripts" / "host-launcher.py"
 SYNC_HOST = (REPO / "scripts" / "vertep").read_text(encoding="utf-8").split(
     "sync_host_runtime(){\n", 1
 )[1].split("\n}\nupdate_progress(){", 1)[0]
@@ -32,6 +35,7 @@ class HostWorkerRuntimeSync(unittest.TestCase):
         self.env = self.root / ".env"
         self.env.write_text("VERTEP_VERSION=0.0.5.95\n", encoding="utf-8")
         self.current = self.root / "current"
+        self.key = None
 
     def release(self, version, *, complete=True):
         release = self.root / "releases" / version
@@ -61,7 +65,39 @@ class HostWorkerRuntimeSync(unittest.TestCase):
         self.current.unlink(missing_ok=True)
         self.current.symlink_to(release.relative_to(self.root), target_is_directory=True)
 
+    def sign_host_fixture(self):
+        # The host sync now authenticates runtime bytes even during rollback.
+        # Keep the legacy unsigned fixture on the separate updater-only tests.
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import padding, rsa
+        release = self.current.resolve()
+        if self.key is None:
+            self.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+            trust = self.root / "installer/update-public.pem"
+            trust.parent.mkdir()
+            trust.write_bytes(self.key.public_key().public_bytes(
+                serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
+            shutil.copyfile(GUARD, self.root / "scripts/host-launcher.py")
+            (self.root / "scripts/host-launcher.py").chmod(0o750)
+        for name in ("vertep", "update-agent.py", "startup-recovery.py",
+                     "release-layout.py", "remove-vertep.py"):
+            (release / "scripts" / name).write_text("#!/usr/bin/env python3\n")
+        # No new storage-layout work is being tested here.
+        catalog = release / "config/deployment-services.json"
+        catalog.parent.mkdir(exist_ok=True)
+        catalog.write_text("{}\n")
+        (release / ".release.json").write_text(json.dumps({"version": release.name}))
+        files = {path.relative_to(release).as_posix(): {
+            "size": path.stat().st_size, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+            for path in release.rglob("*") if path.is_file()
+            and path.name not in ("manifest.json", ".release.json")}
+        document = {"schema": 2, "product": "vertep", "version": release.name, "deployment": {}, "files": files}
+        raw = json.dumps(document, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+        document["signature"] = base64.b64encode(self.key.sign(raw, padding.PKCS1v15(), hashes.SHA256())).decode()
+        (release / "manifest.json").write_text(json.dumps(document))
+
     def sync(self, *, check=True):
+        self.sign_host_fixture()
         return subprocess.run(
             ["bash", "-euo", "pipefail", "-c",
              'ROOT=$1\nsync_host_runtime(){\n' + SYNC_HOST + '\n}\nsync_host_runtime "$2"',

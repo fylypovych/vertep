@@ -12,6 +12,32 @@
   @if (notice()) { <p role="status">{{ notice() | t }}</p> }
   @if (busy()) { <p role="status">{{ 'Зачекайте…' | t }}</p> }
   @if (brandId) {
+    <button type="button" class="rounded-lg bg-primary px-3 py-2 text-sm font-medium text-primary-foreground" data-testid="new-photo-post"
+            [attr.aria-expanded]="creating()" (click)="creating.set(!creating())">{{ 'Новий пост' | t }}</button>
+    @if (creating()) {
+      <fieldset class="space-y-3 rounded-xl border border-border p-3 sm:p-4 min-w-0" [disabled]="busy()" data-testid="new-photo-post-form">
+        <legend class="font-semibold">{{ 'Новий пост' | t }}</legend>
+        <label class="block">{{ 'Текст' | t }}
+          <textarea rows="4" maxlength="2200" class="block w-full rounded-lg border border-border bg-card px-3 py-2" [(ngModel)]="newText" data-testid="new-photo-text"></textarea>
+        </label>
+        <label class="block">{{ 'Фото (JPG)' | t }}
+          <input #newPhotoInput type="file" accept="image/jpeg" class="block w-full" data-testid="new-photo-file" (change)="pickNewPhoto(newPhotoInput.files?.[0] ?? null)">
+        </label>
+        @if (newPhotoUrl(); as url) { <img class="photo-post-image rounded-lg border border-border" [src]="url" [alt]="newPhoto()?.name"> }
+        @if (schedulingAvailable()) {
+          <ng-container [ngTemplateOutlet]="plan" />
+        }
+        <div class="flex flex-wrap gap-2">
+          <button type="button" class="rounded-lg border border-border bg-card px-3 py-2 text-sm font-medium disabled:opacity-50" data-testid="new-photo-draft"
+            [disabled]="!newPhoto() || !newText.trim()" (click)="createPost(false)">{{ 'Зберегти чернетку' | t }}</button>
+          @if (schedulingAvailable()) {
+            <button type="button" class="rounded-lg bg-primary px-3 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50" data-testid="new-photo-plan"
+              [disabled]="!newPhoto() || !newText.trim() || !scheduleInstant() || !selectedChannels().size"
+              (click)="createPost(true)">{{ (approvalRequired ? 'Погодити й запланувати' : 'Запланувати') | t }}</button>
+          }
+        </div>
+      </fieldset>
+    }
     <fieldset class="space-y-3 rounded-xl border border-border p-3 sm:p-4 min-w-0" [disabled]="busy()">
       <legend class="font-semibold">{{ 'Імпорт фотодописів у чернетки' | t }}</legend>
       <p>{{ 'У Word створіть одну таблицю зі стовпцями «Файл» і «Текст». У кожному рядку вкажіть точну назву JPG та текст допису.' | t }}</p>
@@ -79,11 +105,13 @@
               <h3 class="text-xs font-semibold mb-2">{{ calendarDate(day.date, { weekday: 'short', day: 'numeric', month: 'short' }) }}</h3>
               <div class="space-y-2">
                 @for (post of day.posts; track post.id) {
-                  <div class="photo-calendar-entry rounded-md border border-border bg-card p-2">
+                  <button type="button" class="photo-calendar-entry block w-full rounded-md border border-border bg-card p-2 text-left hover:border-primary" (click)="openPost(post)"
+                          [attr.aria-label]="('Відкрити допис' | t) + ': ' + post.filename">
                     <time class="text-xs text-muted-foreground" [attr.datetime]="post.scheduled_at">{{ calendarTime(post.scheduled_at!) }}</time>
                     <p class="text-sm font-medium">{{ post.filename }}</p>
+                    @if (channelNames(post); as names) { <p class="text-xs">{{ names }}</p> }
                     <span class="text-xs text-muted-foreground">{{ post.state | t }}</span>
-                  </div>
+                  </button>
                 } @empty {
                   <p class="text-xs text-muted-foreground">{{ 'Немає записів' | t }}</p>
                 }
@@ -96,21 +124,7 @@
         <button type="button" class="rounded-lg border border-border bg-card px-3 py-2 text-sm font-medium disabled:opacity-50" (click)="refresh()">{{ 'Оновити плани' | t }}</button>
         <button type="button" class="rounded-lg border border-border bg-card px-3 py-2 text-sm font-medium disabled:opacity-50" (click)="selectDrafts()">{{ 'Вибрати всі чернетки' | t }}</button>
       </div>
-      <label class="block">{{ 'Дата й час' | t }} ({{ timezone }})
-        <input type="datetime-local" class="border border-border rounded-lg px-2 py-1 bg-card" [(ngModel)]="scheduledLocal" data-testid="photo-time">
-      </label>
-      @if (scheduleInstant(); as instant) { <p>UTC: {{ instant }}</p> }
-      <div class="flex flex-wrap gap-3">
-        @for (channel of channels(); track channel.channel_id) {
-          <label>
-            <input type="checkbox" [checked]="selectedChannels().has(channel.channel_id)"
-              (change)="toggle(channel.channel_id, $any($event.target).checked, 'channels')">
-            {{ channel.channel_type }} · {{ channel.target }}
-          </label>
-        } @empty {
-          <p>{{ 'Бренд не має ввімкнених каналів Facebook або Instagram.' | t }}</p>
-        }
-      </div>
+      @if (!creating()) { <ng-container [ngTemplateOutlet]="plan" /> }
       <button type="button" class="rounded-lg border border-border bg-card px-3 py-2 text-sm font-medium disabled:opacity-50" data-testid="photo-schedule"
         [disabled]="!scheduleInstant() || !selected().size || !selectedChannels().size"
         (click)="schedule()">{{ 'Запланувати або перенести вибрані' | t }} ({{ selected().size }})</button>
@@ -118,7 +132,7 @@
         <p>{{ 'Доступний імпорт чернеток. Планування фотодописів ще не підключене.' | t }}</p>
       }
       @for (post of posts(); track post.id) {
-        <article class="rounded-xl border border-border bg-card space-y-2 p-3" data-testid="photo-post">
+        <article class="rounded-xl border border-border bg-card space-y-2 p-3 focus:outline-2 focus:outline-primary" data-testid="photo-post" tabindex="-1" [id]="'photo-post-' + post.id">
           <div class="flex flex-wrap gap-2">
             <label>
               @if (canSchedule(post)) {
@@ -135,7 +149,15 @@
               <button type="button" class="rounded border px-2" (click)="cancel(post)">{{ 'Скасувати план' | t }}</button>
             }
           </div>
-          <p class="whitespace-pre-wrap break-words">{{ post.text }}</p>
+          <div class="flex flex-wrap items-start gap-3 sm:flex-nowrap">
+            <img class="photo-post-image shrink-0 rounded-lg border border-border" [src]="photoUrl(post)" [alt]="post.filename" loading="lazy">
+            <p class="min-w-0 whitespace-pre-wrap break-words">{{ post.text }}</p>
+          </div>
+          @if (canReplacePhoto(post)) {
+            <label class="block text-sm">{{ 'Замінити фото (JPG)' | t }}
+              <input #replacement type="file" accept="image/jpeg" class="block w-full" data-testid="replace-photo" (change)="replacePhoto(post, replacement)">
+            </label>
+          }
           @for (outcome of post.channels; track outcome.id) {
             <div class="flex flex-wrap gap-2">
               <span>{{ outcome.platform }} · {{ outcome.status | t }}</span>
@@ -159,3 +181,20 @@
     </fieldset>
   }
 </div>
+<ng-template #plan>
+      <label class="block">{{ 'Дата й час' | t }} ({{ timezone }})
+        <input type="datetime-local" class="border border-border rounded-lg px-2 py-1 bg-card" [(ngModel)]="scheduledLocal" data-testid="photo-time">
+      </label>
+      @if (scheduleInstant(); as instant) { <p>UTC: {{ instant }}</p> }
+      <div class="flex flex-wrap gap-3">
+        @for (channel of channels(); track channel.channel_id) {
+          <label>
+            <input type="checkbox" [checked]="selectedChannels().has(channel.channel_id)"
+              (change)="toggle(channel.channel_id, $any($event.target).checked, 'channels')">
+            {{ channel.channel_type }} · {{ channel.target }}
+          </label>
+        } @empty {
+          <p>{{ 'Бренд не має ввімкнених каналів Facebook або Instagram.' | t }}</p>
+        }
+      </div>
+</ng-template>

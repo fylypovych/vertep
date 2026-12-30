@@ -349,4 +349,12 @@ export const API_ERRORS: Record<string, { uk: string; en: string }> = {
   "model_download_in_progress": { uk: "Інше завантаження моделей ще триває", en: "A model download is already running" },
   "workflow_probe_not_found": { uk: "Пробу не знайдено", en: "Probe not found" },
   "workflow_library_setting_invalid": { uk: "Некоректне значення параметра шаблону", en: "Invalid workflow setting" },
+  "book_info_unsupported": { uk: "Для цього формату немає даних книги", en: "This format has no book information" },
+  "brand_logo_type_invalid": { uk: "Зображення бренду має бути PNG, JPEG або WebP", en: "The brand picture must be PNG, JPEG or WebP" },
+  "brand_logo_too_large": { uk: "Зображення бренду має бути не більше 2 МБ", en: "The brand picture must be 2 MB or smaller" },
+  "brand_logo_unreadable": { uk: "Не вдалося прочитати зображення бренду", en: "The brand picture could not be read" },
+  "photo_post_photo_already_approved_or_planned": { uk: "Фото можна замінити лише до погодження допису", en: "The photo can be replaced only before the post is approved" },
+  "photo_post_unsupported_image": { uk: "Підтримується лише фото JPG", en: "Only JPG photos are supported" },
+  "restore_confirmation_token_location_invalid": { uk: "Оновіть сторінку й повторіть підтвердження: ця версія панелі застаріла", en: "Reload the page and confirm again: this panel version is outdated" },
+  "restore_confirmation_body_invalid": { uk: "Некоректний запит підтвердження відновлення", en: "Invalid restore confirmation request" },
 };

@@ -71,7 +71,7 @@ FILES = {
 SCRIPTS = (
     "apply-deployment.py", "migrate.py", "release-layout.py", "safe-extract.py",
     "startup-recovery.py", "status.py", "update-agent.py", "vertep", "watchdog.py",
-    "update-runtime-env.py", "host-health.py", "remove-vertep.py", "agent-slots.py", "prune-images.py",
+    "update-runtime-env.py", "host-launcher.py", "host-health.py", "remove-vertep.py", "agent-slots.py", "prune-images.py",
 )
 
 UNITS = (

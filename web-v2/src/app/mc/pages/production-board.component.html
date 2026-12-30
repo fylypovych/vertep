@@ -83,6 +83,7 @@
     @for (card of cards; track card.job_id) {
       <li class="board-card" [attr.draggable]="!unknown && !pending() && actions(card).length ? true : null"
         (dragstart)="dragStart(card, lane, $event)" (dragend)="dragged.set(null)">
+        <app-job-thumbnail [jobId]="card.job_id" [artifactId]="card.preview_artifact_id" />
         <a draggable="false" [routerLink]="['/mc/jobs', card.job_id]" [attr.aria-label]="('Відкрити завдання ' | t) + card.job_id + ': ' + card.topic">
           <strong>{{ card.job_id }}</strong> · {{ card.topic }}
         </a>

@@ -403,7 +403,7 @@ def test_native_restore_is_read_back_by_the_consumer_across_update_restart_and_r
     challenge = backup_service.post(f"/snapshots/{snapshot_id}/restore")
     assert challenge.status_code == 200, challenge.text
     restored = backup_service.post(f"/snapshots/{snapshot_id}/restore/confirm",
-                                   params={"token": challenge.json()["confirmation_token"]})
+                                   json={"token": challenge.json()["confirmation_token"]})
     assert restored.status_code == 200, restored.text
     assert backup_service.get(f"/snapshots/{snapshot_id}/restore/progress").json()["status"] == "done"
 

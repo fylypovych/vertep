@@ -65,13 +65,16 @@ def test_shipped_configs_never_forward_unverified_identity():
         # CORE is resolved per request (resolver + variable): a recreated core container
         # gets a new address, and a name resolved once at proxy start answers 502.
         assert "proxy_pass http://core:8080;" not in text
-        assert text.count("set $vertep_core http://core:8080;") == 2
-        assert text.count("proxy_pass $vertep_core;") == 2
+        assert text.count("set $vertep_core http://core:8080;") == 3
+        assert text.count("proxy_pass $vertep_core;") == 3
         assert "resolver 127.0.0.11" in text
-        assert text.count("proxy_set_header X-Vertep-Client-DN $vertep_client_dn;") == 2
-        assert text.count("proxy_set_header X-Vertep-Client-Serial $vertep_client_serial;") == 2
+        assert text.count("proxy_set_header X-Vertep-Client-DN $vertep_client_dn;") == 3
+        assert text.count("proxy_set_header X-Vertep-Client-Serial $vertep_client_serial;") == 3
         assert "X-Vertep-Client-DN $ssl_client_s_dn" not in text
         assert "X-Vertep-Client-Serial $ssl_client_serial" not in text
+        confirm = text.split("location ~ ^/api/system/backups/[^/]+/restore/confirm/?$", 1)[1]
+        assert "access_log off;" in confirm.split("# CORE:", 1)[0]
+        assert 'if ($args != "") { return 422; }' in confirm.split("# CORE:", 1)[0]
 
 
 class _EchoUpstream:
@@ -351,3 +354,20 @@ def test_node_token_refresh_needs_mtls_and_metrics_stay_internal():
         text = (ROOT / name).read_text(encoding="utf-8")
         assert "nodes/[a-z0-9-]+/(renew|token)) {" in text
         assert "metrics$" not in text
+
+
+def test_restore_confirmation_legacy_query_is_refused_without_proxy_logging(stack, tmp_path):
+    """#677: the shipped HTTPS proxy never sends a query-token request upstream."""
+    path = "/api/system/backups/synthetic-snapshot/restore/confirm"
+    token = "synthetic-legacy-confirmation-token"
+    echo = stack["echo"]
+    with httpx.Client(base_url=stack["echo_proxy"], verify=False, timeout=5) as client:
+        failed = client.post(path, params={"token": token})
+        assert failed.status_code == 422
+        assert path not in echo.seen
+        assert path + "?token=" + token not in echo.seen
+        ok = client.post(path, json={"token": token})
+        assert ok.status_code == 200 and path in echo.seen
+    logs = list((tmp_path / "nginx-echo/logs").glob("*.log"))
+    assert logs
+    assert all(token not in log.read_text(encoding="utf-8") for log in logs)

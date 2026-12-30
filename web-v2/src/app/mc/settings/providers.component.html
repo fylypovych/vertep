@@ -28,6 +28,15 @@
               <small class="block text-warning">{{ 'Очікує Worker:' | t }} {{ entry[1]?.['selected_backend'] }}</small>
             }
           </div>
+          @if (entry[1].connection; as connection) {
+            <dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs mb-3" [attr.data-testid]="'provider-connection-' + entry[0]">
+              <dt class="text-muted-foreground">{{ 'Адреса' | t }}</dt><dd class="break-all">{{ connection.endpoint || ('Не задано у CORE' | t) }}</dd>
+              <dt class="text-muted-foreground">{{ 'Модель' | t }}</dt><dd class="break-all">{{ connection.model || ('Не задано у CORE' | t) }}</dd>
+              @if (connection.key_required) {
+                <dt class="text-muted-foreground">{{ 'Ключ' | t }}</dt><dd>{{ connection.key_set ? '••••••••' : ('Не збережено' | t) }}</dd>
+              }
+            </dl>
+          }
           <div class="flex flex-wrap items-center gap-2">
             @if (switchable(entry[0], entry[1])) {
               <select class="min-w-0 grow rounded-md border border-border bg-background px-2 py-1 text-sm text-foreground"

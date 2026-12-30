@@ -404,8 +404,10 @@ def test_signed_update_switches_runtime_images_and_host_executors():
     assert '"$ROOT/.env" "$release_root/manifest.json" "$target_version"' in command
     assert '[[ ! -f "$backup/.env" ]] || cp -a "$backup/.env" "$ROOT/.env"' in command
     assert 'sync_host_runtime "$release_root"' in command
-    assert '[[ -f "$release_root/config/deployment-services.json" &&' in command
-    assert 'install -m 0640 "$release_root/config/deployment-services.json" "$ROOT/config/deployment-services.json"' in command
+    updater = (Path(__file__).parents[1] / "scripts/update-runtime-env.py").read_text(encoding="utf-8")
+    assert 'sync_deployment_catalog(*args.sync_host_worker)' in updater
+    assert '_write_host_file(root / CATALOG, data)' in updater
+    assert '"$ROOT/scripts/host-launcher.py" --sync "$ROOT" "$release_root"' in command
     assert '[[ -f "$release_root/config/node_roles.json" &&' not in command
     assert 'ln -sfn "$ROOT/scripts/vertep" /usr/local/bin/vertep' not in command
     assert "X-Vertep-Internal-Key" in command
@@ -515,8 +517,11 @@ def test_agent_that_cannot_roll_back_leaves_the_decision_to_the_administrator(tm
             agent.main()
         assert not wake.exists()  # systemd would start the failed rollback again
     else:
-        agent.main()
-        assert processed
+        with pytest.raises(SystemExit) as failure:
+            agent.main()
+        assert failure.value.code == 1
+        assert not processed
+        assert not wake.exists()
     assert json.loads((tmp_path / "apply-transaction.json").read_text())["rollback_failed"] == "no usable copy"
     assert get_system_state()["state"] == "EMERGENCY"
 

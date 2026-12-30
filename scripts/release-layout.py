@@ -29,6 +29,20 @@ def _fsync_dir(path: Path) -> None:
         os.close(descriptor)
 
 
+def _fsync_tree(path: Path) -> None:
+    # Sync each regular file before its containing directory; symlinks are
+    # persisted by fsync of the parent (never follow mutable-data symlinks).
+    for folder, dirs, names in os.walk(path, topdown=False, followlinks=False):
+        directory = Path(folder)
+        for name in names:
+            file = directory / name
+            if file.is_symlink() or not file.is_file():
+                continue
+            with file.open("rb") as stream:
+                os.fsync(stream.fileno())
+        _fsync_dir(directory)
+
+
 def _atomic_json(path: Path, value: dict) -> None:
     temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     with temporary.open("w", encoding="utf-8") as output:
@@ -71,6 +85,7 @@ def prepare(base: Path, payload: Path, version: str) -> Path:
         raise ValueError("release payload version mismatch")
     releases = base / "releases"
     releases.mkdir(parents=True, exist_ok=True)
+    _fsync_dir(base)
     target = releases / version
     if target.exists():
         raise FileExistsError(f"release already exists: {version}")
@@ -92,7 +107,10 @@ def prepare(base: Path, payload: Path, version: str) -> Path:
                     destination.unlink()
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.symlink_to(os.path.relpath(source, destination.parent))
+        if tree_digest(temporary) != digest:
+            raise ValueError("staged release differs from payload")
         _atomic_json(temporary / ".release.json", {"version": version, "sha256": digest})
+        _fsync_tree(temporary)
         os.replace(temporary, target)
     except Exception:
         shutil.rmtree(temporary, ignore_errors=True)
@@ -101,11 +119,19 @@ def prepare(base: Path, payload: Path, version: str) -> Path:
     return target
 
 
+def _drop_bytecode(release: Path) -> None:
+    # Host helpers of earlier updaters ran from this tree and left bytecode the package never had.
+    for cache in list(release.rglob("__pycache__")):
+        if not _mutable(cache.relative_to(release).as_posix()):
+            shutil.rmtree(cache)
+
+
 def activate(base: Path, version: str) -> None:
     target = base / "releases" / version
+    _drop_bytecode(target)
     metadata = json.loads((target / ".release.json").read_text(encoding="utf-8"))
-    if metadata.get("version") != version:
-        raise ValueError("release metadata mismatch")
+    if metadata.get("version") != version or metadata.get("sha256") != tree_digest(target):
+        raise ValueError("release metadata or digest mismatch")
     current = base / "current"
     previous = os.readlink(current) if current.is_symlink() else None
     link = base / f".current.{os.getpid()}.tmp"
@@ -119,10 +145,7 @@ def verify_active_payload(base: Path, payload: Path, version: str) -> None:
     target = base / "current"
     if not VERSION_RE.fullmatch(version) or target.resolve() != (base / "releases" / version).resolve():
         raise ValueError("update target is not the active release")
-    # Host helpers of earlier updaters ran from this tree and left bytecode the package never had.
-    for cache in list(target.resolve().rglob("__pycache__")):
-        if not _mutable(cache.relative_to(target.resolve()).as_posix()):
-            shutil.rmtree(cache)
+    _drop_bytecode(target.resolve())
     metadata = json.loads((target / ".release.json").read_text(encoding="utf-8"))
     if metadata.get("version") != version or metadata.get("sha256") != tree_digest(payload) \
             or metadata["sha256"] != tree_digest(target.resolve()):

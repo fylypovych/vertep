@@ -161,6 +161,8 @@ def generation_inputs(brand_id: str, character_id: str, profile: CharacterConfig
     from .character_references import capture_references
 
     brand = get_brand(brand_id) or {}
+    if "metadata" in brand:  # the panel picture is not a generation input
+        brand["metadata"] = {key: value for key, value in (brand["metadata"] or {}).items() if key != "logo"}
     try:
         references = capture_references(character_id)
     except ValueError as error:

@@ -227,8 +227,11 @@ def test_administrator_leaves_an_update_that_lost_its_database(monkeypatch, tmp_
     assert len(list((tmp_path / "requests").glob("*.json"))) == 1
     # The agent could not roll back: the administrator may accept the running release.
     marker.write_text(json.dumps({**json.loads(marker.read_text()), "rollback_failed": "no backup"}))
+    old_request = tmp_path / "requests" / f"{'a' * 32}.json"
+    old_request.write_text(json.dumps({"request_id": "a" * 32, "action": "update"}))
     assert client.post("/api/system/recovery/normal", json={}).json()["state"] == "NORMAL"
     assert not marker.exists()
+    assert not old_request.exists()
 
 
 def test_recovery_reports_that_the_rollback_could_not_be_started(monkeypatch, tmp_path):

@@ -126,8 +126,12 @@ jobs:
     needs: changes
     if: inputs.full || needs.changes.outputs.local-contracts == 'true'
     runs-on: ubuntu-24.04
-    # The suite also runs the Docker-backed standard consumer tests (~16 min before #393).
     timeout-minutes: 45
+    # Two halves of the suite: the browser/container tests run one at a time (tests/conftest.py).
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [together, rest]
     env:
       VERTEP_STREAM_FAILURES: "1"
       VERTEP_TEST_REDIS_URL: redis://localhost:6379/0
@@ -180,37 +184,51 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .testmondata
-          key: testmon-${{ github.sha }}
-          restore-keys: testmon-
+          # Not under "testmon-": the release workflows need records of the whole suite.
+          key: affected-${{ matrix.lane }}-${{ github.sha }}
+          restore-keys: |
+            affected-${{ matrix.lane }}-
+            testmon-
       - name: Run test suite
         env:
           # Empty (no green commit, or `full`) -> the full suite.
           GREEN_BASE: ${{ inputs.full != true && needs.changes.outputs.base || '' }}
+          # media-acceptance runs these files itself whenever it is selected.
+          MEDIA_JOB: ${{ inputs.full || needs.changes.outputs.media == 'true' }}
         run: |
           openssl version
+          repeated=()
+          if [ "$MEDIA_JOB" = true ]; then
+            for name in full_media_harness text_redis_process delivery_process_acceptance voice_http_acceptance \
+                publisher_http_boundary publisher_oauth_state media_acceptance_report; do
+              repeated+=("--ignore=tests/test_$name.py")
+            done
+          fi
           ( sudo tail -n0 -F /var/log/audit/audit.log | grep --line-buffered 'key="vertep_signal"' | sed -u 's/^/[signal] /' ) &
           ( while true; do echo "[resources] $(date -u +%T) $(free -m | awk '/Mem:/{print "mem_used="$3"MB avail="$7"MB"}') $(df -h / | awk 'NR==2{print "disk_avail="$4}')"; sleep 15; done ) &
           # The Docker-backed standard consumer tests are required in fleet-persistence-runtime-acceptance;
           # running them here too doubled the job time past its limit.
           # Three runners were shut down right at these cancel/kill tests: they run in fleet-cancel-path.
-          python scripts/pytest-affected.py --base "$GREEN_BASE" --workers 2 -v --durations=25 --ignore=tests/test_core_rollout_coordinator.py -o junit_family=legacy -o faulthandler_timeout=600 --junitxml="$RUNNER_TEMP/local-contracts.xml" --basetemp="$RUNNER_TEMP/local-contracts"             --ignore=tests/test_standard_host_consumer_docker.py --ignore=tests/test_standard_core_consumer_docker.py
+          python scripts/pytest-affected.py --base "$GREEN_BASE" --workers 2 --lane=${{ matrix.lane }} "${repeated[@]}" -v --durations=25 --ignore=tests/test_core_rollout_coordinator.py -o junit_family=legacy -o faulthandler_timeout=600 --junitxml="$RUNNER_TEMP/local-contracts.xml" --basetemp="$RUNNER_TEMP/local-contracts"             --ignore=tests/test_standard_host_consumer_docker.py --ignore=tests/test_standard_core_consumer_docker.py
       - name: Save the recorded test dependencies for the next run
         if: always()
         uses: actions/cache/save@v4
         with:
           path: .testmondata
-          key: testmon-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: affected-${{ matrix.lane }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Збереження exact-SHA process та trust acceptance evidence
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: local-contracts-${{ github.sha }}
+          name: local-contracts-${{ matrix.lane }}-${{ github.sha }}
           path: |
             ${{ runner.temp }}/local-contracts.xml
             ${{ runner.temp }}/local-contracts/**/backup-process-*.log
       - name: Validate shell syntax
+        if: matrix.lane == 'rest'
         run: bash -n bootstrap.sh installer/*.sh scripts/vertep scripts/restore.sh
       - name: Validate Compose configurations
+        if: matrix.lane == 'rest'
         run: |
           docker compose -f docker-compose.yml config --quiet
           VERTEP_VERSION=$(cat VERSION) docker compose -f docker-compose.yml -f docker-compose.moneyprinter.yml --profile moneyprinter config --quiet
@@ -218,11 +236,13 @@ jobs:
           docker compose -f docker-compose.yml -f docker-compose.gpu.yml config --quiet
           docker compose --env-file .env -f deploy/docker-compose.yml config --quiet
       - name: Build role runtime images
+        if: matrix.lane == 'rest'
         run: |
           docker build -f docker/tts/Dockerfile -t vertep/tts:ci .
           docker build -f docker/publisher/Dockerfile -t vertep/publisher:ci .
           docker build -f docker/backup/Dockerfile -t vertep/backup:ci .
       - name: Validate monitoring configuration
+        if: matrix.lane == 'rest'
         run: |
           docker run --rm --entrypoint /bin/promtool \
             -v "$PWD/monitoring:/etc/prometheus:ro" prom/prometheus:v3.5.0 \
@@ -234,20 +254,22 @@ jobs:
             -v "$PWD/monitoring/promtail.yml:/etc/promtail/config.yml:ro" grafana/promtail:3.5.2 \
             -check-syntax -config.file=/etc/promtail/config.yml -config.expand-env=true
       - name: Run appliance release qualification gates
+        if: matrix.lane == 'rest'
         run: python scripts/qualify-release.py --root . --docker --output qualification.json
       - name: Verify the pinned MoneyPrinterTurbo runtime once
+        if: matrix.lane == 'rest'
         run: |
           python scripts/moneyprinter-runtime-check.py \
             --timeout 900 --evidence moneyprinter-runtime-evidence
       - name: Upload MoneyPrinterTurbo runtime evidence
-        if: always()
+        if: always() && matrix.lane == 'rest'
         uses: actions/upload-artifact@v7
         with:
           name: moneyprinter-runtime-check
           path: moneyprinter-runtime-evidence
           if-no-files-found: warn
       - name: Upload qualification evidence
-        if: always()
+        if: always() && matrix.lane == 'rest'
         uses: actions/upload-artifact@v7
         with:
           name: appliance-qualification
@@ -334,6 +356,15 @@ jobs:
     # are fail-closed rather than local skips.
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    # Two parts of near-equal length: the update of a node host, and of CORE with its restore.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: core
+            tests: tests/test_core_rollout_coordinator.py::test_postgres_epoch_takeover_stops_active_host_apply tests/test_backup_process_acceptance.py::test_connected_healthy_restore_returns_normal_after_core_restart tests/test_backup_process_acceptance.py::test_core_reads_back_a_restored_workflow_after_a_backup_service_restore tests/test_backup_process_acceptance.py::test_telegram_restore_completes_with_a_terminal_success_on_healthy_dependencies tests/test_backup_restore_browser_e2e.py tests/test_update_standard_browser_e2e.py tests/test_standard_core_consumer_docker.py
+          - part: host
+            tests: --deselect tests/test_standard_host_consumer_docker.py::test_workers_first_rollout_times_out_on_core_rolls_the_worker_back_and_a_retry_succeeds --deselect tests/test_standard_host_consumer_docker.py::test_standard_consumer_moves_a_running_vertep_worker_and_core_observes_it --deselect tests/test_standard_host_consumer_docker.py::test_a_rollout_to_an_offline_node_fails_instead_of_hanging --deselect tests/test_standard_host_consumer_docker.py::test_core_drives_a_canary_rollout_and_holds_it_for_promotion --deselect tests/test_standard_host_consumer_docker.py::test_rollback_restores_previous_version_and_ready_state --deselect tests/test_standard_host_consumer_docker.py::test_standard_consumer_updates_restarts_and_rolls_back_a_running_worker --deselect tests/test_standard_host_consumer_docker.py::test_standard_consumer_drains_and_admits_workers_during_update --deselect tests/test_standard_host_consumer_docker.py::test_interruption_during_apply_does_not_overwrite_newer_data --deselect tests/test_standard_host_consumer_docker.py::test_retry_does_not_return_deleted_seeds --deselect tests/test_standard_host_consumer_docker.py::test_cancel_during_an_active_standard_apply_kills_it_without_a_delayed_effect --deselect tests/test_standard_host_consumer_docker.py::test_losing_the_lease_database_kills_the_active_apply_and_a_retry_succeeds_after_restart tests/test_standard_host_consumer_docker.py
     env:
       VERTEP_STREAM_FAILURES: "1"
       VERTEP_REQUIRE_DISTRIBUTED_UPDATE_FENCE: "1"
@@ -370,24 +401,29 @@ jobs:
       - name: Install Python dependencies
         run: python -m pip install -r requirements.txt -r requirements-browser.txt
       - uses: actions/setup-node@v4
+        if: matrix.part == 'core'
         with:
           node-version: "24"
           cache: npm
           cache-dependency-path: web-v2/package-lock.json
       - name: Build Angular frontend for the Browser restore (#401 P3)
+        if: matrix.part == 'core'
         working-directory: web-v2
         run: |
           npm ci --silent
           npm run build
       - name: Resolve the Playwright version
+        if: matrix.part == 'core'
         id: playwright-version
         run: echo "version=$(python -c 'import importlib.metadata as m; print(m.version("playwright"))')" >> "$GITHUB_OUTPUT"
       - name: Cache the Playwright browser
+        if: matrix.part == 'core'
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
       - name: Install Playwright Chromium
+        if: matrix.part == 'core'
         run: playwright install --with-deps chromium
       - name: Run actual PostgreSQL fencing and connected healthy restore
         env:
@@ -397,7 +433,7 @@ jobs:
           # #396: the runner was shut down mid-run twice; sample memory/disk so the log
           # keeps the cause even when the job dies before the summary.
           ( while true; do echo "[resources] $(date -u +%T) $(free -m | awk '/Mem:/{print "mem_used="$3"MB avail="$7"MB"}') $(df -h / | awk 'NR==2{print "disk_used="$5" free="$4}')"; sleep 15; done ) &
-          python -m pytest -v --durations=25 -o junit_family=legacy -o faulthandler_timeout=600             --junitxml="$RUNNER_TEMP/fleet-persistence-runtime.xml"             --basetemp="$RUNNER_TEMP/fleet-persistence-runtime"             tests/test_core_rollout_coordinator.py::test_postgres_epoch_takeover_stops_active_host_apply             tests/test_backup_process_acceptance.py::test_connected_healthy_restore_returns_normal_after_core_restart             tests/test_backup_process_acceptance.py::test_core_reads_back_a_restored_workflow_after_a_backup_service_restore             tests/test_backup_process_acceptance.py::test_telegram_restore_completes_with_a_terminal_success_on_healthy_dependencies             tests/test_backup_restore_browser_e2e.py             tests/test_update_standard_browser_e2e.py             tests/test_standard_host_consumer_docker.py             tests/test_standard_core_consumer_docker.py --deselect tests/test_standard_host_consumer_docker.py::test_workers_first_rollout_times_out_on_core_rolls_the_worker_back_and_a_retry_succeeds --deselect tests/test_standard_host_consumer_docker.py::test_standard_consumer_moves_a_running_vertep_worker_and_core_observes_it --deselect tests/test_standard_host_consumer_docker.py::test_a_rollout_to_an_offline_node_fails_instead_of_hanging --deselect tests/test_standard_host_consumer_docker.py::test_core_drives_a_canary_rollout_and_holds_it_for_promotion --deselect tests/test_standard_host_consumer_docker.py::test_rollback_restores_previous_version_and_ready_state --deselect tests/test_standard_host_consumer_docker.py::test_standard_consumer_updates_restarts_and_rolls_back_a_running_worker --deselect tests/test_standard_host_consumer_docker.py::test_standard_consumer_drains_and_admits_workers_during_update --deselect tests/test_standard_host_consumer_docker.py::test_interruption_during_apply_does_not_overwrite_newer_data --deselect tests/test_standard_host_consumer_docker.py::test_retry_does_not_return_deleted_seeds --deselect tests/test_standard_host_consumer_docker.py::test_cancel_during_an_active_standard_apply_kills_it_without_a_delayed_effect --deselect tests/test_standard_host_consumer_docker.py::test_losing_the_lease_database_kills_the_active_apply_and_a_retry_succeeds_after_restart
+          python -m pytest -v --durations=25 -o junit_family=legacy -o faulthandler_timeout=600             --junitxml="$RUNNER_TEMP/fleet-persistence-runtime.xml"             --basetemp="$RUNNER_TEMP/fleet-persistence-runtime" ${{ matrix.tests }}
       - name: Disk usage after the fleet tests
         if: always()
         run: df -h / /var/lib/docker && docker system df
@@ -411,7 +447,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: fleet-persistence-runtime-${{ github.sha }}
+          name: fleet-persistence-runtime-${{ matrix.part }}-${{ github.sha }}
           path: |
             ${{ runner.temp }}/fleet-persistence-runtime.xml
             ${{ runner.temp }}/criterion-390.json
@@ -543,7 +579,7 @@ jobs:
       - uses: actions/download-artifact@v7
         if: contains(needs.*.result, 'success') || contains(needs.*.result, 'failure')
         with:
-          pattern: "{fleet-persistence-runtime,fleet-rollout-workers-first,fleet-rollout-consumer,fleet-cancel-path,local-contracts,moneyprinter-pinned-runtime}-${{ github.sha }}"
+          pattern: "{fleet-persistence-runtime-core,fleet-persistence-runtime-host,fleet-rollout-workers-first,fleet-rollout-consumer,fleet-cancel-path,local-contracts-together,local-contracts-rest,moneyprinter-pinned-runtime}-${{ github.sha }}"
           path: ${{ runner.temp }}/junit
       - name: Criterion report over all JUnit of this SHA
         run: |

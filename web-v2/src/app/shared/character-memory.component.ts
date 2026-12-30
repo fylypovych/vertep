@@ -2,6 +2,7 @@ import { ChangeDetectionStrategy, Component, Input, OnChanges, OnDestroy, comput
 import { FormsModule } from '@angular/forms';
 import { concatMap, finalize, from, Observable } from 'rxjs';
 import { TPipe } from '../core/i18n/t.pipe';
+import { VertepDatePipe } from './vertep-date.pipe';
 import { AcquiredMemory, KnowledgeItem, KnowledgeSource, ModuleCharacter, PdfConversion, ResourcesApiService } from '../core/api/resources.api';
 import { SettingsApiService } from '../core/api/settings.api';
 import { I18nService } from '../core/i18n/i18n.service';
@@ -14,12 +15,14 @@ const VERIFIED = ['owned', 'licensed', 'public_domain'];
 const CONTENT_LIMIT = 200;
 /** Rejected and removed records are not waiting for approval. */
 const CLOSED = ['blocked', 'revoked', 'deleted'];
+const DAY_MS = 86_400_000;
+type Part = 'knowledge' | 'canon' | 'acquired';
 
 /** Character memory: knowledge (reference books), canon (life facts), acquired from chats (owner decision 18.12.2026). */
 @Component({
   selector: 'app-character-memory',
   standalone: true,
-  imports: [FormsModule, TPipe],
+  imports: [FormsModule, TPipe, VertepDatePipe],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <section class="space-y-4" data-testid="character-memory">
@@ -34,8 +37,20 @@ const CLOSED = ['blocked', 'revoked', 'deleted'];
           <div class="rounded-xl border border-border bg-card p-4"><p class="text-xs text-muted-foreground">{{ 'Канон' | t }}</p><strong class="mt-1 block text-2xl font-semibold">{{ canon().length }}</strong></div>
           <div class="rounded-xl border border-border bg-card p-4"><p class="text-xs text-muted-foreground">{{ 'Набута з розмов' | t }}</p><strong class="mt-1 block text-2xl font-semibold">{{ acquired().length }}</strong></div>
         </div>
+        <div class="flex flex-wrap items-end gap-2" data-testid="memory-filters">
+          <input type="search" [ngModel]="search()" (ngModelChange)="search.set($event)" [placeholder]="'Пошук у пам’яті' | t" [attr.aria-label]="'Пошук у пам’яті' | t" class="min-w-0 flex-1 rounded-md border border-border bg-background px-2 py-1 text-sm" data-testid="memory-search">
+          <select [ngModel]="part()" (ngModelChange)="part.set($event)" [attr.aria-label]="'Частина пам’яті' | t" class="rounded-md border border-border bg-background px-2 py-1 text-sm" data-testid="memory-part">
+            <option value="">{{ 'Уся пам’ять' | t }}</option>
+            @for (item of parts; track item.id) { <option [value]="item.id">{{ item.label | t }}</option> }
+          </select>
+          <select [ngModel]="days()" (ngModelChange)="days.set(+$event)" [attr.aria-label]="'Період' | t" class="rounded-md border border-border bg-background px-2 py-1 text-sm" data-testid="memory-period">
+            <option [value]="0">{{ 'Увесь час' | t }}</option>
+            <option [value]="7">{{ 'Останні 7 днів' | t }}</option>
+            <option [value]="30">{{ 'Останні 30 днів' | t }}</option>
+          </select>
+        </div>
         <div class="grid min-w-0 gap-4 xl:grid-cols-2">
-        <div class="min-w-0 space-y-3 rounded-xl border border-border bg-card p-4 xl:col-span-2" data-testid="memory-knowledge">
+        <div class="min-w-0 space-y-3 rounded-xl border border-border bg-card p-4 xl:col-span-2" data-testid="memory-knowledge" [hidden]="!shows('knowledge')">
           <h4 class="text-sm font-medium">{{ 'Знання' | t }}</h4>
           <p class="text-xs text-muted-foreground">{{ 'Книги й документи, якими персонаж користується як довідкою. Це не факти.' | t }}</p>
           @for (c of conversions(); track c.task_id) {
@@ -46,7 +61,7 @@ const CLOSED = ['blocked', 'revoked', 'deleted'];
               @else { <div class="text-xs text-muted-foreground">{{ 'Обробляється: текст з PDF з’явиться тут, сам PDF буде видалено' | t }}</div> }
             </div>
           }
-          @for (s of sources(); track $index) {
+          @for (s of shownSources(); track $index) {
             <div class="break-words rounded-lg border border-border bg-secondary/30 p-3 text-sm" data-testid="memory-source">
               <div class="font-medium">{{ s.title }} <span class="text-xs text-muted-foreground">{{ s.source_type }}</span></div>
               @if (verified(s)) {
@@ -68,7 +83,7 @@ const CLOSED = ['blocked', 'revoked', 'deleted'];
               }
             </div>
           } @empty {
-            <p class="text-sm text-muted-foreground">{{ 'Джерел знань ще немає' | t }}</p>
+            <p class="text-sm text-muted-foreground">{{ (sources().length ? 'Нічого не знайдено' : 'Джерел знань ще немає') | t }}</p>
           }
           <div class="flex flex-wrap items-end gap-2">
             <input type="text" [(ngModel)]="title" [placeholder]="'Назва' | t" class="rounded-md border border-border bg-background px-2 py-1 text-sm" data-testid="memory-upload-title">
@@ -118,14 +133,14 @@ const CLOSED = ['blocked', 'revoked', 'deleted'];
           }
         </div>
 
-        <div class="min-w-0 space-y-3 rounded-xl border border-border bg-card p-4" data-testid="memory-canon">
+        <div class="min-w-0 space-y-3 rounded-xl border border-border bg-card p-4" data-testid="memory-canon" [hidden]="!shows('canon')">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <h4 class="text-sm font-medium">{{ 'Канон' | t }}</h4>
             @if (drafts().length > 1) {
               <button type="button" class="rounded-md bg-primary px-2 py-1 text-xs text-primary-foreground disabled:opacity-50" [disabled]="approving()" (click)="approveAll()" data-testid="memory-approve-all">{{ 'Погодити всі' | t }} ({{ drafts().length }})</button>
             }
           </div>
-          @for (i of canon(); track i.item_id) {
+          @for (i of shownCanon(); track i.item_id) {
             <div class="break-words rounded-lg border border-border bg-secondary/30 p-3 text-sm" data-testid="memory-canon-item">
               <div class="font-medium">{{ i.title }}</div>
               <div class="text-muted-foreground">{{ short(i.content) }}</div>
@@ -140,15 +155,15 @@ const CLOSED = ['blocked', 'revoked', 'deleted'];
               }
             </div>
           } @empty {
-            <p class="text-sm text-muted-foreground">{{ 'Фактів у каноні ще немає' | t }}</p>
+            <p class="text-sm text-muted-foreground">{{ (canon().length ? 'Нічого не знайдено' : 'Фактів у каноні ще немає') | t }}</p>
           }
         </div>
 
-        <div class="min-w-0 space-y-3 rounded-xl border border-border bg-card p-4" data-testid="memory-acquired">
+        <div class="min-w-0 space-y-3 rounded-xl border border-border bg-card p-4" data-testid="memory-acquired" [hidden]="!shows('acquired')">
           <h4 class="text-sm font-medium">{{ 'Набута з розмов' | t }}</h4>
-          @for (m of acquired(); track m.item_id) {
+          @for (m of shownAcquired(); track m.item_id) {
             <div class="break-words rounded-lg border border-border bg-secondary/30 p-3 text-sm" data-testid="memory-acquired-item">
-              <div class="text-xs text-muted-foreground">{{ m.occurred_at }}</div>
+              <div class="text-xs text-muted-foreground">{{ m.occurred_at | vertepDate }}</div>
               <div>{{ m.body }}</div>
               <div class="mt-2 flex flex-wrap gap-2">
                 <button type="button" class="rounded-md border border-border px-2 py-1 text-xs" (click)="forget(m)" data-testid="memory-forget">{{ 'Забути' | t }}</button>
@@ -156,8 +171,22 @@ const CLOSED = ['blocked', 'revoked', 'deleted'];
               </div>
             </div>
           } @empty {
-            <p class="text-sm text-muted-foreground">{{ 'Набутої пам\\'яті ще немає' | t }}</p>
+            <p class="text-sm text-muted-foreground">{{ (acquired().length ? 'Нічого не знайдено' : 'Набутої пам\\'яті ще немає') | t }}</p>
           }
+        </div>
+
+        <div class="min-w-0 space-y-3 rounded-xl border border-border bg-card p-4 xl:col-span-2" data-testid="memory-timeline">
+          <h4 class="text-sm font-medium">{{ 'Хронологія' | t }}</h4>
+          <ol class="max-h-96 space-y-2 overflow-y-auto border-l border-border pl-3">
+            @for (e of timeline(); track e.key) {
+              <li class="break-words text-sm" data-testid="memory-timeline-entry">
+                <span class="text-xs text-muted-foreground">{{ e.at | vertepDate }} · {{ e.label | t }}</span>
+                <div>{{ e.text }}</div>
+              </li>
+            } @empty {
+              <li class="text-sm text-muted-foreground">{{ 'Записів із датою немає' | t }}</li>
+            }
+          </ol>
         </div>
         </div>
       }
@@ -184,6 +213,21 @@ export class CharacterMemoryComponent implements OnChanges, OnDestroy {
   readonly chosen = signal<File | null>(null);
   readonly approving = signal(false);
   readonly drafts = computed(() => this.canon().filter(i => i.status === 'draft'));
+  readonly search = signal('');
+  readonly part = signal<Part | ''>('');
+  readonly days = signal(0);
+  readonly parts: { id: Part; label: string }[] = [
+    { id: 'knowledge', label: 'Знання' }, { id: 'canon', label: 'Канон' }, { id: 'acquired', label: 'Набута з розмов' },
+  ];
+  readonly shownSources = computed(() => this.sources().filter(s => this.matches(s.created_at, s.title)));
+  readonly shownCanon = computed(() => this.canon().filter(i => this.matches(i.created_at, i.title, i.content)));
+  readonly shownAcquired = computed(() => this.acquired().filter(m => this.matches(m.occurred_at, m.body)));
+  /** Every dated record that passes the filters, newest first. */
+  readonly timeline = computed(() => [
+    ...(this.shows('knowledge') ? this.shownSources().map((s, n) => ({ key: 's' + (s.source_id ?? n), at: s.created_at, label: 'Знання', text: s.title })) : []),
+    ...(this.shows('canon') ? this.shownCanon().map(i => ({ key: 'c' + i.item_id, at: i.created_at, label: 'Канон', text: i.title || this.short(i.content) })) : []),
+    ...(this.shows('acquired') ? this.shownAcquired().map(m => ({ key: 'a' + m.item_id, at: m.occurred_at, label: 'Набута з розмов', text: this.short(m.body) })) : []),
+  ].filter(e => !!e.at).sort((a, b) => Date.parse(b.at!) - Date.parse(a.at!)));
   readonly linkPicker = signal(false);
   readonly linkBusy = signal(false);
   readonly linkCharacters = signal<ModuleCharacter[]>([]);
@@ -201,7 +245,7 @@ export class CharacterMemoryComponent implements OnChanges, OnDestroy {
     });
   }
 
-  ngOnChanges(): void { this.pickerGeneration++; this.linkPicker.set(false); this.linkBusy.set(false); this.conversions.set([]); this.chosen.set(null); this.load(); }
+  ngOnChanges(): void { this.pickerGeneration++; this.linkPicker.set(false); this.linkBusy.set(false); this.conversions.set([]); this.chosen.set(null); this.search.set(''); this.part.set(''); this.days.set(0); this.load(); }
   ngOnDestroy(): void { clearTimeout(this.pollTimer); this.pollTimer = undefined; this.destroyed = true; }
   private destroyed = false;
   readonly rightsOptions = [
@@ -216,6 +260,14 @@ export class CharacterMemoryComponent implements OnChanges, OnDestroy {
   ];
   verified = (s: KnowledgeSource): boolean => VERIFIED.includes(s.rights_status);
   short = (t?: string): string => (t ?? '').length > CONTENT_LIMIT ? (t ?? '').slice(0, CONTENT_LIMIT) + '…' : (t ?? '');
+
+  shows = (part: Part): boolean => !this.part() || this.part() === part;
+  private matches(at: string | undefined, ...texts: (string | undefined)[]): boolean {
+    const term = this.search().trim().toLocaleLowerCase();
+    // A record without a date stays out of any period but «all time».
+    return (!this.days() || (!!at && Date.now() - Date.parse(at) <= this.days() * DAY_MS))
+      && (!term || texts.some(text => text?.toLocaleLowerCase().includes(term)));
+  }
 
   load(): void {
     this.unavailable.set(false);

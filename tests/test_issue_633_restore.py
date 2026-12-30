@@ -117,7 +117,7 @@ def test_pg_restore_keeps_database_and_config_consistent(
     token = _begin_restore(env, snapshot)
 
     def restore():
-        return backup.post(f"/snapshots/{snapshot}/restore/confirm", params={"token": token})
+        return backup.post(f"/snapshots/{snapshot}/restore/confirm", json={"token": token})
 
     if fail_restore:
         response = restore()

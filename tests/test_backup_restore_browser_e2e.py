@@ -110,6 +110,10 @@ def test_browser_restore_runs_through_real_core_and_backup_service(
                 page.get_by_role("button", name="Підтвердити").click()
         assert challenge.value.ok, challenge.value.text()
         assert confirm.value.ok, confirm.value.text()
+        token = challenge.value.json()["confirmation_token"]
+        assert confirm.value.request.url.endswith("/restore/confirm")
+        assert token not in confirm.value.request.url
+        assert confirm.value.request.post_data_json == {"token": token}
         expect(notifications).to_contain_text("Відновлення завершено", timeout=60000)
         assert page_errors == [], f"pageerror: {page_errors}"
         context.close()

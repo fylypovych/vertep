@@ -9,6 +9,7 @@ import { JobsApiService } from '../../core/api/jobs.api';
 import { ConfirmService } from '../../core/services/confirm.service';
 import { PolicyService } from '../../core/services/policy.service';
 import { TPipe } from '../../core/i18n/t.pipe';
+import { JobThumbnailComponent } from '../../shared/job-thumbnail.component';
 import { I18nService } from '../../core/i18n/i18n.service';
 import { Job } from '../../core/models';
 
@@ -34,7 +35,7 @@ const DROP_ACTIONS: Partial<Record<LaneId, readonly Action[]>> = {
   planned: ['pause', 'retry', 'resume'], active: ['approve', 'resume', 'retry'], decision: ['resume'], terminal: ['cancel'],
 };
 type Card = { job_id: string; topic: string; brand_id: string; status: string;
-  updated_at: string; action_revision?: string; worker: { node_name: string } | null;
+  updated_at: string; action_revision?: string; preview_artifact_id?: string; worker: { node_name: string } | null;
   assignments?: { task_id: string; node_name: string }[];
   progress?: { stage?: string; attempt?: number; ready_scenes?: number; total_scenes?: number };
   failure?: { status: string; at: string; attempt?: number; summary?: string };
@@ -47,7 +48,7 @@ type Query = { brand_id: string; status: string; q: string; offset: number };
 
 @Component({
   selector: 'app-production-board',
-  imports: [DatePipe, NgTemplateOutlet, RouterLink, TPipe],
+  imports: [DatePipe, JobThumbnailComponent, NgTemplateOutlet, RouterLink, TPipe],
   templateUrl: './production-board.component.html',
   styleUrl: './production-board.component.css',
 })

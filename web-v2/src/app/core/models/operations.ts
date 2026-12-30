@@ -352,6 +352,10 @@ export interface SecurityCertificateStatus {
   expires_at?: string;
   days_remaining?: number;
   subject?: string;
+  issuer?: string;
+  issued_at?: string;
+  serial_number?: string;
+  subject_alt_names?: string[];
 }
 
 export interface SecurityIntegrationStatus {

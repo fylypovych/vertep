@@ -75,6 +75,24 @@ def recover_normal_operation():
         with local_update_lock(default_update_state_dir()):
             unfinished = _unfinished_update(marker)
             if not unfinished:
+                # A crash may leave a terminal marker and its queued apply.
+                # Consume the old intent before allowing a new operator request.
+                try:
+                    record = json.loads(marker.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    record = {}
+                request_id = str(record.get("request_id") or "") if isinstance(record, dict) else ""
+                if len(request_id) == 32 and all(ch in "0123456789abcdef" for ch in request_id):
+                    from ..update_manager import consume_recovered_request
+                    consume_recovered_request(marker.parent, request_id)
+                    if record.get("rollback_failed"):
+                        # Recovery may have recorded the failure just before a
+                        # power cut, leaving its status and earlier queue stale.
+                        mark_request_failed(request_id, "Rollback failed; administrator confirmed runtime")
+                        for path in (marker.parent / "requests").glob("*.json"):
+                            queued_id = path.stem
+                            if len(queued_id) == 32 and all(ch in "0123456789abcdef" for ch in queued_id):
+                                consume_recovered_request(marker.parent, queued_id)
                 result = set_system_state(SystemState.NORMAL, "Administrator confirmed healthy runtime recovery")
                 marker.unlink(missing_ok=True)  # a later agent start must not roll this release back
                 return result

@@ -181,6 +181,9 @@ for (const width of [390, 768, 1440]) {
         ? 'rgba(9, 11, 18, 0.39)' : 'rgba(255, 255, 255, 0.43)');
       await expect(topbar).toHaveCSS('backdrop-filter', width < 768
         ? 'blur(10px) saturate(1.25)' : 'blur(16px) saturate(1.25)');
+      // Blurred cards made Glass scroll 4-5x slower than MC; only the chrome is blurred.
+      expect(await shell.locator('.mc-main *').evaluateAll(els =>
+        els.filter(el => getComputedStyle(el).backdropFilter !== 'none').length)).toBe(0);
       await expect.poll(() => page.locator('html').evaluate(el => el.scrollWidth)).toBeLessThanOrEqual(width);
       await page.emulateMedia({ forcedColors: 'active', reducedMotion: 'reduce' });
       await expect(shell).toHaveCSS('background-image', 'none');

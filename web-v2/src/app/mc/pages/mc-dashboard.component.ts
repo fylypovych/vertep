@@ -3,6 +3,9 @@ import { TPipe } from '../../core/i18n/t.pipe';
 import { I18nService } from '../../core/i18n/i18n.service';
 import { ChangeDetectorRef, Component, inject, OnInit } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
+import { HttpClient, HttpContext } from '@angular/common/http';
+import { ResourcesApiService } from '../../core/api/resources.api';
+import { BACKGROUND_REQUEST } from '../../core/interceptors/auth.interceptor';
 import { CommonModule } from '@angular/common';
 import { Router, RouterModule } from '@angular/router';
 import { SystemApiService } from '../../core/api/system.api';
@@ -11,7 +14,7 @@ import { JobsApiService } from '../../core/api/jobs.api';
 import { OperationsApiService } from '../../core/api/operations.api';
 import { PolicyService } from '../../core/services/policy.service';
 import { Alert, Worker, Job } from '../../core/models';
-import { nodePlacementLabel, computeJobStatistics, inStatusGroup, statusLabel } from '../../core/presentation';
+import { nodePlacementLabel, computeJobStatistics, inStatusGroup, statusLabel, workerStatusLabel } from '../../core/presentation';
 import { LoadingStateComponent } from '../../shared/loading-state.component';
 import { ErrorStateComponent } from '../../shared/error-state.component';
 import { RemoteState } from '../../core/state/remote-state';
@@ -57,6 +60,7 @@ interface StatusCounts {
   cancelled: number | null;
   waiting: number | null;
 }
+interface UpcomingPublication { id: string; brand: string; text?: string; filename: string; scheduled_at: string; channels: string; }
 
 @Component({
   selector: 'app-mc-dashboard',
@@ -221,6 +225,40 @@ interface StatusCounts {
           </section>
         </div>
 
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 min-w-0">
+          <section class="bg-card rounded-xl border border-border p-4 min-w-0" data-testid="dashboard-publications">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <h2 class="text-base font-semibold">{{ 'Найближчі публікації' | t }}</h2>
+              <a [routerLink]="publishedPath" class="text-sm text-primary hover:underline">{{ 'Опубліковане' | t }}</a>
+            </div>
+            @for (post of publications; track post.brand + post.id) {
+              <div class="border-b border-border py-3 last:border-0">
+                <p class="font-medium break-words">{{ post.text || post.filename }}</p>
+                <p class="text-xs text-muted-foreground"><time [attr.datetime]="post.scheduled_at">{{ post.scheduled_at | vertepDate }}</time> · {{ post.brand }}{{ post.channels ? ' · ' + post.channels : '' }}</p>
+              </div>
+            } @empty {
+              <p class="text-sm text-muted-foreground">{{ (publications ? 'Запланованих публікацій немає' : 'Немає даних') | t }}</p>
+            }
+          </section>
+          <section class="bg-card rounded-xl border border-border p-4 min-w-0" data-testid="dashboard-workers">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <h2 class="text-base font-semibold">{{ 'Стан воркерів' | t }}</h2>
+              <a [routerLink]="workersPath" class="text-sm text-primary hover:underline">{{ 'Усі вузли' | t }}</a>
+            </div>
+            @for (worker of workers; track worker.node_id || worker.node_name) {
+              <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border py-3 last:border-0">
+                <div class="min-w-0">
+                  <p class="font-medium break-words">{{ worker.node_name }}</p>
+                  @if (worker.current_job) { <p class="text-xs text-muted-foreground">{{ worker.current_job }}</p> }
+                </div>
+                <span class="rounded-md bg-muted px-2 py-1 text-xs" [class.text-success]="isOnline(worker)" [class.text-destructive]="!isOnline(worker)">{{ workerStatus(worker) | t }}</span>
+              </div>
+            } @empty {
+              <p class="text-sm text-muted-foreground">{{ 'Немає підключених вузлів' | t }}</p>
+            }
+          </section>
+        </div>
+
         <section class="bg-card rounded-xl border border-border p-4 min-w-0" data-testid="dashboard-critical-alerts">
           <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
             <h2 class="text-base font-semibold">{{ 'Критичні алерти' | t }}</h2>
@@ -363,6 +401,8 @@ export class McDashboardComponent implements OnInit {
   resources: { label: string; value: number | null; color: string; detail: string | null }[] = [];
   workers: Worker[] = [];
   alerts: Alert[] = [];
+  /** null until the plan has been read: an unavailable Publisher is not an empty plan. */
+  publications: UpcomingPublication[] | null = null;
 
   private readonly router = inject(Router);
   private readonly i18n: I18nService = inject(I18nService);
@@ -370,6 +410,8 @@ export class McDashboardComponent implements OnInit {
   private readonly workersApi: WorkersApiService = inject(WorkersApiService);
   private readonly jobsApi: JobsApiService = inject(JobsApiService);
   private readonly operationsApi: OperationsApiService = inject(OperationsApiService);
+  private readonly resourcesApi = inject(ResourcesApiService);
+  private readonly http = inject(HttpClient);
   private readonly policy: PolicyService = inject(PolicyService);
   private readonly cdr = inject(ChangeDetectorRef);
   readonly jobsState = new RemoteState<Job[]>([]);
@@ -380,6 +422,30 @@ export class McDashboardComponent implements OnInit {
 
   protected get alertsPath(): string {
     return panelRoutePrefix(this.router.url) + '/alerts';
+  }
+
+  protected get workersPath(): string { return panelRoutePrefix(this.router.url) + '/workers'; }
+  protected get publishedPath(): string { return panelRoutePrefix(this.router.url) + '/published'; }
+  protected isOnline(worker: Worker): boolean { return ONLINE.includes(worker.status); }
+  protected workerStatus(worker: Worker): string { return workerStatusLabel(worker.status); }
+
+  /** Photo posts are planned per brand; a brand whose plan cannot be read is left out. */
+  private async loadPublications(): Promise<void> {
+    type Plan = { items: { id: string; text?: string; filename: string; state: string; scheduled_at?: string; channels?: { platform: string }[] }[] };
+    try {
+      const brands = await firstValueFrom(this.resourcesApi.brands());
+      const plans = await Promise.allSettled(brands.map(async brand => {
+        const plan = await firstValueFrom(this.http.get<Plan>('/api/publisher/photo-posts', {
+          params: { brand_id: brand.id }, context: new HttpContext().set(BACKGROUND_REQUEST, true) }));
+        return plan.items.filter(post => post.state === 'scheduled' && Date.parse(post.scheduled_at ?? '') > Date.now())
+          .map(post => ({ ...post, scheduled_at: post.scheduled_at!, brand: brand.name,
+            channels: [...new Set((post.channels ?? []).map(channel => channel.platform))].join(', ') }));
+      }));
+      const read = plans.flatMap(plan => plan.status === 'fulfilled' ? [plan.value] : []);
+      this.publications = read.length || !brands.length
+        ? read.flat().sort((a, b) => Date.parse(a.scheduled_at) - Date.parse(b.scheduled_at)).slice(0, 4) : null;
+    } catch { this.publications = null; }
+    this.cdr.markForCheck();
   }
 
   protected get canCreateJob(): boolean {
@@ -402,6 +468,7 @@ export class McDashboardComponent implements OnInit {
       firstValueFrom(this.workersApi.list()).then(workers => this.applyWorkers(workers)),
     ]), 'Не вдалося завантажити панель');
     this.loadJobs();
+    void this.loadPublications();
     this.operationsApi.alerts().subscribe({
       next: alerts => {
         this.alerts = Array.isArray(alerts) ? alerts : [];

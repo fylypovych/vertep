@@ -2,6 +2,8 @@ import { expect, test } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { activeModules } from './module-menu';
 
+const PIXEL = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+
 test('Сторіборд: сторінка без внутрішнього вікна, дії із завданням виконує панель', async ({ page }) => {
   const writes: string[] = [];
   const details: string[] = [];
@@ -28,7 +30,8 @@ test('Сторіборд: сторінка без внутрішнього ві�
     if (path === '/api/modules/storyboard/v1/storyboards') return route.fulfill({ json: jobs });
     if (path.startsWith('/api/modules/storyboard/v1/storyboards/')) details.push(path);
     if (path.startsWith('/api/modules/storyboard/v1/storyboards/')) return route.fulfill({ json: { active_version: 2,
-      storyboards: [{ version: 2, scenes: Array.from({ length: 30 }, (_, i) => ({ prompt: `Сцена ${i}`, duration: 5 })) }] } });
+      storyboards: [{ version: 2, scenes: Array.from({ length: 30 }, (_, i) => ({ prompt: `Сцена ${i}`, duration: 5, image: i ? null : { artifact_id: 'art-1' } })) }] } });
+    if (path.endsWith('/artifacts/art-1/download')) return route.fulfill({ contentType: 'image/png', body: Buffer.from(PIXEL, 'base64') });
     const job = jobs.find(item => path.startsWith(`/api/jobs/${item.job_id}`));
     if (job && request.method() === 'DELETE') { jobs = jobs.filter(item => item !== job); return route.fulfill({ json: { deleted: job.job_id } }); }
     if (job && path.endsWith('/storyboards/approve')) { job.status = 'STORYBOARD_APPROVED'; return route.fulfill({ json: job }); }
@@ -51,6 +54,9 @@ test('Сторіборд: сторінка без внутрішнього ві�
   await expect(cards.nth(0).getByRole('button')).toHaveText(['Затвердити', 'Запросити правки', 'Відхилити', 'Відкрити завдання']);
   await expect(cards.nth(1).getByRole('button')).toHaveText(['Відкрити завдання', 'Видалити']);
   await expect(cards.nth(1)).toContainText('Скасовано');
+
+  // A frame reaches the isolated page only as a small copy made by the panel.
+  await expect(cards.nth(0).locator('img.frame')).toHaveAttribute('src', /^data:image\/jpeg;base64,/);
 
   // CORE already has version 3 while the page still shows version 2.
   current = 3;

@@ -84,6 +84,14 @@ def _failure(job, status):
     return value
 
 
+def _preview(job):
+    """The first frame of the active storyboard, else the newest generated image."""
+    active = next((item for item in job.storyboards if item.version == job.active_storyboard_version), None)
+    frame = next((scene.image_artifact_id for scene in active.scenes if scene.image_artifact_id), None) if active else None
+    return frame or next((item.artifact_id for item in reversed(job.artifacts) if item.kind != "input"
+                          and item.mime_type in {"image/png", "image/jpeg", "image/webp"}), None)
+
+
 def _snapshot(allowed, brand_id, status_filter, q, *, studio=False):
     # Apply brand authorization before counting, worker matching, pagination or
     # exposing brand choices. Keep only the handful of promised projection fields.
@@ -104,6 +112,9 @@ def _snapshot(allowed, brand_id, status_filter, q, *, studio=False):
             card = {"job_id": job.job_id, "topic": job.topic, "brand_id": job.brand_id,
                     "status": value, "updated_at": stamp, "worker": None,
                     "action_revision": board_action_revision(job)}
+            preview = None if studio else _preview(job)
+            if preview:
+                card["preview_artifact_id"] = preview
             if studio:
                 card.update(lane=lane, character_ids=_character_ids(job),
                             tasks=_studio_task_rows(job),

@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test';
 const endpoint = '/api/production/task-board';
 const when = '2026-12-15T12:15:00Z';
 const card = { job_id: 'P-42', topic: 'Репортаж', brand_id: 'brand-a',
-  status: 'SCRIPT_GENERATING', updated_at: when, worker: null, action_revision: '"revision-1"' };
+  status: 'SCRIPT_GENERATING', updated_at: when, worker: null, action_revision: '"revision-1"', preview_artifact_id: 'art-1' };
 
 test.beforeEach(async ({ page }) => {
   await page.route('**/*', route => {
@@ -43,6 +43,7 @@ for (const width of [1280, 390]) {
     const board = page.getByTestId('production-board');
     const active = board.getByTestId('production-lane-active');
     await expect(board.getByRole('heading', { name: /Дошка завдань/ })).toBeVisible();
+    await expect(active.locator('app-job-thumbnail')).toHaveCount(1);
     if (width < 400) {
       await expect(active).not.toBeVisible();
       const columns = board.getByRole('combobox', { name: 'Колонка' });

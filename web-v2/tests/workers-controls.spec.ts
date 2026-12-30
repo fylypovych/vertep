@@ -98,6 +98,11 @@ test.describe('Workers', () => {
     await expect(page.getByTestId('worker-enrollment-type')).toHaveText('Універсальний вузол');
     await page.getByTestId('generate-token-button').click();
     await expect(page.getByTestId('token-display')).toContainText('ONE-TIME-FIXTURE');
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    await expect(page.getByTestId('node-install-command')).toContainText('bootstrap.sh');
+    await expect(page.getByTestId('node-install-command')).not.toContainText('ONE-TIME-FIXTURE');
+    await page.getByTestId('copy-token').click();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('ONE-TIME-FIXTURE');
     expect(tokenBody).toEqual([{}]);
     await page.getByTestId('refresh-workers-after-enrollment').click();
     await expect(page.getByTestId('worker-wizard-modal')).toHaveCount(0);

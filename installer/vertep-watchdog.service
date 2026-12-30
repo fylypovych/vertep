@@ -8,6 +8,7 @@ Type=oneshot
 WorkingDirectory=@VERTEP_ROOT@
 EnvironmentFile=-@VERTEP_ROOT@/.env
 EnvironmentFile=-/etc/vertep/node.conf
+ExecStartPre=@VERTEP_ROOT@/scripts/host-launcher.py --check @VERTEP_ROOT@
 ExecStart=/usr/bin/python3 @VERTEP_ROOT@/scripts/watchdog.py
 Nice=19
 IOSchedulingClass=idle

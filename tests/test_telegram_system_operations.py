@@ -495,7 +495,7 @@ class TestRestoreOperation:
         calls = []
 
         def fake_call_api(method, path, payload=None, **kwargs):
-            calls.append(path)
+            calls.append((path, payload))
             if path.endswith("/restore"):
                 return {"status": "confirmation_required", "confirmation_token": "tok-abc"}
             if "/restore/confirm" in path:
@@ -505,7 +505,8 @@ class TestRestoreOperation:
         patch_telegram(monkeypatch, "_call_core_api", fake_call_api)
         cb = {"id": "cb-rest-exec2", "data": "sys_restore_execute:snap1", "message": {"chat": {"id": "42"}}}
         _owner_core_telegram_handlers._handle_telegram_callback(cb)
-        assert any("/restore/confirm?token=tok-abc" in c for c in calls)
+        assert ("/api/system/backups/snap1/restore/confirm", {"token": "tok-abc"}) in calls
+        assert all("tok-abc" not in path for path, _ in calls)
         assert "завершено" in adapter.answer_callback.call_args[0][1].lower()
 
     def test_restore_execute_fails_when_challenge_has_no_token(self, monkeypatch):

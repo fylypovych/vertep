@@ -55,3 +55,9 @@ def test_every_rollout_part_runs_and_reports_its_own_tests():
     for part in parts:
         assert f"fleet-rollout-{part['part']}" in pattern
     assert set(FLEET) <= set(report["needs"])
+    parts = JOBS["fleet-persistence-runtime-acceptance"]["strategy"]["matrix"]["include"]
+    assert {part["part"] for part in parts} == {"core", "host"}
+    for part in parts:
+        assert f"fleet-persistence-runtime-{part['part']}" in pattern
+    for lane in JOBS["local-contracts"]["strategy"]["matrix"]["lane"]:
+        assert f"local-contracts-{lane}" in pattern

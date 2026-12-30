@@ -73,6 +73,7 @@ test.describe('Jobs Actions', () => {
     await page.getByTestId('create-job-button').click();
     await page.locator('label:has-text("Тема") + *').first().fill('Нове завдання');
     const created = page.waitForRequest(request => request.method() === 'POST' && new URL(request.url()).pathname === '/api/jobs');
+    for (let step = 0; step < 3; step++) await page.getByRole('button', { name: 'Далі', exact: true }).click();
     await page.getByRole('button', { name: 'Створити', exact: true }).click();
     expect((await created).postDataJSON().topic).toBe('Нове завдання');
   });

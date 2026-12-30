@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def _restore(client, snapshot_id):
     token = client.post(f"/snapshots/{snapshot_id}/restore").json()["confirmation_token"]
-    return client.post(f"/snapshots/{snapshot_id}/restore/confirm", params={"token": token})
+    return client.post(f"/snapshots/{snapshot_id}/restore/confirm", json={"token": token})
 
 
 def test_the_backup_image_ships_the_postgres_client_of_the_server_major():

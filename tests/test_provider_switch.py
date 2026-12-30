@@ -1247,3 +1247,14 @@ def test_piper_activation_replaces_only_disabled_audio_receipt(monkeypatch):
     assert receipt["module_results"]["audio"]["status"] == "PASSED"
     assert receipt["checked_at"] == "original"
     assert receipt["module_results"]["image"] == {"status": "PASSED"}
+
+
+def test_provider_matrix_shows_address_and_model_but_never_the_key(isolated_config, monkeypatch):
+    monkeypatch.setenv("VERTEP_LLM_PROVIDER", "openai")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://user:url-secret@ai.example:8443/v1?key=url-secret")
+    monkeypatch.setenv("OPENAI_MODEL", "model-x")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-key-secret")
+    response = client.get("/api/settings/providers")
+    assert response.json()["matrix"]["llm"]["connection"] == {
+        "endpoint": "https://ai.example:8443", "model": "model-x", "key_required": True, "key_set": True}
+    assert "url-secret" not in response.text and "key-secret" not in response.text

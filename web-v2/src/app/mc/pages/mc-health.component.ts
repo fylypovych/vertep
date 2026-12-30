@@ -51,12 +51,13 @@ import { HealthController } from '../../health/health.controller';
           <div class="bg-card rounded-xl border border-border p-3 min-w-0">
             <div class="overflow-x-auto">
               <table class="w-full text-sm text-left">
-                <thead class="text-xs text-muted-foreground"><tr><th class="p-2">{{ 'Вузол' | t }}</th><th class="p-2">CPU</th><th class="p-2">GPU</th><th class="p-2">VRAM</th></tr></thead>
+                <thead class="text-xs text-muted-foreground"><tr><th class="p-2">{{ 'Вузол' | t }}</th><th class="p-2">CPU</th><th class="p-2">GPU</th><th class="p-2">VRAM</th><th class="p-2">{{ 'RAM вільно' | t }}</th><th class="p-2">{{ 'Диск вільно' | t }}</th></tr></thead>
                 <tbody class="divide-y divide-border">
                   @for (node of resourceState.data(); track node.node_id) {
                     <tr><td class="p-2 break-all"><a [routerLink]="['/mc/workers', node.node_id]" class="text-primary hover:underline">{{ node.node_name }}</a></td>
-                      <td class="p-2 whitespace-nowrap">{{ percent(node.cpu_load) }}</td><td class="p-2 whitespace-nowrap">{{ percent(node.gpu_load) }}</td><td class="p-2 whitespace-nowrap">{{ percent(vramUsed(node)) }}</td></tr>
-                  } @empty { <tr><td colspan="4" class="p-3 text-muted-foreground">{{ 'Немає даних' | t }}</td></tr> }
+                      <td class="p-2 whitespace-nowrap">{{ percent(node.cpu_load) }}</td><td class="p-2 whitespace-nowrap">{{ percent(node.gpu_load) }}</td><td class="p-2 whitespace-nowrap">{{ percent(vramUsed(node)) }}</td>
+                      <td class="p-2 whitespace-nowrap">{{ gigabytes(node.ram_mb) }}</td><td class="p-2 whitespace-nowrap">{{ gigabytes(node.disk_free_mb) }}</td></tr>
+                  } @empty { <tr><td colspan="6" class="p-3 text-muted-foreground">{{ 'Немає даних' | t }}</td></tr> }
                 </tbody>
               </table>
             </div>
@@ -180,6 +181,10 @@ export class McHealthComponent extends HealthController {
     this.loadResources();
   }
   percent(value: number | null | undefined): string { return percentLabel(value) ?? '—'; }
+  /** Nodes report the memory and disk that are still free. */
+  gigabytes(megabytes?: number | null): string {
+    return megabytes == null ? '—' : `${(megabytes / 1024).toFixed(megabytes < 10240 ? 1 : 0)} GB`;
+  }
   vramUsed(node: Worker): number | null {
     if (!node.vram_mb || node.free_vram_mb == null) return null;
     return Math.max(0, Math.min(100, (1 - node.free_vram_mb / node.vram_mb) * 100));

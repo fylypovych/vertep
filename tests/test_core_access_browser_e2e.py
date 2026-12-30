@@ -256,6 +256,8 @@ def test_browser_create_job_waits_without_dispatch(waiting_job_catalog, mode):
         modal = page.get_by_test_id("create-job-modal")
         modal.get_by_test_id("job-topic-input").fill("Очікування відновлення системи")
         modal.get_by_test_id("job-character-select").select_option("matrix_char")
+        for _ in range(3):
+            modal.get_by_test_id("job-create-next").click()
         before = task_queue.depth()
         with page.expect_response(lambda r: r.url.endswith("/api/jobs") and r.request.method == "POST") as created:
             modal.get_by_test_id("job-create-submit").click()

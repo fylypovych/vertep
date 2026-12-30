@@ -20,6 +20,13 @@ test('production dashboard uses API jobs and artifact evidence, without duplicat
     if (url.pathname === '/api/status') return route.fulfill({ json: { system: { state: 'NORMAL' } } });
     if (url.pathname === '/api/modules/navigation') return route.fulfill({ json: { items: [] } });
     if (url.pathname === '/api/alerts') return route.fulfill({ json: [{ id: 'a1', severity: 'error', type: 'node_offline', message: 'Worker offline', node_name: 'gpu-1' }, { id: 'a2', severity: 'critical', type: 'MODULE_UPDATE_STOPPED', message: 'Update stopped' }] });
+    if (url.pathname === '/api/workers') return route.fulfill({ json: [{ node_id: 'n1', node_name: 'gpu-1', status: 'OFFLINE', capabilities: [] }] });
+    if (url.pathname === '/api/brands') return route.fulfill({ json: [{ id: 'brand-a', name: 'Brand A' }, { id: 'brand-b', name: 'Brand B' }] });
+    if (url.pathname === '/api/publisher/photo-posts') {
+      if (url.searchParams.get('brand_id') === 'brand-b') return route.fulfill({ status: 503, json: { detail: 'unavailable' } });
+      const post = { id: 'p1', filename: 'p.jpg', text: 'Upcoming post', state: 'scheduled', scheduled_at: '2999-01-01T10:00:00Z', channels: [{ platform: 'facebook' }] };
+      return route.fulfill({ json: { items: [post, { ...post, id: 'p2', text: 'Past post', scheduled_at: '2020-01-01T10:00:00Z' }, { ...post, id: 'p3', text: 'Draft post', state: 'draft' }] } });
+    }
     if (url.pathname === '/api/jobs') {
       if (url.searchParams.has('page')) {
         paginatedReads++;
@@ -39,6 +46,10 @@ test('production dashboard uses API jobs and artifact evidence, without duplicat
   await expect(page.getByTestId('dashboard-critical-alerts').getByText('Worker offline')).toBeVisible();
   await expect(page.getByTestId('dashboard-critical-alerts').getByText('Update stopped')).toBeVisible();
   await expect(page.getByTestId('dashboard-create-job')).toBeVisible();
+  await expect(page.getByTestId('dashboard-publications')).toContainText('Upcoming post');
+  await expect(page.getByTestId('dashboard-publications')).toContainText('Brand A · facebook');
+  await expect(page.getByTestId('dashboard-publications')).not.toContainText(/Past post|Draft post/);
+  await expect(page.getByTestId('dashboard-workers')).toContainText('gpu-1');
   expect(jobsReads).toBe(1);
   await page.goto('/mc/jobs');
   await expect(page.getByTestId('jobs-table').getByText('Actual active work')).toBeVisible();
@@ -171,7 +182,7 @@ test('photo calendar shows selected-brand schedule and navigates weeks without m
   const monday = new Date(now);
   monday.setUTCDate(now.getUTCDate() - ((now.getUTCDay()+6)%7));
   monday.setUTCHours(10,0,0,0);
-  const post = { id: 'real-1', filename: 'scheduled-photo.jpg', text: 'Real planned description', state: 'scheduled', scheduled_at: monday.toISOString(), channels: [] };
+  const post = { id: 'real-1', filename: 'scheduled-photo.jpg', text: 'Real planned description', state: 'scheduled', scheduled_at: monday.toISOString(), channels: [{ id: 'c1', platform: 'facebook', status: 'pending' }] };
   const writes: string[] = [];
   await page.route('**/api/**', route => {
     const url = new URL(route.request().url());
@@ -193,6 +204,9 @@ test('photo calendar shows selected-brand schedule and navigates weeks without m
   await page.getByTestId('photo-brand').selectOption('brand-a');
   const calendar = page.getByTestId('photo-calendar');
   await expect(calendar.getByText(post.filename)).toBeVisible();
+  await expect(calendar.getByText('facebook')).toBeVisible();
+  await calendar.getByRole('button', { name: post.filename }).click();
+  await expect(page.getByTestId('photo-post')).toBeFocused();
   await calendar.getByRole('button', {name:'Наступний тиждень'}).click();
   await expect(calendar.getByText(post.filename)).toHaveCount(0);
   await calendar.getByRole('button', {name:'Попередній тиждень'}).click();

@@ -242,7 +242,7 @@ def test_ac1_restore_older_snapshot_with_expired_heartbeat_recovers_after_fresh_
         future = pool.submit(
             env["backup_client"].post,
             f"/snapshots/{sid}/restore/confirm",
-            params={"token": token},
+            json={"token": token},
         )
 
         # Wait until data restore has completed and CORE enters RECOVERING while
@@ -303,7 +303,7 @@ def test_ac2_expired_heartbeat_never_counts_and_missing_worker_times_out_to_emer
 
     token = _begin_restore(env, sid)
     started = time.monotonic()
-    confirm = env["backup_client"].post(f"/snapshots/{sid}/restore/confirm", params={"token": token})
+    confirm = env["backup_client"].post(f"/snapshots/{sid}/restore/confirm", json={"token": token})
     elapsed = time.monotonic() - started
 
     assert confirm.status_code == 500, confirm.text
@@ -339,7 +339,7 @@ def test_ac2_infrastructure_health_failure_fails_fast_with_diagnostics_and_emerg
 
     token = _begin_restore(env, sid)
     started = time.monotonic()
-    confirm = env["backup_client"].post(f"/snapshots/{sid}/restore/confirm", params={"token": token})
+    confirm = env["backup_client"].post(f"/snapshots/{sid}/restore/confirm", json={"token": token})
     elapsed = time.monotonic() - started
 
     assert confirm.status_code == 500, confirm.text
@@ -447,7 +447,7 @@ def test_ac3_regression_fresh_snapshot_restores_data_and_enters_normal(restore_h
     extra_file.write_text("should-be-removed", encoding="utf-8")
 
     token = _begin_restore(env, sid)
-    confirm = env["backup_client"].post(f"/snapshots/{sid}/restore/confirm", params={"token": token})
+    confirm = env["backup_client"].post(f"/snapshots/{sid}/restore/confirm", json={"token": token})
 
     assert confirm.status_code == 200, confirm.text
     assert confirm.json()["status"] == "done"
@@ -507,7 +507,7 @@ def test_676_legacy_snapshot_preserves_live_probe_and_waits_for_worker(
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(env["backup_client"].post,
-                             f"/snapshots/{sid}/restore/confirm", params={"token": token})
+                             f"/snapshots/{sid}/restore/confirm", json={"token": token})
         _wait_for(lambda: (env["core_http"].get("/api/system/state").json()["state"] == "RECOVERING"
                            and env["core_http"].get("/api/health").json()["checks"]["local_worker"]
                            == [False, "health_worker_not_ready"]) or future.done())
@@ -535,7 +535,7 @@ def test_676_expired_probe_and_heartbeat_wait_for_both_live_updates(
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(env["backup_client"].post,
-                             f"/snapshots/{sid}/restore/confirm", params={"token": token})
+                             f"/snapshots/{sid}/restore/confirm", json={"token": token})
 
         def pending_both():
             health = env["core_http"].get("/api/health").json()
@@ -585,7 +585,7 @@ def test_676_missing_fresh_host_evidence_times_out_to_emergency(
     token = _begin_restore(env, sid)
     monkeypatch.setenv("BACKUP_POST_RESTORE_HEALTH_TIMEOUT", "0.4")
     started = time.monotonic()
-    confirm = env["backup_client"].post(f"/snapshots/{sid}/restore/confirm", params={"token": token})
+    confirm = env["backup_client"].post(f"/snapshots/{sid}/restore/confirm", json={"token": token})
     assert confirm.status_code == 500, confirm.text
     assert 0.35 <= time.monotonic() - started < 5
     progress = env["backup_client"].get(f"/snapshots/{sid}/restore/progress").json()
@@ -609,7 +609,7 @@ def test_676_live_failed_probe_cannot_be_replaced_by_snapshot_success(
     live_failure = observation.read_bytes()
     token = _begin_restore(env, sid)
     started = time.monotonic()
-    confirm = env["backup_client"].post(f"/snapshots/{sid}/restore/confirm", params={"token": token})
+    confirm = env["backup_client"].post(f"/snapshots/{sid}/restore/confirm", json={"token": token})
     assert confirm.status_code == 500, confirm.text
     assert time.monotonic() - started < 3
     assert observation.read_bytes() == live_failure

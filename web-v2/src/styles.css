@@ -1489,13 +1489,12 @@ app-setup.mc-public > div > main {
     border-bottom-color: var(--glass-low-edge);
     box-shadow: var(--glass-shadow);
   }
-  /* Blur only top-level surfaces without positioned descendants. A containing
-   * block on an ancestor of a fixed dialog would change its viewport semantics. */
+  /* No blur on cards and the desktop sidebar: they lie over a smooth wallpaper,
+   * where blur is invisible (about 1/255 per pixel) but made frames 4-5x slower.
+   * :has(.fixed): a filtered ancestor would change a fixed dialog's viewport. */
   @media (min-width: 768px) {
-    .mc-shell.layout-glass :is(.mc-nav-rail,.mc-topbar,.setup-steps,.setup-content):not(:has(.fixed)),
-    .mc-shell.layout-glass.mc-public section[aria-labelledby="mc-login-title"],
-    .mc-shell.layout-glass .mc-main :is(section,article,div,a):is(.bg-card.border,.bg-white.border):not(:has(.fixed)):not(:is(.bg-card.border,.bg-white.border) :is(.bg-card.border,.bg-white.border)),
-    .mc-shell.layout-glass .mc-main :is(.panel-page-card,.panel-page-filters,.panel-page-table,.logs-filters):not(:has(.fixed)) {
+    .mc-shell.layout-glass :is(.mc-topbar,.setup-steps,.setup-content):not(:has(.fixed)),
+    .mc-shell.layout-glass.mc-public section[aria-labelledby="mc-login-title"] {
       -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
       backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
     }
@@ -1511,7 +1510,6 @@ app-setup.mc-public > div > main {
   .mc-shell.layout-glass .mc-main :is(section,article,div).bg-card.border :is(section,article,div).bg-card.border {
     background: var(--glass-inner);
     box-shadow: inset 0 1px 0 var(--glass-rim);
-    -webkit-backdrop-filter: none; backdrop-filter: none;
   }
   .mc-shell.layout-glass .mc-main :is(section,article,div,a).bg-card.border,
   .mc-shell.layout-glass .mc-main :is(.panel-page-card,.panel-page-table,.panel-page-filters) { border-radius: var(--glass-radius); }

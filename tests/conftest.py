@@ -1,6 +1,7 @@
 """Shared isolation rules for the in-process API test suite."""
 
 import base64
+import importlib.util
 import json
 import os
 import shutil
@@ -608,8 +609,11 @@ def disposable_deployment():
         release.mkdir(parents=True, exist_ok=True)
         (release / "VERSION").write_text(current_version, encoding="utf-8")
         (release / "application.txt").write_text(f"runtime {current_version}", encoding="utf-8")
+        layout_spec = importlib.util.spec_from_file_location("release_layout", scripts / "release-layout.py")
+        layout = importlib.util.module_from_spec(layout_spec)
+        layout_spec.loader.exec_module(layout)
         (release / ".release.json").write_text(
-            json.dumps({"version": current_version, "sha256": ""}), encoding="utf-8")
+            json.dumps({"version": current_version, "sha256": layout.tree_digest(release)}), encoding="utf-8")
         (root / "VERSION").write_text(current_version, encoding="utf-8")
         current = root / "current"
         if os.name != "nt":
@@ -761,8 +765,14 @@ _XDIST_TOGETHER = frozenset({
 })
 
 
+def pytest_addoption(parser):
+    parser.addoption("--lane", choices=("together", "rest"),
+                     help="run only the sequential browser/container lane, or everything except it")
+
+
 @pytest.hookimpl(tryfirst=True)  # xdist reads the closest group in its own hook.
-def pytest_collection_modifyitems(items):
+def pytest_collection_modifyitems(config, items):
+    together = set()
     for item in items:
         stem = item.path.stem
         if (stem in _XDIST_TOGETHER or "_browser" in stem or stem.endswith("_docker")
@@ -770,6 +780,10 @@ def pytest_collection_modifyitems(items):
             # Some modules already have a different module-level group.
             # The item-level group must win so they cannot run on another worker.
             item.add_marker(pytest.mark.xdist_group("together"), append=False)
+            together.add(item)
+    lane = config.getoption("--lane")
+    if lane:
+        items[:] = [item for item in items if (item in together) == (lane == "together")]
 
 
 

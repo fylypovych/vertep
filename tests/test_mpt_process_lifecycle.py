@@ -897,7 +897,7 @@ def test_the_application_reads_back_versions_approvals_receipts_hashes_and_mappi
         assert api.delete(f"/api/jobs/{job_id}").status_code == 200
         assert api.get(f"/api/jobs/{job_id}").status_code == 404
         token = service.post(f"/snapshots/{sid}/restore").json()["confirmation_token"]
-        confirmed = service.post(f"/snapshots/{sid}/restore/confirm", params={"token": token})
+        confirmed = service.post(f"/snapshots/{sid}/restore/confirm", json={"token": token})
         assert confirmed.status_code == 200, confirmed.text
     finally:
         service.close()

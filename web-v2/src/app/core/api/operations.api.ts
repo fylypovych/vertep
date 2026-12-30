@@ -81,8 +81,7 @@ export class OperationsApiService {
 
   /** Phase 2: execute the destructive restore with the single-use confirmation token. */
   confirmRestore(snapshotId: string, token: string): Observable<OperationAck> {
-    const query = `?token=${encodeURIComponent(token)}`;
-    return this.http.post<OperationAck>(`${this.base.url}/system/backups/${this.base.enc(snapshotId)}/restore/confirm${query}`, {}, { headers: this.h() }).pipe(catchError(this.base.handleError));
+    return this.http.post<OperationAck>(`${this.base.url}/system/backups/${this.base.enc(snapshotId)}/restore/confirm`, { token }, { headers: this.h() }).pipe(catchError(this.base.handleError));
   }
 
   restoreProgress(snapshotId: string): Observable<RestoreProgress> {

@@ -52,14 +52,20 @@ for (const path of ['/jobs', '/mc/jobs']) {
     await page.goto(path);
     await page.getByTestId('create-job-button').click();
     const modal = page.getByTestId('create-job-modal');
-    await expect(modal.getByTestId('job-create-submit')).toBeDisabled();
+    await modal.getByTestId('job-topic-input').fill('Test catalog flow');
+    await expect(modal.getByTestId('job-create-next')).toBeDisabled();
     for (const error of Object.values(errors)) {
       await expect(modal.getByTestId(error)).toBeVisible();
       await modal.getByTestId(error).getByRole('button').click();
     }
-    await expect(modal.getByTestId('job-create-submit')).toBeEnabled();
-    await modal.getByTestId('job-topic-input').fill('Test catalog flow');
+    await expect(modal.getByTestId('job-create-next')).toBeEnabled();
     await modal.getByTestId('job-character-select').selectOption('module-only');
+    for (let step = 0; step < 3; step++) await modal.getByTestId('job-create-next').click();
+    await expect(modal.getByTestId('job-create-summary')).toContainText('Test catalog flow');
+    // Going back keeps what was entered.
+    for (let step = 0; step < 3; step++) await modal.getByTestId('job-create-back').click();
+    await expect(modal.getByTestId('job-character-select')).toHaveValue('module-only');
+    for (let step = 0; step < 3; step++) await modal.getByTestId('job-create-next').click();
     await modal.getByTestId('job-create-submit').click();
     await expect.poll(() => postedCharacter).toBe('module-only');
     expect(legacyCalls).toBe(0);

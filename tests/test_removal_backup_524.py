@@ -297,7 +297,7 @@ def test_backup_survives_removal_and_restores_after_clean_reinstall(install, cap
     listed = [item["snapshot_id"] for item in client.get("/snapshots").json()["snapshots"]]
     assert receipt["snapshot_id"] in listed
     token = client.post(f"/snapshots/{receipt['snapshot_id']}/restore").json()["confirmation_token"]
-    response = client.post(f"/snapshots/{receipt['snapshot_id']}/restore/confirm", params={"token": token})
+    response = client.post(f"/snapshots/{receipt['snapshot_id']}/restore/confirm", json={"token": token})
     assert response.status_code == 200, response.text
 
     with psycopg.connect(module_postgres) as db:  # read-back of the database in both modes

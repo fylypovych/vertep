@@ -3,7 +3,7 @@ import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { CommonModule } from '@angular/common';
 import { ActivatedRoute, Router } from '@angular/router';
 import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
-import { Observable, Subscription, of } from 'rxjs';
+import { EMPTY, Observable, Subscription, of } from 'rxjs';
 import { finalize, map, switchMap } from 'rxjs/operators';
 import { TPipe } from '../core/i18n/t.pipe';
 import { ModulesApiService } from '../core/api/modules.api';
@@ -118,6 +118,10 @@ export abstract class ModuleExtensionController implements OnInit, OnDestroy {
       this.jobAction(String(data.job_id || ''), String(data.action || ''), data.version);
       return;
     }
+    if (data.type === 'vertep-module-image') {
+      this.jobImage(source, String(data.job_id || ''), String(data.artifact_id || ''));
+      return;
+    }
     if (data.type !== 'vertep-module-request') return;
     const reply = (status: number, body: unknown) =>
       source.postMessage({ type: 'vertep-module-response', id: data.id, status, body }, '*');
@@ -134,6 +138,24 @@ export abstract class ModuleExtensionController implements OnInit, OnDestroy {
     this.http.request(method, path, { body: data.body ?? null, observe: 'response' }).subscribe({
       next: (response) => reply(response.status, response.body),
       error: (error: HttpErrorResponse) => reply(error.status || 503, error.error ?? null),
+    });
+  }
+
+  /** The Storyboard extension has no network: the panel reads a frame as the user and hands over a small copy. */
+  private jobImage(source: Window, jobId: string, artifactId: string): void {
+    if (this.moduleId() !== 'storyboard' || !jobId || !artifactId) return;
+    this.jobs.downloadArtifact(jobId, artifactId).pipe(
+      switchMap(blob => /^image\/(png|jpeg|webp)$/.test(blob.type) ? createImageBitmap(blob, { resizeWidth: 320 }) : EMPTY),
+    ).subscribe({
+      next: bitmap => {
+        const canvas = document.createElement('canvas');
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+        canvas.getContext('2d')?.drawImage(bitmap, 0, 0);
+        bitmap.close();
+        source.postMessage({ type: 'vertep-module-image', job_id: jobId, artifact_id: artifactId, src: canvas.toDataURL('image/jpeg', 0.8) }, '*');
+      },
+      error: () => undefined, // the scene keeps its text
     });
   }
 

@@ -159,7 +159,7 @@ def test_proxy_https_hsts_and_html_headers_respect_nginx_inheritance(config_path
         assert core_owned not in server_headers
 
     locations = _extract_blocks(server_body, "location")
-    assert len(locations) == 5
+    assert len(locations) == 6
     media_blocks = [body for hdr, body in locations if hdr == "^~ /api/public/photo-post-media/"]
     assert len(media_blocks) == 1
     assert "return 404;" in media_blocks[0]

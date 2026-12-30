@@ -339,6 +339,9 @@ def _certificate_statuses() -> dict:
                     "expires_at": not_after.isoformat(),
                     "days_remaining": days,
                     "subject": cert.subject.rfc4514_string(),
+                    "issuer": cert.issuer.rfc4514_string(),
+                    "issued_at": (getattr(cert, "not_valid_before_utc", None) or cert.not_valid_before).isoformat(),
+                    "serial_number": format(cert.serial_number, "X"),
                 })
                 info.update(_subject_alt_names(cert))
         except Exception:

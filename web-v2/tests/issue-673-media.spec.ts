@@ -119,6 +119,13 @@ test('registered Knowledge lists only selected character sources and does not in
   await expect(sources).toHaveCount(2);
   await expect(sources.first()).toContainText('Права підтверджено');
   await expect(sources.last()).toContainText('У карантині');
+  await catalog.getByTestId('knowledge-search').fill('КНИГА');
+  await expect(sources).toHaveText([/Підтверджена книга/]);
+  await catalog.getByTestId('knowledge-search').fill('');
+  await catalog.getByTestId('knowledge-category-unverified').click();
+  await expect(sources).toHaveText([/Невідомий документ/]);
+  await catalog.getByTestId('knowledge-category-unverified').click();
+  await expect(sources).toHaveCount(2);
   await expect(catalog.getByTestId('knowledge-open-memory')).toHaveAttribute('href', '/mc/characters/hero?tab=memory');
   await catalog.getByTestId('knowledge-character-other').click();
   await expect(catalog.getByRole('status')).toContainText('Джерела знань цього персонажа недоступні');
@@ -166,4 +173,41 @@ test('text documents open for reading in every media view and are never rendered
   await panel.getByTestId('media-entry-book.md').click();
   await panel.getByTestId('media-open-text').click();
   await expect(reader).toContainText('# Книга');
+});
+
+test('gallery filters by type and groups; the library shows book data and cover', async ({ page }) => {
+  const file = (name: string, modified: number) => ({ name, directory: false, writable: false, size: 10, modified });
+  const cover = 'data:image/png;base64,' + png.toString('base64');
+  await page.route('**/api/**', route => {
+    const url = new URL(route.request().url());
+    if (url.pathname === '/api/session') return route.fulfill({ json: { authenticated: true, user: 'admin', role: 'admin', brands: null } });
+    if (url.pathname === '/api/setup') return route.fulfill({ json: { configured: true } });
+    if (url.pathname === '/api/files') return route.fulfill({ json: { scopes: ['share'], writable: false, entries: [
+      file('a.mp4', 1766480000), file('b.png', 1766480000), file('c.png', 1700000000), file('book.epub', 1766480000), file('empty.pdf', 1766480000)] } });
+    if (url.pathname === '/api/files/book') return route.fulfill({ json: url.searchParams.get('path')!.endsWith('.epub') ? { title: 'Кобзар', author: 'Шевченко', year: '1840', cover } : {} });
+    if (url.pathname === '/api/files/download') return route.fulfill({ body: png, contentType: 'application/octet-stream' });
+    return route.fulfill({ json: [] });
+  });
+  await page.goto('/mc/files?view=gallery');
+  const panel = page.getByTestId('file-manager');
+  const groups = panel.getByTestId('media-group');
+  const names = panel.locator('[data-testid^="media-entry-"]');
+  await expect(names).toHaveCount(3);
+  await expect(groups).toHaveCount(0);
+  await panel.getByTestId('media-grouping').selectOption('type');
+  await expect(groups).toHaveText(['Зображення · 2', 'Відео · 1']);
+  await panel.getByTestId('media-grouping').selectOption('month');
+  await expect(groups).toHaveText(['12.2025 · 2', '11.2023 · 1']);
+  await panel.getByTestId('media-type').selectOption('video');
+  await expect(names).toHaveCount(1);
+
+  await panel.getByTestId('media-view-library').click();
+  await expect(panel.getByTestId('media-entry-book.epub').getByRole('img')).toHaveAttribute('src', cover);
+  await panel.getByTestId('media-entry-book.epub').click();
+  await expect(panel.getByTestId('media-details')).toContainText('Шевченко');
+  await expect(panel.getByTestId('media-book-cover')).toHaveCount(0);
+  await panel.getByTestId('media-layout-table').click();
+  await expect(panel.getByTestId('media-book-cover')).toBeVisible();
+  await panel.getByTestId('media-entry-empty.pdf').click();
+  await expect(panel.getByTestId('media-details')).toContainText('У файлі немає даних про книгу');
 });

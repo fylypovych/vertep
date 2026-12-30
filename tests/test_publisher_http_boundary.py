@@ -83,7 +83,7 @@ def test_actual_claim_time_backoff_exhaustion_and_permanent_failure(monkeypatch,
     task = take()
     setup._set_publisher_transport("youtube", [httpx.Response(503 if outcome == "transient" else 400, json={"error": "controlled failure"})])
     artifacts = execute_fixture_task("publisher", task)
-    started = time.monotonic()
+    started = time.time()  # the clock of not_before; it can jump against monotonic (WSL)
     response = client.post("/api/tasks/result", json={"node_name": "pub-worker", "job_id": job.job_id,
         "task_id": task["task_id"], "success": True, "artifacts": artifacts})
     assert response.status_code == 200, response.text
@@ -93,12 +93,12 @@ def test_actual_claim_time_backoff_exhaustion_and_permanent_failure(monkeypatch,
         assert job.publish_retry_count.get("youtube", 0) == 0
         return
     retry = None
-    while time.monotonic() - started < 4:
+    while time.time() - started < 4:
         retry = take()
         if retry:
             break
         time.sleep(.04)
-    assert retry and time.monotonic() - started >= 1.4
+    assert retry and time.time() - started >= 1.4
     assert retry["task_id"] != task["task_id"]
     response = client.post("/api/tasks/result", json={"node_name": "pub-worker", "job_id": job.job_id,
         "task_id": retry["task_id"], "success": False, "error": "controlled transient exhaustion"})

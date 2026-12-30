@@ -255,6 +255,33 @@ def check_monitoring(prometheus_url: str | None = None) -> tuple[bool | None, st
     return _http_get(target, timeout=10)
 
 
+def _update_drained_worker_ready(worker: dict, now: datetime) -> bool:
+    # Only a matching system update/rollback may treat a measured, idle drain
+    # as health readiness; task dispatch continues to reject DRAINING.
+    from .first_run import default_update_state_dir
+    from .system_state import get_system_state
+    from .update_drain_readiness import active_operation, drain_idle, drained_worker_ready, read_status
+    from .version import application_version
+    from .node_registry import registered_nodes
+    from .api.system import update_readiness
+
+    if worker.get("status") != "DRAINING":
+        return False
+    system = get_system_state()
+    status = read_status(default_update_state_dir() / "status.json")
+    operation_id = active_operation(system, status)
+    if not operation_id or not drained_worker_ready(worker, system, status, application_version(), now):
+        return False
+    node = worker.get("node_id") or worker.get("node_name")
+    record = next((item for item in registered_nodes() if item.get("node_id") == node), None)
+    if (record and (record.get("revoked_at") or record.get("status") == "REVOKED"
+                    or record.get("runtime_status") not in {None, "ONLINE", "READY", "FREE"})) or (
+            os.getenv("NODE_MTLS_REQUIRED", "false").lower() == "true" and not record):
+        return False
+    return (drain_idle(update_readiness(), node, operation_id)
+            and active_operation(get_system_state(), status) == operation_id)
+
+
 def check_local_worker() -> tuple[bool, str]:
     """#442 D13: the Worker on the CORE host runs the selected modules; without its heartbeat no
     task assigned to it runs, so health is not HEALTHY (the stand reported it for 9 h)."""
@@ -266,8 +293,10 @@ def check_local_worker() -> tuple[bool, str]:
         name = local_node_id() or "local-worker"
         worker = next((item for item in store.load_workers() if item.get("node_name") == name), None)
         now = datetime.now(timezone.utc)
-        ready = bool(worker and _heartbeat_fresh(worker, now, int(os.getenv("HEARTBEAT_TIMEOUT", "45")))
-                     and worker_self_test_fresh(worker, now))
+        ready = bool(worker and (
+            (_heartbeat_fresh(worker, now, int(os.getenv("HEARTBEAT_TIMEOUT", "45")))
+             and worker_self_test_fresh(worker, now))
+            or _update_drained_worker_ready(worker, now)))
         return ready, "health_worker_ready" if ready else "health_worker_not_ready"
     except Exception:
         return False, "health_worker_not_ready"

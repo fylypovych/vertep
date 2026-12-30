@@ -271,10 +271,10 @@ export interface WebUIMigrationResult {
 
 export interface KnowledgeSource {
   source_id?: string; title: string; source_type?: string; rights_status: string;
-  quarantine_reason?: string | null; page_count?: number; linked?: boolean; file_path?: string | null;
+  quarantine_reason?: string | null; page_count?: number; linked?: boolean; file_path?: string | null; created_at?: string;
 }
 export interface KnowledgeItem {
-  item_id: string; title?: string; content?: string; status: string; provenance?: { job_id?: string } | null;
+  item_id: string; title?: string; content?: string; status: string; created_at?: string; provenance?: { job_id?: string } | null;
 }
 export interface AcquiredMemory { item_id: string; body: string; occurred_at: string; }
 /** A PDF being read into a Markdown source, or the reason it was not. */
@@ -285,6 +285,15 @@ export interface KnowledgeUploadBody {
 
 /** The Characters module acts for the owner brand given as `brand_id` (#499); it refuses changes without it. */
 const ownerBrand = (brandId?: string | null): string => brandId ? `?brand_id=${encodeURIComponent(brandId)}` : '';
+
+/** A step installed in ComfyUI: `link` inputs take another step's output, the rest are parameters. */
+export interface WorkflowStep {
+  name: string;
+  title: string;
+  category: string;
+  inputs: { name: string; type: string; link: boolean; required: boolean; default?: unknown; choices?: string[] }[];
+  outputs: string[];
+}
 
 @Injectable({ providedIn: 'root' })
 export class ResourcesApiService {
@@ -468,6 +477,9 @@ export class ResourcesApiService {
   }
 
   updateBrand = (id: string, p: BrandUpdateDTO): Observable<Brand> => this.http.put<Brand>(`${this.base.url}/brands/${this.base.enc(id)}`, p, { headers: this.h() }).pipe(catchError(this.base.handleError));
+  saveBrandLogo = (id: string, file: File | null): Observable<Brand> => (file
+    ? this.http.put<Brand>(`${this.base.url}/brands/${this.base.enc(id)}/logo`, file, { headers: this.h().set('Content-Type', file.type) })
+    : this.http.delete<Brand>(`${this.base.url}/brands/${this.base.enc(id)}/logo`, { headers: this.h() })).pipe(catchError(this.base.handleError));
   deleteBrand = (id: string): Observable<{ deleted: string }> => this.http.delete<{ deleted: string }>(`${this.base.url}/brands/${this.base.enc(id)}`, { headers: this.h() }).pipe(catchError(this.base.handleError));
   channels = (brandId: string): Observable<Channel[]> => this.http.get<Channel[]>(`${this.base.url}/brands/${this.base.enc(brandId)}/channels`, { headers: this.h() }).pipe(catchError(this.base.handleError));
   channelTypes = (): Observable<string[]> => this.http.get<string[]>(`${this.base.url}/channels/types`, { headers: this.h() }).pipe(catchError(this.base.handleError));
@@ -479,6 +491,7 @@ export class ResourcesApiService {
     map((items) => (items || []).map((item): Workflow => ({ ...item, kind: item.kind || item.type || '' })))
   );
   workflowLibrary = (): Observable<any[]> => this.http.get<any[]>(`${this.base.url}/workflows-library`, { headers: this.h() }).pipe(catchError(this.base.handleError));
+  workflowSteps = (): Observable<WorkflowStep[]> => this.http.get<WorkflowStep[]>(`${this.base.url}/workflows-library/steps`, { headers: this.h() }).pipe(catchError(this.base.handleError));
   workflowLibraryDetails = (id: string): Observable<any> => this.http.get<any>(`${this.base.url}/workflows-library/${this.base.enc(id)}`, { headers: this.h() }).pipe(catchError(this.base.handleError));
   workflowLibraryDownload = (id: string): Observable<any> => this.http.post<any>(`${this.base.url}/workflows-library/${this.base.enc(id)}/download`, {}, { headers: this.h() }).pipe(catchError(this.base.handleError));
   workflowLibraryDownloadStatus = (id: string): Observable<any> => this.http.get<any>(`${this.base.url}/workflows-library/${this.base.enc(id)}/download`, { headers: this.h() }).pipe(catchError(this.base.handleError));

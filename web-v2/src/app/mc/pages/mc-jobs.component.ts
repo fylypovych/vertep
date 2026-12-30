@@ -131,6 +131,12 @@ import { RemoteState } from '../../core/state/remote-state';
     <div *ngIf="showCreateModal" data-testid="create-job-modal" class="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
       <div role="dialog" aria-modal="true" aria-labelledby="create-job-title" class="bg-card rounded-xl border border-border p-4 sm:p-6 w-full max-w-3xl mx-3 max-h-[90dvh] flex flex-col min-w-0">
         <h3 id="create-job-title" class="text-lg font-semibold text-foreground mb-4">{{ 'Нове завдання' | t }}</h3>
+        <ol class="mb-4 flex flex-wrap gap-2 text-xs" data-testid="job-create-steps">
+          @for (step of createSteps; track step) {
+            <li class="rounded-full px-3 py-1" [attr.aria-current]="createStep === $index ? 'step' : null"
+                [class]="createStep === $index ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'">{{ $index + 1 }}. {{ step | t }}</li>
+          }
+        </ol>
         <div class="space-y-4 overflow-y-auto min-h-0 px-1">
           @if (jobResourcesLoading()) {
             <app-loading-state />
@@ -144,7 +150,7 @@ import { RemoteState } from '../../core/state/remote-state';
           @if (workflowsState.failed()) {
             <app-error-state data-testid="job-workflows-error" [message]="'Не вдалося завантажити workflow' | t" (retry)="loadWorkflows()" />
           }
-          <fieldset class="rounded-xl border border-border p-3 space-y-3">
+          <fieldset *ngIf="createStep === 0" class="rounded-xl border border-border p-3 space-y-3">
             <legend class="px-2 text-sm font-semibold">01 · {{ 'Контент' | t }}</legend>
           <div>
             <label class="block text-sm font-medium text-foreground mb-1">{{ 'Тема' | t }}</label>
@@ -173,7 +179,7 @@ import { RemoteState } from '../../core/state/remote-state';
           </div>
 
           </fieldset>
-          <fieldset class="rounded-xl border border-border p-3 space-y-3">
+          <fieldset *ngIf="createStep === 1" class="rounded-xl border border-border p-3 space-y-3">
             <legend class="px-2 text-sm font-semibold">02 · {{ 'Workflow та параметри' | t }}</legend>
           <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
@@ -209,7 +215,7 @@ import { RemoteState } from '../../core/state/remote-state';
           </div>
 
           </fieldset>
-          <fieldset class="rounded-xl border border-border p-3 space-y-3">
+          <fieldset *ngIf="createStep === 2" class="rounded-xl border border-border p-3 space-y-3">
             <legend class="px-2 text-sm font-semibold">03 · {{ 'Вихід та планування' | t }}</legend>
           <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
@@ -232,10 +238,22 @@ import { RemoteState } from '../../core/state/remote-state';
             <input type="datetime-local" [(ngModel)]="newJobDate" class="w-full px-3 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary">
           </div>
           </fieldset>
+          <dl *ngIf="createStep === 3" class="rounded-xl border border-border p-3 text-sm divide-y divide-border" data-testid="job-create-summary">
+            @for (row of createSummary(); track row.label) {
+              <div class="flex justify-between gap-4 py-2"><dt class="text-muted-foreground">{{ row.label | t }}</dt><dd class="min-w-0 text-right break-words">{{ row.value | t }}</dd></div>
+            }
+          </dl>
         </div>
         <div class="flex flex-wrap justify-end gap-2 mt-4 border-t border-border pt-3">
           <button (click)="showCreateModal = false" class="px-4 py-2 text-muted-foreground hover:text-foreground text-sm font-medium">{{ 'Скасувати' | t }}</button>
-          <button (click)="createJob()" data-testid="job-create-submit" [disabled]="creating || !jobResourcesReady()" class="px-4 py-2 bg-primary text-primary-foreground rounded-lg hover:opacity-90 text-sm font-medium disabled:opacity-50">{{ (creating ? 'Створення...' : 'Створити') | t }}</button>
+          @if (createStep > 0) {
+            <button (click)="createStep = createStep - 1" [disabled]="creating" data-testid="job-create-back" class="px-4 py-2 border border-border rounded-lg text-sm font-medium disabled:opacity-50">{{ 'Назад' | t }}</button>
+          }
+          @if (createStep < 3) {
+            <button (click)="createStep = createStep + 1" data-testid="job-create-next" [disabled]="!canGoNext" class="px-4 py-2 bg-primary text-primary-foreground rounded-lg hover:opacity-90 text-sm font-medium disabled:opacity-50">{{ 'Далі' | t }}</button>
+          } @else {
+            <button (click)="createJob()" data-testid="job-create-submit" [disabled]="creating || !jobResourcesReady()" class="px-4 py-2 bg-primary text-primary-foreground rounded-lg hover:opacity-90 text-sm font-medium disabled:opacity-50">{{ (creating ? 'Створення...' : 'Створити') | t }}</button>
+          }
         </div>
       </div>
     </div>
@@ -276,6 +294,29 @@ export class McJobsComponent implements OnInit, OnDestroy {
   };
   newJobScheduled = false;
   newJobDate = '';
+  createStep = 0;
+  readonly createSteps = ['Контент', 'Workflow та параметри', 'Вихід та планування', 'Підсумок'];
+
+  get canGoNext(): boolean {
+    if (!this.jobResourcesReady()) return false;
+    return this.createStep === 0 ? !!this.newJob.topic?.trim() : this.createStep !== 2 || !this.newJobScheduled || !!this.newJobDate;
+  }
+
+  /** What will be sent, in the words the form uses. */
+  createSummary(): { label: string; value: string }[] {
+    const name = (items: { id: string; name: string }[], id?: string) => items.find(item => item.id === id)?.name ?? 'За замовчуванням';
+    return [
+      { label: 'Тема', value: this.newJob.topic ?? '' },
+      { label: 'Персонаж', value: name(this.characters(), this.newJob.character_id) },
+      { label: 'Бренд', value: name(this.brands(), this.newJob.brand_id) },
+      { label: 'Пріоритет', value: String(this.newJob.priority || 5) },
+      { label: 'Тип завдання', value: this.newJob.task_type === 'video' ? 'Відео' : 'Зображення' },
+      { label: 'Workflow', value: this.newJob.workflow?.replace(/^workflows\//, '') || 'Без workflow' },
+      { label: 'Співвідношення сторін', value: this.newJob.aspect_ratio ?? '' },
+      { label: 'Вихідний preset', value: this.newJob.output_preset ?? '' },
+      { label: 'Дата та час', value: this.newJobScheduled ? this.newJobDate.replace('T', ' ') : 'Одразу' },
+    ];
+  }
 
   statusGroup = '';
 
@@ -378,6 +419,7 @@ export class McJobsComponent implements OnInit, OnDestroy {
     };
     this.newJobScheduled = false;
     this.newJobDate = '';
+    this.createStep = 0;
     this.showCreateModal = true;
   }
 

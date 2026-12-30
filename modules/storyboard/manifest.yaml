@@ -1,7 +1,7 @@
 schema_version: "2.0"
 name: storyboard
 module_id: storyboard
-version: "0.0.4.27"
+version: "0.0.4.28"
 kind: application
 label: Сторіборд
 core_compatibility: {min: "0.0.4.11"}
@@ -42,7 +42,7 @@ ui:
   navigation:
     - {id: storyboard, label: "Сторіборд"}
   files:
-    index.html: "01abac81af78ee5d93e7337c6bbb28552242d8b746023165544b4866b6e4f473"
+    index.html: "ddc0ebe538f6760b8255767b788588469f1e969761c12e50f0f801f942845a1b"
 permissions:
   - storyboard.read
 secret_refs: []

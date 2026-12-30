@@ -76,7 +76,11 @@ import { V3BrandsComponent } from '../../v3/pages/v3-brands.component';
             <article class="panel-page-card rounded-xl border border-border bg-card" [attr.data-testid]="tid('brand-card-' + brand.id)">
               <header class="flex flex-wrap items-start justify-between gap-3 border-b border-border p-3 md:px-4">
                 <div class="flex min-w-0 items-center gap-3">
+                  @if (brandLogo(brand); as logo) {
+                    <img [src]="logo" alt="" class="size-14 shrink-0 rounded-xl border border-border object-contain" [attr.data-testid]="tid('brand-logo-' + brand.id)">
+                  } @else {
                   <div class="flex size-14 shrink-0 items-center justify-center rounded-xl border border-border bg-accent text-lg font-bold text-foreground" aria-hidden="true">{{ brand.name.slice(0, 2).toUpperCase() }}</div>
+                  }
                   <div class="min-w-0">
                     <h3 class="break-words text-base font-semibold text-foreground">{{ brand.name }}</h3>
                     <p class="break-all font-mono text-xs text-muted-foreground">{{ brand.id }}</p>
@@ -195,6 +199,22 @@ import { V3BrandsComponent } from '../../v3/pages/v3-brands.component';
               {{ (editingBrand() ? 'Редагувати бренд' : 'Новий бренд') | t }}
             </h3>
             <div class="space-y-4">
+              @if (editingBrand()) {
+                <div class="flex flex-wrap items-center gap-3">
+                  @if (brandLogo(editingBrand()); as logo) {
+                    <img [src]="logo" [alt]="'Зображення бренду' | t" class="size-14 rounded-xl border border-border object-contain">
+                  }
+                  <div class="min-w-0">
+                    <label for="mc-brand-logo" class="block text-xs font-semibold uppercase tracking-wide mb-1.5 text-muted-foreground">{{ 'Зображення бренду' | t }}</label>
+                    <input #logoFile id="mc-brand-logo" type="file" accept="image/png,image/jpeg,image/webp" class="mc-brand-input" data-testid="brand-logo-input"
+                           [disabled]="saving()" (change)="pickLogo(logoFile)">
+                    <p class="mt-1 text-xs text-muted-foreground">{{ 'PNG, JPEG або WebP до 2 МБ' | t }}</p>
+                  </div>
+                  @if (brandLogo(editingBrand())) {
+                    <button type="button" class="mc-brand-danger" [disabled]="saving()" (click)="saveLogo(null)">{{ 'Прибрати зображення' | t }}</button>
+                  }
+                </div>
+              }
               <div>
                 <label for="mc-brand-id" class="block text-xs font-semibold uppercase tracking-wide mb-1.5 text-muted-foreground">ID</label>
                 <input id="mc-brand-id" [(ngModel)]="editorForm.id" [disabled]="!!editingBrand()" class="mc-brand-input font-mono" placeholder="{{ 'наприклад, my_brand' | t }}">

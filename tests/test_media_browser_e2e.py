@@ -273,6 +273,8 @@ def test_browser_job_creation_and_script_review_are_persisted(core, browser):
     expect(modal).to_be_visible()
     modal.get_by_test_id("job-topic-input").fill("Browser created job")
     modal.get_by_test_id("job-character-select").select_option(core["character_id"])
+    for _ in range(3):
+        modal.get_by_test_id("job-create-next").click()
     with page.expect_response(
             lambda response: response.request.method == "POST"
             and response.url.endswith("/api/jobs")) as created:
@@ -525,8 +527,10 @@ def test_photo_post_import_uses_real_api_and_schedules_hundred(tmp_path, monkeyp
         if path.startswith(base):
             result = api.request(req.method, url.raw_path.decode(), content=req.post_data_buffer,
                                  headers={k: v for k, v in req.headers.items() if k == "content-type"})
-            replies[path] = result.json()
-            return route.fulfill(status=result.status_code, content_type="application/json", body=result.content)
+            content_type = result.headers["content-type"]
+            if content_type.startswith("application/json"):  # the list also loads the photos themselves
+                replies[path] = result.json()
+            return route.fulfill(status=result.status_code, content_type=content_type, body=result.content)
         if path.startswith("/api/"):
             payload = {
                 "/api/session": {"authenticated": True, "username": "admin", "user": "admin", "role": "admin"},

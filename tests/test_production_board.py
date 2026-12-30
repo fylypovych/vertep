@@ -366,3 +366,22 @@ def test_studio_deduplicates_legacy_workflow_and_preserves_owned_dag(harness, mo
     task = response["jobs"][1]["tasks"][0]
     assert task["status"] == "UNKNOWN" and task["worker"] is None
     assert (task["dependencies"], task["attempt"], task["version"]) == (["prepare"], 2, 3)
+
+
+def test_card_names_a_preview_frame_and_never_an_uploaded_input(harness):
+    from core.models import ArtifactRecord, StoryboardScene, StoryboardVersion
+    client, store = harness
+    def image(name, kind="image"):
+        return ArtifactRecord(artifact_id=name, kind=kind, path=name, filename=name, mime_type="image/png",
+                              size=1, sha256="0" * 64, created_at="2026-12-30T00:00:00+00:00")
+    a = job("A", "Кадр", "brand-a")
+    a.artifacts = [image("old"), image("new"), image("reference", "input")]
+    b = job("B", "Лише референс", "brand-a")
+    b.artifacts = [image("reference", "input")]
+    store.jobs = {"A": a, "B": b}
+    cards = lambda: {card["job_id"]: card.get("preview_artifact_id") for card in lanes(read(client))["planned"]["cards"]}
+    assert cards() == {"A": "new", "B": None}
+    scene = lambda index, artifact: StoryboardScene(index=index, prompt="p", video_prompt="v", voiceover="", duration=5, image_artifact_id=artifact)
+    a.storyboards = [StoryboardVersion(version=1, status="approved", title="t", description="", hashtags=[], scenes=[scene(1, None), scene(2, "frame")])]
+    a.active_storyboard_version = 1
+    assert cards()["A"] == "frame"

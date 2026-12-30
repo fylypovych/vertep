@@ -100,7 +100,7 @@ def test_remote_snapshot_has_parts_and_receipt_and_restores_without_local_copy(r
     challenge = client.post(f"/snapshots/{sid}/restore")
     assert challenge.status_code == 200, challenge.text
     restored = client.post(f"/snapshots/{sid}/restore/confirm",
-                           params={"token": challenge.json()["confirmation_token"]})
+                           json={"token": challenge.json()["confirmation_token"]})
     assert restored.status_code == 200, restored.text
     assert restored.json()["status"] == "done"
     assert (config / "settings.txt").read_text(encoding="utf-8") == "approved config"

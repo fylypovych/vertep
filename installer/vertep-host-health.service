@@ -7,6 +7,7 @@ Type=oneshot
 WorkingDirectory=@VERTEP_ROOT@
 Environment=VERTEP_ROOT=@VERTEP_ROOT@
 EnvironmentFile=-@VERTEP_ROOT@/.env
+ExecStartPre=@VERTEP_ROOT@/scripts/host-launcher.py --check @VERTEP_ROOT@
 ExecStart=/usr/bin/python3 @VERTEP_ROOT@/scripts/host-health.py
 TimeoutStartSec=50
 UMask=0077

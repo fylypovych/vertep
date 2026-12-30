@@ -1,8 +1,10 @@
-import { Component, ChangeDetectionStrategy, computed } from '@angular/core';
+import { Component, ChangeDetectionStrategy, computed, inject, signal } from '@angular/core';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { CommonModule } from '@angular/common';
 import { RouterModule } from '@angular/router';
 import { VertepDatePipe } from '../../shared/vertep-date.pipe';
+import { OperationsApiService } from '../../core/api/operations.api';
+import { Alert } from '../../core/models';
 import { WorkerDetailController } from '../../worker-detail/worker-detail.controller';
 
 @Component({
@@ -90,7 +92,7 @@ import { WorkerDetailController } from '../../worker-detail/worker-detail.contro
                 <div><dt class="text-muted-foreground">{{ 'CPU навантаження' | t }}</dt><dd>{{ percent(node()!.cpu_load) }}</dd></div>
                 <div><dt class="text-muted-foreground">{{ 'GPU навантаження' | t }}</dt><dd>{{ percent(node()!.gpu_load) }}</dd></div>
                 <div><dt class="text-muted-foreground">{{ 'Температура' | t }}</dt><dd>{{ node()!.temperature != null ? (node()!.temperature + '°C') : '—' }}</dd></div>
-                <div><dt class="text-muted-foreground">RAM</dt><dd>{{ node()!.ram_mb ? (node()!.ram_mb + ' MB') : '—' }}</dd></div>
+                <div><dt class="text-muted-foreground">{{ 'RAM вільно' | t }}</dt><dd>{{ node()!.ram_mb ? (node()!.ram_mb + ' MB') : '—' }}</dd></div>
                 <div><dt class="text-muted-foreground">{{ 'Диск вільно' | t }}</dt><dd>{{ node()!.disk_free_mb ? (node()!.disk_free_mb + ' MB') : '—' }}</dd></div>
                 <div><dt class="text-muted-foreground">{{ 'Поточна задача' | t }}</dt><dd>{{ node()!.current_task || '—' }}</dd></div>
                 <div><dt class="text-muted-foreground">{{ 'Поточний job' | t }}</dt><dd>{{ node()!.current_job || '—' }}</dd></div>
@@ -183,6 +185,18 @@ import { WorkerDetailController } from '../../worker-detail/worker-detail.contro
               </button>
             </div>
 
+            <div id="node-alerts" tabindex="-1" class="bg-card rounded-xl border border-border p-3 md:p-4 scroll-mt-24" data-testid="node-alerts">
+              <h3 class="text-sm font-medium text-muted-foreground mb-3">{{ 'Алерти вузла' | t }}</h3>
+              @for (alert of alerts(); track alert.id || (alert.type + alert.created_at)) {
+                <div class="border-b border-border py-2 text-sm last:border-0">
+                  <p class="break-words">{{ alert.message || alert.type }}</p>
+                  <p class="text-xs text-muted-foreground">{{ alert.severity }}@if (alert.created_at) { · {{ alert.created_at | vertepDate }} }</p>
+                </div>
+              } @empty {
+                <p class="text-sm text-muted-foreground">{{ (alerts() ? 'Активних алертів немає' : 'Немає даних') | t }}</p>
+              }
+            </div>
+
             <div id="node-update" tabindex="-1" class="bg-card rounded-xl border border-border p-3 md:p-4 scroll-mt-24">
               <h3 class="text-sm font-medium text-muted-foreground mb-3">{{ 'Стан оновлення' | t }}</h3>
               @let state = node()?.update_state;
@@ -212,8 +226,16 @@ export class McWorkerDetailComponent extends WorkerDetailController {
   readonly sections = [
     {id:'node-overview',label:'Огляд'}, {id:'node-certificates',label:'Сертифікати'},
     {id:'node-backends',label:'Движки можливостей'}, {id:'node-selftest',label:'Самодіагностика'},
-    {id:'node-update',label:'Стан оновлення'},
+    {id:'node-alerts',label:'Алерти'}, {id:'node-update',label:'Стан оновлення'},
   ];
+  private readonly allAlerts = signal<Alert[] | null>(null);
+  readonly alerts = computed(() => this.allAlerts()?.filter(alert =>
+    alert.node_name === this.node()?.node_name && !alert.resolved_at && alert.state !== 'resolved') ?? null);
+  private readonly operationsApi = inject(OperationsApiService);
+  override ngOnInit(): void {
+    super.ngOnInit();
+    this.operationsApi.alerts().subscribe({ next: alerts => this.allAlerts.set(alerts), error: () => this.allAlerts.set(null) });
+  }
   goSection(id: string): void {
     const element = document.getElementById(id);
     element?.focus({preventScroll:true});

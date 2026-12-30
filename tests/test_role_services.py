@@ -12,7 +12,7 @@ def _restore(client, snapshot_id):
     first = client.post(f"/snapshots/{snapshot_id}/restore")
     assert first.status_code == 200
     token = first.json()["confirmation_token"]
-    return client.post(f"/snapshots/{snapshot_id}/restore/confirm", params={"token": token})
+    return client.post(f"/snapshots/{snapshot_id}/restore/confirm", json={"token": token})
 
 
 def test_tts_service_returns_valid_wav(monkeypatch, tmp_path):

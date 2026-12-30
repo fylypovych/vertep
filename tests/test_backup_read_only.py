@@ -99,7 +99,7 @@ def test_sealed_secret_store_survives_snapshot_and_restore(monkeypatch, tmp_path
         challenge = client.post(f"/snapshots/{receipt['snapshot_id']}/restore").json()
         assert challenge["status"] == "confirmation_required"
         response = client.post(f"/snapshots/{receipt['snapshot_id']}/restore/confirm",
-                               params={"token": challenge["confirmation_token"]})
+                               json={"token": challenge["confirmation_token"]})
         assert response.status_code == 200, response.text
 
     assert (restored / "secret-store.key").is_file()

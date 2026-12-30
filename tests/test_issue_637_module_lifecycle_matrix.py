@@ -211,7 +211,7 @@ def test_real_tests_history_survives_module_cycle_and_full_backup(tmp_path, monk
     assert not audit_file.exists()
     assert storage.get_test_run(run.test_run_id) is None
     token = client.post(f"/snapshots/{snapshot_id}/restore").json()["confirmation_token"]
-    restored = client.post(f"/snapshots/{snapshot_id}/restore/confirm", params={"token": token})
+    restored = client.post(f"/snapshots/{snapshot_id}/restore/confirm", json={"token": token})
     assert restored.status_code == 200, restored.text
     assert storage.get_test_run(run.test_run_id) == expected
     assert audit_file.read_bytes() == before

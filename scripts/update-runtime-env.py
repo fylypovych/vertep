@@ -69,15 +69,7 @@ def sync_host_worker(root: Path, release: Path) -> None:
         destination = target / path.name
         if not destination.is_symlink() and destination.exists() and destination.samefile(path):
             continue
-        with tempfile.NamedTemporaryFile(dir=target, prefix=".host-worker-", delete=False) as output:
-            temporary = Path(output.name)
-            try:
-                output.write(path.read_bytes())
-                output.flush()
-                os.fchmod(output.fileno(), 0o640)
-                os.replace(temporary, destination)
-            finally:
-                temporary.unlink(missing_ok=True)
+        _write_host_file(destination, path.read_bytes())
 
 
 
@@ -193,6 +185,12 @@ def _write_host_file(target: Path, data: bytes, mode: int = 0o640) -> None:
             and stat.S_IMODE(target.stat().st_mode) == mode):
         return
     target.parent.mkdir(parents=True, exist_ok=True)
+    # The directory may have just been created; persist the parent entry.
+    parent_fd = os.open(target.parent.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(parent_fd)
+    finally:
+        os.close(parent_fd)
     with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".deployment-sync-", delete=False) as output:
         temporary = Path(output.name)
         try:
@@ -349,6 +347,29 @@ def sync_active_host_worker(root_env: Path, manifest_path: Path, version: str) -
             if prior.parent != root.resolve() / "releases" or prior == release:
                 raise ValueError("invalid previous release for deployment catalog")
             preserve_deployment_catalog(root, prior)
+    guard_entry = manifest.get("files", {}).get("scripts/host-launcher.py")
+    if guard_entry is not None:
+        # This executable is new in this release. Authenticate it against the
+        # upstream-verified manifest before executing it, then independently
+        # recheck the signature and all host inputs before publishing.
+        import importlib.util
+        guard = release / "scripts/host-launcher.py"
+        data = guard.read_bytes()
+        if (guard.is_symlink() or guard_entry.get("size") != len(data)
+                or guard_entry.get("sha256") != hashlib.sha256(data).hexdigest()):
+            raise ValueError("incoming host launcher does not match signed release")
+        spec = importlib.util.spec_from_file_location("host_launcher", guard)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        # Install the independent CLI before an old launcher reaches its
+        # in-place sync. A later torn write to flat scripts is then diagnosed.
+        module.host_inventory(root, release)
+        _write_host_file(root / "scripts/host-launcher.py", data, mode=0o750)
+        module.install_cli_link(root)
+        # Old launchers still copy the flat scripts in place after this call.
+        # Publish signed recovery units first so a reboot never starts those
+        # corrupted files without an independent repair check.
+        module.install_boot_preflights(root, release)
     sync_host_worker(root, release)
     # The .39 launcher installs the incoming host scripts only AFTER containers
     # restart. Make its rollback entry point catalog-aware before replacing
@@ -414,10 +435,7 @@ def update(root_env: Path, manifest_path: Path, version: str) -> None:
     output.extend(f"{key}={value}" for key, value in updates.items() if key not in seen)
     sync_active_host_worker(root_env, manifest_path, version)
     mode = stat.S_IMODE(root_env.stat().st_mode)
-    temporary = root_env.with_name(f".{root_env.name}.{os.getpid()}.tmp")
-    temporary.write_text("\n".join(output) + "\n", encoding="utf-8")
-    os.chmod(temporary, mode)
-    temporary.replace(root_env)
+    _write_host_file(root_env, ("\n".join(output) + "\n").encode("utf-8"), mode=mode)
 
 
 def main() -> None:
@@ -437,6 +455,13 @@ def main() -> None:
         sync_host_storage_layout(*args.sync_host_worker)
         sync_deployment_catalog(*args.sync_host_worker)
         sync_host_worker(*args.sync_host_worker)
+        root, release = args.sync_host_worker
+        guard = root / "scripts/host-launcher.py"
+        if guard.is_file() and not guard.is_symlink():
+            # The older launcher reaches this command after the containers
+            # restart. Keep its previously running host code intact until this
+            # point, then publish the whole coherent mirror durably.
+            subprocess.run([sys.executable, str(guard), "--sync", str(root), str(release)], check=True)
         return
     if sys.argv[1:2] == ["--preserve-deployment-catalog"]:
         parser = argparse.ArgumentParser()

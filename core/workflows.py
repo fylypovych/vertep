@@ -128,6 +128,11 @@ def validate_workflow(workflow: dict, meta: dict | None = None) -> Dict[str, Any
             schema_info["node_types"].append(class_type)
         if not isinstance(node.get("inputs", {}), dict):
             errors.append(f"Node {node_id} inputs must be an object")
+        elif isinstance(class_type, str):
+            for name, value in node.get("inputs", {}).items():
+                if (isinstance(value, list) and len(value) == 2 and isinstance(value[0], str)
+                        and type(value[1]) is int and value[0] not in workflow):
+                    errors.append(f"Node {node_id} input {name} refers to a missing node {value[0]}")
         if "meta" in node and isinstance(node["meta"], dict):
             if "title" in node["meta"]:
                 pass

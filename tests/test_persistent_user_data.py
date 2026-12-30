@@ -148,7 +148,7 @@ def test_backup_covers_storage_and_restore(monkeypatch, tmp_path):
         first = client.post(f"/snapshots/{snapshot_id}/restore")
         assert first.status_code == 200
         token = first.json()["confirmation_token"]
-        return client.post(f"/snapshots/{snapshot_id}/restore/confirm", params={"token": token})
+        return client.post(f"/snapshots/{snapshot_id}/restore/confirm", json={"token": token})
     
     config = tmp_path / "config"
     storage = tmp_path / "storage"

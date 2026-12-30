@@ -15,12 +15,13 @@ import { statusLabel } from '../../core/presentation';
 
 import { PublishedController } from '../../published/published.controller';
 
+import { JobThumbnailComponent, jobPreview } from '../../shared/job-thumbnail.component';
 import { PhotoPostsComponent } from '../../published/photo-posts.component';
 
 @Component({
   selector: 'app-mc-published',
   standalone: true,
-  imports: [PhotoPostsComponent, TPipe, CommonModule, FormsModule, RouterModule, VertepDatePipe, EmptyStateComponent, LoadingStateComponent, ErrorStateComponent],
+  imports: [JobThumbnailComponent, PhotoPostsComponent, TPipe, CommonModule, FormsModule, RouterModule, VertepDatePipe, EmptyStateComponent, LoadingStateComponent, ErrorStateComponent],
   template: `
     <div class="panel-page space-y-6" data-testid="published-page">
       <div class="panel-page-heading flex items-center justify-between">
@@ -49,60 +50,63 @@ import { PhotoPostsComponent } from '../../published/photo-posts.component';
       } @else if (filteredJobs().length === 0) {
         <app-empty-state message="Немає опублікованих матеріалів" />
       } @else {
-        <div class="space-y-3">
-          @for (job of filteredJobs(); track job.job_id) {
-            <div class="bg-card rounded-xl border border-border p-4">
-              <div class="flex flex-wrap items-start justify-between gap-2 mb-3">
-                <div>
-                  <p class="text-sm font-medium text-foreground">{{ job.topic }}</p>
-                  <p class="text-xs text-muted-foreground">ID: {{ job.job_id }} · {{ job.created_at | vertepDate }}</p>
-                </div>
-                <span class="px-2 py-0.5 rounded-full text-xs font-medium bg-accent text-success">
-                  {{ (jobStatusLabel(job.status)) | t }}
-                </span>
-              </div>
-
-              <div class="space-y-2">
-                @for (result of publicationResults(job); track result.channel) {
-                  <div class="bg-secondary rounded-lg p-3 flex flex-wrap items-center justify-between gap-2 min-w-0">
-                    <div>
-                      <span class="text-sm font-medium text-foreground">{{ (channelLabel(result.channel)) | t }}</span>
-                      @if (result.url) {
-                        <a [href]="result.url" target="_blank" rel="noopener noreferrer" class="text-xs text-primary hover:underline ml-2 break-all">{{ result.url }}</a>
-                      }
-                      @if (result.error) {
-                        <p class="text-xs text-destructive mt-0.5">{{ result.error }}</p>
-                      }
+        <div class="overflow-x-auto rounded-xl border border-border bg-card">
+          <table class="w-full min-w-[44rem] text-left text-sm" data-testid="published-table">
+            <thead class="border-b border-border text-xs text-muted-foreground">
+              <tr>
+                <th scope="col" class="px-4 py-3 font-medium">{{ 'Матеріал' | t }}</th>
+                <th scope="col" class="px-4 py-3 font-medium">{{ 'Дата' | t }}</th>
+                <th scope="col" class="px-4 py-3 font-medium">{{ 'Канали' | t }}</th>
+                <th scope="col" class="px-4 py-3 font-medium">{{ 'Статус' | t }}</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-border">
+              @for (job of filteredJobs(); track job.job_id) {
+                <tr class="align-top" data-testid="published-row">
+                  <td class="px-4 py-3">
+                    <div class="flex min-w-0 gap-3">
+                      <app-job-thumbnail class="w-24 shrink-0" [jobId]="job.job_id" [artifactId]="preview(job)" />
+                      <div class="min-w-0">
+                        <p class="break-words font-medium text-foreground">{{ job.topic }}</p>
+                        <p class="text-xs text-muted-foreground">{{ job.job_id }}</p>
+                        <a [routerLink]="[routePrefix + '/jobs', job.job_id]" class="text-xs font-medium text-primary hover:underline">{{ 'Відкрити завдання' | t }}</a>
+                      </div>
                     </div>
-                    <div class="flex items-center gap-2">
-                      <span class="px-2 py-1 rounded-full text-xs font-medium"
-                            [class.bg-accent]="result.status === 'PUBLISHED'"
-                            [class.text-success]="result.status === 'PUBLISHED'"
-                            [class.bg-destructive/10]="result.status === 'FAILED' || result.status === 'NOT_CONFIGURED'"
-                            [class.text-destructive]="result.status === 'FAILED' || result.status === 'NOT_CONFIGURED'"
-                            [class.bg-accent]="result.status !== 'PUBLISHED' && result.status !== 'FAILED' && result.status !== 'NOT_CONFIGURED'"
-                            [class.text-warning]="result.status !== 'PUBLISHED' && result.status !== 'FAILED' && result.status !== 'NOT_CONFIGURED'">
-                        {{ (result.status) | t }}
-                      </span>
-                      @if (result.status === 'FAILED') {
-                        <button (click)="retryChannel(job, result.channel)" [disabled]="retrying() === job.job_id + '-' + result.channel" class="text-xs px-2 py-1 bg-warning text-primary-foreground rounded hover:opacity-90 disabled:opacity-50">
-                          {{ (retrying() === job.job_id + '-' + result.channel ? '...' : 'Повторити') | t }}
-                        </button>
+                  </td>
+                  <td class="whitespace-nowrap px-4 py-3 text-xs text-muted-foreground">{{ publishedAt(job) | vertepDate }}</td>
+                  <td class="px-4 py-3">
+                    <ul class="space-y-2">
+                      @for (result of publicationResults(job); track result.channel) {
+                        <li>
+                          <span class="font-medium">{{ channelLabel(result.channel) | t }}</span>
+                          <span class="ml-2 rounded-full bg-accent px-2 py-0.5 text-xs" [class]="resultClass(result.status)">{{ result.status | t }}</span>
+                          @if (result.url) { <a [href]="result.url" target="_blank" rel="noopener noreferrer" class="block break-all text-xs text-primary hover:underline">{{ result.url }}</a> }
+                          @if (result.error) { <p class="break-words text-xs text-destructive">{{ result.error }}</p> }
+                          @if (result.status === 'FAILED') {
+                            <button type="button" (click)="retryChannel(job, result.channel)" [disabled]="retrying() === job.job_id + '-' + result.channel" class="mt-1 rounded bg-warning px-2 py-1 text-xs text-primary-foreground hover:opacity-90 disabled:opacity-50">{{ (retrying() === job.job_id + '-' + result.channel ? '...' : 'Повторити') | t }}</button>
+                          }
+                        </li>
                       }
-                    </div>
-                  </div>
-                }
-              </div>
-
-              <div class="mt-3">
-                <a [routerLink]="[routePrefix + '/jobs', job.job_id]" class="text-xs text-primary hover:underline font-medium">{{ 'Відкрити завдання' | t }}</a>
-              </div>
-            </div>
-          }
+                    </ul>
+                  </td>
+                  <td class="px-4 py-3"><span class="whitespace-nowrap rounded-full bg-accent px-2 py-0.5 text-xs font-medium text-success">{{ jobStatusLabel(job.status) | t }}</span></td>
+                </tr>
+              }
+            </tbody>
+          </table>
         </div>
       }
     </div>
   `,
 })
 export class McPublishedComponent extends PublishedController {
-  protected photoPanelOpened = false;}
+  protected photoPanelOpened = false;
+  protected readonly preview = jobPreview;
+  /** When the job became published; a job that has not finished shows when it was created. */
+  protected publishedAt(job: Job): string {
+    return [...(job.event_log ?? [])].reverse().find(event => event.state === 'PUBLISHED')?.timestamp ?? job.created_at;
+  }
+  protected resultClass(status: string): string {
+    return status === 'PUBLISHED' ? 'text-success' : status === 'FAILED' || status === 'NOT_CONFIGURED' ? 'text-destructive' : 'text-warning';
+  }
+}

@@ -1,8 +1,11 @@
 """Characters, Brands and Channels routes for the Vertep CORE web application."""
+import base64
 import uuid
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
+from PIL import Image
+from starlette.concurrency import run_in_threadpool
 
 from ..configuration import BrandConfig, SAFE_ID
 from ..module.navigation import require_module
@@ -134,6 +137,44 @@ def put_brand(brand_id: str, config: BrandConfig):
     if brand_id != config.id:
         raise HTTPException(400, "Brand ID cannot be changed")
     return _brand_call(update_brand, brand_id, config.model_dump())
+
+
+def _save_brand_logo(brand_id: str, logo: str | None) -> dict:
+    from ..brand_store import get_brand, update_brand
+    if not SAFE_ID.fullmatch(brand_id):
+        raise HTTPException(400, "Invalid brand ID")
+    brand = _brand_call(get_brand, brand_id)
+    if not brand:
+        raise HTTPException(404, "Brand not found")
+    metadata = {key: value for key, value in (brand.get("metadata") or {}).items() if key != "logo"}
+    if logo:
+        metadata["logo"] = logo
+    return _brand_call(update_brand, brand_id, {"metadata": metadata})
+
+
+@router.put("/api/brands/{brand_id}/logo", dependencies=[require_module("brands")])
+async def put_brand_logo(brand_id: str, request: Request):
+    """The picture is cleaned and reduced like a profile avatar; the Brands module owns it."""
+    from .auth import _AVATAR_MAX_BYTES, _AVATAR_MIME_FORMATS, _normalize_avatar
+    expected = _AVATAR_MIME_FORMATS.get(request.headers.get("content-type", "").split(";", 1)[0].strip().lower())
+    if not expected:
+        raise HTTPException(415, "Зображення бренду має бути PNG, JPEG або WebP")
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > _AVATAR_MAX_BYTES:
+            raise HTTPException(413, "Зображення бренду має бути не більше 2 МБ")
+        data.extend(chunk)
+    try:
+        png = await run_in_threadpool(_normalize_avatar, bytes(data), expected)
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as error:
+        raise HTTPException(422, "Не вдалося прочитати зображення бренду") from error
+    logo = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+    return await run_in_threadpool(_save_brand_logo, brand_id, logo)
+
+
+@router.delete("/api/brands/{brand_id}/logo", dependencies=[require_module("brands")])
+def delete_brand_logo(brand_id: str):
+    return _save_brand_logo(brand_id, None)
 
 
 @router.delete("/api/brands/{brand_id}", dependencies=[require_module("brands")])

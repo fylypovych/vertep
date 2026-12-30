@@ -15,6 +15,38 @@ from adapters.providers import provider_matrix
 
 router = APIRouter()
 
+#: slot backend -> (endpoint env, its default, model env, its default, key envs)
+_CONNECTIONS = {
+    "ollama": ("OLLAMA_URL", "http://localhost:11434", "OLLAMA_MODEL", "llama3.2", ()),
+    "openai": ("OPENAI_BASE_URL", "https://api.openai.com/v1", "OPENAI_MODEL", "gpt-4o-mini",
+               ("OPENAI_API_KEY", "LLM_API_KEY")),
+    "piper": ("PIPER_URL", "", "PIPER_MODEL", "", ()),
+    "kokoro": ("KOKORO_URL", "", "KOKORO_MODEL", "kokoro", ("KOKORO_API_KEY",)),
+    "espeak-ng": ("TTS_URL", "", "", "", ()),
+    "faster-whisper": ("STT_URL", "", "STT_MODEL", "", ()),
+    "musetalk": ("MUSETALK_URL", "", "", "", ()),
+    "vertep-worker": ("COMFYUI_URL", "", "COMFYUI_CHECKPOINT", "", ()),
+    "comfyui-distributed": ("COMFYUI_DISTRIBUTED_URL", "", "COMFYUI_CHECKPOINT", "",
+                            ("COMFYUI_DISTRIBUTED_TOKEN",)),
+}
+
+
+def _connection(backend: str) -> dict | None:
+    """Address, model and key presence of a backend; the key itself never leaves CORE."""
+    from ..engine_config import _url_identity
+
+    if backend not in _CONNECTIONS:
+        return None
+    url_env, url_default, model_env, model_default, key_envs = _CONNECTIONS[backend]
+    return {
+        # Only scheme, host and port: a URL can carry credentials.
+        "endpoint": _url_identity(os.getenv(url_env) or (os.getenv("TTS_URL") if backend == "piper" else "")
+                                  or url_default) or None,
+        "model": (os.getenv(model_env) or model_default or None) if model_env else None,
+        "key_required": bool(key_envs),
+        "key_set": any(os.getenv(name) for name in key_envs),
+    }
+
 
 @router.get("/api/settings/providers")
 def provider_backends(probe: bool = False, refresh: bool = False):
@@ -45,6 +77,8 @@ def provider_backends(probe: bool = False, refresh: bool = False):
             "configured": current.get("previous_configured"),
             "activation_status": current["status"],
         }
+    for entry in matrix.values():
+        entry["connection"] = _connection(str(entry.get("backend") or ""))
     acks = worker_provider_acks()
     activation: dict[str, dict] = {}
     for slot in matrix:

@@ -432,9 +432,9 @@ def _moderator_may_change(request, brands) -> bool:
         return False
     if path in {"/api/files/upload", "/api/files/mkdir", "/api/files/delete", "/api/files/rename"}:
         return True  # file manager rechecks each exact path and brand
-    if path in {"/api/publisher/photo-posts/import/preview", "/api/publisher/photo-posts/import/commit",
+    if path in {"/api/publisher/photo-posts", "/api/publisher/photo-posts/import/preview", "/api/publisher/photo-posts/import/commit",
                 "/api/publisher/photo-posts/approve", "/api/publisher/photo-posts/schedule"} or re.fullmatch(
-                    r"/api/publisher/photo-posts/[0-9a-f]{64}/(cancel|retry)", path):
+                    r"/api/publisher/photo-posts/[0-9a-f]{64}/(cancel|retry|photo)", path):
         return True  # each endpoint checks the brand and binds the exact draft
     if re.fullmatch(r"/api/characters/[^/]+/knowledge/upload(-pdf)?", path):
         return True  # the brand is checked in the endpoint

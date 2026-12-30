@@ -105,6 +105,18 @@ class PhotoSchedule(PhotoPostStore):
                     "ON CONFLICT(brand_id,post_id) DO NOTHING", (*key, actor, timestamp),
                 )
 
+    def replace_photo(self, brand_id: str, post_id: str, filename: str, photo: bytes) -> None:
+        """Only a draft nobody has approved or planned may change; approved content stays as it was seen."""
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            key = (brand_id, post_id)
+            if not self.draft_exists(db, *key):
+                raise PhotoScheduleError("draft_not_found")
+            if (db.execute("SELECT 1 FROM photo_approvals WHERE brand_id=? AND post_id=?", key).fetchone()
+                    or db.execute("SELECT 1 FROM photo_plans WHERE brand_id=? AND post_id=? AND cancelled=0", key).fetchone()):
+                raise PhotoScheduleError("photo_already_approved_or_planned")
+            db.execute("UPDATE photo_drafts SET photo=?, filename=? WHERE brand_id=? AND id=?", (photo, filename, *key))
+
     def schedule(self, brand_id: str, post_ids: list[str], destinations: list[Destination],
                  scheduled_at: datetime, now: datetime, *, approval_required: bool = True) -> None:
         """Atomic batch scheduling. The caller must enforce brand policy and exact credentials."""

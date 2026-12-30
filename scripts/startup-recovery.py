@@ -368,8 +368,26 @@ def main(argv: list[str] | None = None) -> int:
     # CONFIG_ROOT in .env is the path inside the containers; this runs on the host.
     state_dir = root / "config" / "update"
     print(f"{now()} STARTUP-RECOVERY: checking system state", file=sys.stderr)
+    from core.update_lease import UpdateRunnerBusy, update_runner_lock
+    try:
+        with update_runner_lock(state_dir):
+            return _recover_startup(root, state_dir)
+    except UpdateRunnerBusy:
+        # An active update runner owns recovery; do not normalize its
+        # operating state or report a failed startup service on contention.
+        print(f"{now()} STARTUP-RECOVERY: deferred to active update runner", file=sys.stderr)
+        return 0
+
+
+def _recover_startup(root: Path, state_dir: Path) -> int:
     rolled_back = recover_interrupted_update(root, state_dir)
-    restore_system_state(root, state_dir)
+    try:
+        record = json.loads((state_dir / "apply-transaction.json").read_text(encoding="utf-8"))
+        failed_rollback = isinstance(record, dict) and bool(record.get("rollback_failed"))
+    except (OSError, ValueError):
+        failed_rollback = False
+    if not failed_rollback:
+        restore_system_state(root, state_dir)
     output = restart_containers(root)
     print(f"{now()} STARTUP-RECOVERY: {output}", file=sys.stderr)
     recovery_failed = output.startswith("ERROR")
@@ -383,7 +401,7 @@ def main(argv: list[str] | None = None) -> int:
     if recovery_failed:
         return 1
     reconcile_database_state(state_dir)
-    return 0
+    return 1 if failed_rollback else 0
 
 
 if __name__ == "__main__":

@@ -3,6 +3,10 @@ import { AfterViewInit, ChangeDetectionStrategy, Component, ElementRef, inject, 
 import { Subscription } from 'rxjs';
 import { BACKGROUND_REQUEST } from '../../core/interceptors/auth.interceptor';
 
+/** Documents whose cover CORE can read. */
+export const BOOK_FILE = /\.(pdf|epub|docx|odt|pptx|xlsx)$/i;
+export interface BookInfo { title?: string; author?: string; publisher?: string; language?: string; year?: string; pages?: string; cover?: string; }
+
 /** Same limit as the on-demand preview; larger images keep the extension tile. */
 // shortcut: the original image is the thumbnail, add server-side resizing if big folders load slowly.
 const THUMBNAIL_LIMIT = 25 * 1024 * 1024;
@@ -56,6 +60,13 @@ export class MediaThumbnailComponent implements AfterViewInit, OnChanges, OnDest
   }
 
   load(): void {
+    if (BOOK_FILE.test(this.name)) {
+      this.request = this.http.get<BookInfo>('/api/files/book', {
+        params: { scope: this.scope, path: this.path },
+        context: new HttpContext().set(BACKGROUND_REQUEST, true),
+      }).subscribe({ next: book => this.url.set(book.cover ?? null), error: () => { /* keep extension tile */ } });
+      return;
+    }
     // Only browser-safe raster images; no arbitrary document/SVG embedding.
     if (!/^image\/(jpeg|png|webp|gif|avif)$/.test(this.mime) || this.bytes > THUMBNAIL_LIMIT) return;
     this.request = this.http.get('/api/files/download', {

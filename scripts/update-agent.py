@@ -21,6 +21,7 @@ from urllib.request import Request, urlopen
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from core.logging_config import secret_redact  # noqa: E402
+from core.update_drain_readiness import legacy_drained_health_ready, read_status  # noqa: E402
 
 
 def now() -> str:
@@ -464,7 +465,9 @@ def _apply_transaction(state_dir: Path) -> dict | None:
         record = json.loads(marker.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    if not isinstance(record, dict) or record.get("phase") != "APPLY":
+    if not isinstance(record, dict) or record.get("phase") not in {"APPLY", "ROLLBACK_FAILED"}:
+        return None
+    if record.get("phase") == "ROLLBACK_FAILED" and not record.get("rollback_failed"):
         return None
     if not re.fullmatch(r"[a-f0-9]{32}", str(record.get("request_id", ""))):
         return None
@@ -482,65 +485,150 @@ def _verify_apply_snapshot(root: Path, state_dir: Path, lease, record: dict) -> 
                             record["target_version"]), root, state_dir, lease)
 
 
+def _durable_unlink(path: Path) -> None:
+    """Consume a queue entry durably before the corresponding proof is cleared."""
+    path.unlink(missing_ok=True)
+    if hasattr(os, "O_DIRECTORY") and path.parent.is_dir():
+        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+
+
 def _consume_recovered_apply(state_dir: Path, request_id: str) -> None:
     # A process killed during apply never reaches process_request's cleanup.
     # Consume its queue entry before clearing the proof, otherwise startup can
     # immediately apply the very release it just rolled back.
-    (state_dir / "requests" / f"{request_id}.json").unlink(missing_ok=True)
-    (state_dir / "apply-transaction.json").unlink(missing_ok=True)
+    _durable_unlink(state_dir / "requests" / f"{request_id}.json")
+    _durable_unlink(state_dir / "apply-transaction.json")
 
 
 def _rollback_unavailable(state_dir: Path, state: dict, record: dict, error: Exception) -> None:
-    """Let the administrator leave RECOVERING when the previous release cannot be restored."""
-    from core.system_state import SystemState, get_system_state
+    """Record a terminal failed rollback; a queued request is not permission to reapply."""
+    from core.system_state import SystemState
+    request_id = record["request_id"]
+    message = secret_redact(str(error))[:500] or type(error).__name__
+    state.update({"state": "FAILED", "phase": "EMERGENCY", "action": "update",
+                  "request_id": request_id, "target_version": record["target_version"],
+                  "message": f"Rollback failed: {message}", "updated_at": now()})
+    state.setdefault("log", []).append(f"{now()} {state['message']}")
+    # A restored or unavailable database may still show the pre-apply UPDATING
+    # state. Keep a durable host record for boot-time reconciliation as well.
+    atomic_json(state_dir / "system-state.json", {
+        "state": "EMERGENCY", "reason": state["message"], "operation_id": request_id,
+        "updated_at": now()})
+    # A rollback may have installed an older host executor which only
+    # recognizes phase APPLY. Publish the terminal phase it will not retry,
+    # after the local EMERGENCY record and before updating status. The
+    # original request was already consumed before the host rollback.
+    atomic_json(state_dir / "apply-transaction.json",
+                {**record, "phase": "ROLLBACK_FAILED", "rollback_failed": message})
+    _record_system_state(state, SystemState.EMERGENCY, state["message"], request_id, state_dir)
+    atomic_json(state_dir / "status.json", state)
+    _record_lifecycle_operation(state_dir, state)
     try:
-        atomic_json(state_dir / "apply-transaction.json", {**record, "rollback_failed": str(error)[:500]})
-        if get_system_state()["state"] == "RECOVERING":
-            _record_system_state(state, SystemState.EMERGENCY, f"Відкат не виконано: {str(error)[:300]}",
-                                 record["request_id"], state_dir)
-    except Exception as failure:  # noqa: BLE001 - never mask why the rollback failed
-        print(f"{now()} rollback outcome not recorded: {failure}", file=sys.stderr)
+        append_audit(state_dir, {"operation_id": request_id, "phase": "OUTCOME",
+                                "state": "FAILED", "action": "update",
+                                "target_version": record["target_version"], "message": state["message"]})
+    except (OSError, RuntimeError) as audit_error:
+        print(f"{now()} rollback outcome not journaled: {secret_redact(str(audit_error))}", file=sys.stderr)
+    _durable_unlink(state_dir / "requests" / f"{request_id}.json")
+    _discard_blocked_requests(state_dir)
+
+
+def _blocked_recovery(state_dir: Path) -> bool:
+    record = _apply_transaction(state_dir)
+    return bool(record and record.get("rollback_failed"))
+
+
+def _discard_blocked_requests(state_dir: Path) -> None:
+    """A failed recovery requires administrator intervention, not queued retries.
+
+    These requests arrived before the administrator acknowledged EMERGENCY.
+    Consume them without replacing the correlated recovery diagnostic. After
+    explicit recovery/normal clears the marker, a new request can be accepted.
+    """
+    if not _blocked_recovery(state_dir):
+        return
+    for path in (state_dir / "requests").glob("*.json"):
+        try:
+            request = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(request, dict):
+                append_audit(state_dir, {"operation_id": request.get("request_id"),
+                                        "action": request.get("action"), "phase": "OUTCOME",
+                                        "state": "FAILED",
+                                        "message": "Request discarded: rollback requires administrator confirmation"})
+        except (OSError, ValueError, RuntimeError) as error:
+            print(f"{now()} blocked request not journaled: {secret_redact(str(error))}", file=sys.stderr)
+        _durable_unlink(path)
 
 
 def recover_if_interrupted(root: Path, state_dir: Path) -> bool:
     """Discover recovery from an apply transaction, never from audit or queue history."""
-    from core.update_lease import UpdateLease
     record = _apply_transaction(state_dir)
     if record is None:
         return False
     request_id = record["request_id"]
-    with UpdateLease(state_dir, request_id) as lease:
+    with _wait_for_lease(state_dir, request_id, None) as lease:
         assert_mutation_allowed(state_dir, lease)
+        # Another executor can have completed recovery while we awaited its
+        # lease. Never use the stale transaction record to perform a rollback.
+        record = _apply_transaction(state_dir)
+        if record is None or record["request_id"] != request_id:
+            return False
         try:
             state = json.loads((state_dir / "status.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             state = None
         if not isinstance(state, dict) or state.get("request_id") != request_id:
             state = {"state": "RUNNING", "request_id": request_id, "action": "update", "log": []}
+        if record.get("rollback_failed"):
+            # A crash can happen after the terminal marker but before the
+            # matching diagnostic/status and queue cleanup become durable.
+            if (state.get("state") != "FAILED" or state.get("phase") != "EMERGENCY"
+                    or record.get("phase") != "ROLLBACK_FAILED"):
+                _rollback_unavailable(state_dir, state, record, RuntimeError(record["rollback_failed"]))
+            else:
+                _discard_blocked_requests(state_dir)
+            return False
         elif state.get("state") == "ROLLED_BACK":
             # A second interruption may leave the terminal result but not
             # complete its queue cleanup. No host mutation should be repeated.
             _consume_recovered_apply(state_dir, request_id)
             return True
         elif state.get("state") == "SUCCEEDED":
+            _consume_recovered_apply(state_dir, request_id)
             return False
         try:
             _verify_apply_snapshot(root, state_dir, lease, record)
         except (OSError, RuntimeError) as error:
-            append_audit(state_dir, {"operation_id": request_id, "phase": "RECOVERY_REFUSED",
-                                    "action": "update", "message": str(error)})
             _rollback_unavailable(state_dir, state, record, error)
+            try:
+                append_audit(state_dir, {"operation_id": request_id, "phase": "RECOVERY_REFUSED",
+                                        "action": "update", "message": str(error)})
+            except (OSError, RuntimeError):
+                pass  # the correlated terminal diagnostic is already durable
             return False
         state.setdefault("log", [])
         state["target_version"] = record["target_version"]
         transition(state_dir, state, "RECOVERING", "Interrupted apply confirmed; restoring last good release")
+        # A previous release can contain an older agent that does not
+        # understand terminal recovery markers. Consume the apply intent
+        # *before* host rollback; the sealed transaction remains the only
+        # recovery evidence if power fails during rollback.
+        _durable_unlink(state_dir / "requests" / f"{request_id}.json")
         try:
             _attempt_rollback(root, state_dir, state, lease)
         except Exception as error:
             _rollback_unavailable(state_dir, state, record, error)
             raise
+        if state.get("state") != "ROLLED_BACK":
+            _rollback_unavailable(state_dir, state, record,
+                                  RuntimeError(state.get("message") or "Rollback health check failed"))
+            return False
         _consume_recovered_apply(state_dir, request_id)
-        return state.get("state") == "ROLLED_BACK"
+        return True
 
 
 def rollback_safe_flag(manifest: dict) -> str:
@@ -571,6 +659,18 @@ def verify_restored_release() -> None:
             core_json("/api/health/ready")
             return
         except (OSError, ValueError) as error:  # URLError and HTTPError are OSError
+            # A restored release may predate #679. Its 503 is admissible only
+            # when the actual local worker proves a healthy, idle matched drain
+            # and every other required health check passed.
+            if isinstance(error, HTTPError) and error.code == 503:
+                try:
+                    from core.version import application_version
+                    root = Path(os.getenv("VERTEP_ROOT", Path(__file__).resolve().parents[1]))
+                    status = read_status(root / "config" / "update" / "status.json")
+                    if legacy_drained_health_ready(json.load(error), core_json, status, application_version()):
+                        return
+                except (OSError, ValueError):
+                    pass
             if time.monotonic() >= deadline:
                 raise RuntimeError(f"Restored release is not healthy: {error}") from error
         time.sleep(float(os.getenv("UPDATE_ROLLBACK_HEALTH_POLL_SECONDS", "5")))
@@ -614,22 +714,29 @@ class _Held:
         return self.lease.__exit__(*details)
 
 
-def _wait_for_lease(state_dir: Path, request_id: str, state: dict):
-    """The request waits while another operation (e.g. applying the deployment plan, ~15 min)
-    holds the lease (#442 D6/D11). Refused at once, the request was deleted and FAILED stayed
-    in the Update Center although nothing had failed."""
-    from core.update_lease import UpdateLease
+def _wait_for_lease(state_dir: Path, request_id: str, state: dict | None):
+    """Wait for an active executor and PostgreSQL recovery without bypassing fencing."""
+    from core.update_lease import UpdateDatabaseUnavailable, UpdateLease, UpdateLeaseBusy
     deadline = time.monotonic() + float(os.getenv("UPDATE_LEASE_WAIT_SECONDS", "1800"))
+    database_deadline = None
     waiting = False
     while True:
         lease = UpdateLease(state_dir, request_id)
         try:
             lease.__enter__()
             return _Held(lease)
-        except RuntimeError as error:
-            if "holds the update lease" not in str(error) or time.monotonic() >= deadline:
+        except UpdateLeaseBusy:
+            if time.monotonic() >= deadline:
                 raise
-        if not waiting:
+        except UpdateDatabaseUnavailable:
+            if database_deadline is None:
+                database_deadline = time.monotonic() + float(os.getenv("UPDATE_DATABASE_WAIT_SECONDS", "300"))
+            if time.monotonic() >= min(deadline, database_deadline):
+                raise
+        # A concurrent recovery owns the status. Do not write to it from the
+        # waiting recovery process; the ordinary request UI keeps its old
+        # waiting message for deployment-operation contention.
+        if not waiting and state is not None:
             waiting = True
             state.update({"message": "Waiting for another update operation to finish", "updated_at": now()})
             state.setdefault("log", []).append(f"{now()} {state['message']}")
@@ -741,6 +848,14 @@ def process_request(root: Path, state_dir: Path, request_path: Path,
             except (OSError, ValueError) as error:
                 raise RuntimeError("Stored update replay state is unreadable") from error
             next_trusted_release = validate_replay_state(manifest, trusted_release)
+            if action == "update":
+                # Once the signed manifest was accepted, retries of this request
+                # must never resolve a different latest release. Publish the
+                # target before any further side effect or status transition.
+                if not requested_version:
+                    request["target_version"] = manifest["version"]
+                    atomic_json(request_path, request)
+                state["target_version"] = manifest["version"]
             if next_trusted_release and next_trusted_release != trusted_release:
                 atomic_json(replay_path, next_trusted_release)
             state.update({"current_version": current, "available_version": manifest["version"],
@@ -810,6 +925,7 @@ def process_request(root: Path, state_dir: Path, request_path: Path,
                     assert_mutation_allowed(state_dir, lease)
                     _verify_apply_snapshot(root, state_dir, lease, record)
                     transition(state_dir, state, "RECOVERING", "Health check failed; rolling back")
+                    _durable_unlink(state_dir / "requests" / f"{request_id}.json")
                     state["log"].extend(run_fenced(
                         host_command(root, "rollback"), root, state_dir, lease,
                         {"VERTEP_UPDATE_STATUS_FILE": str(state_dir / "status.json")}
@@ -824,8 +940,7 @@ def process_request(root: Path, state_dir: Path, request_path: Path,
                 except Exception as rollback_error:
                     state.update({"state": "FAILED", "phase": "EMERGENCY"})
                     state["log"].append(f"{now()} rollback failed: {rollback_error}")
-                    _record_system_state(state, SystemState.EMERGENCY, "Update and rollback failed",
-                                         request_id, state_dir)
+                    _rollback_unavailable(state_dir, state, record, rollback_error)
             elif state.get("phase") == "RECOVERING":
                 # A requested rollback failed or did not prove health: never report NORMAL.
                 state.update({"state": "FAILED", "phase": "EMERGENCY"})
@@ -836,7 +951,7 @@ def process_request(root: Path, state_dir: Path, request_path: Path,
                 if action != "check":
                     _record_system_state(state, SystemState.NORMAL, "Update stopped before installation",
                                          request_id, state_dir)
-            message = str(error)
+            message = state.get("message") if state.get("phase") == "EMERGENCY" and _blocked_recovery(state_dir) else str(error)
             if state.get("phase") == "NORMAL" and state.get("state") == "FAILED" and action != "check":
                 message = f"Оновлення зупинено до встановлення, система працює на попередній версії. {message}"
             state.update({"message": message, "updated_at": now()})
@@ -952,27 +1067,38 @@ def main() -> None:
         reset_replay_state(state_dir, args.reason.strip())
         print("Update replay state was reset and the action was recorded in the audit log.")
         return
+    from core.update_lease import UpdateRunnerBusy, update_runner_lock
+    try:
+        with update_runner_lock(state_dir):
+            _run_queue(root, state_dir, args.skip_drain)
+    except UpdateRunnerBusy:
+        # The startup runner is still in charge; leave queued requests for
+        # the path unit to wake this consumer again instead of failing them.
+        print(f"{now()} update queue deferred to active startup recovery runner", file=sys.stderr)
+
+
+def _run_queue(root: Path, state_dir: Path, skip_drain: bool) -> None:
     requests = state_dir / "requests"
     requests.mkdir(parents=True, exist_ok=True)
-    try:
-        recover_if_interrupted(root, state_dir)
-    except Exception:
-        # A queued check would start this agent, and the failed rollback, again and again.
-        for path in requests.glob("*.json"):
-            if re.search(r'"action":\s*"check"', path.read_text(encoding="utf-8")):
-                path.unlink(missing_ok=True)
-        raise
+    # Recovery consumes blocked requests under its lease. Do not remove any
+    # intents on a transient database/lease failure or outside the lease.
+    recover_if_interrupted(root, state_dir)
+    if _blocked_recovery(state_dir):
+        raise SystemExit(1)
     failed = False
     for request_path in sorted(requests.glob("*.json")):
         try:
-            if not process_request(root, state_dir, request_path, skip_drain=args.skip_drain or drain_is_coordinated_elsewhere()):
+            if not process_request(root, state_dir, request_path, skip_drain=skip_drain or drain_is_coordinated_elsewhere()):
                 failed = True
         except Exception as error:
             failed = True
-            atomic_json(state_dir / "status.json", {"state": "FAILED", "phase": "NORMAL",
-                        "action": None, "request_id": None, "message": str(error),
-                        "updated_at": now(), "log": [f"{now()} {error}"]})
-            request_path.unlink(missing_ok=True)
+            if not _blocked_recovery(state_dir):
+                atomic_json(state_dir / "status.json", {"state": "FAILED", "phase": "NORMAL",
+                            "action": None, "request_id": None, "message": str(error),
+                            "updated_at": now(), "log": [f"{now()} {error}"]})
+                _durable_unlink(request_path)
+        if _blocked_recovery(state_dir):
+            break
     if failed:
         raise SystemExit(1)
 

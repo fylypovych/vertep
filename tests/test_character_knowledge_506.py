@@ -1401,7 +1401,7 @@ def test_shared_files_encrypted_backup_restore_and_reference_consumer(knowledge_
     assert not kstore.list_chunks(hero, source["source_id"], actor_brand="brand-a", actor_role="admin")
     challenge = backup.post(f"/snapshots/{sid}/restore")
     assert challenge.status_code == 200, challenge.text
-    restored = backup.post(f"/snapshots/{sid}/restore/confirm", params={"token": challenge.json()["confirmation_token"]})
+    restored = backup.post(f"/snapshots/{sid}/restore/confirm", json={"token": challenge.json()["confirmation_token"]})
     assert restored.status_code == 200, restored.text
     assert restored.json()["status"] == "done"
     assert all(path.read_bytes() == payload for path, payload in included.items())

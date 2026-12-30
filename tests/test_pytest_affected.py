@@ -201,3 +201,54 @@ def test_ci_runs_every_test_that_a_local_run_leaves_out():
     assert all(re.search(rf"(?<!--deselect )\b{re.escape(test)}(?!::)", whole) for test in UPDATE)
     others = text[fleet[1]] + text[fleet[2]]
     assert deselected and all(re.search(re.escape(test) + r"\b", others) for test in deselected)
+
+
+def test_a_local_run_leaves_the_sequential_lane_to_ci(monkeypatch):
+    for call in _local(monkeypatch, ["core/a.py", "web-v2/src/app/x.ts"]):
+        assert "--lane=rest" in call
+    calls = _runs(monkeypatch, changed=["core/a.py"])
+    assert affected.main(["--base", "abc"]) == 0
+    assert "--lane=rest" not in calls[0]
+
+
+def test_ci_runs_both_lanes_and_keeps_whole_records_for_the_release():
+    import yaml
+
+    job = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]["local-contracts"]
+    assert job["strategy"] == {"fail-fast": False, "matrix": {"lane": ["together", "rest"]}}
+    run = next(step["run"] for step in job["steps"] if "pytest-affected" in str(step.get("run", "")))
+    assert "--lane=${{ matrix.lane }}" in run
+    keys = [step["with"]["key"] for step in job["steps"] if "actions/cache" in step.get("uses", "")]
+    assert len(keys) == 2 and all(key.startswith("affected-${{ matrix.lane }}-") for key in keys)
+
+
+def test_files_left_to_the_media_job_run_there():
+    import re
+    import yaml
+
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
+    step = next(step for step in jobs["local-contracts"]["steps"] if "pytest-affected" in str(step.get("run", "")))
+    assert step["env"]["MEDIA_JOB"] == "${{ " + jobs["media-acceptance"]["if"] + " }}"
+    names = re.search(r"for name in (.*?); do", step["run"], re.S)[1].replace("\\", " ").split()
+    media = " ".join(str(item.get("run", "")) for item in jobs["media-acceptance"]["steps"])
+    assert names and all(f"tests/test_{name}.py" in media for name in names)
+
+
+def test_no_change_since_the_green_commit_runs_nothing(monkeypatch):
+    calls = _runs(monkeypatch, changed=[])
+    assert affected.main(["--base", "abc"]) == 0 and not calls
+
+
+def test_the_lanes_split_the_suite_without_loss():
+    import subprocess
+    import sys
+
+    def collected(*lane):
+        out = subprocess.run([sys.executable, "-m", "pytest", "--collect-only", "-q", *lane,
+                              "tests/test_pytest_affected.py", "tests/test_prune_images.py"],
+                             cwd=ROOT, capture_output=True, text=True).stdout
+        return {line.split("@")[0] for line in out.splitlines() if "::" in line}
+
+    together, rest = collected("--lane=together"), collected("--lane=rest")
+    assert together and rest and not together & rest
+    assert together | rest == collected()

@@ -15,7 +15,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
-from core import file_store, shared_storage
+from core import book_info, file_store, shared_storage
 from core.first_run import config_root
 from core.module.gateway import audit
 from core.request_limit import max_file_bytes, max_knowledge_bytes
@@ -220,6 +220,16 @@ def download(request: Request, path: str = Query(...), scope: str = "share"):
     return StreamingResponse(chunks(), media_type="application/octet-stream", background=BackgroundTask(handle.close),
                              headers={"Content-Disposition": "attachment; filename*=UTF-8''" + quote(path.split("/")[-1], safe=""),
                                       "Cache-Control": "no-store"})
+
+
+@router.get("/book")
+def book(request: Request, path: str = Query(...), scope: str = "share"):
+    """Title data and a small cover of one document, for the library view."""
+    extension = path.rsplit(".", 1)[-1].lower()
+    if extension not in book_info.EXTENSIONS:
+        raise HTTPException(415, "Для цього формату немає даних книги")
+    with _perform(request, "preview", scope, path, file_store.open_download) as handle:
+        return JSONResponse(book_info.read(handle, extension), headers={"Cache-Control": "no-store"})
 
 
 @router.post("/upload")

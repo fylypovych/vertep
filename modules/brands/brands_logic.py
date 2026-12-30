@@ -117,7 +117,10 @@ class BrandsStore:
                   "publication_policy = %s, updated_at = now() WHERE id = %s",
                   (brand["name"], brand["enabled"], _json(brand["metadata"]), _json(brand["publishing"]),
                    brand["publication_policy"], brand_id))
-        self._audit(brand_id, "update", actor, {key: body[key] for key in body if key != "id"})
+        details = {key: body[key] for key in body if key != "id"}
+        if "logo" in (details.get("metadata") or {}):  # the picture itself would bloat every audit record
+            details["metadata"] = {**details["metadata"], "logo": "set"}
+        self._audit(brand_id, "update", actor, details)
         return self.get_brand(brand_id)
 
     def delete_brand(self, brand_id: str, actor: str | None) -> None:

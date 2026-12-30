@@ -19,6 +19,7 @@ from .api.photo_posts import router as photo_posts_router
 from .api.photo_post_media import router as photo_post_media_router
 from .api.photo_post_tasks import router as photo_post_tasks_router
 from .photo_post_media import suppress_photo_media_access_logs
+from .restore_confirmation import protect_restore_confirmation_access_logs
 from .api.production_board import router as production_board_router
 from .api.tasks import router as tasks_router
 from .api.lab_lease import mount_real_tests, router as lab_lease_router
@@ -41,6 +42,7 @@ from .module.gateway import router as module_gateway_router
 from .module.character_files import router as character_files_router
 
 suppress_photo_media_access_logs()
+protect_restore_confirmation_access_logs()
 app = FastAPI(title="Vertep CORE", version=application_version(), lifespan=lifespan)
 app.add_middleware(AdminAuthMiddleware)
 app.include_router(workflows_router)

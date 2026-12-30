@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import uuid
 from contextlib import contextmanager
 
@@ -29,6 +30,9 @@ JOURNAL_BASE = Path("/var/lib/vertep-remove")
 BACKUP_BASE = "var/backups/vertep"
 BACKUP_MODES = {"full": "повна (файли й БД)", "db": "лише БД", "none": "без резервної копії"}
 BACKUP_TIMEOUT = 3600
+INVENTORY_ATTEMPTS = 4
+INVENTORY_TIMEOUT = 15
+AGENT_OWNERSHIP = "config/agent-slot-ownership.json"
 
 
 def read(path, default=None):
@@ -123,12 +127,33 @@ class Host:
             raise RuntimeError("Команда не виконана: " + args[0] + " " + args[1])
         return result.stdout
 
-    def docker(self, *args):
-        return self.command(["docker", *args])
+    def docker(self, *args, timeout=120):
+        return self.command(["docker", *args], timeout=timeout)
 
     def inventory(self):
-        ids = self.docker("ps", "-aq").split()
-        return json.loads(self.docker("inspect", *ids)) if ids else []
+        """Read a complete, stable snapshot or fail closed; never accept partial inspect output.
+
+        Containers can disappear or appear while bootstrap/reconciliation runs Compose.
+        Retry the *whole* snapshot, including the list, instead of treating a failed
+        inspect as absence. Full IDs prevent ambiguous names/short-ID matches.
+        """
+        for attempt in range(INVENTORY_ATTEMPTS):
+            try:
+                ids = self.docker("ps", "-aq", "--no-trunc", timeout=INVENTORY_TIMEOUT).split()
+                items = json.loads(self.docker("inspect", *ids, timeout=INVENTORY_TIMEOUT)) if ids else []
+                observed = [item["Id"] for item in items] if isinstance(items, list) else []
+                after = self.docker("ps", "-aq", "--no-trunc", timeout=INVENTORY_TIMEOUT).split()
+                if (isinstance(items, list) and len(ids) == len(set(ids)) == len(observed)
+                        and set(ids) == set(observed) == set(after)):
+                    return items
+            except (RuntimeError, ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError):
+                # Docker stderr/inspect output may include secrets: never echo it.
+                pass
+            if attempt + 1 < INVENTORY_ATTEMPTS:
+                time.sleep(0.25 * 2 ** attempt)
+        raise RuntimeError("Docker inventory: не вдалося отримати повний стабільний перелік "
+                           f"контейнерів за {INVENTORY_ATTEMPTS} спроби; "
+                           "перевірте доступність Docker та повторіть операцію")
 
     def unit_path(self, name):
         return self.system / "etc/systemd/system" / name
@@ -208,6 +233,9 @@ def record(host):
             resources["networks"] = sorted(set(resources["networks"]) | {value["Id"]})
     value = {"schema": 1, "root": str(root), "installation_id": previous.get("installation_id") or uuid.uuid4().hex,
              "files": files, "units": units, "resources": resources, "image_provenance": provenance,
+             # A new installation must not reuse unbound legacy active.json left
+             # after PARTIAL removal; established installations can migrate.
+             "agent_slots_reset": previous.get("agent_slots_reset", not previous and (root / "agent").exists()),
              "packages": {}, "package_provenance": "unknown; shared dependencies are retained"}
     atomic(path, value)
     return value
@@ -442,6 +470,80 @@ def _verify_backup_candidates(host, selected):
             raise RuntimeError("Не вдалося підтвердити належність резервної копії")
 
 
+
+def _agent_path(root, name, mounts=None):
+    """Only exact provenance-recorded slot payload and metadata paths are eligible."""
+    if not isinstance(name, str):
+        return None
+    relative = Path(name)
+    parts = relative.parts
+    if relative.as_posix() != name or relative.is_absolute() or ".." in parts:
+        return None
+    if parts != ("agent", "active.json"):
+        if (len(parts) < 4 or parts[:2] != ("agent", "slots") or parts[2] not in ("a", "b")
+                or not (parts[3:] in (("slot.json",), ("scripts", "update-agent.py"))
+                        or (len(parts) > 4 and parts[3] == "core"
+                            and "__pycache__" not in parts and relative.suffix != ".pyc"))):
+            return None
+    path = root / relative
+    try:
+        if path.resolve() != path or any(
+                mount.is_relative_to(root / "agent") and path.is_relative_to(mount)
+                for mount in (_mount_records() if mounts is None else mounts)):
+            return None
+    except (OSError, RuntimeError):
+        return None
+    return path
+
+
+def _agent_software(host, ledger, result):
+    """A/B files are never claimed by pathname alone, even for full removal."""
+    root = host.root
+    receipt = root / AGENT_OWNERSHIP
+    expected = {}
+    if receipt.is_file() and not receipt.is_symlink() and receipt.parent.resolve() == receipt.parent:
+        try:
+            if receipt.stat().st_uid == os.geteuid() and not receipt.stat().st_mode & 0o077:
+                value = read(receipt, {})
+                if (isinstance(value, dict) and value.get("schema") == 1
+                        and value.get("root") == str(root)
+                        and value.get("installation_id") == ledger.get("installation_id")
+                        and isinstance(value.get("files"), dict)):
+                    expected = value["files"]
+        except (OSError, ValueError):
+            pass
+    mounts = _mount_records()
+    for name, fingerprint in expected.items():
+        path = _agent_path(root, name, mounts)
+        if path is None or not isinstance(fingerprint, str) or not re.fullmatch(r"[a-f0-9]{64}", fingerprint):
+            continue
+        if not path.exists():
+            continue
+        if path.is_file() and not path.is_symlink() and digest(path) == fingerprint:
+            result["files"][name] = fingerprint
+        else:
+            result["retained"].append("Не підтверджено змінений файл агента: " + name)
+    # List unknown file paths, directories and links explicitly, without following
+    # symlinks or bind mounts. Directories implied by a confirmed file are only
+    # removed by rmdir after that file is removed.
+    agent = root / "agent"
+    if not agent.exists() and not agent.is_symlink():
+        return
+    confirmed = {root / name for name in result["files"] if name.startswith("agent/")}
+    parents = {parent for path in confirmed for parent in path.parents if parent.is_relative_to(agent)}
+    def visit(path):
+        if path in confirmed:
+            return
+        if path.is_symlink() or path in mounts or not path.is_dir() or path not in parents:
+            name = path.relative_to(root).as_posix()
+            if "Не підтверджено змінений файл агента: " + name not in result["retained"]:
+                result["retained"].append("Неінвентаризований ресурс агента: " + name)
+            return
+        for item in sorted(path.iterdir()):
+            visit(item)
+    visit(agent)
+
+
 def plan(host, purge=False, backup_scope="keep"):
     root = host.root
     if backup_scope not in {"keep", "delete"}:
@@ -452,8 +554,9 @@ def plan(host, purge=False, backup_scope="keep"):
     result = {"schema": 1, "root": str(root), "installation_id": ledger["installation_id"],
               "purge_data": purge, "backup_scope": backup_scope, "files": {}, "units": {}, "containers": [], "networks": [],
               "images": [], "volumes": [], "data": [], "other": [], "retained": [], "blocked": []}
-    software = dict(ledger["files"])
-    for name in ledger["files"]:
+    software = {name: value for name, value in ledger["files"].items()
+                if not name.startswith("agent/") and name != "agent"}
+    for name in list(software):
         source = root / name
         if source.suffix == ".py" and not source.parent.is_symlink():
             for cached in (source.parent / "__pycache__").glob(source.stem + ".*.pyc"):
@@ -472,6 +575,7 @@ def plan(host, purge=False, backup_scope="keep"):
                 result["blocked"].append("Змінений файл: " + name)
             else:
                 result["files"][name] = actual
+    _agent_software(host, ledger, result)
     for name, expected in ledger["units"].items():
         if name not in UNIT_NAMES:
             raise RuntimeError("Невідомий systemd unit")
@@ -489,7 +593,12 @@ def plan(host, purge=False, backup_scope="keep"):
         if name in ledger["units"] and dropins.exists():
             result["blocked"].append("Systemd drop-ins потребують окремої перевірки: "+name)
     cli = host.cli_path()
-    result["cli"] = bool(cli.is_symlink() and cli.resolve() == root / "scripts/vertep")
+    targets = {str(root / "scripts/vertep")}
+    if "scripts/host-launcher.py" in result["files"]:
+        targets.add(str(root / "scripts/host-launcher.py"))
+    target = os.readlink(cli) if cli.is_symlink() else None
+    result["cli"] = target in targets
+    result["cli_target"] = target if result["cli"] else None
     items = host.inventory()  # Docker unavailable is not evidence that its resources are absent.
     ours = owned_containers(host, items, root)
     module_names = {name for item in ours if (name := module_container_name(item))}
@@ -961,6 +1070,9 @@ def _execute(host, selected, journal_dir):
                 if not target.parent.resolve().is_relative_to(host.root):
                     raise RuntimeError("Змінився шлях після підтвердження")
                 if target.exists() or target.is_symlink():
+                    if n.startswith("agent/") and (_agent_path(host.root, n) != target
+                                                   or target.is_symlink() or not target.is_file()):
+                        raise RuntimeError("Шлях файла агента змінився після підтвердження: " + n)
                     if digest(target) != e:
                         raise RuntimeError("Файл змінився після підтвердження: " + n)
                     target.unlink()
@@ -1013,7 +1125,10 @@ def _execute(host, selected, journal_dir):
         if selected["cli"]:
             def unlink_cli():
                 target = host.cli_path()
-                if target.is_symlink() and os.readlink(target) == str(host.root / "scripts/vertep"):
+                expected = selected.get("cli_target", str(host.root / "scripts/vertep"))
+                if target.is_symlink():
+                    if os.readlink(target) != expected:
+                        raise RuntimeError("CLI symlink змінився після підтвердження")
                     target.unlink()
             step("cli", unlink_cli)
         remaining=host.inventory()
@@ -1094,7 +1209,20 @@ def main(argv=None):
             if protected.is_symlink() or not protected.is_dir() or protected.stat().st_uid != 0 or protected.stat().st_mode & 0o022:
                 raise RuntimeError("Installation root/config мають належати root і не дозволяти сторонній запис")
         if args.record:
-            record(host); return 0
+            try:
+                record(host)
+            except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
+                # The inventory is committed only after all Docker and filesystem
+                # evidence was collected. Do not mask a persistent failure or
+                # print arbitrary Docker inspect content.
+                raise RuntimeError(
+                    "Етап запису ownership inventory (--record) не завершено; "
+                    "попередній inventory не замінено. "
+                    f"Після відновлення виконайте sudo python3 {host.root / 'scripts/remove-vertep.py'} "
+                    f"--root {host.root} --record"
+                    + (f". {error}" if isinstance(error, RuntimeError) else "")
+                ) from error
+            return 0
         if not args.resume:
             scope = args.scope
             if scope is None and not args.confirm and sys.stdin.isatty():

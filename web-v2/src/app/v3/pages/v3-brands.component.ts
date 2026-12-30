@@ -444,6 +444,35 @@ export class V3BrandsComponent implements OnInit {
     });
   }
 
+  /** Only the picture CORE has cleaned is shown, never an arbitrary address from the metadata. */
+  brandLogo(brand: Brand | null): string | null {
+    const logo = brand?.metadata?.['logo'];
+    return typeof logo === 'string' && logo.startsWith('data:image/png;base64,') ? logo : null;
+  }
+
+  pickLogo(input: HTMLInputElement): void {
+    const file = input.files?.[0];
+    input.value = '';
+    if (file) this.saveLogo(file);
+  }
+
+  saveLogo(file: File | null): void {
+    const brand = this.editingBrand();
+    if (!brand || this.saving() || !this.canUpdateBrand) return;
+    this.saving.set(true);
+    this.resources.saveBrandLogo(brand.id, file).subscribe({
+      next: updated => {
+        this.saving.set(false);
+        this.editingBrand.set(updated);
+        this.brands.update(items => items.map(item => item.id === updated.id ? updated : item));
+      },
+      error: err => {
+        this.saving.set(false);
+        this.toast.show(err?.error?.detail || err?.message || 'Помилка збереження', 'error');
+      },
+    });
+  }
+
   deleteBrand(brand: Brand): void {
     if (!this.canDeleteBrand) return;
     this.confirm.confirm({ title: 'Видалити бренд', message: `Ви впевнені, що хочете видалити бренд ${brand.name} (${brand.id})?` }).subscribe(ok => {

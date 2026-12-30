@@ -52,7 +52,7 @@ def test_confirmation_and_progress_survive_restart(monkeypatch, backup_env):
 
     # "Restart" the service before the operator confirms.
     _restart(backup_service)
-    confirmed = client.post(f"/snapshots/{snap_id}/restore/confirm", params={"token": token})
+    confirmed = client.post(f"/snapshots/{snap_id}/restore/confirm", json={"token": token})
     assert confirmed.status_code == 200, confirmed.text
 
     # Progress must be readable after another restart, from durable state only.
@@ -67,11 +67,13 @@ def test_confirmation_token_is_single_use(monkeypatch, backup_env):
     snap_id = client.post("/snapshots", json={"job_id": "d2"}).json()["snapshot_id"]
     token = client.post(f"/snapshots/{snap_id}/restore").json()["confirmation_token"]
 
+    legacy = client.post(f"/snapshots/{snap_id}/restore/confirm", params={"token": token})
+    assert legacy.status_code == 422 and token not in legacy.text
     assert client.post(f"/snapshots/{snap_id}/restore/confirm",
-                       params={"token": token}).status_code == 200
+                       json={"token": token}).status_code == 200
     # Same token again, even after a restart, must not start a second restore.
     _restart(backup_service)
-    repeat = client.post(f"/snapshots/{snap_id}/restore/confirm", params={"token": token})
+    repeat = client.post(f"/snapshots/{snap_id}/restore/confirm", json={"token": token})
     assert repeat.status_code == 401
     assert "використано" in repeat.text.lower()
 
@@ -95,10 +97,10 @@ def test_confirmation_is_rechecked_after_waiting_for_actual_guard(monkeypatch, b
         return real_acquire(snapshot_id)
     monkeypatch.setattr(backup_service, "_acquire_restore_guard", delayed_first_acquire)
     with concurrent.futures.ThreadPoolExecutor() as pool:
-        stale = pool.submit(client.post, f"/snapshots/{sid}/restore/confirm", params={"token": token})
+        stale = pool.submit(client.post, f"/snapshots/{sid}/restore/confirm", json={"token": token})
         try:
             assert entered.wait(5)
-            assert client.post(f"/snapshots/{sid}/restore/confirm", params={"token": token}).status_code == 200
+            assert client.post(f"/snapshots/{sid}/restore/confirm", json={"token": token}).status_code == 200
             target = backup_env.parent / "config/a.txt"
             target.write_text("writer after completed restore", encoding="utf-8")
         finally:
@@ -117,7 +119,7 @@ def test_restore_cannot_replay_historical_normal_over_live_restore_fence(backup_
     token = client.post(f"/snapshots/{sid}/restore").json()["confirmation_token"]
     live = {"state": "MAINTENANCE", "operation_id": "restore:" + sid}
     state_file.write_text(json.dumps(live), encoding="utf-8")
-    response = client.post(f"/snapshots/{sid}/restore/confirm", params={"token": token})
+    response = client.post(f"/snapshots/{sid}/restore/confirm", json={"token": token})
     assert response.status_code == 200, response.text
     assert json.loads(state_file.read_text(encoding="utf-8")) == live
 
@@ -128,11 +130,11 @@ def test_confirmation_is_bound_to_snapshot(monkeypatch, backup_env):
     second = client.post("/snapshots", json={"job_id": "d3b"}).json()["snapshot_id"]
     token = client.post(f"/snapshots/{first}/restore").json()["confirmation_token"]
 
-    cross = client.post(f"/snapshots/{second}/restore/confirm", params={"token": token})
+    cross = client.post(f"/snapshots/{second}/restore/confirm", json={"token": token})
     assert cross.status_code == 401
     # The token remains valid for the snapshot it was issued for.
     assert client.post(f"/snapshots/{first}/restore/confirm",
-                       params={"token": token}).status_code == 200
+                       json={"token": token}).status_code == 200
 
 
 def test_competing_restore_is_excluded_before_mutation(monkeypatch, backup_env):
@@ -145,7 +147,7 @@ def test_competing_restore_is_excluded_before_mutation(monkeypatch, backup_env):
     held = backup_service._acquire_restore_guard(snap_id)
     assert held is not None
     try:
-        blocked = client.post(f"/snapshots/{snap_id}/restore/confirm", params={"token": token})
+        blocked = client.post(f"/snapshots/{snap_id}/restore/confirm", json={"token": token})
         assert blocked.status_code == 409
         # No destructive mutation happened while another restore held the guard.
         assert config_file.read_text(encoding="utf-8") == "changed"
@@ -154,7 +156,7 @@ def test_competing_restore_is_excluded_before_mutation(monkeypatch, backup_env):
 
     # Once the guard is released the restore proceeds.
     assert client.post(f"/snapshots/{snap_id}/restore/confirm",
-                       params={"token": token}).status_code == 200
+                       json={"token": token}).status_code == 200
     assert config_file.read_text(encoding="utf-8") == "v1"
 
 
@@ -172,7 +174,7 @@ def test_failure_persists_explicit_emergency_result(monkeypatch, backup_env):
     monkeypatch.setattr(backup_service, "_set_emergency", record_emergency)
     monkeypatch.setattr(backup_service, "_core_available", lambda: False)
 
-    response = client.post(f"/snapshots/{snap_id}/restore/confirm", params={"token": token})
+    response = client.post(f"/snapshots/{snap_id}/restore/confirm", json={"token": token})
     assert response.status_code == 503
     assert emergency["called"] is True
     assert "Restore failed" in emergency["reason"]
@@ -198,7 +200,7 @@ def test_unconfirmed_emergency_is_recorded_not_hidden(monkeypatch, backup_env):
     monkeypatch.setattr(backup_service, "_set_emergency", failing_emergency)
     monkeypatch.setattr(backup_service, "_core_available", lambda: False)
 
-    response = client.post(f"/snapshots/{snap_id}/restore/confirm", params={"token": token})
+    response = client.post(f"/snapshots/{snap_id}/restore/confirm", json={"token": token})
     assert response.status_code == 503
 
     _restart(backup_service)
@@ -261,7 +263,7 @@ def test_failed_pg_restore_leaves_live_config_and_storage_untouched(monkeypatch,
     added = config / "current-only.txt"
     added.write_text("must not be deleted", encoding="utf-8")
     token = client.post(f"/snapshots/{sid}/restore").json()["confirmation_token"]
-    response = client.post(f"/snapshots/{sid}/restore/confirm", params={"token": token})
+    response = client.post(f"/snapshots/{sid}/restore/confirm", json={"token": token})
     assert response.status_code == 500, response.text
     assert "pg_restore failed" in response.text and emergency
     assert len(commands) == 3  # original snapshot, pre-restore snapshot, failed pg_restore
@@ -321,7 +323,7 @@ def test_postgres_normal_from_snapshot_cannot_open_restore_admission(monkeypatch
     sid = snapshot.json()["snapshot_id"]
     record.write_text("live artifact")
     token = client.post(f"/snapshots/{sid}/restore").json()["confirmation_token"]
-    response = client.post(f"/snapshots/{sid}/restore/confirm", params={"token": token})
+    response = client.post(f"/snapshots/{sid}/restore/confirm", json={"token": token})
     assert response.status_code == 200, response.text
     assert not marker.exists() and system_state.get_system_state()["state"] == "NORMAL"
 
@@ -338,6 +340,6 @@ def test_invalid_snapshot_does_not_leave_restore_admission_marker(monkeypatch, b
 
     monkeypatch.setattr(backup_service, "_safe_extract", fail_before_mutation)
     monkeypatch.setattr(backup_service, "_set_emergency", lambda _reason: None)
-    response = client.post(f"/snapshots/{sid}/restore/confirm", params={"token": token})
+    response = client.post(f"/snapshots/{sid}/restore/confirm", json={"token": token})
     assert response.status_code == 500
     assert not (backup_env.parent / "config" / system_state.RESTORE_ADMISSION_MARKER).exists()

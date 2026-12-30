@@ -41,23 +41,23 @@ import { RemoteState } from '../../core/state/remote-state';
         </div>
         <section class="bg-card rounded-xl border border-border p-3 min-w-0" aria-labelledby="node-topology-title">
           <h2 id="node-topology-title" class="font-semibold mb-3">{{ 'Топологія вузлів' | t }}</h2>
-          <div class="grid sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-3">
-            <div class="bg-secondary rounded-lg p-3 min-w-0">
-              <h3 class="text-sm font-medium mb-2">CORE</h3>
+          <div data-testid="node-topology">
+            <div class="inline-block max-w-full rounded-lg border border-border bg-secondary p-3">
+              <h3 class="text-sm font-medium">CORE</h3>
               @for (node of localNodes(); track node.node_id) {
                 <a class="block text-sm py-1 text-primary break-words hover:underline" [routerLink]="[routePrefix + '/workers', node.node_id]">{{ node.node_name }} · {{ nodeStatusLabel(node.status) | t }}</a>
-              } @empty { <p class="text-xs text-muted-foreground">{{ 'Немає даних' | t }}</p> }
+              }
             </div>
-            <div class="bg-secondary rounded-lg p-3 min-w-0">
-              <h3 class="text-sm font-medium mb-2">{{ 'Воркери' | t }}</h3>
-              <div class="flex flex-wrap gap-2">
-                @for (node of remoteNodes(); track node.node_id) {
-                  <a class="bg-card rounded-lg border border-border px-3 py-2 min-w-0 text-sm break-words hover:text-primary" [routerLink]="[routePrefix + '/workers', node.node_id]">
+            <!-- A solid line is a live connection, a dashed one leads to a node that does not answer. -->
+            <ul class="topology-links ml-6" [attr.aria-label]="'Воркери' | t">
+              @for (node of remoteNodes(); track node.node_id) {
+                <li [class.topology-lost]="!isAvailable(node)">
+                  <a class="inline-block max-w-full bg-card rounded-lg border border-border px-3 py-2 text-sm break-words hover:text-primary" [routerLink]="[routePrefix + '/workers', node.node_id]">
                     <strong>{{ node.node_name }}</strong><br><span class="text-xs text-muted-foreground">{{ nodeStatusLabel(node.status) | t }}</span>
                   </a>
-                } @empty { <p class="text-xs text-muted-foreground">{{ 'Немає даних' | t }}</p> }
-              </div>
-            </div>
+                </li>
+              } @empty { <li class="topology-lost"><p class="text-xs text-muted-foreground">{{ 'Немає підключених вузлів' | t }}</p></li> }
+            </ul>
           </div>
         </section>
       }
@@ -184,6 +184,12 @@ import { RemoteState } from '../../core/state/remote-state';
           </div>
         } @else {
           <div class="space-y-3">
+            <p class="text-sm text-foreground">{{ 'На новому сервері виконайте команду встановлення:' | t }}</p>
+            <div class="flex items-start gap-2 rounded-lg bg-secondary p-3">
+              <code class="min-w-0 flex-1 break-all text-xs" data-testid="node-install-command">{{ installCommand }}</code>
+              <button type="button" class="shrink-0 rounded-lg border border-border bg-card px-2 py-1 text-xs hover:bg-accent" data-testid="copy-install-command" (click)="copy(installCommand)">{{ 'Копіювати' | t }}</button>
+            </div>
+            <p class="text-sm text-foreground">{{ 'У майстрі, що відкриється на ньому, виберіть «Приєднати вузол» і введіть адресу CORE, його сертифікат і токен.' | t }}</p>
             <p class="text-sm text-foreground">{{ 'Використовуйте ці дані для реєстрації вузла:' | t }}</p>
             <p class="text-sm">{{ 'Після приєднання знайдіть свій вузол за іменем або ID у списку вузлів.' | t }}</p>
             <div class="bg-secondary rounded-lg p-3 text-xs space-y-1 break-all" data-testid="token-display">
@@ -191,6 +197,10 @@ import { RemoteState } from '../../core/state/remote-state';
               <p><span class="font-medium">{{ 'Діє до:' | t }}</span> {{ tokenResult()!.expires_at | vertepDate }}</p>
 
               <p><span class="font-medium">Core URL:</span> {{ locationOrigin }}</p>
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <button type="button" class="rounded-lg border border-border px-2 py-1 text-xs hover:bg-accent" data-testid="copy-token" (click)="copy(tokenResult()!.token)">{{ 'Копіювати токен' | t }}</button>
+              <button type="button" class="rounded-lg border border-border px-2 py-1 text-xs hover:bg-accent" (click)="copy(locationOrigin)">{{ 'Копіювати адресу CORE' | t }}</button>
             </div>
             <div class="flex justify-end gap-2 mt-6">
               <button (click)="showWizard = false" class="px-4 py-2 text-muted-foreground hover:text-foreground text-sm font-medium">{{ 'Закрити' | t }}</button>
@@ -223,6 +233,14 @@ import { RemoteState } from '../../core/state/remote-state';
         </div>
       </div>
     </div>
+  `,
+  styles: `
+    .topology-links { --line: hsl(var(--success)); }
+    .topology-links li { position: relative; padding: 0.75rem 0 0 2rem; }
+    .topology-links li::before { content: ''; position: absolute; left: 0; top: 0; height: 100%; border-left: 2px solid hsl(var(--border)); }
+    .topology-links li:last-child::before { height: calc(50% + 0.375rem); }
+    .topology-links li::after { content: ''; position: absolute; left: 0; top: calc(50% + 0.375rem); width: 2rem; border-top: 2px solid var(--line); }
+    .topology-links li.topology-lost::after { border-top: 2px dashed hsl(var(--muted-foreground)); }
   `,
 })
 export class McWorkersComponent implements OnInit {
@@ -259,6 +277,17 @@ export class McWorkersComponent implements OnInit {
   pageSize = 10;
   tokenResult = signal<RegistrationTokenResponse | null>(null);
   locationOrigin = window.location.origin;
+  /** The signed installer of docs/installation.md; the token is typed in the wizard, never put in a command. */
+  readonly installCommand = 'curl -fsSL https://raw.githubusercontent.com/fylypovych/vertep/main/bootstrap.sh | sudo bash';
+
+  async copy(value: string): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(value);
+      this.toast.show('Скопійовано', 'success');
+    } catch {
+      this.toast.show('Не вдалося скопіювати. Виділіть текст і скопіюйте вручну.', 'error');
+    }
+  }
   private pollTimer: Subscription | null = null;
   private pollingInterval = 5000;
 

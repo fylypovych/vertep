@@ -1,9 +1,12 @@
 """Persistent drafts for imported, ready-made Publisher photo posts."""
 
 from contextlib import contextmanager, closing
+from dataclasses import replace
 from datetime import datetime, timezone
+from hashlib import sha256
 from pathlib import Path
 import sqlite3
+from uuid import uuid4
 
 from base64 import b64encode
 from io import BytesIO
@@ -58,6 +61,14 @@ class PhotoPostStore:
                 if count:
                     added.add(row.key)
         return added
+
+    def add(self, brand_id: str, row: ImportRow) -> str:
+        """Save one post and return its ID; repeating the same request returns the same draft."""
+        if not self.save(brand_id, [row]) and self.photo(brand_id, row.key) != row.photo:
+            # The ID is taken by a draft whose photo was replaced since: this is another post.
+            row = replace(row, key=sha256(uuid4().bytes).hexdigest())
+            self.save(brand_id, [row])
+        return row.key
 
     def list(self, brand_id: str) -> list[dict]:
         with self._connect() as db:

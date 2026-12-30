@@ -9,7 +9,7 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { I18nService } from '../../core/i18n/i18n.service';
 import { VertepDatePipe } from '../../shared/vertep-date.pipe';
-import { MediaThumbnailComponent } from './media-thumbnail.component';
+import { BOOK_FILE, BookInfo, MediaThumbnailComponent } from './media-thumbnail.component';
 import { KnowledgeCatalogComponent } from './knowledge-catalog.component';
 
 interface Entry { name: string; directory: boolean; size: number; modified: number; writable: boolean; }
@@ -114,6 +114,20 @@ const PREVIEW_LIMIT = 25 * 1024 * 1024;
           <input type="search" class="h-9 w-44 max-w-full rounded-lg border border-border bg-card px-3"
                  [attr.aria-label]="'Пошук' | t" [placeholder]="'Пошук' | t"
                  [ngModel]="search()" (ngModelChange)="search.set($event)" data-testid="media-search"/>
+        }
+        @if (view() === 'gallery') {
+          <select class="h-9 rounded-lg border border-border bg-card px-2" [attr.aria-label]="'Тип' | t" data-testid="media-type"
+                  [ngModel]="type()" (ngModelChange)="type.set($event); picked.set(emptyPick)">
+            <option value="">{{ 'Усі типи' | t }}</option>
+            <option value="image">{{ 'Зображення' | t }}</option>
+            <option value="video">{{ 'Відео' | t }}</option>
+          </select>
+          <select class="h-9 rounded-lg border border-border bg-card px-2" [attr.aria-label]="'Групування' | t" data-testid="media-grouping"
+                  [ngModel]="grouping()" (ngModelChange)="grouping.set($event)">
+            <option value="">{{ 'Без групування' | t }}</option>
+            <option value="type">{{ 'За типом' | t }}</option>
+            <option value="month">{{ 'За місяцем' | t }}</option>
+          </select>
         }
         <div class="flex min-h-9 flex-wrap items-center gap-1">
           @if (pickedEntries().length) {
@@ -229,7 +243,10 @@ const PREVIEW_LIMIT = 25 * 1024 * 1024;
             @if (!busy() && !error()) {
               <p class="py-10 text-center text-sm text-muted-foreground" data-testid="media-empty">{{ (view() === 'files' ? 'Тека порожня' : 'Немає відповідних матеріалів') | t }}</p>
             }
-          } @else if (layout() === 'table') {
+          }
+          @for (group of groups(); track group.key) {
+          @if (group.label) { <h3 class="px-2.5 pb-1 pt-3 text-xs font-semibold text-muted-foreground" data-testid="media-group">{{ group.label | t }} · {{ group.entries.length }}</h3> }
+          @if (layout() === 'table') {
             <table class="w-full table-fixed text-left">
               <thead class="text-xs text-muted-foreground">
                 <tr class="fm-row">
@@ -246,7 +263,7 @@ const PREVIEW_LIMIT = 25 * 1024 * 1024;
                 </tr>
               </thead>
               <tbody>
-                @for (entry of visible(); track entry.name) {
+                @for (entry of group.entries; track entry.name) {
                   <tr class="fm-row fm-entry h-9" [class.fm-marked]="isMarked(entry)" (contextmenu)="$event.stopPropagation()"
                       [matContextMenuTriggerFor]="entryMenu" [matContextMenuTriggerData]="{ entry }" [matContextMenuTriggerDisabled]="busy()">
                     <td class="pl-2.5"><ng-container [ngTemplateOutlet]="check" [ngTemplateOutletContext]="{ $implicit: entry }" /></td>
@@ -260,7 +277,7 @@ const PREVIEW_LIMIT = 25 * 1024 * 1024;
             </table>
           } @else if (layout() === 'list') {
             <div class="grid gap-x-3 sm:grid-cols-2 2xl:grid-cols-3">
-              @for (entry of visible(); track entry.name) {
+              @for (entry of group.entries; track entry.name) {
                 <div class="fm-row fm-entry flex h-9 min-w-0 items-center gap-2.5 px-2.5" [class.fm-marked]="isMarked(entry)" (contextmenu)="$event.stopPropagation()"
                      [matContextMenuTriggerFor]="entryMenu" [matContextMenuTriggerData]="{ entry }" [matContextMenuTriggerDisabled]="busy()">
                   <ng-container [ngTemplateOutlet]="check" [ngTemplateOutletContext]="{ $implicit: entry }" />
@@ -271,7 +288,7 @@ const PREVIEW_LIMIT = 25 * 1024 * 1024;
             </div>
           } @else {
             <div class="grid grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))] gap-1.5">
-              @for (entry of visible(); track entry.name) {
+              @for (entry of group.entries; track entry.name) {
                 <div class="fm-row fm-entry min-w-0" [class.fm-marked]="isMarked(entry)" (contextmenu)="$event.stopPropagation()"
                      [matContextMenuTriggerFor]="entryMenu" [matContextMenuTriggerData]="{ entry }" [matContextMenuTriggerDisabled]="busy()">
                   <span class="absolute left-3 top-3 z-10 flex"><ng-container [ngTemplateOutlet]="check" [ngTemplateOutletContext]="{ $implicit: entry }" /></span>
@@ -279,7 +296,7 @@ const PREVIEW_LIMIT = 25 * 1024 * 1024;
                   <button type="button" class="block w-full rounded-lg p-2 text-center" [disabled]="busy()" (click)="activate(entry, $event)" (dblclick)="isText(entry) && openText(entry)" [title]="entry.name"
                           [attr.aria-pressed]="entry.directory ? null : isActive(entry)" [attr.data-testid]="'media-entry-' + entry.name">
                     <span class="mb-2 flex aspect-[4/3] items-center justify-center overflow-hidden rounded-md">
-                      @if (!entry.directory && mediaMime(entry.name).startsWith('image/')) {
+                      @if (!entry.directory && (mediaMime(entry.name).startsWith('image/') || (view() === 'library' && isBook(entry)))) {
                         <app-media-thumbnail [scope]="scope()" [path]="child(entry.name)" [name]="entry.name"
                                              [mime]="mediaMime(entry.name)" [bytes]="entry.size" />
                       } @else {
@@ -292,6 +309,7 @@ const PREVIEW_LIMIT = 25 * 1024 * 1024;
                 </div>
               }
             </div>
+          }
           }
         </div>
       </ng-template>
@@ -310,8 +328,19 @@ const PREVIEW_LIMIT = 25 * 1024 * 1024;
               }
               @if (previewLoading()) { <p role="status" class="text-xs text-muted-foreground">{{ 'Завантаження…' | t }}</p> }
               @if (previewError()) { <p role="status" class="text-xs text-muted-foreground">{{ previewError() | t }}</p> }
+              @if (book()?.cover && layout() !== 'tiles') {
+                <img class="mx-auto max-h-64 rounded-md border border-border" [src]="book()!.cover" [alt]="entry.name" data-testid="media-book-cover"/>
+              }
               <h3 class="break-all font-medium">{{ entry.name }}</h3>
-              <dl class="space-y-2 border-t border-border pt-3 text-xs">
+              <dl class="space-y-2 border-t border-border pt-3 text-xs" data-testid="media-details">
+                @if (book(); as info) {
+                  @for (field of bookFields; track field.key) {
+                    @if (info[field.key]; as value) {
+                      <div class="flex justify-between gap-2"><dt>{{ field.label | t }}</dt><dd class="min-w-0 text-right [overflow-wrap:anywhere]">{{ value }}</dd></div>
+                    }
+                  }
+                  @if (!hasBookData(info)) { <div><dt class="text-muted-foreground">{{ 'У файлі немає даних про книгу' | t }}</dt></div> }
+                }
                 <div class="flex justify-between gap-2"><dt>{{ 'Розмір' | t }}</dt><dd>{{ size(entry.size) }}</dd></div>
                 <div class="flex justify-between gap-2"><dt>{{ 'Змінено' | t }}</dt><dd>{{ date(entry.modified) | vertepDate }}</dd></div>
               </dl>
@@ -416,6 +445,13 @@ export class FileManagerComponent implements OnInit, OnDestroy {
   readonly rootPath = computed(() => this.view() === 'files' ? '' : this.view() === 'knowledge' ? 'knowledge' : 'library');
   readonly crumbs = computed(() => this.path().split('/').filter(Boolean).slice(this.rootPath() ? 1 : 0));
   readonly search = signal('');
+  readonly type = signal<'' | 'image' | 'video'>('');
+  readonly grouping = signal<'' | 'type' | 'month'>('');
+  readonly book = signal<BookInfo | null>(null);
+  readonly bookFields: { key: Exclude<keyof BookInfo, 'cover'>; label: string }[] = [
+    {key: 'title', label: 'Назва'}, {key: 'author', label: 'Автор'}, {key: 'publisher', label: 'Видавництво'},
+    {key: 'year', label: 'Рік'}, {key: 'language', label: 'Мова'}, {key: 'pages', label: 'Сторінок'},
+  ];
   readonly selected = signal<Entry | null>(null);
   readonly text = signal<{ name: string; body: string; cut: boolean } | null>(null);
   private readonly reader = viewChild.required<ElementRef<HTMLDialogElement>>('reader');
@@ -426,12 +462,24 @@ export class FileManagerComponent implements OnInit, OnDestroy {
   readonly visible = computed(() => {
     if (this.view() === 'files') return this.sorted();
     const query = this.search().trim().toLowerCase();
-    return this.sorted().filter(entry => {
+    const found = this.sorted().filter(entry => {
       if (query && !entry.name.toLowerCase().includes(query)) return false;
       if (entry.directory) return true;
       const ext = this.extension(entry.name);
-      return this.view() === 'gallery' ? Object.prototype.hasOwnProperty.call(MEDIA_MIME, ext) : DOCUMENT_EXTENSIONS.has(ext);
+      return this.view() === 'gallery' ? this.mediaMime(entry.name).startsWith(this.type() || '') && !!this.mediaMime(entry.name) : DOCUMENT_EXTENSIONS.has(ext);
     });
+    // Groups follow each other on screen, so a Shift selection covers what lies between two clicks.
+    return this.view() === 'gallery' && this.grouping()
+      ? found.sort((a, b) => Number(b.directory) - Number(a.directory) || this.compareGroups(this.groupOf(a), this.groupOf(b))) : found;
+  });
+  readonly groups = computed(() => {
+    const groups: { key: string; label: string; entries: Entry[] }[] = [];
+    for (const entry of this.visible()) {
+      const key = this.view() === 'gallery' && this.grouping() ? this.groupOf(entry) : '';
+      if (groups.at(-1)?.key !== key) groups.push({ key, label: this.groupLabel(key), entries: [] });
+      groups.at(-1)!.entries.push(entry);
+    }
+    return groups;
   });
   readonly layouts: { id: Layout; label: string }[] = [
     {id: 'list', label: 'Список'}, {id: 'table', label: 'Таблиця'}, {id: 'tiles', label: 'Мініатюри'},
@@ -593,6 +641,7 @@ export class FileManagerComponent implements OnInit, OnDestroy {
     if (url) URL.revokeObjectURL(url);
     this.previewUrl.set(null);
     this.selected.set(null);
+    this.book.set(null);
     this.previewLoading.set(false);
     this.previewError.set('');
   }
@@ -601,6 +650,16 @@ export class FileManagerComponent implements OnInit, OnDestroy {
     this.selected.set(entry);
     const ext = this.extension(entry.name);
     const mime = Object.prototype.hasOwnProperty.call(MEDIA_MIME, ext) ? MEDIA_MIME[ext] : undefined;
+    if (this.view() === 'library' && this.isBook(entry)) {
+      const generation = this.previewGeneration;
+      try {
+        const book = await firstValueFrom(this.http.get<BookInfo>('/api/files/book', { params: { scope: this.scope(), path: this.child(entry.name) } }));
+        if (!this.destroyed && generation === this.previewGeneration) this.book.set(book);
+      } catch (error) {
+        if (!this.destroyed && generation === this.previewGeneration) this.previewError.set(this.messageFor(error));
+      }
+      return;
+    }
     if (!mime || this.view() !== 'gallery') return; // Documents are never embedded/executed.
     if (entry.size > PREVIEW_LIMIT) {
       this.previewError.set('Файл завеликий для попереднього перегляду. Скористайтеся завантаженням.');
@@ -626,6 +685,20 @@ export class FileManagerComponent implements OnInit, OnDestroy {
     } finally {
       if (!this.destroyed && generation === this.previewGeneration) this.previewLoading.set(false);
     }
+  }
+  isBook(entry: Entry) { return !entry.directory && BOOK_FILE.test(entry.name); }
+  hasBookData(info: BookInfo) { return this.bookFields.some(field => info[field.key]); }
+  private groupOf(entry: Entry): string {
+    if (entry.directory) return 'folders';
+    if (this.grouping() === 'type') return this.mediaMime(entry.name).split('/')[0];
+    const date = new Date(entry.modified * 1000);
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+  }
+  /** Newest month first; images before video. */
+  private compareGroups(a: string, b: string) { return this.grouping() === 'month' ? b.localeCompare(a) : a.localeCompare(b); }
+  private groupLabel(key: string): string {
+    const month = /^(\d+)-(\d+)$/.exec(key);
+    return month ? `${month[2]}.${month[1]}` : ({ folders: 'Теки', image: 'Зображення', video: 'Відео' } as Record<string, string>)[key] ?? '';
   }
   isText(entry: Entry) { return !entry.directory && TEXT_EXTENSIONS.has(this.extension(entry.name)); }
   async openText(entry: Entry) {

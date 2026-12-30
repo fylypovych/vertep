@@ -1,6 +1,6 @@
 [Unit]
 Description=Vertep signed-package safe update agent
-After=docker.service network-online.target
+After=docker.service network-online.target vertep-startup-recovery.service
 Wants=network-online.target
 
 [Service]
@@ -9,6 +9,7 @@ WorkingDirectory=@VERTEP_ROOT@
 EnvironmentFile=-@VERTEP_ROOT@/.env
 EnvironmentFile=-/etc/vertep/node.conf
 # #514: the agent runs from its verified A/B slot (agent-slots.py keeps a ready slot active).
+ExecStartPre=@VERTEP_ROOT@/scripts/host-launcher.py --repair @VERTEP_ROOT@
 ExecStart=/usr/bin/python3 @VERTEP_ROOT@/scripts/agent-slots.py run --root @VERTEP_ROOT@ -- --root @VERTEP_ROOT@ --state-dir @VERTEP_ROOT@/config/update
 Nice=10
 IOSchedulingClass=best-effort

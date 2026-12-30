@@ -45,7 +45,7 @@ def disposable(tmp_path):
             if args[0]=="systemctl":return SimpleNamespace(returncode=0,stdout="inactive",stderr="")
             # Other xdist workers own independent Docker fixtures. Observe our
             # disposable host namespace while retaining real inspect/remove.
-            if args == ["docker", "ps", "-aq"]:
+            if args == ["docker", "ps", "-aq", "--no-trunc"]:
                 args = [*args, "--filter", f"label=vertep.removal.test={name}"]
             return subprocess.run(args,**{**kwargs,"encoding":"utf-8"})
         host=r.Host(root,runner,tmp_path/"system")

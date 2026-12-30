@@ -100,7 +100,7 @@ def _image_entries(archive: ZipFile) -> dict[str, list]:
     return entries
 
 
-def _verify_jpeg(photo: bytes) -> None:
+def verify_jpeg(photo: bytes) -> None:
     try:
         with Image.open(BytesIO(photo), formats=["JPEG"]) as image:
             if image.width * image.height > 25_000_000:
@@ -110,6 +110,20 @@ def _verify_jpeg(photo: bytes) -> None:
             image.load()
     except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
         raise PhotoImportError("unsupported_image") from exc
+
+
+def single_post(text: str, filename: str, photo: bytes) -> ImportRow:
+    """One post typed in the panel; the same limits as a row of the import table."""
+    caption = text.strip()
+    if not caption or len(caption) > 2200:
+        raise PhotoImportError("invalid_text_or_filename")
+    verify_jpeg(photo)
+    return ImportRow(sha256(caption.encode("utf-8") + b"\x00" + photo).hexdigest(), caption,
+                     photo_name(filename), "ready", photo=photo)
+
+
+def photo_name(filename: str) -> str:
+    return filename.replace("\\", "/").rsplit("/", 1)[-1][-255:] or "photo.jpg"
 
 
 def parse_photo_import(document: bytes, images: bytes, known: set[str]) -> list[ImportRow]:
@@ -141,7 +155,7 @@ def parse_photo_import(document: bytes, images: bytes, known: set[str]) -> list[
                         raise PhotoImportError("unsupported_image")
                     if name not in image_cache:
                         photo = archive.read(source)
-                        _verify_jpeg(photo)
+                        verify_jpeg(photo)
                         image_cache[name] = photo
                     photo = image_cache[name]
                     key = sha256(caption.encode("utf-8") + b"\x00" + photo).hexdigest()

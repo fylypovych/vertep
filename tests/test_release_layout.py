@@ -165,3 +165,19 @@ def test_a_rescue_interrupted_before_activation_can_be_prepared_again(tmp_path):
     layout.prepare(base, _payload(tmp_path / "second", "1.0.0"), "1.0.0")
     layout.activate(base, "1.0.0")
     assert os.readlink(base / "current") == "releases/1.0.0"
+
+
+def test_activation_ignores_leftover_bytecode_but_refuses_changed_code(tmp_path):
+    layout = _module()
+    base, payload = tmp_path / "base", tmp_path / "payload"
+    payload.mkdir()
+    (payload / "VERSION").write_text("1.0.0")
+    (payload / "app.py").write_text("ok")
+    target = layout.prepare(base, payload, "1.0.0")
+    (target / "__pycache__").mkdir()
+    (target / "__pycache__/app.pyc").write_bytes(b"left by an earlier updater")
+    layout.activate(base, "1.0.0")
+    assert not (target / "__pycache__").exists()
+    (target / "app.py").write_text("changed")
+    with pytest.raises(ValueError, match="digest mismatch"):
+        layout.activate(base, "1.0.0")

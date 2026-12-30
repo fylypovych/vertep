@@ -115,7 +115,7 @@ def test_storyboard_history_is_read_back_by_the_module_after_a_backup_service_re
         sid = api.post("/snapshots", json={"job_id": job_id}).json()["snapshot_id"]
         token = challenge(api, sid)
         shutil.rmtree(Path(store.root) / job_id)  # the job's storage is lost
-        response = api.post(f"/snapshots/{sid}/restore/confirm", params={"token": token})
+        response = api.post(f"/snapshots/{sid}/restore/confirm", json={"token": token})
         assert response.status_code == 200, response.text
         process.terminate()
         process.wait(timeout=15)

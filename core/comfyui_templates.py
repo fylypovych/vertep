@@ -378,6 +378,41 @@ def catalog():
     return list(entries.values())
 
 
+def steps():
+    """Steps the installed ComfyUI really has, for the workflow editor; paid API steps are never offered."""
+    empty = {"INT": 0, "FLOAT": 0.0, "STRING": "", "BOOLEAN": False}
+    result = []
+    for name, spec in sorted(_fetch_json("/object_info").items()):
+        if spec.get("api_node") or spec.get("is_api_node") or spec.get("deprecated"):
+            continue
+        inputs = []
+        for group in ("required", "optional"):
+            for key, value in (spec.get("input", {}).get(group) or {}).items():
+                kind = value[0]  # a list of choices or a type name
+                options = value[1] if len(value) > 1 and isinstance(value[1], dict) else {}
+                if kind in (DYNAMIC_COMBO, "COMFY_AUTOGROW_V3"):
+                    if group == "required":
+                        break  # its inputs depend on a choice the editor cannot show
+                    continue
+                choices = kind if isinstance(kind, list) else options.get("options") if kind == "COMBO" else None
+                item = {"name": key, "type": "COMBO" if choices is not None else str(kind), "required": group == "required",
+                        "link": choices is None and (kind not in WIDGET_TYPES or bool(options.get("forceInput")))}
+                if choices is not None:
+                    item["choices"] = [str(choice) for choice in choices]
+                if not item["link"]:
+                    first = choices[0] if choices else ""
+                    item["default"] = options.get("default", options.get("min", empty.get(kind, first))
+                                                  if choices is None else first)
+                inputs.append(item)
+            else:
+                continue
+            break
+        else:
+            result.append({"name": name, "title": spec.get("display_name") or name, "category": spec.get("category") or "",
+                           "inputs": inputs, "outputs": [kind if isinstance(kind, str) else "COMBO" for kind in spec.get("output") or []]})
+    return result
+
+
 def template_entry(name):
     if not TEMPLATE_NAME.fullmatch(name):
         raise ValueError("Illegal template name")
