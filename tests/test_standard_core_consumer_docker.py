@@ -22,8 +22,9 @@ from pathlib import Path
 
 import pytest
 
+from tests.release_signing import copy_host_files, sign_payload
 from tests.test_standard_host_consumer_docker import (
-    CONSUMER_SCRIPTS, REQUIRED, ROOT, Installation, _agent, _archive, _explain, _pinned,
+    REQUIRED, ROOT, Installation, _agent, _archive, _explain, _pinned,
     _request, _run, _status, _usable)
 
 from tests.test_mpt_process_lifecycle import (  # noqa: E402,F401
@@ -114,16 +115,11 @@ def _host_without_systemctl(directory: Path) -> str:
 
 def _core_payload(base: Path, version: str, images: dict, extra_sql: dict | None = None) -> Path:
     payload = base / f"vertep-{version}"
-    (payload / "scripts").mkdir(parents=True)
-    (payload / "core").mkdir()
-    (payload / "core" / "__init__.py").write_text("", encoding="utf-8")
+    copy_host_files(ROOT, payload)
     (payload / "config").mkdir()
-    for name in CONSUMER_SCRIPTS:
-        shutil.copyfile(ROOT / "scripts" / name, payload / "scripts" / name)
     from core.deployment_plan import create_modular_plan, deployment_services
     inventory = deployment_services(ROOT / "config" / "deployment-services.json")
     shutil.copyfile(ROOT / "config" / "deployment-services.json", payload / "config" / "deployment-services.json")
-    shutil.copyfile(ROOT / "core" / "deployment_plan.py", payload / "core" / "deployment_plan.py")
     from core.deployment_plan import _plan_digest
     plan = create_modular_plan(inventory, "core", version, [])
     # The consumer fixture runs only the services of CORE_COMPOSE; sign the plan for exactly those.
@@ -135,8 +131,7 @@ def _core_payload(base: Path, version: str, images: dict, extra_sql: dict | None
         (payload / "db" / name).write_text(sql, encoding="utf-8")
     (payload / "VERSION").write_text(version + "\n", encoding="utf-8")
     (payload / "docker-compose.yml").write_text(CORE_COMPOSE, encoding="utf-8")
-    (payload / "manifest.json").write_text(json.dumps(
-        {"version": version, "images": images}), encoding="utf-8")
+    sign_payload(payload, images)
     return payload
 
 
@@ -306,10 +301,7 @@ def test_storage_cutover_moves_data_with_the_update_and_back_with_the_rollback(
                             {"900_ci_broken.sql": "THIS IS NOT SQL;\n"} if broken else None)
     (payload / "docker-compose.yml").write_text("# vertep-storage-layout: 651\n" + CORE_COMPOSE.replace(
         "./storage:/data/storage", "${VERTEP_SHARE_ROOT}/system/storage:/data/storage"), encoding="utf-8")
-    # A signed release also installs its helper for the rollback; this manifest has no file inventory.
-    for target in (payload, root):
-        for name in ("storage_migration.py", "shared_storage.py"):
-            shutil.copyfile(ROOT / "core" / name, target / "core" / name)
+    sign_payload(payload)
     signed_update_server.publish("0.0.0.2", _archive(payload))
     assert _agent().process_request(root, state_dir, _request(state_dir, "c" * 32, "update", "0.0.0.2"),
                                     skip_drain=True) is not broken, _explain(state_dir, core_installation)

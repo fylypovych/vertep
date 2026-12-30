@@ -213,6 +213,7 @@ def test_modular_mirror_installs_only_verified_artifacts(tmp_path, corrupted):
     start = BOOTSTRAP.index("  if jq -e '.deployment.execution",
                              BOOTSTRAP.index("/v1/runtime/stable/manifest.json"))
     finish = BOOTSTRAP.index('\n  else\n    compose_sha=', start)
+    overlay = BOOTSTRAP[BOOTSTRAP.index("atomic_bootstrap_overlay(){"):BOOTSTRAP.index("activate_installed_release(){")]
     script = '''
 manifest_tmp=$1
 mirror_source=$2
@@ -226,7 +227,7 @@ preserve_installed_deployment_catalog(){ :; }
 activate_installed_release(){ :; }
 bootstrap_exit(){ :; }
 fail(){ echo "$*" >&2; exit 1; }
-''' + BOOTSTRAP[start:finish] + "\n  fi\n"
+''' + overlay + BOOTSTRAP[start:finish] + "\n  fi\n"
     result = subprocess.run(["bash", "-euc", script, "mirror-test",
                              str(manifest), str(source), str(installed)],
                             capture_output=True, text=True, timeout=30)

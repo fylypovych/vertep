@@ -652,7 +652,8 @@ class SignedUpdateServer:
         self.files = self.root / "origin"
         self.files.mkdir(parents=True, exist_ok=True)
         self.sequence = 0
-        self._signing_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        from tests.release_signing import signing_key
+        self._signing_key = signing_key()
         self.public_key = self.root / "update-public.pem"
         self.public_key.write_bytes(self._signing_key.public_key().public_bytes(
             serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))

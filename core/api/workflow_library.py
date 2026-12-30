@@ -44,7 +44,8 @@ def library():
 
 
 @router.get("/steps")
-def steps():
+def steps(request: Request):
+    _owner(request)  # file inputs list the names of everything uploaded to ComfyUI, whatever the brand
     try:
         return templates.steps()
     except (httpx.HTTPError, ValueError, TypeError, AttributeError) as error:

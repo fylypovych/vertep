@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from hashlib import sha256
 import sqlite3
 from uuid import uuid4
 
@@ -105,8 +106,9 @@ class PhotoSchedule(PhotoPostStore):
                     "ON CONFLICT(brand_id,post_id) DO NOTHING", (*key, actor, timestamp),
                 )
 
-    def replace_photo(self, brand_id: str, post_id: str, filename: str, photo: bytes) -> None:
-        """Only a draft nobody has approved or planned may change; approved content stays as it was seen."""
+    def replace_photo(self, brand_id: str, post_id: str, filename: str, photo: bytes) -> str:
+        """Only a draft nobody has approved or planned may change. The draft gets a new id, so an approval
+        sent by someone who still sees the previous photo finds nothing to approve."""
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
             key = (brand_id, post_id)
@@ -115,7 +117,12 @@ class PhotoSchedule(PhotoPostStore):
             if (db.execute("SELECT 1 FROM photo_approvals WHERE brand_id=? AND post_id=?", key).fetchone()
                     or db.execute("SELECT 1 FROM photo_plans WHERE brand_id=? AND post_id=? AND cancelled=0", key).fetchone()):
                 raise PhotoScheduleError("photo_already_approved_or_planned")
-            db.execute("UPDATE photo_drafts SET photo=?, filename=? WHERE brand_id=? AND id=?", (photo, filename, *key))
+            new_id = sha256(uuid4().bytes).hexdigest()
+            for table in ("photo_deliveries", "photo_plans"):  # what a cancelled plan left behind
+                db.execute(f"DELETE FROM {table} WHERE brand_id=? AND post_id=?", key)
+            db.execute("UPDATE photo_drafts SET id=?, photo=?, filename=? WHERE brand_id=? AND id=?",
+                       (new_id, photo, filename, *key))
+            return new_id
 
     def schedule(self, brand_id: str, post_ids: list[str], destinations: list[Destination],
                  scheduled_at: datetime, now: datetime, *, approval_required: bool = True) -> None:

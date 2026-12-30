@@ -142,12 +142,13 @@ async def replace_photo(request: Request, draft_id: DraftID, brand_id: Annotated
     data = await _read(photo, IMAGE_LIMIT)
     try:
         await run_in_threadpool(verify_jpeg, data)
-        await run_in_threadpool(_posts().replace_photo, brand_id, draft_id, photo_name(photo.filename or ""), data)
+        new_id = await run_in_threadpool(_posts().replace_photo, brand_id, draft_id,
+                                         photo_name(photo.filename or ""), data)
     except PhotoImportError as error:
         raise HTTPException(422, str(error)) from error
     except PhotoScheduleError as error:
         raise _schedule_error(error) from error
-    return {"id": draft_id}
+    return {"id": new_id}
 
 
 class BrandChange(BaseModel):

@@ -26,11 +26,12 @@ from pathlib import Path
 
 import pytest
 
+from tests.release_signing import copy_host_files, sign_payload
+
 ROOT = Path(__file__).resolve().parents[1]
 REQUIRED = os.getenv("VERTEP_REQUIRE_STANDARD_HOST_CONSUMER") == "1"
 # Two different images, as two releases ship different digests in production.
 IMAGES = {"0.0.0.1": "python:3.12-alpine", "0.0.0.2": "python:3.13-alpine"}
-CONSUMER_SCRIPTS = ("vertep", "release-layout.py", "safe-extract.py", "update-runtime-env.py")
 COMPOSE = """name: ${VERTEP_CONSUMER_PROJECT}
 services:
   worker:
@@ -76,7 +77,7 @@ def _pinned(image: str) -> dict:
     command = ["docker", "pull", "-q", image]
     transient_errors = ("i/o timeout", "network is unreachable", "connection reset by peer",
                         "TLS handshake timeout", "timeout awaiting response headers",
-                        "temporary failure in name resolution")
+                        "temporary failure in name resolution", "context deadline exceeded")
     for attempt in range(3):
         result = subprocess.run(command, capture_output=True, text=True)
         if result.returncode == 0:
@@ -91,25 +92,18 @@ def _pinned(image: str) -> dict:
 def _payload(base: Path, version: str, image: dict, compose: str = COMPOSE) -> Path:
     """A release payload with the files the standard consumer reads."""
     payload = base / f"vertep-{version}"
-    (payload / "scripts").mkdir(parents=True)
-    (payload / "core").mkdir()
-    (payload / "core" / "__init__.py").write_text("", encoding="utf-8")
+    copy_host_files(ROOT, payload)
     (payload / "config").mkdir()
-    for name in CONSUMER_SCRIPTS:
-        shutil.copyfile(ROOT / "scripts" / name, payload / "scripts" / name)
     from core.deployment_plan import create_modular_plan, deployment_services
     inventory = deployment_services(ROOT / "config" / "deployment-services.json")
     shutil.copyfile(ROOT / "config" / "deployment-services.json", payload / "config" / "deployment-services.json")
-    shutil.copyfile(ROOT / "core" / "deployment_plan.py", payload / "core" / "deployment_plan.py")
     (payload / "config" / "deployment-plan.json").write_text(
         json.dumps(create_modular_plan(inventory, "worker", version, [])), encoding="utf-8")
     (payload / "VERSION").write_text(version + "\n", encoding="utf-8")
     (payload / "docker-compose.yml").write_text(compose, encoding="utf-8")
     # A signed release always pins the image of the selected GPU service as well;
     # update-runtime-env.py refuses a manifest without it.
-    (payload / "manifest.json").write_text(
-        json.dumps({"version": version, "images": {"worker": image, "comfyui": image}}),
-        encoding="utf-8")
+    sign_payload(payload, {"worker": image, "comfyui": image})
     return payload
 
 
@@ -1501,8 +1495,7 @@ spec = importlib.util.spec_from_file_location("update_agent_recovery", sys.argv[
 agent = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(agent)
 try:
-    agent.recover_if_interrupted(Path(sys.argv[2]), Path(sys.argv[3]))
-    print(json.dumps({"recovered": True}))
+    print(json.dumps({"recovered": agent.recover_if_interrupted(Path(sys.argv[2]), Path(sys.argv[3]))}))
 except Exception as error:
     print(json.dumps({"refused": str(error)}))
 '''
@@ -1512,8 +1505,8 @@ def test_a_recovery_started_during_an_active_apply_does_not_overlap_it(
         installation, signed_update_server, tmp_path, monkeypatch):
     """#401 F2: a second agent process starts (as after a service restart) while the first
     one is still applying an update. Its interrupted-update recovery must not overlap the
-    live apply: it is refused by the held lease without touching the shared status, and
-    the active apply finishes as the only operation."""
+    live apply: it waits for the held lease (#678), finds nothing left to recover without
+    touching the shared status, and the active apply finishes as the only operation."""
     import threading
     import time
 
@@ -1552,16 +1545,16 @@ def test_a_recovery_started_during_an_active_apply_does_not_overlap_it(
                                  skip_drain=True) is True, _explain(state_dir, installation)
     recoverer.join()
 
-    assert "refused" in observed["recovery"], observed
-    assert "lease" in observed["recovery"]["refused"].lower(), observed
+    assert observed["before"]["state"] == "RUNNING", observed
+    assert observed["recovery"] == {"recovered": False}, observed
     assert observed["after"].get("phase") != "RECOVERING", (
-        "the refused recovery rewrote the live operation's status", observed)
+        "the waiting recovery rewrote the live operation's status", observed)
     final = _status(state_dir)
     assert final["request_id"] == request_id and final["state"] == "SUCCEEDED", final
     assert installation.served_version(installation.container()) == "0.0.0.2"
     journal = [json.loads(line) for line in (state_dir / "audit.jsonl").read_text().splitlines()]
     assert not any(event.get("phase") == "RECOVERING" for event in journal), \
-        "the refused recovery was journaled as if it ran"
+        "the waiting recovery was journaled as if it ran"
 
 
 _RECONCILE = ("from core.telegram.handlers import _reconcile_update_operations; "

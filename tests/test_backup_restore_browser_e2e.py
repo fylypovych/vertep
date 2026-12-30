@@ -76,7 +76,15 @@ def test_browser_restore_runs_through_real_core_and_backup_service(
         document = page.goto(backup_page)
         assert document is not None and document.ok, f"Could not load {backup_page}"
         try:
-            expect(page.get_by_test_id("settings-backup")).to_be_visible(timeout=20000)
+            try:
+                expect(page.get_by_test_id("settings-backup")).to_be_visible(timeout=20000)
+            except AssertionError:
+                # Docker changing its networks aborts requests in flight; only that earns one reload.
+                if not any("ERR_NETWORK_CHANGED" in item for item in script_failures):
+                    raise
+                script_failures.clear()
+                page.reload()
+                expect(page.get_by_test_id("settings-backup")).to_be_visible(timeout=20000)
             expect(page.get_by_test_id("backup-restore-button").first).to_be_visible(timeout=20000)
         except AssertionError as error:
             raise AssertionError(

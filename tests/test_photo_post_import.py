@@ -304,7 +304,9 @@ def test_schedule_routes_gate_delivery_and_use_real_brand_auth(tmp_path, jpeg, m
     assert send("", b"not a photo", text="x").status_code == 422
     assert client.post(base, data={"brand_id": "beta", "text": "x"}, files={"photo": ("a.jpg", jpeg)}).status_code == 403
     assert send(f"/{typed}/photo", b"not a photo").status_code == 422
-    assert send(f"/{typed}/photo", other).status_code == 200
+    seen, typed = typed, send(f"/{typed}/photo", other).json()["id"]
+    stale = client.post(base + "/approve", json={"brand_id": "alpha", "ids": [seen]})
+    assert typed != seen and stale.status_code == 404  # approved while looking at the previous photo
     assert queue.photo("alpha", typed) == other
     assert send("", jpeg, text="typed").json()["id"] != typed  # never the draft that now shows another photo
     queue.approve("alpha", [typed], "editor", datetime.now(timezone.utc))

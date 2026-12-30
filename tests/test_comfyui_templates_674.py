@@ -323,3 +323,12 @@ def test_link_to_a_removed_step_is_rejected_by_the_server(tmp_path):
         registry.save("image", "broken.json", graph)
     graph["1"] = {"class_type": "LoadImage", "inputs": {"image": "a.png"}, "_meta": {"position": [10, 20]}}
     assert registry.validate(graph)["valid"] is True
+
+
+def test_editor_steps_are_for_administrators_only():
+    from fastapi import HTTPException, Request
+    from core.api import workflow_library
+
+    with pytest.raises(HTTPException) as refused:
+        workflow_library.steps(Request({"type": "http", "state": {"vertep_identity": ("m", "moderator")}}))
+    assert refused.value.status_code == 403
