@@ -99,10 +99,6 @@ def turn_timeout_seconds() -> int:
     return dispatch_policy()["worker_turn_timeout_seconds"]
 
 
-def save_turn_timeout_seconds(value: object) -> int:
-    return save_dispatch_policy({"worker_turn_timeout_seconds": value})["worker_turn_timeout_seconds"]
-
-
 def _identity(worker: dict) -> tuple:
     """What makes two workers interchangeable for any task."""
     return (tuple(sorted(worker.get("capabilities") or [])),

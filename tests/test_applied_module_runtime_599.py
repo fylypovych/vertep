@@ -47,7 +47,6 @@ def test_engine_only_core_worker_advertises_assembly(tmp_path, monkeypatch):
     _plan(tmp_path, components=["core", "worker"], modules=[],
           capabilities=["video_assembly"], runtimes=["moneyprinter"])
     assert node_role.effective_modules() == set()
-    assert not node_role.system_worker_only()
     assert node_role.node_capabilities() == ["video_assembly"]
     assert node_role.supported_tasks() == ["assembly"]
 

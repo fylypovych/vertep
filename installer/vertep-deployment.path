@@ -5,6 +5,7 @@ Description=Очікування вибору ролі у Vertep Web Wizard
 PathExists=@VERTEP_ROOT@/config/deployment-request.json
 # The Worker asks for its application module containers (it has no Docker access).
 PathExists=@VERTEP_ROOT@/config/application-modules/request.json
+PathExists=@VERTEP_ROOT@/config/application-modules/reconcile-request.json
 Unit=vertep-deployment.service
 
 [Install]

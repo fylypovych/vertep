@@ -224,23 +224,6 @@ def voice_catalog() -> dict:
     return document
 
 
-def list_voices() -> list[dict]:
-    return voice_catalog().get("voices", [])
-
-
-def synthesize_voice(text: str, voice: str = "default", speed: int = 150) -> bytes:
-    endpoint = os.getenv("TTS_URL", "http://tts:8090").rstrip("/") + "/synthesize"
-    response = httpx.post(endpoint, json={"text": text, "voice": voice, "speed": speed}, timeout=180)
-    response.raise_for_status()
-    content_type = response.headers.get("content-type", "")
-    if "json" in content_type:
-        encoded = response.json().get("audio_base64")
-        if not encoded:
-            raise RuntimeError("TTS runtime returned no audio")
-        return base64.b64decode(encoded, validate=True)
-    return response.content
-
-
 def _resolve_voice_config(task: dict) -> dict:
     """Resolve the effective character voice configuration for a voice task.
 

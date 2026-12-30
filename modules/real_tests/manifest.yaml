@@ -1,6 +1,6 @@
 schema_version: "2.0"
 name: real_tests
-version: "0.0.0.1"
+version: "0.0.0.2"
 min_core_version: "0.0.6.19"
 label: Реальні тести
 capabilities: [real_tests]

@@ -23,7 +23,6 @@ from fastapi.testclient import TestClient
 from tests.media_harness import enroll_fixture_node, heartbeat, node_worker_headers
 from core.deployment_plan import create_modular_plan, deployment_services
 from core.version import application_version
-import worker.role_executor as role_executor
 from core import voice_dispatch
 from core.app import app
 from core.state import store, task_queue
@@ -103,11 +102,6 @@ def runtime(monkeypatch, tmp_path):
     monkeypatch.setenv("NODE_CONFIG_PATH", str(tmp_path / "node-credentials.json"))
     monkeypatch.delenv("REQUIRE_WORKER_SELF_TEST", raising=False)
 
-    def _forbidden(*_args, **_kwargs):
-        raise AssertionError("CORE must not call the TTS runtime for synthesis")
-
-    # The legacy helper stays a Worker-side function; CORE must never reach it.
-    monkeypatch.setattr(role_executor, "synthesize_voice", _forbidden)
     yield server
     server.close()
 
@@ -311,8 +305,3 @@ class TestWorkerErrors:
             "node_name": NODE, "vram_mb": 0, "supported_tasks": ["voice"]}).json()
         assert answer["task"] is None
         assert _no_preview_tasks()
-
-
-def test_core_models_api_no_longer_imports_synthesize_voice():
-    import core.api.models as models_api
-    assert not hasattr(models_api, "synthesize_voice")

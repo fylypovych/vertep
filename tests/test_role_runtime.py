@@ -1,5 +1,4 @@
 """Measure assembly services and worker module readiness from current evidence."""
-import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -18,13 +17,6 @@ def config(tmp_path, monkeypatch):
     return tmp_path
 
 
-def _write_plan(config, modules: list[str]):
-    from core.deployment_plan import create_modular_plan, deployment_services
-
-    value = create_modular_plan(deployment_services(), "core", "1.2.3", modules)
-    (config / "deployment-plan.json").write_text(json.dumps(value), encoding="utf-8")
-
-
 def _worker(node_id: str, now: datetime, *, passed: bool = True, old: bool = False) -> dict:
     checked_at = now.isoformat()
     return {"worker_api": WORKER_API, "node_id": node_id, "status": "READY", "runtime_status": "ONLINE",
@@ -40,15 +32,6 @@ def _record(node_id: str, status: str, *, revoked: bool = False) -> dict:
     return {"node_id": node_id, "status": "REVOKED" if revoked else "READY",
             "runtime_status": status, "capabilities": ["image_generation"],
             "revoked_at": "2026-09-29T00:00:00+00:00" if revoked else None}
-
-
-def test_declared_execution_modules_have_measured_status(config):
-    from core.deployment_plan import deployment_services
-
-    index = role_runtime.module_runtime_index()
-    assert set(deployment_services()["modules"]) <= set(index)
-    assert all(state in {"READY", "DEGRADED", "OFFLINE", "UNKNOWN"} for state in index.values())
-    assert all("role" not in entry for entry in role_runtime.module_runtime_matrix())
 
 
 def test_registry_unavailability_does_not_report_publisher_ready(config, monkeypatch):
@@ -92,21 +75,6 @@ def test_revoked_node_does_not_count_as_live_module(config, monkeypatch):
 
 def test_module_with_no_node_has_no_readiness_evidence(config):
     assert role_runtime.module_runtime_status("monitoring")["runtime_status"] == "UNKNOWN"
-
-
-def test_failed_local_module_does_not_disable_an_independent_worker(config, monkeypatch):
-    now = datetime.now(timezone.utc)
-    _write_plan(config, ["image"])
-    # Healthy-looking worker is not dispatchable while only the local module is
-    # deployed but there's no evidence that the worker can serve it independently.
-    monkeypatch.setattr(role_runtime, "_local_evidence", lambda _module: None)
-    assert role_runtime.module_blocks_dispatch("image")
-    assert not role_runtime.module_blocks_dispatch("audio")
-
-    monkeypatch.setattr("core.node_registry.registered_nodes", lambda: [_record("image-01", "ONLINE")])
-    monkeypatch.setattr(role_runtime.store, "load_workers", lambda: [_worker("image-01", now)], raising=False)
-    assert not role_runtime.module_blocks_dispatch("image", "image-01")
-    assert role_runtime.module_blocks_dispatch("image", "unmeasured-remote")
 
 
 def test_system_modules_endpoint_exposes_runtime_status(config):

@@ -1535,6 +1535,58 @@ def test_651_link_existing_book_and_block_physical_deletion(knowledge_env):
     assert [s["source_id"] for s in _mod_call(env, "GET", f"{route}?brand_id=brand-a")[1]] == [again["source_id"]]
 
 
+def test_legal_block_opens_incidents_for_published_jobs_of_every_linked_character(knowledge_env, monkeypatch):
+    from core import knowledge_context
+    from core.state import store
+
+    env = knowledge_env
+    api = env["api"]
+    for hero in ("inc-owner", "inc-user"):
+        assert _mod_call(env, "POST", "/characters?brand_id=brand-a", body=complete_profile(hero))[0] == 201
+    source = _mod_call(env, "POST", "/characters/inc-owner/knowledge/sources?brand_id=brand-a",
+                       body={"title": "book", "content": "shared document", "rights_status": "owned"})[1]
+    linked = _mod_call(env, "POST", "/characters/inc-user/knowledge/sources?brand_id=brand-a",
+                       body={"link_character_id": "inc-owner", "link_source_id": source["source_id"]})[1]
+
+    def job(hero, source_id, status, receipts):
+        item = store.create("Відео", hero, 5, brand_id="brand-a")
+        item.knowledge_snapshot = {"snapshot_id": None, "source_ids": [source_id], "item_ids": []}
+        item.publication_results = receipts
+        store.update(item, status, status.value)
+        return item
+
+    done = {"youtube": {"status": "PUBLISHED"}}
+    owner = job("inc-owner", source["source_id"], JobStatus.PUBLISHED, done)
+    # One channel published, another failed: the video is public all the same.
+    user = job("inc-user", linked["source_id"], JobStatus.FAILED, {**done, "tiktok": {"status": "FAILED"}})
+    job("inc-owner", source["source_id"], JobStatus.READY, {})
+    job("inc-owner", "src-other", JobStatus.PUBLISHED, done)
+
+    def revoke(**flags):
+        response = api.post("/api/modules/characters/v1/characters/inc-owner/knowledge/revocations?brand_id=brand-a",
+                            json={"target_type": "source", "target_id": source["source_id"], "action": "block",
+                                  "reason": "Вимога правовласника", **flags})
+        assert response.status_code == 201, response.text
+        return response.json()
+
+    assert revoke()["incidents"] == []  # an editorial block is neither legal nor critical
+    answer = revoke(legal_block=True)
+    assert {i["job_id"] for i in answer["incidents"]} == {owner.job_id, user.job_id}
+    assert answer["incidents_failed"] == []
+    for hero, published in (("inc-owner", owner), ("inc-user", user)):
+        [incident] = _mod_call(env, "GET", f"/characters/{hero}/knowledge/incidents?brand_id=brand-a")[1]
+        assert (incident["job_id"], incident["severity"], incident["status"]) == (published.job_id, "legal", "open")
+        assert incident["revocation_id"] == answer["revocation_id"]
+    assert owner.status == JobStatus.PUBLISHED and owner.publication_results == done  # never changed
+
+    def unavailable(*_args, **_kwargs):
+        raise KnowledgeVerificationUnavailable("down")
+
+    monkeypatch.setattr(knowledge_context, "record_published_knowledge_incident", unavailable)
+    answer = revoke(critical_block=True)  # the block itself stays in force
+    assert answer["incidents"] == [] and set(answer["incidents_failed"]) == {owner.job_id, user.job_id}
+
+
 def test_651_managed_book_update_clears_chunks_and_rejects_stale_extract(knowledge_env):
     env = knowledge_env
     assert _mod_call(env, "POST", "/characters?brand_id=brand-a", body=complete_profile("editor"))[0] == 201

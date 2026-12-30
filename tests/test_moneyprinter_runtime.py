@@ -39,8 +39,6 @@ from adapters.providers.runtime_manifest import (
     INVENTORY_REPOSITORY,
     RuntimeManifestError,
     build_inventory,
-    dependency_drift,
-    installed_dependencies,
     inventory_path,
     load_manifest,
     validate_inventory,
@@ -114,12 +112,6 @@ def _write_inventory(root: Path, **overrides) -> Path:
 @pytest.fixture()
 def inventory_root(tmp_path):
     return tmp_path
-
-
-def load_manifest_inventory(root: Path, payload: dict):
-    inventory = root / "runtime-inventory.json"
-    inventory.write_text(json.dumps(payload), encoding="utf-8")
-    return load_manifest(inventory)
 
 
 # ---------------------------------------------------------------------------
@@ -278,48 +270,6 @@ def test_inventory_path_prefers_environment(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# Dependency inventory
-# ---------------------------------------------------------------------------
-
-
-def test_installed_dependencies_are_pinned_pairs():
-    installed = installed_dependencies()
-
-    assert installed, "the runtime must report its installed dependency inventory"
-    assert all("==" in item for item in installed)
-    assert list(installed) == sorted(installed)
-
-
-def test_dependency_drift_reports_packages_outside_the_inventory(inventory_root):
-    inventory = _write_inventory(inventory_root)
-    manifest = load_manifest(inventory)
-
-    drift = dependency_drift(manifest)
-
-    installed = set(installed_dependencies())
-    assert drift, "packages outside the pinned inventory must be reported"
-    assert set(drift) <= installed
-    assert not set(drift) & {"fastapi==0.115.0", "uvicorn==0.30.6"}
-
-
-def test_dependency_drift_is_empty_for_the_real_environment(tmp_path):
-    pinned = tmp_path / "pinned.txt"
-    pinned.write_text("pinned upstream payload", encoding="utf-8")
-    payload = build_inventory(
-        repository=INVENTORY_REPOSITORY,
-        commit=PINNED_COMMIT,
-        version="2.0.3",
-        bridge_version=BRIDGE_VERSION,
-        bridge_schema_version=BRIDGE_VERSION,
-        dependencies=list(installed_dependencies()),
-        file_digests={},
-    )
-    manifest = load_manifest_inventory(tmp_path, payload)
-
-    assert dependency_drift(manifest) == []
-
-
-# ---------------------------------------------------------------------------
 # Engine readiness
 # ---------------------------------------------------------------------------
 
@@ -416,32 +366,6 @@ def test_wrapper_health_keeps_independent_gate_results_separate(monkeypatch, tmp
     # runtime unusable is the refusal reason, not a rewritten earlier check.
     assert body["checks"]["upstream_auth_enforced"] is True
     assert "submit_schema" not in body["checks"]
-
-
-def test_local_runtime_manifest_verifies_the_pinned_snapshot(inventory_root):
-    from adapters.providers import MoneyPrinterEngine
-
-    inventory = _write_inventory(inventory_root)
-    engine = MoneyPrinterEngine(url="http://moneyprinter:8098", token="k")
-
-    result = engine.verify_local_runtime_manifest(inventory)
-
-    assert result["upstream_reference"] == f"{INVENTORY_REPOSITORY}@{PINNED_COMMIT}"
-    assert result["bridge_schema_version"] == BRIDGE_VERSION
-    assert result["dependency_count"] == 2
-
-
-def test_local_runtime_manifest_refuses_drift(inventory_root):
-    from adapters.providers import MoneyPrinterEngine
-
-    inventory = _write_inventory(inventory_root)
-    payload = json.loads(inventory.read_text(encoding="utf-8"))
-    payload["components"]["moneyprinter"]["commit"] = "0" * 40
-    inventory.write_text(json.dumps(payload), encoding="utf-8")
-    engine = MoneyPrinterEngine(url="http://moneyprinter:8098", token="k")
-
-    with pytest.raises(RuntimeManifestError, match="commit drift"):
-        engine.verify_local_runtime_manifest(inventory)
 
 
 # ---------------------------------------------------------------------------

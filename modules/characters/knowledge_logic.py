@@ -474,9 +474,10 @@ class CharacterKnowledgeStore:
 
     def _sync_linked_rights(self, character_id, source, status, reason, actor_brand, actor, *,
                             legal_block=False, critical_block=False, actor_role="moderator"):
+        """Apply the rights to every linked copy of the file; return their source ids."""
         path = source.get("file_path")
         if not path or not path.startswith(f"knowledge/{character_id}/"):
-            return
+            return []
         rows = cl.query("SELECT character_id, source_id FROM character_knowledge_sources "
                         "WHERE shared_file AND file_path = %s AND source_id <> %s", (path, source["source_id"]))
         for other, linked_id in rows:
@@ -497,6 +498,7 @@ class CharacterKnowledgeStore:
             self._invalidate_cache(other)
             self._audit(other, "knowledge_linked_rights", actor_brand,
                         {"source_id": linked_id, "rights_status": status, "actor": actor})
+        return [linked_id for _, linked_id in rows]
 
     @file_storage.serialized
     def update_source_rights(
@@ -1243,11 +1245,12 @@ class CharacterKnowledgeStore:
                     (character_id, target_id),
                 )
 
+        linked_source_ids: list[str] = []
         if target_type == "source" and action in {"block", "revoke", "restore"}:
             status = {"block": "quarantined", "revoke": "revoked", "restore": "licensed"}[action]
-            self._sync_linked_rights(character_id, source, status, reason if action != "restore" else None,
-                                     actor_brand, actor, legal_block=legal_block, critical_block=critical_block,
-                                     actor_role=actor_role)
+            linked_source_ids = self._sync_linked_rights(
+                character_id, source, status, reason if action != "restore" else None, actor_brand, actor,
+                legal_block=legal_block, critical_block=critical_block, actor_role=actor_role)
         # Immediate cache invalidation + record revocation and async index rebuild marker.
         self._invalidate_cache(character_id)
         revocation_id = f"rev-{uuid.uuid4().hex[:12]}"
@@ -1285,6 +1288,7 @@ class CharacterKnowledgeStore:
             "character_id": character_id,
             "target_type": target_type,
             "target_id": target_id,
+            "linked_source_ids": linked_source_ids,
             "action": action,
             "legal_block": legal_block,
             "critical_block": critical_block,

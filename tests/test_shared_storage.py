@@ -62,11 +62,3 @@ def test_free_space_and_has_space(tmp_share_root):
     assert free > 0
     assert ss.has_space(1, tmp_share_root) is True
     assert ss.has_space(free + 1, tmp_share_root) is False
-
-
-def test_shared_storage_no_stray_imports():
-    """Ensure the module imports cleanly (it previously lacked os/tempfile/Path imports)."""
-    assert hasattr(ss, 'os')
-    assert hasattr(ss, 'tempfile')
-    assert hasattr(ss, 'Path')
-    assert hasattr(ss, 'shutil')

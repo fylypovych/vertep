@@ -157,3 +157,79 @@ def test_upload_obeys_the_administrators_file_limit(api, monkeypatch):
     assert send() == 413 and not (share / "inbox/big.bin").exists()
     saved = client.put("/api/settings/request-limit", json={**limits, "max_file_mb": 2}, auth=auth).json()
     assert saved["max_file_mb"] == 2 and send() == 200
+
+
+def test_tls_files_only_public_certificates_and_audit(api, monkeypatch, tmp_path):
+    import base64
+    import datetime
+    import json
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    client, share, audit = api
+    # Disposable fixture only, never read installed private keys.
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "test.invalid")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+            .public_key(key.public_key()).serial_number(1)
+            .not_valid_before(now).not_valid_after(now + datetime.timedelta(days=1))
+            .sign(key, hashes.SHA256()))
+    pem = cert.public_bytes(serialization.Encoding.PEM)
+    der = cert.public_bytes(serialization.Encoding.DER)
+    private = key.private_bytes(serialization.Encoding.PEM,
+                                serialization.PrivateFormat.PKCS8,
+                                serialization.NoEncryption())
+    tls = tmp_path / "tls"
+    alias = tmp_path / "install" / "tls"
+    for folder in (tls, alias):
+        folder.mkdir()
+        (folder / "vertep.crt").write_bytes(pem)
+        (folder / "node-ca.crt").write_bytes(pem)
+        (folder / "chain.pem").write_bytes(pem + pem)
+        (folder / "der.crt").write_bytes(der)
+        (folder / "vertep.key").write_bytes(private)
+        (folder / "node-ca.key").write_bytes(private)
+        (folder / "renamed.pem").write_bytes(private)
+        (folder / "bundle.crt").write_bytes(pem + private)
+        (folder / "trailing.crt").write_bytes(der + private)
+        (folder / "embedded.pem").write_bytes(b"-----BEGIN CERTIFICATE-----\n"
+             + base64.encodebytes(der + private) + b"-----END CERTIFICATE-----\n")
+        (folder / "not-cert.pem").write_bytes(b"synthetic-not-a-cert")
+        (folder / "hidden.txt").write_bytes(private)
+        (folder / "fake.pdf").write_bytes(private)
+        (folder / "linked.pem").symlink_to("vertep.key")
+        (folder / "nested").mkdir()
+        (folder / "nested" / "other.key").write_bytes(private)
+        (folder / "nested" / "other.crt").write_bytes(pem)
+        (folder / "linked-dir").symlink_to("nested", target_is_directory=True)
+    monkeypatch.setenv("TLS_ROOT", str(tls))
+    auth = ("admin", "Admin-pass-9")
+    for scope, prefix in (("tls", ""), ("opt", "tls/")):
+        result = client.get("/api/files", params={"scope": scope, "path": prefix.rstrip("/")}, auth=auth)
+        assert result.status_code == 200 and not result.json()["writable"]
+        assert {row["name"] for row in result.json()["entries"]} == {
+            "vertep.crt", "node-ca.crt", "chain.pem", "der.crt", "nested"}
+        nested = client.get("/api/files", params={"scope": scope, "path": prefix + "nested"}, auth=auth)
+        assert [row["name"] for row in nested.json()["entries"]] == ["other.crt"]
+        for filename, expected in (("vertep.crt", pem), ("node-ca.crt", pem),
+                                   ("chain.pem", pem + pem), ("der.crt", der),
+                                   ("nested/other.crt", pem)):
+            r = client.get("/api/files/download", params={"scope": scope, "path": prefix + filename}, auth=auth)
+            assert r.status_code == 200 and r.content == expected
+        for filename in ("vertep.key", "node-ca.key", "renamed.pem", "bundle.crt",
+                         "trailing.crt", "embedded.pem", "not-cert.pem", "hidden.txt", "fake.pdf",
+                         "linked.pem", "nested/other.key", "linked-dir/other.crt", "../tls/vertep.key"):
+            r = client.get("/api/files/download", params={"scope": scope, "path": prefix + filename}, auth=auth)
+            assert r.status_code in {403, 404}, (scope, filename, r.status_code)
+            assert private not in r.content
+        preview = client.get("/api/files/book", params={"scope": scope, "path": prefix + "fake.pdf"}, auth=auth)
+        assert preview.status_code == 403
+    assert client.get("/api/files", params={"scope": "tls"}, auth=("editor", "Editor-pass-1")).status_code == 403
+    rows = [json.loads(line) for line in audit.read_text().splitlines()]
+    assert "PRIVATE KEY" not in audit.read_text()
+    for scope in ("tls", "opt"):
+        assert any(row["action"] == "files.download" and row["outcome"] == "denied"
+                   and row["scope"] == scope for row in rows)

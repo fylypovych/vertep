@@ -226,6 +226,17 @@ def request_core_deployment(selected_modules: list[str], engine_runtimes: list[s
     if update.get("state") in {"PENDING", "RUNNING"} or update.get("pending"):
         raise HTTPException(409, "Триває оновлення системи; зміна модулів недоступна")
     if current.get("sha256") == plan["sha256"]:
+        # An unchanged plan does not prove CORE still has its application
+        # networks. Queue a lightweight host reconciliation (no redeploy).
+        module_state = config_root() / "application-modules/state.json"
+        if _read_optional_json(module_state).get("modules"):
+            marker = module_state.with_name("reconcile-request.json")
+            if not marker.parent.is_symlink():
+                try:
+                    descriptor = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                    os.close(descriptor)
+                except FileExistsError:
+                    pass
         return {"state": "UNCHANGED", "active_modules": plan_scope(plan)[1],
                 "engine_runtimes": plan.get("engine_runtimes", []),
                 "message": "Вибрані модулі вже активні"}
@@ -787,7 +798,8 @@ async def delete_system_model(name: str, request: Request, node: str | None = No
         except PlacementError as error:
             raise HTTPException(error.status_code, error.message) from error
     try:
-        return await _internal_api("DELETE", "OLLAMA_URL", "/api/delete", {"name": name})
+        return await _internal_api("DELETE", "OLLAMA_URL", "/api/delete", {"name": name},
+                                   empty_success={"status": "deleted"})
     except HTTPException as exc:
         if exc.status_code == 502 and "HTTP 404" in str(exc.detail):
             raise HTTPException(status_code=404, detail=f"Model '{name}' not found") from exc

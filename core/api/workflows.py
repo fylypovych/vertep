@@ -7,7 +7,7 @@ from fastapi import APIRouter, Body, HTTPException, Query
 
 from ..configuration import read_json
 from .. import state
-from ..workflows import WORKFLOW_TYPES, SAFE_NAME, WorkflowInUseError
+from ..workflows import WORKFLOW_TYPES, SAFE_NAME, WorkflowInUseError, WorkflowUsageUnavailable
 
 
 def workflow_registry():
@@ -48,6 +48,8 @@ def put_workflow(kind: str, name: str, workflow: dict, force: bool = Query(False
 def delete_workflow(kind: str, name: str, force: bool = Query(False)):
     try:
         return workflow_registry().delete(kind, name, force=force)
+    except WorkflowUsageUnavailable as error:
+        raise HTTPException(503, str(error)) from error
     except WorkflowInUseError as error:
         raise HTTPException(
             status_code=409,
@@ -109,5 +111,7 @@ def workflow_usage(kind: str, name: str):
         raise HTTPException(400, "Invalid workflow type or name")
     try:
         return workflow_registry().usage(kind, name)
+    except WorkflowUsageUnavailable as error:
+        raise HTTPException(503, str(error)) from error
     except FileNotFoundError as error:
         raise HTTPException(404, str(error)) from error

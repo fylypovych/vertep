@@ -140,8 +140,7 @@ def test_notifications_preserve_simultaneous_updates(tmp_path, monkeypatch):
     assert set(ids) == {x["notification_id"] for x in operations.pending_notifications()}
     with ThreadPoolExecutor(8) as pool:
         list(pool.map(operations.acknowledge_notification, ids[:8]))
-    assert set(ids[8:]) == {x["notification_id"] for x in operations.pop_pending_notifications()}
-    assert operations.pending_notifications() == []
+    assert set(ids[8:]) == {x["notification_id"] for x in operations.pending_notifications()}
 
 
 def test_provider_overrides_preserve_independent_model_choices(tmp_path, monkeypatch):

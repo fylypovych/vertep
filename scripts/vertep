@@ -612,6 +612,10 @@ print("\x1f".join(str(s.get(k, "")) for k in ("request_id", "state", "progress",
     transaction_id=${VERTEP_UPDATE_TRANSACTION_ID:-}
     [[ -z "$transaction_id" || "$transaction_id" =~ ^[a-f0-9]{32}$ ]] \
       || { echo "Invalid update transaction" >&2; exit 1; }
+    expected_modules='{}'
+    if [[ "$node_kind" == core ]]; then
+      expected_modules=$(python3 "$ROOT/scripts/apply-deployment.py" --root "$ROOT" --snapshot-modules)
+    fi
     resume=false
     if [[ -L "$ROOT/current" && "$(readlink -f "$ROOT/current")" == "$ROOT/releases/$target_version" ]]; then
       stage_update_payload
@@ -626,6 +630,9 @@ print("\x1f".join(str(s.get(k, "")) for k in ("request_id", "state", "progress",
          && "$(cat "$previous_backup/target-version")" == "$target_version" ]] \
         || { echo "A completed backup for this update is required to resume" >&2; exit 1; }
       (cd "$previous_backup" && sha256sum --quiet -c SHA256SUMS)
+      if [[ "$node_kind" == core ]]; then
+        expected_modules=$(python3 "$ROOT/scripts/apply-deployment.py" --root "$previous_backup" --snapshot-modules)
+      fi
       if [[ -n "$transaction_id" ]]; then
         [[ "$(cat "$previous_backup/operation-id")" == "$transaction_id" ]] \
           || { echo "Update resume belongs to a different transaction" >&2; exit 1; }
@@ -822,8 +829,8 @@ sys.exit(0 if core_ok and not non_gpu_failed else 1)
     for attempt in {1..120}; do
       if [[ "$node_kind" != "core" ]]; then
         "${compose[@]}" ps --status running --services | grep -qx worker && { prune_old_images "$target_version"; exit 0; }
-      elif core_update_ready \
-          && data_services_ready; then
+      elif python3 "$ROOT/scripts/apply-deployment.py" --root "$ROOT" --reconcile-modules <<< "$expected_modules" \
+          && core_update_ready && data_services_ready; then
         cleanup_retired_containers
         prune_old_images "$target_version"
         exit 0
@@ -847,13 +854,18 @@ sys.exit(0 if core_ok and not non_gpu_failed else 1)
       [[ "$service" == postgres || "$service" == redis || "$service" == migrate ]] || restart_services+=("$service")
     done
     [[ ${#restart_services[@]} -gt 0 ]] || { echo "No active Vertep services found" >&2; exit 1; }
+    expected_modules='{}'
+    if [[ "$node_kind" == core ]]; then
+      expected_modules=$(python3 "$ROOT/scripts/apply-deployment.py" --root "$ROOT" --snapshot-modules)
+    fi
     update_progress 80 RESTARTING "Restarting active Vertep services"
     compose_with_progress up -d --force-recreate --no-deps --remove-orphans "${restart_services[@]}"
     update_progress 90 VERIFYING "Server restarted; waiting for health checks"
     for attempt in {1..120}; do
       if [[ "$node_kind" != "core" ]]; then
         "${compose[@]}" ps --status running --services | grep -qx worker && exit 0
-      elif curl -fsS "${core_tls[@]}" "$core_url/api/health/ready" >/dev/null; then
+      elif python3 "$ROOT/scripts/apply-deployment.py" --root "$ROOT" --reconcile-modules <<< "$expected_modules" \
+          && curl -fsS "${core_tls[@]}" "$core_url/api/health/ready" >/dev/null; then
         exit 0
       fi
       sleep 5
@@ -902,6 +914,10 @@ print(plan["system_components"][0])
           && -f "$backup/database-restore-required" && ! -s "$backup/postgres.sql" ]]; then
       echo "Snapshot requires database restore but has no PostgreSQL dump" >&2
       exit 1
+    fi
+    expected_modules='{}'
+    if [[ "$node_kind" == core ]]; then
+      expected_modules=$(python3 "$rollback_probe_root/scripts/apply-deployment.py" --root "$backup" --snapshot-modules)
     fi
     python3 "$ROOT/scripts/release-layout.py" rollback "$ROOT"
     release_root="$ROOT/current"
@@ -1021,7 +1037,8 @@ sys.exit(0 if legacy_drained_health_ready(
     rollback_delay=${VERTEP_ROLLBACK_WAIT_SLEEP:-2}
     for ((attempt = 1; attempt <= rollback_attempts; attempt++)); do
       if [[ "$check_core_ready" == true ]]; then
-        if rollback_core_ready; then
+        if python3 "$rollback_probe_root/scripts/apply-deployment.py" --root "$ROOT" --reconcile-modules <<< "$expected_modules" \
+            && rollback_core_ready; then
           rollback_ready=true
           break
         fi

@@ -280,6 +280,45 @@ def record_published_knowledge_incident(
     return body
 
 
+def open_published_incidents(revocation: dict[str, Any], actor: str) -> dict[str, Any]:
+    """Open an incident for every published Job that used knowledge under a new legal/critical hold (#506).
+
+    The hold is already in force, so a failed incident never fails the revocation: the
+    Job is named in ``incidents_failed`` of the answer and in the CORE log.
+    """
+    if (not (revocation.get("legal_block") or revocation.get("critical_block"))
+            or revocation.get("action") not in {"block", "revoke", "delete"}):
+        return revocation
+    from core.state import store
+
+    key = "source_ids" if revocation["target_type"] == "source" else "item_ids"
+    held = {revocation["target_id"], *(revocation.get("linked_source_ids") or [])}
+    opened, failed = list(revocation.get("incidents") or []), []
+    recorded = {incident["job_id"] for incident in opened}
+    for job in list(store.jobs.values()):
+        published = job.status.value == "PUBLISHED" or any(
+            receipt.get("status") == "PUBLISHED" for receipt in job.publication_results.values())
+        used = {used_id for snapshot in (job.knowledge_snapshot, job.voice_knowledge_snapshot) if snapshot
+                for used_id in snapshot.get(key) or ()}
+        if not published or job.job_id in recorded or not held & used:
+            continue
+        try:
+            incident = record_published_knowledge_incident(
+                job, revocation_id=revocation["revocation_id"],
+                severity="legal" if revocation.get("legal_block") else "critical",
+                reason=f"Published content uses revoked {revocation['target_type']} {revocation['target_id']}",
+                actor=actor)
+        except KnowledgeVerificationUnavailable:
+            incident = None
+        if incident is None:
+            logger.error("Knowledge incident for published Job %s was not recorded (revocation %s)",
+                         job.job_id, revocation["revocation_id"])
+            failed.append(job.job_id)
+        else:
+            opened.append(incident)
+    return {**revocation, "incidents": opened, "incidents_failed": failed}
+
+
 def record_published_canon(job) -> None:
     """Owner decision 18.12: a published video enters its character's canon without approval.
 

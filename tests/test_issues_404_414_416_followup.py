@@ -273,7 +273,7 @@ fake(){{ case "$*" in
   *pg_isready*) return {postgres};;
   *redis-cli*) echo {redis};;
 esac; }}
-compose=(fake); curl(){{ return {core}; }}; core_update_ready(){{ return {core}; }}; sleep(){{ :; }}; node_kind=core; core_url=x; core_tls=()
+python3(){{ :; }}; expected_modules='{{}}'; compose=(fake); curl(){{ return {core}; }}; core_update_ready(){{ return {core}; }}; sleep(){{ :; }}; node_kind=core; core_url=x; core_tls=()
 {ready}
 {stage}
 """

@@ -145,10 +145,6 @@ class ModuleRegistry:
         """List all registered modules."""
         return list(self._modules.values())
 
-    def get_capabilities(self, capability: str) -> List[str]:
-        """Get list of module names that provide a capability."""
-        return self._capability_index.get(capability, [])
-
     def _is_system_dependency(self, dep: str) -> bool:
         """Check if dependency is a system-level dependency."""
         system_deps = {"core_runtime", "python_runtime", "docker_runtime", "gpu_runtime"}

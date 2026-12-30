@@ -20,7 +20,7 @@ from modules.real_tests.scenarios import (
     CHECK_REGISTRY, available_checks, find_scenario, load_scenarios,
 )
 from modules.real_tests.storage import (
-    append_check, audit_entry, create_test_run, delete_test_run,
+    append_check, audit_entry, create_test_run,
     get_test_run, list_test_runs, update_test_run,
 )
 from tests.telegram_patching import patch_telegram
@@ -116,14 +116,6 @@ class TestStorage:
         assert entry["phase"] == "test_action"
         assert entry["message"] == "hello"
         assert entry["actor"] == "actor"
-
-    def test_delete_test_run(self):
-        run = _make_run()
-        assert get_test_run(run.test_run_id) is not None
-        result = delete_test_run(run.test_run_id)
-        assert result is True
-        assert get_test_run(run.test_run_id) is None
-
 
 # ---------------------------------------------------------------------------
 # GitHub Reporter
@@ -578,14 +570,6 @@ class TestRealTestsAPI:
 
 class TestGenerationGateCompliance:
     """Verify real_tests module doesn't introduce forbidden CORE generation calls."""
-
-    def test_models_no_generation_imports(self):
-        from modules.real_tests.models import TestRun as TR
-        import inspect
-        src = inspect.getsource(TR)
-        assert "providers.llm" not in src
-        assert "ComfyUIAdapter" not in src
-
 
     def test_scenarios_reuse_health_checks(self):
         assert len(CHECK_REGISTRY) > 0

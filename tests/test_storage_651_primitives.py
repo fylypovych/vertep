@@ -4,7 +4,7 @@ import os
 import pytest
 
 from core import file_store as fs
-from core.storage_migration import copy_verified, move_models
+from core.storage_migration import inventory, move_models
 
 
 def test_file_operations(tmp_path):
@@ -68,35 +68,21 @@ def test_rename_does_not_replace(tmp_path):
     assert (tmp_path / "b").read_bytes() == b"b"
 
 
-def test_copy_verified_idempotent_and_collision(tmp_path):
-    source, dest = tmp_path / "old", tmp_path / "new"
-    source.mkdir()
-    (source / "file").write_bytes(b"abc")
-    first = copy_verified(source, dest)
-    assert copy_verified(source, dest) == first
-    (dest / "file").write_bytes(b"different")
-    with pytest.raises(FileExistsError):
-        copy_verified(source, dest)
-    assert (source / "file").read_bytes() == b"abc"
-
-
 @pytest.mark.parametrize("target", ["/etc/passwd", "../secret", "folder/file", ".."])
-def test_copy_rejects_symlink_leaving_its_folder(tmp_path, target):
+def test_inventory_rejects_symlink_leaving_its_folder(tmp_path, target):
     source = tmp_path / "old"
     source.mkdir()
     (source / "link").symlink_to(target)
     with pytest.raises(ValueError):
-        copy_verified(source, tmp_path / "new")
-    assert not (tmp_path / "new").exists()
+        inventory(source)
 
 
-def test_copy_keeps_link_to_a_neighbour_file(tmp_path):
+def test_inventory_keeps_link_to_a_neighbour_file(tmp_path):
     source = tmp_path / "old"
     source.mkdir()
     (source / "video-v1.mp4").write_bytes(b"video")
     (source / "video.mp4").symlink_to("video-v1.mp4")
-    copy_verified(source, tmp_path / "new")
-    assert os.readlink(tmp_path / "new/video.mp4") == "video-v1.mp4"
+    assert inventory(source)["video.mp4"] == (-2, "video-v1.mp4")
 
 
 def test_models_move_and_reverse(tmp_path):

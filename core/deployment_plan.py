@@ -86,8 +86,47 @@ def execution_profiles(inventory: dict | None) -> dict | None:
     return profiles
 
 
+def stt_selection(compose_profiles: str | None = None, stt_url: str | None = None) -> tuple[bool, bool]:
+    """The host explicitly enables local STT with its Compose profile, or configures a provider URL."""
+    host_env = os.getenv("VERTEP_STT_HOST_ENV")
+    if compose_profiles is None and stt_url is None and host_env:
+        return stt_selection_from_env_file(Path(host_env))
+    profiles = os.getenv("COMPOSE_PROFILES", "") if compose_profiles is None else compose_profiles
+    url = os.getenv("STT_URL", "") if stt_url is None else stt_url
+    local = "stt" in {item.strip() for item in profiles.split(",")}
+    return local or bool(url.strip()), local
+
+
+def stt_selection_from_env_file(path: Path) -> tuple[bool, bool]:
+    """Read only the two opt-in keys, without evaluating shell syntax or logging the file."""
+    values = {"COMPOSE_PROFILES": "", "STT_URL": ""}
+    try:
+        with path.open(encoding="utf-8") as stream:
+            for line in stream:
+                key, sep, value = line.strip().removeprefix("export ").partition("=")
+                if sep and key.strip() in values:
+                    values[key.strip()] = value.strip().strip("\"'")
+    except FileNotFoundError:
+        pass
+    return stt_selection(values["COMPOSE_PROFILES"], values["STT_URL"])
+
+
+def _apply_stt_selection(plan: dict, selection: tuple[bool, bool]) -> None:
+    enabled, local = selection
+    audio = "audio" in plan.get("selected_modules", ()) and not plan.get("setup_pending")
+    capabilities = [cap for cap in plan.get("capabilities", ()) if cap != "speech_recognition"]
+    services = [service for service in plan.get("services", ()) if service != "stt"]
+    if audio and enabled:
+        capabilities.append("speech_recognition")
+        if local:
+            services.append("stt")
+    plan["capabilities"] = sorted(set(capabilities)) if audio and enabled else capabilities
+    plan["services"] = sorted(set(services)) if audio and local else services
+
+
 def create_modular_plan(inventory: dict, node_kind: str, version: str,
-                        selected_modules: list[str], engine_runtimes: list[str] | None = None) -> dict:
+                        selected_modules: list[str], engine_runtimes: list[str] | None = None,
+                        *, stt: tuple[bool, bool] | None = None) -> dict:
     """Derive schema-2 services and capabilities directly from signed module definitions."""
     selected = sorted(set(selected_modules))
     if node_kind not in {"core", "worker"} or any(m not in inventory["modules"] for m in selected):
@@ -118,18 +157,20 @@ def create_modular_plan(inventory: dict, node_kind: str, version: str,
         plan["engine_runtimes"] = runtimes
         for key in ("services", "capabilities"):
             plan[key] = sorted({*plan[key], *(v for rt in runtimes for v in ENGINE_RUNTIMES[rt][key])})
+    _apply_stt_selection(plan, stt if stt is not None else stt_selection())
     plan["sha256"] = _plan_digest(plan)
     return plan
 
 
 def sync_plan_for_release(plan: dict, inventory: dict, version: str) -> dict:
-    """Refresh applied-plan metadata without granting or changing capabilities."""
+    """Refresh metadata, keeping optional STT tied to explicit host configuration."""
     if not verify_plan(plan):
         raise ValueError("Invalid applied deployment plan")
     known = set(inventory["core"]) | set(inventory["worker"])
     retired = RETIRED_SERVICES - known
     updated = {**plan, "version": version,
                "services": [service for service in plan["services"] if service not in retired]}
+    _apply_stt_selection(updated, stt_selection())
     updated.pop("sha256")
     updated["sha256"] = _plan_digest(updated)
     return updated

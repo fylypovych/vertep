@@ -26,7 +26,7 @@ from core.dispatcher import available_worker, compute_load_score
 from core.models import Job, JobStatus
 from core.state import store, task_queue
 from core.storyboard import StoryboardService
-from core.system_state import (SystemState, dispatch_allowed, new_job_status,
+from core.system_state import (SystemState, dispatch_allowed,
                                 set_system_state)
 
 
@@ -239,7 +239,6 @@ def test_maintenance_blocks_claim_and_keeps_job(client, monkeypatch):
     set_system_state(SystemState.MAINTENANCE, "test window")
     try:
         assert not dispatch_allowed()
-        assert new_job_status() == "WAITING_FOR_SYSTEM"
         resp = client.post("/api/tasks/claim",
                            json={"node_name": "gpu-1", "capabilities": ["image_generation"]},
                            headers={"x-vertep-token": "tok"})
@@ -286,11 +285,9 @@ def test_update_gating_blocks_dispatch():
     set_system_state(SystemState.UPDATING, "rollout")
     try:
         assert not dispatch_allowed()
-        assert new_job_status() == "WAITING_FOR_SYSTEM"
     finally:
         set_system_state(SystemState.NORMAL, "restore")
     assert dispatch_allowed()
-    assert new_job_status() == "NEW"
 
 
 # ── consistency ─────────────────────────────────────────────────

@@ -43,9 +43,16 @@ def _connect():
         if conn is not None:
             try:
                 cur = conn.cursor()
-                cur.execute("SELECT 1")
-                cur.close()
-                return conn
+                try:
+                    cur.execute("SELECT setting, source, rolconfig FROM pg_settings CROSS JOIN pg_roles "
+                                "WHERE name = 'default_transaction_read_only' AND rolname = current_user")
+                    setting, source, role_config = cur.fetchone()
+                finally:
+                    cur.close()
+                if setting != "on" or source != "user" or "default_transaction_read_only=on" in (role_config or ()):
+                    return conn
+                conn.close()
+                _state["connection"] = None
             except Exception:
                 try:
                     conn.close()

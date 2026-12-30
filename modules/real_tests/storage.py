@@ -143,19 +143,6 @@ def update_test_run(run: TestRun) -> None:
         _write_registry(runs)
 
 
-def delete_test_run(test_run_id: str) -> bool:
-    if not _TEST_RUN_ID_RE.fullmatch(test_run_id):
-        return False
-    with _lock:
-        runs = _read_registry()
-        if test_run_id not in runs:
-            return False
-        del runs[test_run_id]
-        _write_registry(runs)
-    _audit_path(test_run_id).unlink(missing_ok=True)
-    return True
-
-
 def audit_entry(
     test_run_id: str,
     phase: str,

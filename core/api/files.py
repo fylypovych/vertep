@@ -6,10 +6,15 @@ from __future__ import annotations
 
 import base64
 import errno
+import io
 import os
+import re
 from pathlib import Path
 from urllib.parse import quote
 
+from cryptography import x509
+from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives.serialization import Encoding
 from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
@@ -130,6 +135,65 @@ def _root(request, scope: str, path: str, *, write=False, action=None):
     return shared_storage.SHARE_ROOT, names
 
 
+
+# A certificate may be a PEM chain or DER, but it must never contain trailing
+# data (including a private key). Validate a bounded snapshot and serve that
+# same snapshot: reopening or streaming a mutable file would undo the check.
+_TLS_CERT_LIMIT = 1024 * 1024
+_PEM_CERT = re.compile(
+    rb"-----BEGIN CERTIFICATE-----\r?\n(?:[A-Za-z0-9+/=]+\r?\n)+-----END CERTIFICATE-----"
+)
+
+
+def _tls_path(root, names):
+    path = Path(os.path.abspath(root.joinpath(*names)))
+    # Compose exposes ./tls both directly and under the read-only installation
+    # root. The alternate scope must not bypass the certificate-only policy.
+    tls_roots = (
+        Path(os.getenv("TLS_ROOT", "/data/tls")),
+        Path(os.getenv("VERTEP_INSTALL_ROOT", "/opt/vertep")) / "tls",
+        Path("/opt/vertep/tls"),
+    )
+    return any(path.is_relative_to(Path(os.path.abspath(tls_root))) for tls_root in tls_roots)
+
+
+def _certificate_bytes(data):
+    if not data or len(data) > _TLS_CERT_LIMIT:
+        raise PermissionError
+    try:
+        # Match every PEM block, with only whitespace between and around them.
+        # A parser alone may silently ignore non-certificate PEM blocks.
+        if data.lstrip().startswith(b"-----BEGIN "):
+            end = 0
+            found = False
+            for match in _PEM_CERT.finditer(data):
+                if data[end:match.start()].strip():
+                    raise PermissionError
+                encoded = b"".join(match.group().splitlines()[1:-1])
+                der = base64.b64decode(encoded, validate=True)
+                if (base64.b64encode(der) != encoded
+                        or x509.load_der_x509_certificate(der).public_bytes(Encoding.DER) != der):
+                    raise PermissionError
+                found = True
+                end = match.end()
+            if not found or data[end:].strip():
+                raise PermissionError
+        elif x509.load_der_x509_certificate(data).public_bytes(Encoding.DER) != data:
+            raise PermissionError
+    except (ValueError, UnsupportedAlgorithm):
+        raise PermissionError from None
+    return data
+
+
+def _open_visible_file(root, names):
+    if not _tls_path(root, names):
+        return file_store.open_download(root, names)
+    if not names or Path(names[-1]).suffix.lower() not in {".crt", ".pem"}:
+        raise PermissionError
+    with file_store.open_download(root, names) as handle:
+        return io.BytesIO(_certificate_bytes(handle.read(_TLS_CERT_LIMIT + 1)))
+
+
 def _perform(request, action, scope, path, operation, *, write=False):
     actor, _ = _identity(request)
     try:
@@ -178,7 +242,18 @@ def listing(request: Request, scope: str = "share", path: str = ""):
             entries = [item for item in entries if item["name"] in allowed]
         visible = []
         for item in entries:
-            child = "/".join((*names, item["name"]))
+            child_names = (*names, item["name"])
+            child = "/".join(child_names)
+            if _tls_path(root, child_names):
+                if item["directory"]:
+                    if Path(item["name"]).suffix.lower() == ".key":
+                        continue
+                else:
+                    try:
+                        with _open_visible_file(root, child_names):
+                            pass
+                    except (OSError, ValueError):
+                        continue
             if role == "moderator" and scope == "share" and names[:1] == ("knowledge",):
                 try:
                     _root(request, scope, child)
@@ -211,7 +286,7 @@ def listing(request: Request, scope: str = "share", path: str = ""):
 
 @router.get("/download")
 def download(request: Request, path: str = Query(...), scope: str = "share"):
-    handle = _perform(request, "download", scope, path, file_store.open_download)
+    handle = _perform(request, "download", scope, path, _open_visible_file)
 
     def chunks():
         with handle:
@@ -228,7 +303,7 @@ def book(request: Request, path: str = Query(...), scope: str = "share"):
     extension = path.rsplit(".", 1)[-1].lower()
     if extension not in book_info.EXTENSIONS:
         raise HTTPException(415, "Для цього формату немає даних книги")
-    with _perform(request, "preview", scope, path, file_store.open_download) as handle:
+    with _perform(request, "preview", scope, path, _open_visible_file) as handle:
         return JSONResponse(book_info.read(handle, extension), headers={"Cache-Control": "no-store"})
 
 

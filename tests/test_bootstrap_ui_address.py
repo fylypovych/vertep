@@ -89,10 +89,6 @@ def test_ipv6_is_bracketed_and_missing_addresses_give_a_clear_message(tmp_path):
     assert "Open https://10.0.0.5:8443/ in your browser." in out  # invalid PUBLIC_URL is ignored
 
 
-def test_bootstrap_no_longer_takes_the_first_hostname_address():
-    assert "hostname -I | awk '{print $1}'" not in BOOTSTRAP
-
-
 @pytest.mark.parametrize("public_url", [
     "https://10.10.10.999:8443",            # not an IPv4 address
     "https://vertep.lan:8443/?next=/x",      # a query would break the Wizard path

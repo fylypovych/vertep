@@ -6,7 +6,7 @@
   plan     --components a,b --sha SHA [--releases F] -> JSON: tag per component, collision checks,
                                                        image to build, backfill of packageless releases
   history                                           -> JSON: shared release -> first independent version
-  manifest --component X --sha SHA --private-key K --output F [--artifact name=path ...] [--image digest]
+  manifest --component X --sha SHA --private-key K --public-key P --output F [--artifact name=path ...] [--image digest]
   package  --component X --private-key K --output F [--image ref@sha256:...] [--key-id ID] [--revision SHA]
            [--extra-image service=ref@sha256:...]
                                                     -> signed module package (package.json + .sha256)
@@ -238,6 +238,8 @@ def cmd_manifest(args) -> dict:
     document = c.build_manifest(args.component, version, args.sha, artifacts,
                                 compatibility=compatibility, dependencies=dependencies, registry=registry)
     signed = c.sign_manifest(document, Path(args.private_key).read_bytes())
+    # The signature must verify with the published key, before anything is published.
+    c.verify_manifest(signed, Path(args.public_key).read_bytes(), registry=registry)
     Path(args.output).write_text(json.dumps(signed, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return {"written": args.output, "tag": signed["tag"]}
 
@@ -293,6 +295,7 @@ def main() -> None:
     manifest.add_argument("--component", required=True)
     manifest.add_argument("--sha", required=True)
     manifest.add_argument("--private-key", required=True)
+    manifest.add_argument("--public-key", required=True)
     manifest.add_argument("--output", required=True)
     manifest.add_argument("--artifact", action="append")
     manifest.add_argument("--image", action="append")

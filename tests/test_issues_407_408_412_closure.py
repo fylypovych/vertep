@@ -1,11 +1,9 @@
 """Closing acceptance gaps of i.0.0.4.7, i.0.0.4.8 and i.0.0.4.12."""
 import base64
 from tests.media_harness import execute_fixture_task
-import importlib.util
 import json
 import logging
 import shutil
-from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -39,18 +37,6 @@ def test_execute_publisher_mock_stays_available_in_demo(monkeypatch):
     monkeypatch.setenv("DEMO_MODE", "true")
     [artifact] = execute_fixture_task("publisher", dict(TASK))
     assert _receipt(artifact)["status"] == "PUBLISHED"
-
-
-def test_generator_writes_the_recorded_decision():
-    spec = importlib.util.spec_from_file_location("trace_closure", "scripts/issue-122-retirement-trace.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    report = Path("docs/archive/issue-122/issue-122-p12-retirement.json")
-    recorded = json.loads(report.read_text(encoding="utf-8"))["owner_decision"]
-    assert "#321" in recorded
-    assert recorded in module.render_markdown({
-        "summary": {"rows": 0, "kept": 0, "retire_with_evidence": 0, "blocked": 0, "duplicate_issues": []},
-        "rows": [], "owner_decision": recorded})
 
 
 def test_telegram_token_in_a_url_is_masked():

@@ -16,10 +16,6 @@ from ..base import (
     BridgeContractError,
     FIXED_SUBMIT_FIELDS,
 )
-from ..runtime_manifest import (
-    RuntimeManifestError,
-    verify_inventory,
-)
 from .contract import MONEY_PRINTER_CONTRACT
 from .remote import RemoteVideoEngine
 
@@ -387,29 +383,3 @@ class MoneyPrinterEngine(RemoteVideoEngine):
 
         result["snapshot_verified"] = True
         return True
-
-    def verify_local_runtime_manifest(self, path) -> dict:
-        """Verify a pinned runtime inventory read from disk (Issue #122 P2).
-
-        Used by operators and by the container self-test that has direct filesystem
-        access to the image. Raises ``RuntimeManifestError`` on any drift so the
-        caller refuses the engine rather than degrading.
-        """
-        profile = self.contract_profile
-        if profile is None:
-            raise RuntimeManifestError(f"{self.name} has no pinned upstream contract")
-        manifest = verify_inventory(
-            path,
-            root=Path(path).parent,
-            expected_commit=profile.upstream_reference.split("@")[-1],
-            expected_bridge_version=BRIDGE_SCHEMA_VERSION,
-            expected_bridge_schema_version=BRIDGE_SCHEMA_VERSION,
-        )
-        return {
-            "upstream_reference": manifest.upstream_reference,
-            "upstream_version": manifest.upstream_version,
-            "bridge_version": manifest.bridge_version,
-            "bridge_schema_version": manifest.bridge_schema_version,
-            "dependency_count": len(manifest.dependencies),
-            "inventory_digest": manifest.compute_digest(),
-        }

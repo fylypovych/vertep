@@ -376,6 +376,69 @@ def run_checks(component: str | None = None, *, backend: str | None = None,
     return checks
 
 
+
+def check_application_modules() -> tuple[bool, str] | None:
+    """Target CORE gate also protects upgrades started by the older host CLI."""
+    from .first_run import config_root
+    from .workflow.runtime import module_runtime
+    import re
+    from urllib.parse import urlsplit
+    from concurrent.futures import ThreadPoolExecutor
+    import httpx
+
+    path = config_root() / "application-modules/state.json"
+    try:
+        if path.is_symlink() or path.parent.is_symlink():
+            return False, "Invalid application module state"
+        modules = json.loads(path.read_text(encoding="utf-8")).get("modules")
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, AttributeError):
+        return False, "Invalid application module state"
+    if not isinstance(modules, dict):
+        return False, "Invalid application module state"
+    if not modules:
+        return None
+
+    def reachable(item):
+        module_id, info = item
+        try:
+            if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,63}", module_id):
+                return module_id
+            endpoint = info["endpoint"]
+            host = "vertep-mod-" + ("character-engine" if module_id == "character_engine" else module_id)
+            url = urlsplit(endpoint)
+            if (url.scheme != "http" or url.hostname != host or url.port is None
+                    or url.netloc != f"{host}:{url.port}" or url.path or url.query or url.fragment):
+                return module_id
+            response = httpx.get(endpoint + "/health", timeout=2, trust_env=False)
+            if response.is_success and response.json().get("ready") is True:
+                return None
+        except (ValueError, KeyError, TypeError, AttributeError, httpx.HTTPError):
+            pass
+        return module_id
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        missing = [mid for mid in pool.map(reachable, modules.items()) if mid is not None]
+    runtime = module_runtime()
+    if runtime is None:
+        missing = list(modules)
+    else:
+        ready = {(i["module_id"], i.get("endpoint")) for i in runtime.modules.snapshot()["instances"]
+                 if i.get("state") == "READY"}
+        missing += [mid for mid, info in modules.items()
+                    if not isinstance(info, dict) or (mid, info.get("endpoint")) not in ready]
+    if not missing:
+        return True, "Application modules ready"
+    # The host path unit consumes this marker, not a mutable deployment plan.
+    try:
+        descriptor = os.open(path.with_name("reconcile-request.json"),
+                             os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        os.close(descriptor)
+    except OSError:
+        pass
+    return False, "Application modules not ready: " + ", ".join(sorted(set(missing)))
+
 def run_control_checks() -> dict:
     """CORE management must remain reachable to repair unavailable module services."""
     return {"component": "core", "scope": "control",

@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from adapters.comfyui_runtime import (build_expected_inventory, write_expected_inventory)
-from core.deployment_plan import ENGINE_RUNTIME_SERVICES, ENGINE_RUNTIMES, create_modular_plan, deployment_request_fields, deployment_services, verify_plan
+from core.deployment_plan import ENGINE_RUNTIME_SERVICES, ENGINE_RUNTIMES, create_modular_plan, deployment_request_fields, deployment_services, stt_selection_from_env_file, verify_plan
 from core.deployment_state import previous_selection_fields, selection_fields
 from core.persistent_data import (
     LEGACY_EPHEMERAL_ROOTS,
@@ -474,11 +474,14 @@ def _apply(root: Path, runner=subprocess.run) -> dict:
     engine_runtimes = request.get("engine_runtimes", [])
     if not isinstance(engine_runtimes, list) or any(not isinstance(item, str) for item in engine_runtimes):
         raise ValueError("Некоректний список runtime движків")
-    plan = create_modular_plan(inventory, node_kind, version, modules, engine_runtimes)
+    plan = create_modular_plan(inventory, node_kind, version, modules, engine_runtimes,
+                               stt=stt_selection_from_env_file(root / ".env"))
     active_modules = [name for name in modules if name != "image"
                       or environment_value(root / ".env", "GPU_VENDOR") != "none"]
     executions = [inventory["execution"][name] for name in active_modules]
     tasks = {task for module in active_modules for task in MODULE_TASKS.get(module, ())}
+    if "speech_recognition" in plan["capabilities"]:
+        tasks.add("stt")
     if any(request.get(key) != value for key, value in deployment_request_fields(plan).items()):
         raise RuntimeError("Запит на розгортання не відповідає підписаному плану")
     core_url = request.get("core_url") or ""
@@ -572,7 +575,8 @@ def _apply(root: Path, runner=subprocess.run) -> dict:
         "NODE_CAPABILITIES": ",".join(sorted({capability
                                                for definition in executions
                                                for capability in definition.get("capabilities", [])}
-                                              | {capability for runtime in runtimes for capability in runtime["capabilities"]})),
+                                              | {capability for runtime in runtimes for capability in runtime["capabilities"]}
+                                              | ({"speech_recognition"} & set(plan["capabilities"])))),
         "SUPPORTED_TASKS": ",".join(sorted(tasks
                                            | {task for runtime in runtimes for task in runtime["tasks"]})),
         "WORKER_REQUIRE_GPU": "true" if node_kind == "worker" and "image" in active_modules else "false",
@@ -588,6 +592,9 @@ def _apply(root: Path, runner=subprocess.run) -> dict:
     packaged_services = {*inventory["core"], *inventory["worker"],
                          *(service for services in inventory["modules"].values() for service in services)}
     all_services = BOOTSTRAP_SERVICES | ENGINE_RUNTIME_SERVICES | packaged_services
+    # Stop an STT runtime that was explicitly managed by the previous plan.
+    if "stt" in previous_services:
+        all_services.add("stt")
     unwanted = sorted(all_services - selected)
     # Rescue legacy ephemeral roots from the live containers before any
     # recreate (i.0.0.1.34).  Non-destructive and fail-closed: on failure the
@@ -704,11 +711,12 @@ def _apply(root: Path, runner=subprocess.run) -> dict:
 
 MODULE_REQUEST = "config/application-modules/request.json"
 MODULE_STATE = "config/application-modules/state.json"
+MODULE_RECONCILE = "config/application-modules/reconcile-request.json"
 MODULE_CORE_URL = "http://core:8080"
 
 
 def _compose_container(root: Path, service: str, runner=subprocess.run) -> str:
-    result = runner(["docker", "compose", "--env-file", str(root / ".env"), "-f", str(root / "docker-compose.yml"),
+    result = runner(["docker", "compose", "--env-file", str(root / ".env"), "-f", str((root / "current" if (root / "current").is_symlink() else root) / "docker-compose.yml"),
                      "ps", "-q", service], capture_output=True, text=True, timeout=120, check=False)
     return (result.stdout or "").strip().splitlines()[0] if (result.stdout or "").strip() else ""
 
@@ -729,6 +737,16 @@ def _connect_module_network(network: str, container: str, alias: str | None, run
     if inspected.returncode == 0 and isinstance(attached, dict) and attached.get("EndpointID"):
         if not alias or alias in (attached.get("Aliases") or []):
             return
+        # Only the already-authorized caller on this owned module network is
+        # reconnected. Docker cannot change aliases in-place.
+        disconnected = runner(["docker", "network", "disconnect", network, container],
+                              capture_output=True, text=True, timeout=120, check=False)
+        if disconnected.returncode == 0:
+            repaired = runner(["docker", "network", "connect", *options, network, container],
+                              capture_output=True, text=True, timeout=120, check=False)
+            if repaired.returncode == 0:
+                return
+            result = repaired
     detail = (result.stderr or "").strip() or f"docker network connect завершився з кодом {result.returncode}"
     raise ValueError(f"Не вдалося підключити контейнер до мережі {network}: {detail}")
 
@@ -953,36 +971,201 @@ def apply_modules(root: Path, runner=subprocess.run) -> dict:
             request_path.unlink()
 
 
-def reattach_modules(root: Path, runner=subprocess.run) -> None:
-    """A recreated CORE/Worker container has lost the module networks it was joined to."""
+def existing_modules(root: Path) -> dict:
+    """Snapshot modules successfully deployed by the host executor."""
+    path = root / MODULE_STATE
+    if path.is_symlink() or path.parent.is_symlink():
+        raise ValueError("Invalid application module state path")
     try:
-        modules = json.loads((root / MODULE_STATE).read_text(encoding="utf-8")).get("modules", {})
-    except (OSError, ValueError):
-        return
-    for module_id, info in modules.items():
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    modules = state.get("modules")
+    if not isinstance(modules, dict):
+        raise ValueError("Invalid application module state")
+    return modules
+
+
+def _module_probe(container: str, endpoint: str, runner) -> None:
+    code = ("import json,sys,urllib.request; "
+            "opener=urllib.request.build_opener(urllib.request.ProxyHandler({})); "
+            "response=opener.open(sys.argv[1]+'/health',timeout=3); "
+            "assert 200 <= response.status < 300 and json.load(response).get('ready') is True")
+    result = runner(["docker", "exec", container, "python", "-c", code, endpoint],
+                    capture_output=True, text=True, timeout=10, check=False)
+    if result.returncode:
+        raise ValueError("Module /health unavailable")
+
+
+def _module_registry_ready(container: str, modules: dict, runner) -> None:
+    code = """import json, os, sys, urllib.request
+request = urllib.request.Request('http://127.0.0.1:8080/api/nodes/module-registry',
+    headers={'X-Vertep-Internal-Key': os.environ.get('INTERNAL_API_KEY', '')})
+data = json.load(urllib.request.urlopen(request, timeout=4))
+expected = json.loads(sys.argv[1])
+ready = {(item['module_id'], item.get('endpoint')) for item in data['instances']
+         if item.get('state') == 'READY'}
+missing = sorted(mid for mid, endpoint in expected.items() if (mid, endpoint) not in ready)
+if missing:
+    print('Registry not READY: ' + ', '.join(missing))
+    sys.exit(1)
+"""
+    expected = {mid: info["endpoint"] for mid, info in modules.items()}
+    result = runner(["docker", "exec", container, "python", "-c", code, json.dumps(expected)],
+                    capture_output=True, text=True, timeout=10, check=False)
+    if result.returncode:
+        # Only accept a known diagnostic format, never raw HTTP bodies.
+        detail = (result.stdout or "").strip()
+        raise ValueError(detail if re.fullmatch(r"Registry not READY: [a-z0-9_,. -]+", detail)
+                         else "CORE module registry unavailable")
+
+
+@contextlib.contextmanager
+def _module_network_lock(root: Path):
+    # All callers that mutate HBA/network state share this host-only lock.
+    # The update owns its broader lease, but a legacy update's VERIFYING
+    # phase must permit network-only repair to satisfy the target CORE gate.
+    import fcntl
+    path = root / "config/update/module-network.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
         try:
-            _attach_module_network(root, module_id, runner, database=bool((info or {}).get("database")))
-        except (subprocess.SubprocessError, OSError, ValueError) as error:
-            # PostgreSQL stays off that network; the other modules are still reattached.
-            print(f"module {module_id}: {error}", file=sys.stderr)
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def reconcile_existing_modules(root: Path, modules: dict, runner=subprocess.run, *, registry=False) -> None:
+    with _module_network_lock(root):
+        _reconcile_existing_modules(root, modules, runner, registry=registry)
+
+
+def _reconcile_existing_modules(root: Path, modules: dict, runner=subprocess.run, *, registry=False) -> None:
+    """Repair only host-owned application networks and prove both callers reach them."""
+    from worker.application_container import resource_name, network_alias
+    if not modules:
+        return
+    callers = {name: _compose_container(root, name, runner) for name in ("core", "worker")}
+    errors = []
+    for module_id, info in sorted(modules.items()):
+        try:
+            if not isinstance(module_id, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,63}", module_id):
+                raise ValueError("Invalid module ID")
+            network = resource_name(module_id)
+            label = _checked(runner, ["docker", "network", "inspect", "-f",
+                                     '{{index .Labels "vertep.module"}}', network]).strip()
+            identity = _checked(runner, ["docker", "inspect", "--type", "container", "-f",
+                                        '{{index .Config.Labels "vertep.module"}}', network]).strip()
+            if label != module_id or identity != module_id:
+                raise ValueError("Network/container ownership mismatch")
+            endpoint = info.get("endpoint", "")
+            parsed = urlsplit(endpoint)
+            if (parsed.scheme != "http" or parsed.hostname != (network_alias(module_id) or network)
+                    or parsed.port is None or parsed.netloc != f"{parsed.hostname}:{parsed.port}"
+                    or parsed.path or parsed.query or parsed.fragment):
+                raise ValueError("Invalid module endpoint")
+            if not all(callers.values()):
+                raise ValueError("CORE or local Worker container missing")
+            if info.get("database") and not _compose_container(root, "postgres", runner):
+                raise ValueError("PostgreSQL container missing")
+            required = [(callers["core"], "core"), (callers["worker"], None)]
+            if info.get("database"):
+                required.append((_compose_container(root, "postgres", runner), MODULE_DATABASE_ALIAS))
+            for container, alias in required:
+                attached = _checked(runner, ["docker", "inspect", "-f",
+                    f'{{{{json (index .NetworkSettings.Networks "{network}")}}}}', container])
+                attachment = json.loads(attached)
+                if (not attachment or not attachment.get("EndpointID")
+                        or alias and alias not in (attachment.get("Aliases") or [])):
+                    _attach_module_network(root, module_id, runner, database=bool(info.get("database")))
+                    break
+            for service, container in callers.items():
+                try:
+                    _module_probe(container, endpoint, runner)
+                except (ValueError, OSError, subprocess.SubprocessError) as error:
+                    raise ValueError(f"{service}: {error}") from None
+        except (ValueError, AttributeError, OSError, subprocess.SubprocessError) as error:
+            errors.append(f"{module_id}: {str(error) if isinstance(error, ValueError) else type(error).__name__}")
+    if errors:
+        raise ValueError("Application modules not ready: " + "; ".join(errors))
+    if registry:
+        _module_registry_ready(callers["core"], modules, runner)
+
+
+def reattach_modules(root: Path, runner=subprocess.run) -> None:
+    try:
+        reconcile_existing_modules(root, existing_modules(root), runner)
+    except (subprocess.SubprocessError, OSError, ValueError) as error:
+        print(str(error), file=sys.stderr)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Застосувати роль Vertep із Web Wizard")
     parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--snapshot-modules", action="store_true")
+    parser.add_argument("--reconcile-modules", action="store_true")
     args = parser.parse_args()
     root = args.root.resolve()
+    if args.snapshot_modules:
+        print(json.dumps(existing_modules(root)))
+        return
+    if args.reconcile_modules:
+        reconcile_existing_modules(root, json.load(sys.stdin), registry=True)
+        return
+    from core.update_lease import local_update_lock
     modules_requested = (root / MODULE_REQUEST).is_file()
-    if modules_requested:
-        try:
-            apply_modules(root)
-        except Exception as error:  # the system deployment below must still run
-            print(f"Запуск модулів не вдався: {error}", file=sys.stderr)
-    if (root / "config/deployment-request.json").is_file() or not modules_requested:
+    repair_path = root / MODULE_RECONCILE
+    repair_requested = repair_path.is_file()
+    had_module_work = modules_requested or repair_requested
+    if had_module_work:
+        # The path trigger may fire while the update owns the local lock. Wait
+        # rather than changing HBA/network membership during its health gate.
+        while True:
+            try:
+                repair_requested = repair_path.is_file()
+                # Old update consumer has no synchronous reconcile. In its
+                # post-recreation verification phase, repair only existing
+                # application networks while it waits on new CORE readiness.
+                if repair_requested:
+                    try:
+                        status = json.loads((root / "config/update/status.json").read_text())
+                    except (OSError, ValueError):
+                        status = {}
+                    if (status.get("state") == "RUNNING"
+                            and status.get("phase") in {"VERIFYING", "RECOVERING"}
+                            and status.get("progress", 0) >= 90):
+                        reattach_modules(root)
+                        if not repair_path.parent.is_symlink():
+                            repair_path.unlink(missing_ok=True)
+                        repair_requested = False
+                        if not modules_requested:
+                            break
+                with local_update_lock(root / "config/update"):
+                    if modules_requested and (root / MODULE_REQUEST).is_file():
+                        try:
+                            with _module_network_lock(root):
+                                apply_modules(root)
+                        except Exception as error:
+                            print(type(error).__name__, file=sys.stderr)
+                    if repair_requested:
+                        try:
+                            reattach_modules(root)
+                        finally:
+                            if not repair_path.parent.is_symlink():
+                                repair_path.unlink(missing_ok=True)
+                break
+            except BlockingIOError:
+                time.sleep(2)
+    if (root / "config/deployment-request.json").is_file() or not had_module_work:
         try:
             apply(root)
         finally:
-            reattach_modules(root)
+            try:
+                with local_update_lock(root / "config/update"):
+                    reattach_modules(root)
+            except BlockingIOError:
+                pass  # The update owner will reconcile synchronously.
 
 
 if __name__ == "__main__":

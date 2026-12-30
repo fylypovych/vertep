@@ -917,18 +917,3 @@ def acknowledge_notification(notification_id: str) -> None:
             return
         del value[notification_id]
         atomic_write_json(path, value)
-
-def pop_pending_notifications() -> list[dict[str, str]]:
-    """Retrieve and clear all pending notifications."""
-    path = _state_dir() / "pending_notifications.json"
-    with _lock:
-        if not path.exists():
-            return []
-
-        try:
-            notifications = json.loads(path.read_text(encoding="utf-8"))
-            _state_dir().mkdir(parents=True, exist_ok=True)
-            atomic_write_json(path, {}) # Clear immediately
-            return [v for k, v in notifications.items()]
-        except (OSError, ValueError):
-            return []

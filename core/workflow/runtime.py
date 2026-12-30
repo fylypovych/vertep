@@ -81,7 +81,6 @@ class WorkflowRuntime:
         self.root = root
         self.dispatcher = Dispatcher()
         self.transports = {}
-        from core.module.discovery import ModuleDiscovery
         from core.module.instances import ModuleInstanceRegistry, PlacementStore, default_placement_path
         # One registry keeps node, module definition and node/module instance
         # apart; several nodes may hold READY instances of one module.
@@ -91,7 +90,6 @@ class WorkflowRuntime:
         from core.module.character_engine_text import PrivateTextLane
         self.private_text = PrivateTextLane(self.dispatcher, self.modules)
         self._base_capabilities = {}
-        self.discovery = ModuleDiscovery(self.modules)
         backend = os.getenv("WORKFLOW_STATE_BACKEND", "file")
         if backend == "file":
             state = WorkflowState(state_root=os.getenv("WORKFLOW_STATE_ROOT", "workflow_state"))
@@ -225,7 +223,6 @@ class WorkflowRuntime:
                 self.dispatcher._node_capabilities[other] = info["capabilities"]
                 info["resources"]["module_versions"] = {i.module_id: i.manifest.version for i in self.modules.instances()
                                                         if i.node_id == other and i.state == "READY"}
-        self.discovery.report_worker_capabilities(name, sorted(capabilities), worker)
         self.dispatcher.register_node(name, capabilities, {"vram_mb": worker.get("free_vram_mb") if worker.get("free_vram_mb") is not None else worker.get("vram_mb", 0),
             "cpu_cores": worker.get("cpu_cores") or 0, "ram_mb": worker.get("ram_mb") or 0,
             "runtime_instance_id": current_instance, "module_versions": versions,

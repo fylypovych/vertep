@@ -273,7 +273,7 @@ jobs:
               manifest_args+=(--image "$digest" --artifact "package.json=${out}/package.json")
             fi
             python scripts/component-release.py manifest --component "$component" --sha "$commit" \
-              --private-key "$key" --output "${out}/${tag}.manifest.json" "${manifest_args[@]}"
+              --private-key "$key" --public-key installer/update-public.pem --output "${out}/${tag}.manifest.json" "${manifest_args[@]}"
             if [ "$(field "$component" backfill)" = "True" ]; then
               # A release published before packages existed gets its package (same component files).
               gh release upload "$tag" "${out}/${tag}.manifest.json" "${assets[@]}" --clobber

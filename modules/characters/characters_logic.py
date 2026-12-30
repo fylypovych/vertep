@@ -176,35 +176,46 @@ def _checkout_connection() -> pg8000.dbapi.Connection:
     attempts = max(1, int(os.getenv("DB_MAX_RETRIES", "3")))
     for attempt in range(1, attempts + 1):
         try:
-            with _DB_AVAILABLE:
-                _DB_AVAILABLE.wait_for(
-                    lambda: _DB_POOL["in_use"] < _DB_POOL["max_size"]
-                )
-                reused = bool(_DB_POOL["connections"])
+            fresh_only = False
+            while True:
+                with _DB_AVAILABLE:
+                    _DB_AVAILABLE.wait_for(
+                        lambda: _DB_POOL["in_use"] < _DB_POOL["max_size"]
+                    )
+                    reused = not fresh_only and bool(_DB_POOL["connections"])
+                    if reused:
+                        connection = _DB_POOL["connections"].pop()
+                    else:
+                        credentials = _DB_POOL["credentials"] or _get_credentials()
+                        if not credentials:
+                            raise DatabaseUnavailable("module database is not provisioned")
+                        try:
+                            connection = _create_connection(credentials)
+                        except (pg8000.dbapi.Error, OSError):
+                            _DB_POOL["credentials"] = None
+                            raise
+                        _DB_POOL["credentials"] = credentials
+                    _DB_POOL["in_use"] += 1
                 if reused:
-                    connection = _DB_POOL["connections"].pop()
-                else:
-                    credentials = _DB_POOL["credentials"] or _get_credentials()
-                    if not credentials:
-                        raise DatabaseUnavailable("module database is not provisioned")
                     try:
-                        connection = _create_connection(credentials)
+                        cursor = connection.cursor()
+                        try:
+                            # Rotate login-time read-only defaults; never change the
+                            # session default (which would bypass an active fence).
+                            cursor.execute("SELECT setting, source, rolconfig FROM pg_settings CROSS JOIN pg_roles "
+                                           "WHERE name = 'default_transaction_read_only' AND rolname = current_user")
+                            setting, source, role_config = cursor.fetchone()
+                        finally:
+                            cursor.close()
                     except (pg8000.dbapi.Error, OSError):
-                        _DB_POOL["credentials"] = None
-                        raise
-                    _DB_POOL["credentials"] = credentials
-                _DB_POOL["in_use"] += 1
-            if reused:
-                try:
-                    cursor = connection.cursor()
-                    try:
-                        cursor.execute("SELECT 1")
-                    finally:
-                        cursor.close()
-                except (pg8000.dbapi.Error, OSError):
-                    _release_connection(connection, reusable=False)
-                    raise
-            return connection
+                        _release_connection(connection, reusable=False)
+                        fresh_only = True
+                        continue
+                    if setting == "on" and source == "user" and "default_transaction_read_only=on" not in (role_config or ()):
+                        _release_connection(connection, reusable=False)
+                        fresh_only = True
+                        continue
+                return connection
         except (pg8000.dbapi.Error, OSError) as error:
             if attempt == attempts:
                 raise DatabaseUnavailable("module database connection failed") from error
@@ -218,8 +229,13 @@ def _connection_from_pool():
     reusable = True
     try:
         yield connection
-    except (pg8000.dbapi.InterfaceError, OSError):
-        reusable = False
+    except (pg8000.dbapi.Error, OSError) as error:
+        # pg8000 carries PostgreSQL error fields in args[0]. A rejected write
+        # must not be retried, but the next lease must not inherit that session.
+        detail = error.args[0] if error.args else None
+        if (isinstance(error, (pg8000.dbapi.InterfaceError, OSError))
+                or isinstance(detail, dict) and detail.get("C") == "25006"):
+            reusable = False
         raise
     finally:
         _release_connection(connection, reusable=reusable)

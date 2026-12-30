@@ -3,8 +3,8 @@ import { Directive, OnInit, signal, ChangeDetectionStrategy } from '@angular/cor
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { RouterModule } from '@angular/router';
-import { forkJoin, of } from 'rxjs';
-import { catchError, map } from 'rxjs/operators';
+import { from, of } from 'rxjs';
+import { catchError, map, mergeMap, toArray } from 'rxjs/operators';
 import { ResourcesApiService } from '../core/api/resources.api';
 import { ToastService } from '../core/services/toast.service';
 import { ConfirmService } from '../core/services/confirm.service';
@@ -86,17 +86,18 @@ export abstract class WorkflowsController implements OnInit {
   usageMap = signal<Record<string, string[]>>({});
 
   loadUsageMap(items: Workflow[]): void {
+    this.usageMap.set({});
     if (items.length === 0) {
       this.usageMap.set({});
       return;
     }
-    forkJoin(
-      items.map((wf) =>
+    from(items).pipe(
+      mergeMap((wf) =>
         this.resources.workflowUsage(wf.kind, wf.name).pipe(
           map((usage) => [wf.kind + '/' + wf.name, this.usageLabels(usage)] as const),
-          catchError(() => of([wf.kind + '/' + wf.name, [] as string[]] as const))
-        )
-      )
+          catchError(() => of([wf.kind + '/' + wf.name, ['Не вдалося перевірити залежності']] as const))
+        ), 2),
+      toArray()
     ).subscribe((entries) => this.usageMap.set(Object.fromEntries(entries)));
   }
 

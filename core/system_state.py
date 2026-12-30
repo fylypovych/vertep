@@ -151,11 +151,6 @@ def update_owns_maintenance(state: dict) -> bool:
     return bool(operation) and not operation.startswith("restore:")
 
 
-def new_job_status() -> str:
-    """Return the durable initial status without allowing non-NORMAL dispatch."""
-    return "NEW" if dispatch_allowed() else "WAITING_FOR_SYSTEM"
-
-
 STATE_OPERATION_POLICY = {
     SystemState.NORMAL: {"read", "create_job", "mutate_job", "node_control", "configuration",
                          "update", "restart", "test", "backup", "restore", "real_test", "model_pull",

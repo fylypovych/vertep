@@ -207,8 +207,8 @@ def test_real_tests_history_survives_module_cycle_and_full_backup(tmp_path, monk
     snap = client.post("/snapshots", json={"job_id": "issue-637-real-tests"})
     assert snap.status_code == 200, snap.text
     snapshot_id = snap.json()["snapshot_id"]
-    assert storage.delete_test_run(run.test_run_id)
-    assert not audit_file.exists()
+    storage._write_registry({})
+    audit_file.unlink()
     assert storage.get_test_run(run.test_run_id) is None
     token = client.post(f"/snapshots/{snapshot_id}/restore").json()["confirmation_token"]
     restored = client.post(f"/snapshots/{snapshot_id}/restore/confirm", json={"token": token})

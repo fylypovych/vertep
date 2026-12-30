@@ -78,11 +78,3 @@ class SnapshotStorage:
             except (OSError, ValueError):
                 continue
         return result
-
-    def delete_snapshot(self, snapshot_id: str) -> bool:
-        """Видалити знімок за ID. Повертає True якщо видалений."""
-        path = self._path(snapshot_id)
-        if path.is_file():
-            path.unlink()
-            return True
-        return False

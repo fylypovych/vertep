@@ -602,7 +602,6 @@ def test_core_without_an_image_model_keeps_its_other_modules_ready(monkeypatch, 
     """Owner decision 01.12.2026: a clean install has no image model yet; only the GPU
     functions wait for it, the CORE host’s other modules stay dispatchable."""
     from worker import service
-    from core import node_registry
     _gpu_plan(tmp_path, monkeypatch, 'text')
     monkeypatch.setattr(service, 'providers', SimpleNamespace(
         llm=lambda: SimpleNamespace(complete=lambda *a, **k: 'OK')))
@@ -625,10 +624,6 @@ def test_core_without_an_image_model_keeps_its_other_modules_ready(monkeypatch, 
     gpu = service.worker_self_test({'gpu_available': True}, Compute(), plan=plan)
     assert gpu['status'] == 'PASSED'
     assert gpu['module_results']['image']['reason'] == 'image_model_missing'
-    # CORE keeps the capabilities other local modules provide (video_assembly is also Text's).
-    monkeypatch.setenv('CONFIG_ROOT', str(tmp_path))
-    gpu_only = node_registry.gpu_only_capabilities()
-    assert 'image_generation' in gpu_only and 'video_assembly' not in gpu_only
 
 
 def test_comfyui_adapter_reads_its_checkpoint_list(monkeypatch):

@@ -19,7 +19,7 @@ import pytest
 from core.version import WORKER_API
 
 from core.dispatcher import available_worker, current_tested_capabilities
-from core.role_runtime import module_runtime_index, module_runtime_status
+from core.role_runtime import module_runtime_status
 from core.health_checks import health_selection
 
 
@@ -44,10 +44,6 @@ def _make_worker(module_id: str, cap: str, now: str, **overrides) -> dict:
     }
     base.update(overrides)
     return base
-
-
-def test_runtime_index_has_all_selected_module_types():
-    assert ALL_MODULES.issubset(module_runtime_index())
 
 
 def test_each_module_runtime_status_has_evidence():

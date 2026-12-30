@@ -177,9 +177,11 @@ def test_update_applies_migrations_before_core_rebuild():
 
 
 def test_status_shows_the_final_update_error_without_html_noise():
-    status_script = open("scripts/status.py", encoding="utf-8").read()
-    assert "html.unescape" in status_script
-    assert "reversed(message.splitlines())" in status_script
+    payload = {"update": {"state": "FAILED", "message": "pulling layers\n\nimage &lt;core&gt; missing\n"}}
+    result = subprocess.run([sys.executable, "scripts/status.py"], input=json.dumps(payload), check=True,
+                            capture_output=True, text=True, encoding="utf-8")
+    assert "image <core> missing" in result.stdout
+    assert "pulling layers" not in result.stdout and "&lt;" not in result.stdout
 
 
 def test_node_registration_push_token_has_forward_migration():

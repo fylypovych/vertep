@@ -282,3 +282,108 @@ def test_migration_owner_is_selected_per_character(installed):
     assert check("ownerless-a", "brand-b")[0]
     assert not check("ownerless-a", "brand-c")[0]
     assert not check("ownerless-b", "brand-b")[0]
+
+def test_686_role_unlock_terminates_only_module_sessions_and_restores_http_writes(installed, monkeypatch):
+    from modules.characters import characters_logic as cl
+    from core.module.data import ModuleDatabase
+    import psycopg
+
+    dsn = installed["dsn"]
+    db = ModuleDatabase(dsn)
+    parsed = urlparse(dsn)
+    credentials = {**installed["credentials"]["characters"], "host": parsed.hostname, "port": parsed.port}
+    monkeypatch.setattr(cl, "_get_credentials", lambda: credentials)
+    monkeypatch.setattr(cl, "_calculate_backoff", lambda attempt: 0)
+    monkeypatch.setenv("DB_MAX_RETRIES", "1")
+    path = "/characters?brand_id=brand-b"
+    item = "/characters/fence-686?brand_id=brand-b"
+    assert _call(installed, "POST", path, body=complete_profile("fence-686"))[0] == 201
+    db.lock_writes("characters")
+    # Open a session during the fence, as a migration self-test does.
+    assert cl.query("SHOW default_transaction_read_only")[0][0] == "on"
+    assert _call(installed, "GET", item)[0] == 200
+    assert _call(installed, "POST", path, body=complete_profile("fence-denied"))[0] == 503
+    assert not cl._DB_POOL["connections"]
+    assert cl.query("SHOW default_transaction_read_only")[0][0] == "on"
+    pid = cl.query("SELECT pg_backend_pid()")[0][0]
+    stale = cl._DB_POOL["connections"][0]
+    with psycopg.connect(dsn, autocommit=True) as other:
+        db.unlock_writes("characters")
+        assert not db.writes_locked("characters")
+        deadline = time.monotonic() + 5
+        while other.execute("SELECT 1 FROM pg_stat_activity WHERE pid=%s", (pid,)).fetchone():
+            assert time.monotonic() < deadline
+            time.sleep(.02)
+        assert other.execute("SELECT 1").fetchone() == (1,)
+    assert _call(installed, "POST", path, body=complete_profile("fence-denied"))[0] == 201
+    assert _call(installed, "PUT", item, body=complete_profile("fence-686", "Edited"))[0] == 200
+    # The module asks CORE about references before deleting; the fixture
+    # supplies an empty usage result, while DELETE itself uses real SQL.
+    monkeypatch.setattr(cl.CharactersModule, "character_usage",
+                        lambda self, character_id: {"total_jobs": 0, "total_brands": 0})
+    deleted = _call(installed, "DELETE", item)
+    assert deleted[0] == 200, deleted
+    assert not cl.query("SELECT id FROM characters WHERE id=%s", ("fence-686",))
+    assert cl.query("SHOW default_transaction_read_only")[0][0] == "off"
+    assert stale is not cl._DB_POOL["connections"][0]
+
+
+def test_686_pool_recycles_login_default_when_role_reset_does_not_terminate(installed, monkeypatch):
+    from modules.characters import characters_logic as cl
+    from core.module.data import ModuleDatabase
+    from psycopg import sql
+
+    db = ModuleDatabase(installed["dsn"])
+    parsed = urlparse(installed["dsn"])
+    credentials = {**installed["credentials"]["characters"], "host": parsed.hostname, "port": parsed.port}
+    monkeypatch.setattr(cl, "_get_credentials", lambda: credentials)
+    monkeypatch.setenv("DB_MAX_RETRIES", "1")
+    db.lock_writes("characters")
+    assert cl.query("SHOW default_transaction_read_only")[0][0] == "on"
+    stale = cl._DB_POOL["connections"][0]
+    assert stale is not installed["connection"]
+    # Model an older CORE that resets the role but forgets to end sessions.
+    with db._connect() as admin:
+        admin.execute(sql.SQL("ALTER ROLE {} RESET default_transaction_read_only").format(
+            sql.Identifier(credentials["role"])))
+    assert not db.writes_locked("characters")
+    assert _call(installed, "POST", "/characters?brand_id=brand-b", body=complete_profile("pool-recovered"))[0] == 201
+    assert cl._DB_POOL["connections"][0] is not stale
+    assert cl.query("SHOW default_transaction_read_only")[0][0] == "off"
+
+@pytest.mark.parametrize("module_id", ["brands", "storyboard"])
+def test_686_peers_reopen_read_only_login_after_reset(module_id, module_postgres, monkeypatch):
+    """Both singleton connections share the login-time-default failure mode."""
+    import importlib
+    from psycopg import sql
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "modules" / module_id))
+    peer = importlib.import_module(module_id + "_module")
+    db = ModuleDatabase(module_postgres)
+    parsed = urlparse(module_postgres)
+    credentials = {**db.ensure(module_id), "host": parsed.hostname, "port": parsed.port}
+    monkeypatch.setattr(peer, "_core_database", lambda: credentials)
+    monkeypatch.setattr(peer, "_state", {"connection": None, "store": None})
+    try:
+        db.lock_writes(module_id)
+        fenced = peer._connect()
+        cursor = fenced.cursor()
+        cursor.execute("SHOW default_transaction_read_only")
+        assert cursor.fetchone()[0] == "on"
+        cursor.close()
+        assert peer._connect() is fenced  # active fence: do not churn read connections
+        with db._connect() as admin:
+            admin.execute(sql.SQL("ALTER ROLE {} RESET default_transaction_read_only").format(
+                sql.Identifier(credentials["role"])))
+        recovered = peer._connect()
+        assert recovered is not fenced
+        cursor = recovered.cursor()
+        cursor.execute("CREATE TABLE fence_686_peer (id int)")
+        cursor.execute("INSERT INTO fence_686_peer VALUES (1)")
+        cursor.execute("SELECT id FROM fence_686_peer")
+        assert cursor.fetchone()[0] == 1
+        cursor.close()
+    finally:
+        with suppress(pg8000.dbapi.Error):
+            if peer._state["connection"] is not None:
+                peer._state["connection"].close()

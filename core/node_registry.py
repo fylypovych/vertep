@@ -548,23 +548,6 @@ def record_self_test(node_id: str, status: str, capabilities: list[str] | None =
     return record
 
 
-def gpu_only_capabilities() -> set[str]:
-    """Image capabilities not provided by another configured local module."""
-    from .deployment_plan import deployment_services
-    try:
-        plan = json.loads((config_root() / "deployment-plan.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return set()
-    if plan.get("schema") != 2:
-        return set()
-    definitions = (deployment_services() or {}).get("execution", {})
-    others = {cap for item in plan.get("selected_modules", []) if item != "image"
-              for cap in definitions.get(item, {}).get("capabilities", [])}
-    if plan.get("engine_runtimes"):
-        others.add("video_assembly")
-    return set(definitions.get("image", {}).get("capabilities", [])) - others
-
-
 def _node_record(node_id: str) -> dict:
     if not _postgres_enabled():
         return _load().get("nodes", {}).get(node_id, {})

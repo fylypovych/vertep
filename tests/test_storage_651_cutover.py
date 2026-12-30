@@ -208,3 +208,52 @@ def test_character_lifecycle_migration_blocks_readiness_and_window_is_scoped(mon
     assert not ready(manifest)
     assert "did not verify" in ready.reason
     assert gateway.character_migration_caller(req, registry) is None
+
+
+def test_stt_cache_provisions_fresh_and_verified_layout_without_touching_siblings(tmp_path, monkeypatch):
+    import importlib.util
+    import os
+    spec = importlib.util.spec_from_file_location("update_runtime_env", Path(__file__).parents[1] / "scripts/update-runtime-env.py")
+    updater = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(updater)
+    root, share, release = tmp_path / "host", tmp_path / "share", tmp_path / "release"
+    (root / "config").mkdir(parents=True)
+    release.mkdir()
+    (release / "docker-compose.yml").write_text("# vertep-storage-layout: 651\n# vertep-stt-cache: 690\n")
+    (root / "config/storage-layout-651.json").write_text('{"phase":"verified"}')
+    neighbor = put(share, "ai/models/ollama/keep", b"unrelated")
+    monkeypatch.setenv("VERTEP_SHARE_ROOT", str(share))
+    changed = []
+    def chown(fd, uid, gid):
+        assert (uid, gid) == (10001, 10001)
+        changed.append(Path(os.readlink(f"/proc/self/fd/{fd}")))
+    monkeypatch.setattr(updater.os, "fchown", chown)
+    updater.sync_host_storage_layout(root, release)
+    cache = share / "ai/models/stt"
+    assert cache.is_dir()
+    assert changed == [cache]
+    old_model = put(cache, "models--Systran--faster-whisper-small/blobs/model", b"model")
+    old_model.chmod(0o400)
+    (cache / "link").symlink_to(neighbor)
+    os.link(neighbor, cache / "hardlink")
+    changed.clear()
+    updater.sync_host_storage_layout(root, release)
+    assert old_model in changed
+    assert neighbor not in changed
+    assert cache / "hardlink" not in changed and cache / "link" not in changed
+    assert neighbor.read_bytes() == b"unrelated"
+    assert old_model.stat().st_mode & 0o600 == 0o600
+
+
+def test_stt_cache_rejects_symlink_root(tmp_path):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("update_runtime_env", Path(__file__).parents[1] / "scripts/update-runtime-env.py")
+    updater = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(updater)
+    models = tmp_path / "share/ai/models"
+    models.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (models / "stt").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(OSError):
+        updater._prepare_stt_cache(tmp_path / "share")

@@ -111,27 +111,6 @@ def module_runtime_status(module_id: str) -> dict:
     return {"runtime_status": status, "evidence": {"source": "nodes", "local": None, "nodes": nodes}}
 
 
-def module_runtime_matrix() -> list[dict]:
-    from .deployment_plan import deployment_services
-
-    modules = (deployment_services() or {}).get("modules") or {}
-    return [{"module_id": module_id, **module_runtime_status(module_id)}
-            for module_id in ("core", "worker", *modules)]
-
-
-def module_runtime_index() -> dict[str, str]:
-    return {entry["module_id"]: entry["runtime_status"] for entry in module_runtime_matrix()}
-
-
-def module_blocks_dispatch(module_id: str, node_id: str | None = None) -> bool:
-    """A local module probe can restrict local work, not an independent executor."""
-    if module_id not in locally_deployed_modules():
-        return False
-    if node_id and any(node["node_id"] == node_id and node["live"] for node in _remote_status(module_id)[1]):
-        return False
-    return module_runtime_status(module_id)["runtime_status"] != "READY"
-
-
 def _heartbeat_fresh(worker: dict | None, now: datetime, timeout: int) -> bool:
     if not worker or worker.get("status") not in _LIVE:
         return False

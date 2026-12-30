@@ -73,14 +73,6 @@ def test_storage_list_snapshots(tmp_path):
     assert s2.snapshot_id in ids
 
 
-def test_storage_delete_snapshot(tmp_path):
-    storage = SnapshotStorage(root=str(tmp_path))
-    snapshot = Snapshot.create(jobs=[], tasks=[], artifacts=[], settings={}, version="0.0.0.0")
-    sid = storage.save_snapshot(snapshot)
-    assert storage.delete_snapshot(sid) is True
-    assert storage.delete_snapshot(sid) is False
-
-
 def test_resume_manager_restore_jobs(tmp_path):
     storage = SnapshotStorage(root=str(tmp_path))
     manager = ResumeManager(storage)
@@ -91,34 +83,6 @@ def test_resume_manager_restore_jobs(tmp_path):
     sid = storage.save_snapshot(snapshot)
     jobs = manager.restore_jobs(sid)
     assert len(jobs) == 2
-
-
-def test_resume_manager_restore_tasks_filtered(tmp_path):
-    storage = SnapshotStorage(root=str(tmp_path))
-    manager = ResumeManager(storage)
-    snapshot = Snapshot.create(
-        jobs=[{"job_id": "j1"}],
-        tasks=[{"task_id": "t1", "job_id": "j1"}, {"task_id": "t2", "job_id": "j2"}],
-        artifacts=[], settings={}, version="0.0.0.0",
-    )
-    sid = storage.save_snapshot(snapshot)
-    tasks = manager.restore_tasks(sid, job_id="j1")
-    assert len(tasks) == 1
-    assert tasks[0]["task_id"] == "t1"
-
-
-def test_resume_manager_selective_restore(tmp_path):
-    storage = SnapshotStorage(root=str(tmp_path))
-    manager = ResumeManager(storage)
-    snapshot = Snapshot.create(
-        jobs=[{"job_id": "j1"}, {"job_id": "j2"}],
-        tasks=[{"task_id": "t1", "job_id": "j1"}],
-        artifacts=[], settings={}, version="0.0.0.0",
-    )
-    sid = storage.save_snapshot(snapshot)
-    result = manager.selective_restore(sid, job_ids=["j1"])
-    assert len(result["jobs"]) == 1
-    assert len(result["tasks"]) == 1
 
 
 def test_resume_manager_verify_invalid_snapshot(tmp_path):

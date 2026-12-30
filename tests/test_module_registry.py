@@ -1,10 +1,9 @@
 """Tests for Module System (Stage 5-7, Issue #300 i.0.0.3.0).
 
-ModuleRegistry, ModuleManifest, ModuleDiscovery — registration,
-capability indexing, discovery, and module manifest lifecycle.
+ModuleRegistry, ModuleManifest — registration,
+capability indexing, and module manifest lifecycle.
 """
 
-from core.module.discovery import ModuleDiscovery
 from core.module.manifest import ModuleManifest
 from core.module.registry import ModuleRegistry
 
@@ -133,9 +132,6 @@ def test_module_registry_capability_index():
     )
     registry.register_module(text)
     registry.register_module(audio)
-    text_modules = registry.get_capabilities("text_generation")
-    assert "text" in text_modules
-    assert "audio" in text_modules
     assert registry.has_capability("text_generation") is True
     assert registry.has_capability("nonexistent") is False
 
@@ -168,30 +164,3 @@ def test_module_registry_list_modules():
     assert len(modules) == 3
     names = {m.name for m in modules}
     assert names == {"text", "image", "audio"}
-
-
-def test_module_discovery_report_and_query():
-    registry = ModuleRegistry()
-    discovery = ModuleDiscovery(registry=registry)
-    discovery.report_worker_capabilities(
-        "worker-1", ["text_generation", "script_generation"],
-        {"vram_mb": 4096, "cpu_cores": 2},
-    )
-    discovery.report_worker_capabilities(
-        "worker-2", ["speech_synthesis"],
-        {"vram_mb": 0, "cpu_cores": 1},
-    )
-    available = discovery.get_available_modules(["text_generation"])
-    assert "worker-1" in available["text_generation"]
-    assert "worker-2" not in available["text_generation"]
-    available_speech = discovery.get_available_modules(["speech_synthesis"])
-    assert "worker-2" in available_speech["speech_synthesis"]
-
-
-def test_module_discovery_serialize_deserialize():
-    discovery = ModuleDiscovery()
-    discovery.report_worker_capabilities("w1", ["text_generation"], {"vram_mb": 4096})
-    data = discovery.serialize_for_transport()
-    restored = ModuleDiscovery.deserialize_from_transport(data)
-    available = restored.get_available_modules(["text_generation"])
-    assert "w1" in available["text_generation"]

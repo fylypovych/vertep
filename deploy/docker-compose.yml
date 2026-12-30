@@ -108,6 +108,10 @@ services:
       NODE_CRL_PATH: /data/config/node-revocation/node-ca.crl
       STORAGE_BACKEND: postgres
       VERTEP_DEPLOYMENT_FILE: /data/config/deployment-services.json
+      # Re-applying the module plan reads persisted opt-in even before CORE recreation.
+      VERTEP_STT_HOST_ENV: /opt/vertep/.env
+      COMPOSE_PROFILES: "${COMPOSE_PROFILES:-}"
+      STT_URL: "${STT_URL:-}"
       NODE_REGISTRY_BACKEND: postgres
       REQUIRE_WORKER_SELF_TEST: "true"
       WORKER_SELF_TEST_MAX_AGE_SECONDS: "900"
@@ -264,12 +268,18 @@ services:
     security_opt: ["no-new-privileges:true"]
     cap_drop: ["ALL"]
   stt:
+    # vertep-stt-cache: 690
     # Opt-in local faster-whisper STT runtime (#544, MIT).
     # Internal-only (no published host ports); enable with `--profile stt` or COMPOSE_PROFILES=stt.
     image: ${VERTEP_STT_IMAGE:-${VERTEP_IMAGE_REPOSITORY}/stt:${VERTEP_VERSION}}
     profiles: ["stt"]
     environment:
       STT_MODELS_DIR: /data/models/stt
+      HF_HOME: /data/models/stt/.hf
+      HF_HUB_CACHE: /data/models/stt/.hf/hub
+      HF_XET_CACHE: /data/models/stt/.hf/xet
+      XDG_CACHE_HOME: /data/models/stt/.cache
+      TMPDIR: /tmp
       STT_MODEL: "${STT_MODEL:-small}"
       STT_DEVICE: "${STT_DEVICE:-cpu}"
       STT_COMPUTE_TYPE: "${STT_COMPUTE_TYPE:-int8}"

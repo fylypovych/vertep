@@ -39,31 +39,6 @@ def inventory(root: Path) -> dict[str, tuple[int, str]]:
     return result
 
 
-def copy_verified(source: Path, destination: Path) -> dict[str, tuple[int, str]]:
-    """Idempotent verified copy. Keep source intact and reject conflicting data."""
-    before = inventory(source)
-    if destination.exists() or destination.is_symlink():
-        current = inventory(destination)
-        if current == before:
-            return before
-        # A precreated empty target is safe; never overwrite actual files.
-        if current or any(destination.iterdir()):
-            raise FileExistsError("Migration destination differs")
-        destination.rmdir()
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    import tempfile
-    stage = Path(tempfile.mkdtemp(prefix=".migration-", dir=destination.parent))
-    try:
-        shutil.copytree(source, stage / "data", symlinks=True, copy_function=shutil.copy2)
-        copied = stage / "data"
-        if inventory(copied) != before or inventory(source) != before:
-            raise RuntimeError("Migration verification failed")
-        os.rename(copied, destination)
-        return before
-    finally:
-        shutil.rmtree(stage)
-
-
 def move_models(source: Path, destination: Path) -> None:
     """Same-filesystem move without copying model bytes; reverse arguments to rollback."""
     if source.is_symlink() or not source.is_dir() or destination.is_symlink():

@@ -343,7 +343,7 @@ def test_telegram_without_a_channel_is_not_ready(monkeypatch):
     _clean(monkeypatch)
     monkeypatch.setenv("TELEGRAM_PUBLISHER_BOT_TOKEN", SECRET)
     publisher, transport = _telegram([GET_ME])
-    state = publisher.channel_readiness("")
+    state = publisher.targets_readiness([])
     assert state["ready"] is False and "канал" in state["reason"]
     _only_read(transport)
 
@@ -367,7 +367,7 @@ def test_telegram_channel_permission_decides_readiness(monkeypatch, answer, read
     _clean(monkeypatch)
     monkeypatch.setenv("TELEGRAM_PUBLISHER_BOT_TOKEN", SECRET)
     publisher, transport = _telegram([GET_ME, answer])
-    state = publisher.channel_readiness("@channel")
+    state = publisher.targets_readiness(["@channel"])
     assert state["ready"] is ready and SECRET not in json.dumps(state)
     assert transport.requests[1][1].endswith("/getChatMember")
     _only_read(transport)

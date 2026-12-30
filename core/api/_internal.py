@@ -60,6 +60,7 @@ async def _internal_api(
     params: dict[str, Any] | None = None,
     *,
     propagate_client_errors: bool = False,
+    empty_success: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Call an internal service and translate its failures for API callers.
 
@@ -67,6 +68,9 @@ async def _internal_api(
     where the upstream 4xx is itself the meaningful caller outcome (restore
     challenge/confirmation refusals) opt into ``propagate_client_errors`` so the
     caller receives the rejection instead of a generic gateway error.
+    ``empty_success`` explicitly permits a bodyless successful response for
+    operations whose upstream contract allows it (Ollama deletion). Other
+    routes continue to require JSON, and malformed nonempty responses fail.
     """
     base = os.getenv(base_environment, "").rstrip("/")
     if not base:
@@ -77,6 +81,16 @@ async def _internal_api(
                 method, f"{base}{path}", json=payload, params=params
             )
             response.raise_for_status()
+            if empty_success is not None:
+                if not response.content:
+                    return empty_success
+                try:
+                    result = response.json()
+                except ValueError:
+                    raise HTTPException(502, f"Сервіс {base_environment} повернув некоректну відповідь") from None
+                if not isinstance(result, dict):
+                    raise HTTPException(502, f"Сервіс {base_environment} повернув некоректну відповідь")
+                return result
             return response.json()
     except httpx.ConnectError:
         # Sanitized diagnostics: never expose the resolved internal URL.

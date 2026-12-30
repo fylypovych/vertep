@@ -49,8 +49,6 @@ FORBIDDEN_TARGETS = [
     ("publisher.publish", "Direct publisher execution", "PUBLISH"),
     ("ComfyUIAdapter", "Direct ComfyUIAdapter usage", "ADAPTER"),
     ("TTSAdapter", "Direct TTSAdapter usage", "ADAPTER"),
-    # i.0.0.4.70 (#470): voice preview/synthesis runs on a Voice Worker.
-    ("role_executor.synthesize_voice", "Direct TTS runtime synthesis in CORE", "TTS"),
     # i.0.0.4.71 (#471): the Worker role executors run generation themselves.
     ("role_executor.execute_role_task", "Worker role executor called in CORE", "WORKER"),
     ("role_executor.execute_text", "Worker text executor called in CORE", "WORKER"),
@@ -419,19 +417,19 @@ class TestBlindSpots:
     def _hits(source: str, rel: str = "core/sample.py") -> list[dict]:
         return _scan_source(source, rel)
 
-    # -- synthesize_voice (A1) ----------------------------------------------
-    def test_direct_synthesize_voice(self):
-        hits = self._hits("from worker.role_executor import synthesize_voice\n"
-                          "def preview():\n    return synthesize_voice('hi')\n")
-        assert [(h["category"], h["function"]) for h in hits] == [("TTS", "preview")]
+    # -- execute_voice (A1) ----------------------------------------------
+    def test_direct_execute_voice(self):
+        hits = self._hits("from worker.role_executor import execute_voice\n"
+                          "def preview():\n    return execute_voice('hi')\n")
+        assert [(h["category"], h["function"]) for h in hits] == [("WORKER", "preview")]
 
-    def test_aliased_synthesize_voice(self):
-        hits = self._hits("from worker.role_executor import synthesize_voice as say\nsay('hi')\n")
-        assert [h["category"] for h in hits] == ["TTS"]
+    def test_aliased_execute_voice(self):
+        hits = self._hits("from worker.role_executor import execute_voice as say\nsay('hi')\n")
+        assert [h["category"] for h in hits] == ["WORKER"]
 
-    def test_module_alias_synthesize_voice(self):
-        hits = self._hits("import worker.role_executor as rx\nrx.synthesize_voice('hi')\n")
-        assert [h["category"] for h in hits] == ["TTS"]
+    def test_module_alias_execute_voice(self):
+        hits = self._hits("import worker.role_executor as rx\nrx.execute_voice('hi')\n")
+        assert [h["category"] for h in hits] == ["WORKER"]
 
     def test_worker_executor_in_core(self):
         hits = self._hits("from worker.role_executor import execute_role_task\n"
@@ -440,14 +438,14 @@ class TestBlindSpots:
 
     # -- dynamic import / getattr ---------------------------------------------
     @pytest.mark.parametrize("source", [
-        "import importlib\nm = importlib.import_module('worker.role_executor')\nm.synthesize_voice('x')\n",
-        "from importlib import import_module\nimport_module('worker.role_executor').synthesize_voice('x')\n",
-        "m = __import__('worker.role_executor', fromlist=['x'])\nm.synthesize_voice('x')\n",
-        "import worker.role_executor as rx\ngetattr(rx, 'synthesize_voice')('x')\n",
-        "import importlib\nf = getattr(importlib.import_module('worker.role_executor'), 'synthesize_voice')\nf('x')\n",
+        "import importlib\nm = importlib.import_module('worker.role_executor')\nm.execute_voice('x')\n",
+        "from importlib import import_module\nimport_module('worker.role_executor').execute_voice('x')\n",
+        "m = __import__('worker.role_executor', fromlist=['x'])\nm.execute_voice('x')\n",
+        "import worker.role_executor as rx\ngetattr(rx, 'execute_voice')('x')\n",
+        "import importlib\nf = getattr(importlib.import_module('worker.role_executor'), 'execute_voice')\nf('x')\n",
     ])
     def test_dynamic_import_and_getattr(self, source):
-        assert [h["category"] for h in self._hits(source)] == ["TTS"]
+        assert [h["category"] for h in self._hits(source)] == ["WORKER"]
 
     def test_unresolvable_getattr_on_a_generation_module(self):
         hits = self._hits("import worker.role_executor as rx\ngetattr(rx, name)('x')\n")

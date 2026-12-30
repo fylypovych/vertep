@@ -245,6 +245,10 @@ class ModuleDatabase:
         role = self.role_name(module_id)
         with self._connect() as connection:
             connection.execute(sql.SQL("ALTER ROLE {} RESET default_transaction_read_only").format(sql.Identifier(role)))
+            # Autocommit makes the RESET visible to new logins before ending
+            # sessions that inherited the read-only default.
+            connection.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = %s "
+                               "AND pid <> pg_backend_pid()", (role,))
 
     def writes_locked(self, module_id: str) -> bool:
         role = self.role_name(module_id)

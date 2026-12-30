@@ -15,7 +15,6 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from core.module.packages import ModulePackages
 from core.module.manifest import ModuleManifest
 from core.module.registry import ModuleRegistry
-from core.module.discovery import ModuleDiscovery
 from core.gpu.provider_registry import GPUProviderRegistry
 from core.gpu.router import GPURouter
 
@@ -87,10 +86,6 @@ def test_dependency_range_and_capability_replacement():
     assert registry.has_capability("new")
     bad = ModuleManifest("bad", "1.0.0", [], [{"name": "x", "min_version": "2.0.0"}], {})
     assert not registry.register_module(bad)
-    discovery = ModuleDiscovery(registry)
-    discovery.report_worker_capabilities("worker", ["old"], {})
-    discovery.report_worker_capabilities("worker", ["new"], {})
-    assert discovery.get_available_modules(["old", "new"]) == {"old": [], "new": ["worker"]}
 
 
 class ControlledProvider:

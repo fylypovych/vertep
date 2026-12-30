@@ -129,10 +129,14 @@ def _connect():
             try:
                 cursor = connection.cursor()
                 try:
-                    cursor.execute("SELECT 1")
-                    cursor.fetchone()
+                    cursor.execute("SELECT setting, source, rolconfig FROM pg_settings CROSS JOIN pg_roles "
+                                   "WHERE name = 'default_transaction_read_only' AND rolname = current_user")
+                    setting, source, role_config = cursor.fetchone()
                 finally:
                     cursor.close()
+                if setting == "on" and source == "user" and "default_transaction_read_only=on" not in (role_config or ()):
+                    connection.close()
+                    _state["connection"] = None
             except (pg8000.dbapi.Error, OSError):
                 try:
                     connection.close()

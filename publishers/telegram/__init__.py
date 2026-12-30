@@ -28,10 +28,6 @@ class TelegramPublisher(Publisher):
         from adapters.telegram import api_root
         return (f"{api_root()}/bot{token}/getMe", {})
 
-    def channel_readiness(self, chat_id: str) -> dict:
-        """The bot is valid and may post to this channel. Nothing is sent."""
-        return self._post_right(self.readiness(), chat_id)
-
     def _post_right(self, state: dict, chat_id: str) -> dict:
         """Given a bot readiness ``state``, check the right to post in ``chat_id``."""
         from adapters.telegram import api_root

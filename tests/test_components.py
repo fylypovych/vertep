@@ -214,13 +214,19 @@ def test_the_manifest_cli_signs_a_real_module_release(keys, tmp_path, component)
     import sys
     private = tmp_path / "key.pem"
     private.write_bytes(keys[0])
+    public = tmp_path / "public.pem"
+    public.write_bytes(keys[1])
     package = tmp_path / "package.json"
     package.write_bytes(b"{}")
     out = tmp_path / "manifest.json"
-    subprocess.run([sys.executable, str(ROOT / "scripts" / "component-release.py"), "manifest", "--component", component,
-                    "--sha", "e" * 40, "--private-key", str(private), "--output", str(out),
-                    "--artifact", f"package.json={package}", "--image", "sha256:" + "b" * 64],
-                   check=True, capture_output=True, text=True)
+    command = [sys.executable, str(ROOT / "scripts" / "component-release.py"), "manifest", "--component", component,
+               "--sha", "e" * 40, "--private-key", str(private), "--output", str(out),
+               "--artifact", f"package.json={package}", "--image", "sha256:" + "b" * 64]
+    # A key that does not match the published one stops the release before a manifest exists.
+    refused = subprocess.run([*command, "--public-key", str(ROOT / "installer/update-public.pem")],
+                             capture_output=True, text=True)
+    assert refused.returncode != 0 and "signature is not valid" in refused.stderr and not out.exists()
+    subprocess.run([*command, "--public-key", str(public)], check=True, capture_output=True, text=True)
     manifest = json.loads(out.read_text())
     c.verify_manifest(manifest, keys[1], artifacts={"package.json": b"{}"})
     assert manifest["tag"] == f"{component}.{c.declared_version(component)}"

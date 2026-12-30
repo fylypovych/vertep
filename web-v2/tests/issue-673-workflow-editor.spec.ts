@@ -96,3 +96,30 @@ test('without ComfyUI the palette is absent and the reason is shown', async ({ p
   await expect(page.getByTestId('workflow-graph')).toContainText('ComfyUI недоступний');
   await expect(page.getByTestId('workflow-palette')).toHaveCount(0);
 });
+
+test('issue 689: usage checks avoid unbounded fan-out and display dependency failure', async ({page}) => {
+  let active=0, peak=0, completed=0;
+  await page.route('**/api/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    if(path === '/api/session') return route.fulfill({ json: { authenticated:true, user:'admin', role:'admin' } });
+    if(path === '/api/setup') return route.fulfill({ json: { configured:true } });
+    if(path === '/api/status') return route.fulfill({ json: { system: { state:'NORMAL' } } });
+    if(path === '/api/modules/navigation') return route.fulfill({ json:{items:[]} });
+    if(path === '/api/workflows') return route.fulfill({ json:['a','b','c','d'].map(name=>({
+      type:'image', name:name+'.json', path:'workflows/image/'+name+'.json', valid:true
+    })) });
+    if(path.endsWith('/usage')) {
+      active++; peak=Math.max(peak,active);
+      await new Promise(resolve=>setTimeout(resolve,150));
+      active--; completed++;
+      if(path.includes('/b.json/')) return route.fulfill({status:503,json:{detail:'Characters module is unavailable'}});
+      return route.fulfill({json:{jobs:[],characters:[{character_id:'hero',field:'image_workflow'}],automatic:[]}});
+    }
+    return route.fulfill({json:[]});
+  });
+  await page.goto('/mc/workflows');
+  await expect(page.getByTestId('workflows-table')).toContainText('Не вдалося перевірити залежності');
+  await expect(page.getByTestId('workflows-table')).toContainText('персонаж: hero');
+  expect(completed).toBe(4);
+  expect(peak).toBeLessThanOrEqual(2);
+});

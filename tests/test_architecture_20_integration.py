@@ -13,7 +13,6 @@ from core.backup.snapshot import Snapshot
 from core.backup.storage import SnapshotStorage
 from core.dispatcher import Dispatcher
 from core.dispatcher import TaskRequest
-from core.module.discovery import ModuleDiscovery
 from core.module.manifest import ModuleManifest
 from core.module.registry import ModuleRegistry
 from core.workflow.engine import WorkflowEngine
@@ -51,15 +50,6 @@ def test_integration_workflow_engine_module_system_dispatcher(tmp_path):
     )
     registry.register_module(text_manifest)
     registry.register_module(image_manifest)
-
-    # Discovery
-    discovery = ModuleDiscovery(registry=registry)
-    discovery.report_worker_capabilities(
-        "worker-text", ["text_generation"], {"vram_mb": 0, "cpu_cores": 1},
-    )
-    discovery.report_worker_capabilities(
-        "worker-image", ["image_generation"], {"vram_mb": 8192, "cpu_cores": 2},
-    )
 
     # Dispatcher
     dispatcher = Dispatcher()
@@ -130,27 +120,3 @@ def test_integration_backup_with_workflow_and_module_state(tmp_path):
     assert restored_module == {"prompts_cached": 100}
     restored_wf = manager.restore_workflow_checkpoint(sid, "wf-job-1")
     assert restored_wf["progress"] == 100
-
-
-def test_integration_selective_restore_with_modules(tmp_path):
-    """Selective restore returns jobs and tasks filtered by ID."""
-    storage = SnapshotStorage(root=str(tmp_path / "backups"))
-    manager = ResumeManager(storage)
-    snapshot = Snapshot.create(
-        jobs=[
-            {"job_id": "j1", "status": "READY"},
-            {"job_id": "j2", "status": "FAILED"},
-        ],
-        tasks=[
-            {"task_id": "t1", "job_id": "j1", "status": "COMPLETED"},
-            {"task_id": "t2", "job_id": "j2", "status": "FAILED"},
-        ],
-        artifacts=[], settings={}, version="0.0.3.0",
-    )
-    sid = storage.save_snapshot(snapshot)
-
-    result = manager.selective_restore(sid, ["j1"])
-    assert len(result["jobs"]) == 1
-    assert result["jobs"][0]["job_id"] == "j1"
-    assert len(result["tasks"]) == 1
-    assert result["tasks"][0]["job_id"] == "j1"

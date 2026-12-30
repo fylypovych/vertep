@@ -81,6 +81,11 @@ def health_ready():
     that a successful ``curl`` on the health gate never implies a healthy node.
     """
     checks = _run_health_checks(None)
+    from ..health_checks import check_application_modules
+    application_check = check_application_modules()
+    if application_check is not None:
+        checks["application_modules"] = application_check
+        checks["required"] = sorted(set(checks.get("required", ())) | {"application_modules"})
     status = _health_status(checks)
     payload = {"status": status, "service": "core",
                "runtime_instance_id": CORE_RUNTIME_INSTANCE_ID,

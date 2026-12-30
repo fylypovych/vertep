@@ -213,19 +213,6 @@ def test_unconfirmed_emergency_is_recorded_not_hidden(monkeypatch, backup_env):
     assert "refused emergency" in (entry["emergency_error"] or "")
 
 
-def test_restore_preserves_file_hashes_and_is_idempotent(backup_env, monkeypatch):
-    """Issue #185.5 / #186.1: real records update/recreate/rollback/restore with hashes.
-    Restore must be durable across restarts and preserve file integrity.
-    """
-    from services import backup_service
-    
-    # Verify backup service contains durability mechanisms
-    import inspect
-    src = inspect.getsource(backup_service)
-    assert "operations.json" in src
-    assert ".restore-state" in src
-
-
 def test_failed_pg_restore_leaves_live_config_and_storage_untouched(monkeypatch, backup_env):
     from pathlib import Path
     from subprocess import CompletedProcess

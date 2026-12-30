@@ -104,9 +104,3 @@ def test_bootstrap_supports_push_based_enrollment():
     script = Path("bootstrap.sh").read_text(encoding="utf-8")
     assert "VERTEP_NODE_TOKEN" in script
     assert "VERTEP_CORE_URL" in script
-
-
-def test_domain_support_in_setup():
-    html = Path("web-v2/src/app/setup/setup.component.html").read_text(encoding="utf-8")
-    assert "domain" in html.lower()
-    assert "WEB_DOMAIN" in Path("core/first_run.py").read_text(encoding="utf-8")

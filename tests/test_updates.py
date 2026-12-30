@@ -104,7 +104,8 @@ def test_update_prefetches_then_resumes_an_activated_release(monkeypatch, tmp_pa
         assert result["current_version"] == running_after_apply
     else:
         assert commands[-1] == "rollback"
-        assert result["state"] == "ROLLED_BACK"
+        assert (result["state"], result["phase"], result["progress"]) == ("ROLLED_BACK", "NORMAL", 100)
+        assert result["message"] == "Running runtime is 0.0.5.28; expected 0.0.5.34"  # the UI shows why it rolled back
 
 
 def test_restart_request_has_explicit_progress(monkeypatch, tmp_path):
@@ -279,12 +280,6 @@ def test_update_agent_reports_failed_operation_to_systemd(monkeypatch, tmp_path)
     status = json.loads((state / "status.json").read_text(encoding="utf-8"))
     assert status["state"] == "FAILED"
     assert status["message"] == "update server unavailable"
-
-
-def test_successful_rollback_returns_to_normal_phase():
-    source = Path("scripts/update-agent.py").read_text(encoding="utf-8")
-    assert '"state": "ROLLED_BACK", "phase": "NORMAL", "progress": 100' in source
-    assert "Попередню версію відновлено автоматично" in source
 
 
 def test_update_server_must_be_a_credential_free_https_origin(monkeypatch):

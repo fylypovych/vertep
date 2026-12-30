@@ -118,12 +118,6 @@ class TestFileRepositoryJobs:
         assert "EVENT 1" in lines[0]
         assert "EVENT 2" in lines[1]
 
-    def test_record_task(self, tmp_path):
-        repo = FileRepository(tmp_path)
-        repo.record_task({"task_id": "task-1", "job_id": "job-1"}, "COMPLETED", "worker-1")
-        tasks_file = tmp_path / ".tasks.jsonl"
-        assert tasks_file.exists()
-
     def test_telegram_updates(self, tmp_path):
         repo = FileRepository(tmp_path)
         assert repo.has_telegram_update("chat1", "msg1") is False

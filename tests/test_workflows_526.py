@@ -172,3 +172,68 @@ def test_bundled_production_workflows_graph_integrity_and_substitution():
         if "{{REFERENCE_IMAGE}}" in json.dumps(doc):
             rendered = apply_references(rendered, ["ref1.png", "ref2.png"])
         assert "{{" not in json.dumps(rendered), f"Unresolved placeholder in {rel_path}"
+
+def test_689_concurrent_usages_avoid_profile_fanout_and_report_failures(monkeypatch, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    from core.module import gateway
+
+    calls = []
+    lock = threading.Lock()
+    profiles = [
+        {"id": "hero-a", "name": "A", "workflow": "workflows/image/demo.json",
+         "generation": {}, "references": [{"filename": "a.png", "sha256": "a" * 64}]},
+        {"id": "hero-b", "name": "B", "workflow": None,
+         "generation": {"image_workflow": "workflows/image/sdxl-9x16.json"}, "references": []},
+        {"id": "hero-c", "name": "C", "workflow": "workflows/character/portrait-sheet.json",
+         "generation": {}, "references": []},
+    ]
+    def request(module, method, route, **kwargs):
+        assert module == "characters" and method == "GET"
+        with lock:
+            calls.append(route)
+        if route == "/characters":
+            return 200, profiles
+        # A redundant read can fail during the real parallel page fan-out.
+        return 503, {"error": "dependency unavailable"}
+
+    monkeypatch.setattr(gateway, "call_module", request)
+    monkeypatch.setattr(state, "workflow_registry", WorkflowRegistry(tmp_path))
+    client = TestClient(app, raise_server_exceptions=False)
+    paths = ["image/demo.json", "image/sdxl-9x16.json", "character/portrait-sheet.json", "image/ip-adapter.json"]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(lambda p: client.get("/api/workflows/" + p + "/usage"), paths))
+    assert all(r.status_code == 200 for r in results), [r.text for r in results]
+    assert [[c["character_id"] for c in r.json()["characters"]] for r in results] == [
+        ["hero-a"], ["hero-b"], ["hero-c"], ["hero-a"]]
+    assert calls == ["/characters"] * 4
+    monkeypatch.setattr(gateway, "call_module", lambda *args, **kwargs: (503, {}))
+    failure = client.get("/api/workflows/image/demo.json/usage")
+    assert failure.status_code == 503
+    assert "Characters" in failure.json()["detail"]
+    assert client.delete("/api/workflows/image/demo.json?force=true").status_code == 503
+    monkeypatch.setattr(gateway, "call_module", lambda *args, **kwargs: (200, [{"id": "hero-a"}]))
+    assert client.get("/api/workflows/image/demo.json/usage").status_code == 503
+
+
+def test_689_legacy_reference_failure_is_not_empty(monkeypatch):
+    from core.module import gateway
+    def request(module, method, route, **kwargs):
+        if route == "/characters":
+            return 200, [{"id": "hero-a", "name": "A", "workflow": None, "generation": {}}]
+        return 503, {}
+    monkeypatch.setattr(gateway, "call_module", request)
+    response = TestClient(app).get("/api/workflows/image/ip-adapter.json/usage")
+    assert response.status_code == 503
+    assert "references" in response.json()["detail"]
+
+def test_689_installed_without_instances_is_not_unused(monkeypatch):
+    from types import SimpleNamespace
+    from core.module import gateway
+    from core.workflow import runtime
+    monkeypatch.setattr(gateway, "call_module", lambda *args, **kwargs: None)
+    monkeypatch.setattr(gateway, "module_registered", lambda *args: False)
+    monkeypatch.setattr(runtime, "module_runtime", lambda: SimpleNamespace(
+        modules=SimpleNamespace(installed_manifest=lambda module_id: object())))
+    response = TestClient(app).get("/api/workflows/image/demo.json/usage")
+    assert response.status_code == 503

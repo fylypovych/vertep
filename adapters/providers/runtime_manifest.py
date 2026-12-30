@@ -282,23 +282,6 @@ def verify_inventory(path: Path | str | None = None, *, root: Path | None = None
     )
 
 
-def installed_dependencies() -> tuple:
-    """Report the dependency inventory actually installed in this process."""
-    from importlib.metadata import distributions
-
-    return tuple(sorted(
-        f"{dist.metadata['Name']}=={dist.version}"
-        for dist in distributions()
-        if dist.metadata["Name"]
-    ))
-
-
-def dependency_drift(manifest: RuntimeManifest) -> list:
-    """Return installed packages that are not present in the pinned inventory."""
-    declared = set(manifest.dependencies or ())
-    return sorted(package for package in installed_dependencies() if package not in declared)
-
-
 def generate_sbom(manifest: RuntimeManifest) -> dict:
     """Generate a minimal SBOM from the runtime manifest."""
     return {

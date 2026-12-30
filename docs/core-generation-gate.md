@@ -31,7 +31,6 @@ generation calls у `core/`.
 | LLM | `providers.llm().generate_script()` / `get_llm_client().complete()` | Text Worker |
 | Script | `ScriptAgent().generate_script()` | Text Worker |
 | TTS | `providers.tts().synthesize()` | Voice Worker |
-| TTS runtime | `worker.role_executor.synthesize_voice()` | Voice Worker |
 | GPU | `providers.compute().generate_output()` | GPU Worker |
 | Image | `providers.image().generate()` | GPU Worker |
 | Video (AI) | `providers.video().generate()` | GPU Worker |
@@ -85,7 +84,7 @@ Python AST (i.0.0.1.4 #104), резолвить аліаси (`engine.render()` 
 - прямі HTTP-запити `httpx`/`requests` (`get/post/put/patch/request/stream/send`), коли
   константна частина URL називає inference endpoint: `api/generate`, `api/chat`, `api/embed(dings)`,
   `chat/completions`, `v1/completions`, `audio/speech`, `images/generations`, `synthesize`, `prompt`;
-- виклики Worker-виконавців `worker.role_executor` (`synthesize_voice`, `execute_role_task`,
+- виклики Worker-виконавців `worker.role_executor` (`execute_role_task`,
   `execute_text/script/storyboard/voice/image/video/publisher`).
 
 Config/status/probe-запити (`/api/tags`, `/api/pull`, `/models`, `/voices`, `/system_stats`,

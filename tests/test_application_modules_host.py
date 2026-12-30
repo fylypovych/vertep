@@ -565,3 +565,180 @@ def test_character_engine_host_uses_dns_alias_and_keeps_module_storage(monkeypat
     assert instance.reported_ready and instance.endpoint == endpoint
     assert instance.manifest.module_id == "character_engine"
     assert calls == [("stop", module.module_id), ("start", module.module_id), ("probe", endpoint)]
+
+
+def test_688_gate_checks_both_callers_and_refuses_stale_registry(monkeypatch, tmp_path):
+    apply = executor()
+    modules = {"brands": {"endpoint": "http://vertep-mod-brands:8080", "database": False}}
+    calls = []
+    monkeypatch.setattr(apply, "_compose_container", lambda root, name, runner: name)
+    def runner(command, **_):
+        if "index .Labels" in " ".join(command) or "index .Config.Labels" in " ".join(command):
+            return SimpleNamespace(returncode=0, stdout="brands")
+        if command[1] == "inspect":
+            return SimpleNamespace(returncode=0, stdout='{"EndpointID":"a","Aliases":["core"]}')
+        calls.append(command)
+        if command[:3] == ["docker", "exec", "worker"]:
+            return SimpleNamespace(returncode=1, stdout="")
+        return SimpleNamespace(returncode=0, stdout="")
+    with pytest.raises(ValueError, match="worker: Module /health unavailable"):
+        apply.reconcile_existing_modules(tmp_path, modules, runner, registry=True)
+    assert [cmd[2] for cmd in calls] == ["core", "worker"]
+    monkeypatch.setattr(apply, "_module_probe", lambda *args: None)
+    def refused(command, **kwargs):
+        if command[1] == "exec":
+            return SimpleNamespace(returncode=1, stdout="Registry not READY: brands")
+        return runner(command, **kwargs)
+    with pytest.raises(ValueError, match="Registry not READY: brands"):
+        apply.reconcile_existing_modules(tmp_path, modules, refused, registry=True)
+
+
+def test_688_real_docker_recreation_reconnects_only_owned_network(monkeypatch, tmp_path):
+    import subprocess
+    import uuid
+    import time
+    import shutil
+    import os
+    if os.getenv("VERTEP_TEST_DOCKER") != "1":
+        pytest.skip("set VERTEP_TEST_DOCKER=1 for disposable Docker regression")
+    if not shutil.which("docker"):
+        pytest.fail("Docker unavailable")
+    apply = executor()
+    token = "reconcile688-" + uuid.uuid4().hex[:8]
+    mid = token
+    network = "vertep-mod-" + mid
+    core = token + "-core"
+    worker = token + "-worker"
+    unrelated = token + "-unrelated"
+    owned = [core, worker, unrelated, network]
+    commands = []
+    def run(*args, check=True):
+        return subprocess.run(["docker", *args], check=check, capture_output=True, text=True, timeout=60)
+    if run("image", "inspect", "python:3.12-alpine", check=False).returncode:
+        pytest.fail("local python:3.12-alpine image required")
+    def start(name):
+        run("run", "-d", "--name", name, "python:3.12-alpine", "sleep", "120")
+    def runner(command, **kwargs):
+        commands.append(command)
+        return subprocess.run(command, **kwargs)
+    monkeypatch.setattr(apply, "_compose_container", lambda root, service, runner: {"core":core, "worker":worker}[service])
+    server = ("import http.server; "
+              "H=type('H',(http.server.BaseHTTPRequestHandler,),"
+              "{'do_GET':lambda self:(self.send_response(200),self.end_headers(),self.wfile.write(b'{\"ready\":true}'))}); "
+              "http.server.HTTPServer(('0.0.0.0',8080),H).serve_forever()")
+    try:
+        run("network","create","--label",f"vertep.module={mid}",network)
+        run("run","-d","--name",network,"--network",network,"--label",f"vertep.module={mid}",
+            "python:3.12-alpine","python","-c",server)
+        for name in (core,worker,unrelated):
+            start(name)
+        run("network","connect",network,core)  # intentionally missing CORE alias
+        modules = {mid:{"endpoint":f"http://{network}:8080","database":False}}
+        deadline = time.monotonic()+15
+        while True:
+            try:
+                apply.reconcile_existing_modules(tmp_path,modules,runner)
+                break
+            except ValueError:
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(.5)
+        for name in (core,worker):
+            assert network in json.loads(run("inspect",name).stdout)[0]["NetworkSettings"]["Networks"]
+        assert "core" in json.loads(run("inspect",core).stdout)[0]["NetworkSettings"]["Networks"][network]["Aliases"]
+        assert network not in json.loads(run("inspect",unrelated).stdout)[0]["NetworkSettings"]["Networks"]
+        run("rm","-f",core)
+        start(core)
+        assert network not in json.loads(run("inspect",core).stdout)[0]["NetworkSettings"]["Networks"]
+        apply.reconcile_existing_modules(tmp_path,modules,runner)
+        before=len(commands)
+        apply.reconcile_existing_modules(tmp_path,modules,runner)
+        assert not any(cmd[:3]==["docker","network","connect"] for cmd in commands[before:])
+        run("rm","-f",worker)
+        start(worker)
+        apply.reconcile_existing_modules(tmp_path,modules,runner)
+        run("stop",network)
+        with pytest.raises(ValueError,match="Module /health unavailable"):
+            apply.reconcile_existing_modules(tmp_path,modules,runner)
+    finally:
+        for name in owned:
+            run("rm","-f",name,check=False)
+        run("network","rm",network,check=False)
+
+
+def test_688_unchanged_plan_requests_only_network_repair(monkeypatch, tmp_path):
+    from core.api import system
+    monkeypatch.setattr(system, "config_root", lambda: tmp_path)
+    monkeypatch.setattr(system, "application_version", lambda: "0.0.6.73")
+    monkeypatch.setattr(system, "deployment_services", lambda: {})
+    monkeypatch.setattr(system, "create_modular_plan", lambda *args: {"sha256": "same"})
+    monkeypatch.setattr(system, "plan_scope", lambda plan: (["core"], ["text"]))
+    monkeypatch.setattr(system, "update_status", lambda: {})
+    (tmp_path / "deployment-plan.json").write_text('{"sha256":"same"}')
+    assert system.request_core_deployment(["text"])["state"] == "UNCHANGED"
+    folder = tmp_path / "application-modules"
+    folder.mkdir()
+    (folder / "state.json").write_text('{"modules":{"brands":{}}}')
+    for _ in range(2):
+        assert system.request_core_deployment(["text"])["state"] == "UNCHANGED"
+        assert (folder / "reconcile-request.json").is_file()
+        assert not (tmp_path / "deployment-request.json").exists()
+
+
+def test_688_host_entrypoint_reconciles_marker_without_redeploy(monkeypatch, tmp_path):
+    import sys
+    apply = executor()
+    folder = tmp_path / "config/application-modules"
+    folder.mkdir(parents=True)
+    (folder / "reconcile-request.json").touch()
+    calls = []
+    monkeypatch.setattr(sys, "argv", ["apply-deployment", "--root", str(tmp_path)])
+    monkeypatch.setattr(apply, "reattach_modules", lambda root: calls.append(root))
+    monkeypatch.setattr(apply, "apply", lambda root: pytest.fail("No full deployment expected"))
+    apply.main()
+    assert calls == [tmp_path]
+    assert not (folder / "reconcile-request.json").exists()
+    assert apply.existing_modules(tmp_path) == {}
+
+
+def test_688_legacy_update_can_repair_during_verification(monkeypatch, tmp_path):
+    import sys
+    from core.update_lease import local_update_lock
+    apply = executor()
+    directory = tmp_path / "config/application-modules"
+    directory.mkdir(parents=True)
+    (directory / "reconcile-request.json").touch()
+    update = tmp_path / "config/update"
+    update.mkdir()
+    (update / "status.json").write_text('{"state":"RUNNING","phase":"VERIFYING","progress":90}')
+    calls = []
+    monkeypatch.setattr(sys, "argv", ["apply-deployment", "--root", str(tmp_path)])
+    monkeypatch.setattr(apply, "reattach_modules", lambda root: calls.append(root))
+    monkeypatch.setattr(apply, "apply", lambda root: pytest.fail("No full deployment expected"))
+    with local_update_lock(update):
+        apply.main()
+    assert calls == [tmp_path]
+    assert not (directory / "reconcile-request.json").exists()
+
+
+def test_688_target_core_health_blocks_old_update_on_missing_network(monkeypatch, tmp_path):
+    from core.api import observability
+    from core import first_run, health_checks
+    from core.workflow import runtime
+    module = {"module_id":"brands", "endpoint":"http://vertep-mod-brands:8080", "state":"READY"}
+    holder = SimpleNamespace(modules=SimpleNamespace(snapshot=lambda: {"instances":[module]}))
+    monkeypatch.setattr(runtime,"module_runtime", lambda: holder)
+    monkeypatch.setattr(first_run, "config_root", lambda: tmp_path)
+    monkeypatch.setattr(observability, "_run_health_checks", lambda _: {"required":["core_api"],"core_api":(True,"local")})
+    folder = tmp_path / "application-modules"
+    folder.mkdir()
+    (folder / "state.json").write_text(json.dumps({"modules":{"brands":{"endpoint":module["endpoint"]}}}))
+    monkeypatch.setattr(httpx,"get", lambda *args, **kwargs: httpx.Response(503))
+    response=observability.health_ready()
+    assert response.status_code == 503
+    assert json.loads(response.body)["checks"]["application_modules"][0] is False
+    assert (folder / "reconcile-request.json").is_file()
+    monkeypatch.setattr(httpx,"get", lambda *args, **kwargs: httpx.Response(200,json={"ready":True}))
+    assert observability.health_ready().status_code == 200
+    module["state"]="NOT_READY"
+    assert observability.health_ready().status_code == 503

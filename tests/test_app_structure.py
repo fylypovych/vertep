@@ -293,18 +293,3 @@ def test_system_router_registered_in_app():
         "core/app.py must import system_router")
     assert "app.include_router(system_router)" in text, (
         "core/app.py must register system_router")
-
-
-def test_video_regeneration_functions_live_in_pipeline():
-    """The shared video-regeneration path lives in core.pipeline (Phase B).
-
-    ``core/api/jobs.py`` and the Telegram handlers both need
-    ``_finalize_video_regenerate``.  It must be importable from
-    ``core.pipeline`` without going through ``core.app``.
-    """
-    from core.pipeline import (_finalize_video_regenerate,
-                               _collect_reassembly_inputs,
-                               _notify_video_regeneration)
-    assert callable(_finalize_video_regenerate)
-    assert callable(_collect_reassembly_inputs)
-    assert callable(_notify_video_regeneration)

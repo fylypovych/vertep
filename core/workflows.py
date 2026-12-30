@@ -42,6 +42,10 @@ def workflow_metadata(reference: str | None, root: str | Path | None = None) -> 
     registry._validate_path(parts[1], parts[2])
     return registry._load_meta(parts[1], parts[2])
 
+class WorkflowUsageUnavailable(ValueError):
+    """Dependencies unavailable; never interpret as unused."""
+
+
 class WorkflowInUseError(ValueError):
     def __init__(self, message: str, usage: dict):
         super().__init__(message)
@@ -192,30 +196,62 @@ class WorkflowRegistry:
         return sorted(result, key=lambda item: (item["type"], item["name"]))
 
     def _collect_usage(self, reference: str) -> dict:
-        from core.character_references import list_references
+        from core.character_references import _safe_reference
+        from urllib.parse import quote
         from core.state import store
 
         dependent_jobs = [
             {"job_id": job.job_id, "topic": job.topic, "status": job.status.value}
-            for job in store.jobs.values()
+            for job in list(store.jobs.values())
             if job.workflow == reference
         ]
         ref_workflow = reference_workflow_path()
         import httpx
         from .module.gateway import call_module, module_registered
-        from .configuration import load_character
-        try:
-            answer = call_module("characters", "GET", "/characters")
-        except httpx.HTTPError as error:
-            raise ValueError("Characters module is unavailable") from error
+        from .configuration import CharacterConfig
+
+        def read_characters(route):
+            try:
+                return call_module("characters", "GET", route)
+            except (httpx.HTTPError, ValueError, OSError) as error:
+                raise WorkflowUsageUnavailable("Characters module is unavailable") from error
+
+        answer = read_characters("/characters")
         if answer is None and not module_registered("characters"):
-            answer = (200, [])  # never installed: no character can use the workflow
+            # A lifecycle-installed module might not have reported any instances yet.
+            from .workflow.runtime import module_runtime
+            runtime = module_runtime()
+            if runtime is not None and runtime.modules.installed_manifest("characters") is None:
+                answer = (200, [])  # never installed: no character can use the workflow
         if not answer or answer[0] != 200 or not isinstance(answer[1], list):
-            raise ValueError("Characters module is unavailable")
+            raise WorkflowUsageUnavailable("Characters module is unavailable")
         dependent_characters = []
+        # The list includes generation, workflow and references: no N+1 full-profile GETs.
         for item in answer[1]:
-            cid = item["id"]
-            profile = load_character(None, cid)
+            if (not isinstance(item, dict) or not item.get("id")
+                    or "workflow" not in item or "generation" not in item):
+                raise WorkflowUsageUnavailable("Characters module returned incomplete workflow dependencies")
+            try:
+                profile = CharacterConfig.model_validate(item)
+            except ValueError as error:
+                raise WorkflowUsageUnavailable("Characters module returned invalid workflow dependencies") from error
+            cid = profile.id
+
+            def has_references():
+                references = item.get("references")
+                if "references" not in item:
+                    response = read_characters(f"/characters/{quote(cid, safe='')}/references")
+                    if not response or response[0] != 200:
+                        raise WorkflowUsageUnavailable("Characters references are unavailable")
+                    references = response[1]
+                if not isinstance(references, list):
+                    raise WorkflowUsageUnavailable("Characters module returned invalid references")
+                if any(not isinstance(ref, dict) or not isinstance(ref.get("filename"), str)
+                       or not _safe_reference(ref["filename"]) or not isinstance(ref.get("sha256"), str)
+                       for ref in references):
+                    raise WorkflowUsageUnavailable("Characters module returned invalid references")
+                return bool(references)
+
             workflow = profile.generation.get("workflow")
             configured = {"generation": workflow, "character": profile.workflow,
                           "image_workflow": profile.generation.get("image_workflow"),
@@ -224,7 +260,7 @@ class WorkflowRegistry:
             if matched:
                 dependent_characters.append({"character_id": cid, "field": matched})
             elif (reference == ref_workflow and (configured["image_workflow"] or workflow or profile.workflow or DEFAULT_IMAGE_WORKFLOW)
-                  == DEFAULT_IMAGE_WORKFLOW and list_references(cid)):
+                  == DEFAULT_IMAGE_WORKFLOW and has_references()):
                 dependent_characters.append({"character_id": cid, "field": "references", "automatic": True})
 
         automatic_usage = []

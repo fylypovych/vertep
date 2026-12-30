@@ -246,6 +246,26 @@ def main() -> None:
             print(f"{now()} WATCHDOG: GPU access lost, restarting {', '.join(lost)}", file=sys.stderr)
             checks["restart_output"] = restart_containers(root, lost)
             checks["restarted"] = True
+    # CORE-only recreation does not change the Worker inventory.
+    if node_kind == "core" and not update_in_progress():
+        from core.update_lease import local_update_lock
+        try:
+            with local_update_lock(root / "config/update"):
+                executor = root / "scripts/apply-deployment.py"
+                if (root / "config/application-modules/state.json").is_file():
+                    snapshot = subprocess.run([sys.executable, str(executor), "--root", str(root),
+                                               "--snapshot-modules"], capture_output=True, text=True,
+                                              timeout=30, check=True).stdout
+                    result = subprocess.run([sys.executable, str(executor), "--root", str(root),
+                                             "--reconcile-modules"], input=snapshot,
+                                            capture_output=True, text=True, timeout=300)
+                    checks["application_modules"] = result.returncode == 0
+                    if result.returncode:
+                        print(f"{now()} WATCHDOG: application module networks/health need retry", file=sys.stderr)
+        except BlockingIOError:
+            pass
+        except (OSError, subprocess.SubprocessError):
+            checks["application_modules"] = False
     state = {"last_check": now(), "checks": checks, "restarted": checks["restarted"]}
     state_path = root / "config" / "watchdog-state.json"
     state_path.parent.mkdir(parents=True, exist_ok=True)

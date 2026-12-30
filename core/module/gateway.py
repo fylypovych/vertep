@@ -1080,6 +1080,12 @@ async def _handle_module_api(namespace: str, major: int, path: str, request: Req
         audit("module.api", "failed", namespace=namespace, path=route, method=request.method, reason="unreachable", **who)
         raise HTTPException(502, "Module API is unavailable")
     audit("module.api", "allowed", namespace=namespace, path=route, method=request.method, status=upstream.status_code, **who)
+    if (target.module_id == "characters" and request.method == "POST" and upstream.status_code == 201
+            and re.fullmatch(r"/characters/[^/]+/knowledge/revocations/?", route)):
+        from ..knowledge_context import open_published_incidents  # it imports this gateway
+        revocation = await run_in_threadpool(open_published_incidents, upstream.json(),
+                                             caller.module_id if caller else actor[0] if actor else "core")
+        return Response(json.dumps(revocation, ensure_ascii=False), status_code=201, media_type="application/json")
     return Response(upstream.content, status_code=upstream.status_code,
                     media_type=upstream.headers.get("content-type", "application/json"),
                     headers=engine_access._NO_STORE if engine_read or engine_ce1 else None)

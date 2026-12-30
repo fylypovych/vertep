@@ -266,6 +266,58 @@ def _quiesce_storage_writers(root: Path, release: Path) -> None:
         raise RuntimeError("Shared storage writers did not stop")
 
 
+def _prepare_stt_cache(share: Path) -> None:
+    """Give the non-root STT runtime its own persistent cache, never other models.
+
+    HF snapshots contain symlinks into the cache blob directory. Walk using
+    directory descriptors, refusing the root/ancestor symlinks and never
+    following a link or changing a multiply-linked file's ownership.
+    """
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    descriptor = os.open(share, flags)
+    try:
+        for component in ("ai", "models", "stt"):
+            if component == "stt":
+                try:
+                    os.mkdir(component, 0o755, dir_fd=descriptor)
+                except FileExistsError:
+                    pass
+            child = os.open(component, flags, dir_fd=descriptor)
+            os.close(descriptor)
+            descriptor = child
+
+        def repair(directory):
+            os.fchown(directory, 10001, 10001)
+            os.fchmod(directory, stat.S_IMODE(os.fstat(directory).st_mode) | 0o700)
+            for name in os.listdir(directory):
+                info = os.stat(name, dir_fd=directory, follow_symlinks=False)
+                if stat.S_ISDIR(info.st_mode):
+                    child = os.open(name, flags, dir_fd=directory)
+                    try:
+                        repair(child)
+                    finally:
+                        os.close(child)
+                elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                    file = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+                    try:
+                        opened = os.fstat(file)
+                        if stat.S_ISREG(opened.st_mode) and opened.st_nlink == 1:
+                            os.fchown(file, 10001, 10001)
+                            os.fchmod(file, stat.S_IMODE(opened.st_mode) | 0o600)
+                    finally:
+                        os.close(file)
+
+        repair(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def _prepare_target_stt_cache(release: Path, share: Path) -> None:
+    # Old signed releases retain their original storage contract.
+    if "# vertep-stt-cache: 690" in (release / "docker-compose.yml").read_text(encoding="utf-8"):
+        _prepare_stt_cache(share)
+
+
 def sync_host_storage_layout(root: Path, release: Path, *, bootstrapping: bool = False) -> None:
     """Bridge from installed pre-cutover launchers via their signed updater hook.
 
@@ -277,7 +329,9 @@ def sync_host_storage_layout(root: Path, release: Path, *, bootstrapping: bool =
     if not target and not state_path.exists():
         return
     state = json.loads(state_path.read_text()) if state_path.exists() else {}
+    share = Path(os.getenv("VERTEP_SHARE_ROOT", "/vertep_share"))
     if target and state.get("phase") == "verified":
+        _prepare_target_stt_cache(release, share)
         return
     if not target and state.get("phase") not in {"copying", "verified"}:
         return
@@ -285,7 +339,6 @@ def sync_host_storage_layout(root: Path, release: Path, *, bootstrapping: bool =
     # the installed copy from this release, not the pre-651 target's code.
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from core.storage_migration import migrate_host_layout, rollback_host_layout
-    share = Path(os.getenv("VERTEP_SHARE_ROOT", "/vertep_share"))
     if target:
         prior = root
         activation = root / ".activation.json"
@@ -303,6 +356,7 @@ def sync_host_storage_layout(root: Path, release: Path, *, bootstrapping: bool =
             prior = release
         migrate_host_layout(root, share, source_version=source_version, target_version=release.name,
                             quiesce=lambda: _quiesce_storage_writers(root, prior))
+        _prepare_target_stt_cache(release, share)
     else:
         running_release = root / "releases" / state["target"]
         if running_release.resolve().parent != root.resolve() / "releases":

@@ -23,6 +23,7 @@ class FakeOllama:
         self.body = None
         self.requests = []
         self.stateful_delete = False
+        self.delete_body = "{}"
         owner = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -36,7 +37,7 @@ class FakeOllama:
                     name = json.loads(raw)["name"]
                     if any(item["name"] == name for item in owner.models):
                         owner.models = [item for item in owner.models if item["name"] != name]
-                        payload = "{}"
+                        payload = owner.delete_body
                     else:
                         status = 404
                         payload = json.dumps({"error": f"model '{name}' not found"})
@@ -138,6 +139,43 @@ def test_local_delete_reaches_ollama(api, monkeypatch):
     assert response.status_code == 200
     assert ollama.requests[-1][:2] == ("DELETE", "/api/delete")
     assert json.loads(ollama.requests[-1][2]) == {"name": "llama3.2:3b"}
+
+
+@pytest.mark.parametrize("status", [200, 204])
+def test_687_local_delete_empty_success_updates_list(api, monkeypatch, status):
+    client, root, ollama = api
+    _select_text(root)
+    monkeypatch.setenv("OLLAMA_URL", ollama.url)
+    ollama.models = [{"name": "qwen2.5:0.5b"}, {"name": "smollm2:135m"}]
+    ollama.stateful_delete = True
+    assert len(client.get("/api/system/models").json()["models"]) == 2
+    ollama.status, ollama.delete_body = status, ""
+    deleted = client.delete("/api/system/models/smollm2%3A135m")
+    assert deleted.status_code == 200
+    assert deleted.json() == {"status": "deleted"}
+    ollama.status, ollama.body = 200, None
+    assert [item["name"] for item in client.get("/api/system/models").json()["models"]] == ["qwen2.5:0.5b"]
+    assert client.delete("/api/system/models/smollm2:135m").status_code == 404
+
+
+@pytest.mark.parametrize("fault", ["unreachable", "http_500", "malformed", "json_list", "json_null", "whitespace"])
+def test_687_delete_refuses_invalid_nonempty_response_and_transport_fault(api, monkeypatch, fault):
+    client, _, ollama = api
+    monkeypatch.setenv("OLLAMA_URL", _closed_port_url() if fault == "unreachable" else ollama.url)
+    if fault == "http_500":
+        ollama.status, ollama.body = 500, "private upstream error"
+    elif fault != "unreachable":
+        ollama.body = {"malformed": "not JSON secret", "json_list": "[]", "json_null": "null", "whitespace": "   "}[fault]
+    response = client.delete("/api/system/models/smollm2:135m")
+    assert response.status_code == 502
+    detail = response.json()["detail"]
+    assert "127.0.0.1" not in detail and "secret" not in detail and "private" not in detail
+    if fault == "unreachable":
+        assert "недоступний" in detail
+    elif fault == "http_500":
+        assert "HTTP 500" in detail
+    else:
+        assert "некоректну відповідь" in detail
 
 
 def test_local_delete_404_on_missing_model(api, monkeypatch):

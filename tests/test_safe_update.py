@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 import pytest
 
 from core.system_state import (SystemState, dispatch_allowed, get_system_state, jobs_may_be_created,
-                               new_job_status, operation_allowed, set_system_state)
+                               operation_allowed, set_system_state)
 from core.update_protocol import (canonical_manifest, validate_manifest, validate_replay_state,
                                   version_tuple)
 
@@ -34,7 +34,6 @@ def test_system_state_controls_job_admission(monkeypatch, tmp_path):
     monkeypatch.setenv("UPDATE_STATE_DIR", str(tmp_path))
     set_system_state(SystemState.MAINTENANCE, "draining")
     assert jobs_may_be_created()
-    assert new_job_status() == "WAITING_FOR_SYSTEM"
     set_system_state(SystemState.READ_ONLY, "operator lock")
     assert not jobs_may_be_created()
     assert not operation_allowed("recovery")

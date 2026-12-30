@@ -56,10 +56,6 @@ def engine_runtimes(plan: dict | None = None) -> set[str]:
     return {item for item in runtimes if isinstance(item, str) and item in ENGINE_RUNTIMES} if isinstance(runtimes, list) else set()
 
 
-def system_worker_only() -> bool:
-    return not effective_modules() and not engine_runtimes()
-
-
 def module_probe_names() -> set[str]:
     plan = modular_plan()
     selected = plan.get("selected_modules") if plan and not plan.get("setup_pending") else None
@@ -89,6 +85,8 @@ def node_capabilities(metrics: dict | None = None) -> list[str]:
 def supported_tasks() -> list[str]:
     tasks = {task for module in effective_modules() for task in MODULE_TASKS.get(module, ())}
     tasks.update(task for runtime in engine_runtimes() for task in ENGINE_RUNTIMES[runtime]["tasks"])
+    if "speech_recognition" not in node_capabilities():
+        tasks.discard("stt")
     return sorted(tasks)
 
 
