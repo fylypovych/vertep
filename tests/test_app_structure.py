@@ -72,6 +72,16 @@ def test_all_method_path_contracts_match_the_before_extraction_snapshot():
         ["GET", "/api/setup/operations/{operation_id}"],
         ["POST", "/api/setup/models/pull"],
         ["POST", "/api/setup/models/pull/{operation_id}/cancel"],
+        ["GET", "/api/workflows-library"],  # #674: templates of the installed ComfyUI.
+        ["GET", "/api/workflows-library/{name}"],
+        ["GET", "/api/workflows-library/{name}/thumbnail"],
+        ["GET", "/api/workflows-library/{name}/download"],
+        ["POST", "/api/workflows-library/{name}/download"],
+        ["POST", "/api/workflows-library/{name}/cancel-download"],
+        ["POST", "/api/workflows-library/{name}/save"],
+        ["POST", "/api/workflows-library/copy/{kind}/{name}"],
+        ["POST", "/api/workflows-library/probe/{kind}/{name}"],
+        ["GET", "/api/workflows-library/probe/{task_id}/status"],
         ["GET", "/api/settings/share"],  # #573 /vertep_share SMB settings.
         ["GET", "/api/files"],  # #651: file manager over /vertep_share, role and brand checked per path.
         ["GET", "/api/files/download"],

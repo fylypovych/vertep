@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager, suppress
+from core import restart_hold
 from core.api.job_helpers import _job_is_due
 from core.api.job_helpers import _prepare_and_dispatch
 from core.models import JobStatus
@@ -35,6 +36,23 @@ async def _refresh_node_crl() -> None:
             await asyncio.to_thread(write_node_crl)
         except Exception:
             logger.exception("Could not refresh the node certificate revocation list")
+
+
+def _hold_recovered_queue() -> None:
+    """Owner decision 30.12.2026: work left from before the restart waits; new work does not."""
+    from core.workflow.runtime import workflow_runtime
+    ids = {task["task_id"] for task in task_queue.ready_tasks() + task_queue.inflight_tasks()}
+    ids |= {job.job_id for job in store.jobs.values() if job.status not in restart_hold.WAITING_FOR_PERSON}
+    try:
+        workflow = workflow_runtime()
+        if workflow is not None:
+            ids |= {job_id for job_id, job in workflow.engine._jobs.items()
+                    if job["status"] == "IN_PROGRESS" or job.get("resume_after_recovery")}
+    except Exception:  # noqa: BLE001 - never block startup
+        logger.exception("Workflow queue was not held after restart")
+    restart_hold.begin(ids)
+    if ids:
+        logger.info("Queue recovered after restart starts in %d s", restart_hold.HOLD_SECONDS)
 
 
 def _redispatch_after_restart() -> None:
@@ -150,6 +168,7 @@ async def lifespan(_app):
                 worker["status"] = "OFFLINE"
                 store.save_worker(worker)
         store.repository.record_task(task, "RELEASED", owner, error="task interrupted by CORE restart")
+    _hold_recovered_queue()
     _redispatch_after_restart()
     watchdog_task = asyncio.create_task(_supervise_watchdog(), name="core-watchdog")
     from .module.first_run import provision_initial_modules
@@ -213,6 +232,7 @@ async def lifespan(_app):
     try:
         yield
     finally:
+        restart_hold.begin(())
         if crl_task is not None:
             crl_task.cancel()
         checkpoint_task.cancel()

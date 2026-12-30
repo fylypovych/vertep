@@ -287,7 +287,7 @@ const PREVIEW_LIMIT = 25 * 1024 * 1024;
                       }
                     </span>
                     <span class="line-clamp-2 [overflow-wrap:anywhere] text-[0.8125rem] leading-snug text-foreground">{{ entry.name }}</span>
-                    <span class="mt-0.5 block text-xs text-muted-foreground">{{ entry.directory ? ('Тека' | t) : size(entry.size) }}</span>
+                    <span class="mt-0.5 block text-xs text-muted-foreground" [class.sr-only]="entry.directory">{{ entry.directory ? ('Тека' | t) : size(entry.size) }}</span>
                   </button>
                 </div>
               }

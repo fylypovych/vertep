@@ -149,7 +149,7 @@ def test_storyboard_preview_task_carries_the_character_references(characters, mo
     from types import SimpleNamespace
     from core import image_storyboard
     refs.save_reference("hero", PNG_VALID)
-    job = SimpleNamespace(job_id="J", created_at="test", brand_id="brand", character_id="hero", workflow=None, topic="t", priority=5, min_vram_mb=0)
+    job = SimpleNamespace(job_id="J", created_at="test", brand_id="brand", character_id="hero", workflow=None, task_type="image", topic="t", priority=5, min_vram_mb=0)
     monkeypatch.setattr("core.configuration.job_character", lambda job: SimpleNamespace(name="Герой"))
     scene = SimpleNamespace(index=1, scene_id="sb-1-1", image_prompt=None, prompt="Герой на площі")
     task = image_storyboard._image_task_for(job, 1, scene, 1)

@@ -23,8 +23,8 @@ from adapters.providers import providers
 from adapters.providers.base import ComputeProvider
 from core.gpu_profiles import gpu_profile
 from core.logging_config import configure_logging
-from worker.model_memory import (TASK_ENGINES, idle_comfyui_cleanup_applicable, make_room,
-                                 release_idle_comfyui)
+from worker.model_memory import (TASK_ENGINES, idle_comfyui_cleanup_applicable, local_text_provider,
+                                 make_room, release_idle_comfyui, release_idle_ollama)
 from worker.photo_posts import poll_photo_batch
 from worker.role_executor import execute_role_task
 from worker.node_role import (  # noqa: F401
@@ -95,7 +95,7 @@ def require_image_model(adapter) -> None:
         raise ImageModelMissing(f"Модель зображень {name} не встановлена в ComfyUI")
 
 
-def _probe_module(module: str, metrics: dict, adapter: ComputeProvider | None) -> dict:
+def _probe_module(module: str, metrics: dict, adapter: ComputeProvider | None, load_text: bool = True) -> dict:
     if module == "image":
         if os.getenv("DEMO_MODE", "false").lower() != "true" and not metrics.get("gpu_available"):
             raise RuntimeError("GPU/driver is unavailable")
@@ -113,6 +113,12 @@ def _probe_module(module: str, metrics: dict, adapter: ComputeProvider | None) -
             raise RuntimeError("Image workflow returned no image")
         return {"kind": kind, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
     if module == "text":
+        if not load_text and local_text_provider():
+            # Ollama describes an installed model without loading it into memory.
+            model = os.getenv("OLLAMA_MODEL") or "llama3.2"
+            httpx.post(f"{os.getenv('OLLAMA_URL', 'http://ollama:11434').rstrip('/')}/api/show",
+                       json={"model": model}, timeout=15).raise_for_status()
+            return {"model": model, "loaded": False}
         make_room("text")
         text = providers.llm().complete(
             "Reply OK", purpose="self_test", timeout=60,
@@ -146,8 +152,12 @@ def _probe_module(module: str, metrics: dict, adapter: ComputeProvider | None) -
     return evidence
 
 
-def worker_self_test(metrics: dict, adapter: ComputeProvider | None = None, *, plan: dict | None = None) -> dict:
-    """Check the system Worker, with independent receipts for configured modules."""
+def worker_self_test(metrics: dict, adapter: ComputeProvider | None = None, load_text: bool = True,
+                     *, plan: dict | None = None) -> dict:
+    """Check the system Worker, with independent receipts for configured modules.
+
+    ``load_text=False`` only confirms that the local text model is installed.
+    """
     from core.logging_config import secret_redact
     started = time.monotonic()
     evidence = {"runtime": "worker"}
@@ -170,7 +180,7 @@ def worker_self_test(metrics: dict, adapter: ComputeProvider | None = None, *, p
                 module_results[module] = {"status": "NOT_READY", "reason": "gpu_unavailable"}
                 continue
             try:
-                module_results[module] = {"status": "PASSED", "evidence": _probe_module(module, metrics, adapter)}
+                module_results[module] = {"status": "PASSED", "evidence": _probe_module(module, metrics, adapter, load_text)}
             except ImageModelMissing as error:
                 module_results[module] = {"status": "NOT_READY", "reason": "image_model_missing",
                                           "error": secret_redact(str(error))[:500]}
@@ -1170,6 +1180,8 @@ def main() -> None:
         self_test_request = None
         next_self_test = 0.0
         self_test_retry = 0.0
+        self_test_requested = False
+        text_cleanup_pending = False
         comfyui_cleanup_pending = False
         comfyui_expected_free_mb = 0
         while True:
@@ -1252,7 +1264,11 @@ def main() -> None:
                     if "image" in module_probe_names() and idle_comfyui_cleanup_applicable():
                         comfyui_expected_free_mb = max(comfyui_expected_free_mb,
                                                        metrics.get("free_vram_mb") or 0)
-                    self_test_future = pool.submit(worker_self_test, dict(metrics), adapter)
+                    # Startup and periodic probes leave the text model unloaded; a probe that
+                    # an operator or a rollout asked for still runs real inference.
+                    load_text = self_test_requested or self_test_request is not None
+                    text_cleanup_pending |= load_text
+                    self_test_future = pool.submit(worker_self_test, dict(metrics), adapter, load_text)
                 # Package health is observed live, not inferred from a manifest
                 # or a successful probe preceding replacement of the module.
                 current_test = payload["self_test"]
@@ -1288,6 +1304,7 @@ def main() -> None:
                             comfyui_cleanup_pending = True
                         if active_task and active_task.get("architecture_workflow"):
                             result.update(architecture_workflow=True, lease_id=active_task["lease_id"])
+                        text_cleanup_pending = True
                         submit_result(client, core, result)
                     payload.update({"current_job": None, "status": probe_status if probe_failed else
                                     worker_status(metrics, False, busy=self_test_future is not None)})
@@ -1374,7 +1391,8 @@ def main() -> None:
                     request_local_update(update_target)
                     desired_state = "UPDATING"
                     payload["status"] = "UPDATING"
-                if control.get("self_test_requested_at") and future is None:
+                self_test_requested = bool(control.get("self_test_requested_at"))
+                if self_test_requested and future is None:
                     next_self_test = 0
                 if pending_logs:
                     response = client.post(f"{core}/api/logs/ingest", json={"node_name": payload["node_name"],
@@ -1411,6 +1429,8 @@ def main() -> None:
                             workflow_response = client.post(f"{core}/api/tasks/claim/workflow", json={"node_name": payload["node_name"], "protocol_version": "1.0.0"})
                             workflow_response.raise_for_status()
                             task = workflow_response.json().get("task")
+                        if not task and text_cleanup_pending:
+                            text_cleanup_pending = not release_idle_ollama()
                         if task:
                             logger.info("Task claimed", extra={"job_id": task["job_id"], "node_name": payload["node_name"]})
                             payload.update({"current_job": task["job_id"], "current_task": task["task_id"], "status": "BUSY"})

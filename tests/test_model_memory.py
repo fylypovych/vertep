@@ -95,3 +95,106 @@ def test_self_test_makes_room_between_image_and_text(monkeypatch):
     service._probe_module("image", {"gpu_available": True}, Adapter())
     service._probe_module("text", {}, None)
     assert order == ["image", "run image", "text", "run text"]
+
+
+def test_idle_node_unloads_text_models_and_retries_a_failure(calls, monkeypatch, caplog):
+    assert model_memory.release_idle_ollama()
+    assert calls == [UNLOAD]
+
+    def broken(*_args, **_kwargs):
+        raise httpx.ConnectError("down")
+
+    monkeypatch.setattr(model_memory.httpx, "get", broken)
+    assert not model_memory.release_idle_ollama()
+    assert "Idle Ollama memory release failed" in caplog.text
+    # A node without the text module has no Ollama to ask.
+    monkeypatch.setattr(model_memory, "effective_modules", lambda: {"image"})
+    assert model_memory.release_idle_ollama()
+
+
+def test_unattended_self_test_does_not_load_the_text_model(calls, monkeypatch):
+    monkeypatch.setenv("OLLAMA_MODEL", "aya-expanse:8b")
+    monkeypatch.setattr(service.providers, "llm", lambda: pytest.fail("the model was loaded"))
+    assert service._probe_module("text", {}, None, load_text=False) == {"model": "aya-expanse:8b", "loaded": False}
+    assert calls == [("http://ollama:11434/api/show", {"model": "aya-expanse:8b"})]
+
+
+def test_unattended_self_test_fails_without_the_installed_model(calls, monkeypatch):
+    monkeypatch.setattr(service.httpx, "post", lambda url, **_kwargs: httpx.Response(
+        404, request=httpx.Request("POST", url)))
+    with pytest.raises(httpx.HTTPStatusError):
+        service._probe_module("text", {}, None, load_text=False)
+
+
+def test_worker_loop_loads_text_only_on_request_and_unloads_when_idle(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from worker import application_supervisor, module_runtime
+
+    events, clock, requested = [], [0.0], []
+
+    class StopLoop(BaseException):
+        pass
+
+    class Inline:
+        def __init__(self, *_, **__):
+            pass
+
+        def submit(self, function, *args):
+            result = function(*args)
+            return SimpleNamespace(done=lambda: True, result=lambda: result)
+
+    def probe(_metrics, _adapter, load_text):
+        events.append("load" if load_text else "check")
+        requested.clear()
+        return {"status": "PASSED", "evidence": {}, "module_results": {"text": {"status": "PASSED"}}}
+
+    tasks = [{"job_id": "j", "task_id": "t", "task": "script"}]
+
+    class Client:
+        def __init__(self, **_):
+            self.headers = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def post(self, url, json=None, **_):
+            body = {"configuration": {"allowed_capabilities": ["text_generation"]},
+                    "self_test_requested_at": "now" if requested else None}
+            if url.endswith("/tasks/claim"):
+                body = {"task": tasks.pop() if tasks and clock[0] == 2 else None}
+            return SimpleNamespace(status_code=200, raise_for_status=lambda: None, json=lambda: body)
+
+    def sleep(_):
+        clock[0] += 1
+        if clock[0] == 6:
+            requested.append(1)
+        if clock[0] == 12:
+            raise StopLoop()
+
+    monkeypatch.setenv("CORE_ADDRESS", "http://localhost:8080")
+    monkeypatch.setenv("NODE_CONFIG_PATH", str(tmp_path / "node.json"))
+    for name, value in {
+            "gpu_info": lambda: {"gpu_available": False, "gpu_name": None, "vram_mb": 0}, "worker_self_test": probe,
+            "enroll": lambda *_: "token", "renew_if_needed": lambda *_: "token",
+            "refresh_node_token": lambda *_: "token", "text_model_catalog": lambda: {},
+            "detect_hardware_capabilities": lambda *_: ["text_generation"],
+            "read_synced_allowed_capabilities": lambda *_: ["text_generation"],
+            "supported_tasks": lambda: ["script"], "_authorized_task": lambda *_: True,
+            "execute_task": lambda *_: events.append("task") or {}, "submit_result": lambda *_: None,
+            "_renew_running_task": lambda *_: None, "_fence_task_result": lambda result, _task: result,
+            "_cancelled_compute_drained": lambda *_: True,
+            "release_idle_ollama": lambda: events.append("unload") or events.count("unload") > 1,
+            "save_synced_node_config": lambda *_, **__: None, "module_probe_names": lambda: {"text"},
+            "idle_comfyui_cleanup_applicable": lambda: False, "ThreadPoolExecutor": Inline,
+            "time": SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep)}.items():
+        monkeypatch.setattr(service, name, value)
+    monkeypatch.setattr(module_runtime, "inventory", lambda: [])
+    monkeypatch.setattr(application_supervisor, "enabled", lambda: False)
+    monkeypatch.setattr(service.httpx, "Client", Client)
+    with pytest.raises(StopLoop):
+        service.main()
+    # The first unload fails and is retried; an idle node is not asked again.
+    assert events == ["check", "task", "unload", "unload", "load", "unload"]

@@ -15,6 +15,7 @@ from time import time
 from functools import wraps
 from secrets import compare_digest
 
+from core import restart_hold
 from core.dispatcher import Dispatcher, TaskRequest
 
 from .dsl import validate_workflow
@@ -340,7 +341,7 @@ class WorkflowEngine:
         """Called by CORE scheduler to collect results and dispatch ready tasks."""
         for job_id in list(self._jobs):
             if self._jobs[job_id]["status"] in {"IN_PROGRESS", "PAUSED"}:
-                self._execute_tasks(job_id, allow_dispatch)
+                self._execute_tasks(job_id, allow_dispatch and not restart_hold.held(job_id))
 
     @synchronized
     def record_progress(self, dispatch_id: str, worker_id: str, lease_id: str, percent: float) -> bool:
@@ -363,6 +364,7 @@ class WorkflowEngine:
                 raise ValueError("Stale workflow approval revision")
             task["approval"] = "APPROVED" if approved else "REJECTED"
             self.state.save_job(job_id, self._jobs[job_id])
+            restart_hold.release(job_id)
 
     def revise_task(self, job_id: str, task_id: str, inputs: dict, expected_revision: int) -> None:
         """Invalidate a stage and its downstream outputs while preserving history."""
@@ -426,6 +428,7 @@ class WorkflowEngine:
 
         job["status"] = "IN_PROGRESS"
         self.state.save_job(job_id, job)
+        restart_hold.release(job_id)
         self._execute_tasks(job_id, allow_dispatch)
         return self.get_job_status(job_id)
 

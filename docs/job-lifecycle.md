@@ -37,6 +37,7 @@ NEW → SCRIPT_QUEUED → SCRIPT_GENERATING → SCRIPT_PENDING_APPROVAL → SCRI
 
 - Мутації Job — з `expected_version`; stale-версія повертає HTTP 409 (захист двох сесій).
 - Tasks — claim з lease і watchdog recovery; вичерпані повтори йдуть у dead-letter (`GET /api/tasks/dead-letter`, retry вручну).
+- Після запуску CORE робота, що вже була в черзі, чекає 10 хвилин (`core/restart_hold.py`). Нові завдання й дії користувача з Job, що чекали на рішення, виконуються одразу. Фотопости йдуть за своїм розкладом.
 - Restart CORE/Worker у визначених точках не губить job/history/versions/artifacts/receipts; approval bypass через рестарт заборонений.
 - Кожен артефакт — у `manifest.json` (MIME, розмір, SHA-256, provenance сцена/task/worker/workflow); завантаження перевіряє цілісність.
 

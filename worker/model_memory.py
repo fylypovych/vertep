@@ -18,6 +18,10 @@ COMFYUI_RELEASE_SECONDS = 3
 _comfyui_loaded = True
 
 
+def local_text_provider() -> bool:
+    return (os.getenv("VERTEP_LLM_PROVIDER") or "ollama").strip().lower() == "ollama"
+
+
 def _local_comfyui() -> bool:
     from urllib.parse import urlsplit
     origin = os.getenv("COMFYUI_URL", "http://localhost:8188").rstrip("/")
@@ -80,6 +84,21 @@ def _release_ollama() -> None:
                        timeout=30).raise_for_status()
 
 
+def release_idle_ollama() -> bool:
+    """Unload text models once CORE has no more work for this node; False asks for a retry."""
+    from worker.private_character_text import configured_origin
+    if os.getenv("DEMO_MODE", "false").lower() == "true" or "text" not in effective_modules():
+        return True
+    if not local_text_provider() and configured_origin() is None:
+        return True
+    try:
+        _release_ollama()
+        return True
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as error:
+        logger.warning("Idle Ollama memory release failed: %s", type(error).__name__)
+        return False
+
+
 def make_room(engine: str | None) -> None:
     """Unload the other engine's models before ``engine`` loads its own.
 
@@ -94,7 +113,7 @@ def make_room(engine: str | None) -> None:
         if engine == "image":
             _comfyui_loaded = True
             _release_ollama()
-        elif _comfyui_loaded and (os.getenv("VERTEP_LLM_PROVIDER") or "ollama").strip().lower() == "ollama":
+        elif _comfyui_loaded and local_text_provider():
             if _release_comfyui():
                 _comfyui_loaded = False
     except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as error:

@@ -23,7 +23,7 @@ from ..orchestration import start_scene, transition_stage
 from ..security import _valid_worker_request
 from ..state import logger, result_locks, store, task_queue
 from ..version import worker_incompatibility
-from .. import knowledge_dispatch, voice_dispatch, workflow_probe
+from .. import knowledge_dispatch, restart_hold, voice_dispatch, workflow_probe
 from ..turns import may_claim_now, record_claim
 from ..alert_store import get_alert_store
 from ..system_state import dispatch_allowed, get_system_state
@@ -140,6 +140,9 @@ def _claim_task(payload: TaskClaim):
         task = task_queue.claim(node_name=payload.node_name)
         if not task:
             break
+        if restart_hold.held(task.get("job_id"), task["task_id"]):
+            held_tasks.append(task["task_id"])
+            continue
         if task.get("kind") == workflow_probe.KIND:
             if not workflow_probe.pending(task["task_id"]):
                 task_queue.ack(task["task_id"])
