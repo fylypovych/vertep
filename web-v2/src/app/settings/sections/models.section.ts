@@ -239,7 +239,20 @@ export abstract class ModelsSectionController implements OnInit, OnDestroy {
       if (!confirmed) return;
       this.settings.deleteModel(name, this.targetNode || undefined).subscribe({
         next: () => { this.loadModels(); this.loadNodes(); },
-        error: (err) => this.toast.show(err.message || 'Не вдалося видалити модель', 'error'),
+        error: (err) => {
+          if (err.status === 404) {
+            // Another session may have deleted the model while the confirmation
+            // was open. Reconcile from the actual installed list, not a local
+            // optimistic removal: a missing node can also return 404.
+            this.loadModels();
+            this.loadNodes();
+            if (err.error?.detail === `Model '${name}' not found`) {
+              this.toast.show('Модель уже відсутня в Ollama', 'info');
+              return;
+            }
+          }
+          this.toast.show(err.message || 'Не вдалося видалити модель', 'error');
+        },
       });
     });
   }

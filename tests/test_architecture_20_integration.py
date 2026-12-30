@@ -70,7 +70,6 @@ def test_integration_workflow_engine_module_system_dispatcher(tmp_path):
     text_task = TaskRequest(
         task_id="dispatch-text-1", task_type="text",
         capabilities_required={"text_generation"},
-        shadow_mode=True,
     )
     text_response = dispatcher.assign_task(text_task)
     assert text_response.accepted is True
@@ -80,7 +79,6 @@ def test_integration_workflow_engine_module_system_dispatcher(tmp_path):
     image_task = TaskRequest(
         task_id="dispatch-image-1", task_type="image",
         capabilities_required={"image_generation"},
-        shadow_mode=True,
     )
     image_response = dispatcher.assign_task(image_task)
     assert image_response.accepted is True

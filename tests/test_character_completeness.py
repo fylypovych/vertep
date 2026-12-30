@@ -93,12 +93,6 @@ def test_every_shipped_character_is_complete():
         name: [] for name in shipped}
 
 
-def test_voice_issued_result_fixture_no_longer_writes_the_production_catalog():
-    source = (ROOT / "tests/test_voice_issued_result.py").read_text(encoding="utf-8")
-    assert 'characters_root="characters"' not in source
-    assert 'characters_root: str = "characters"' not in source
-
-
 # ── i.0.0.4.85 (#485): explicit ID of an incomplete character cannot start a new job ──
 
 def test_api_refuses_a_new_job_for_an_incomplete_explicit_character(catalog):

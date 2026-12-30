@@ -7,6 +7,7 @@ from modules.text.text_logic import (
     normalize_script_data,
     validate_script_document,
 )
+from modules.text.text_module import TextModule
 
 
 def test_normalize_script_data_basic():
@@ -100,3 +101,36 @@ def test_default_script_scenes():
     assert len(scenes) == 1
     assert scenes[0]["prompt"] == "Тема"
     assert scenes[0]["duration"] == 5
+
+
+class _Provider:
+    @staticmethod
+    def generate_script(**_kwargs):
+        return {"title": "test", "scenes": []}
+
+
+def test_execute_returns_artifacts():
+    result = TextModule(provider=_Provider()).execute({"task": "text", "topic": "test", "task_id": "text-1"})
+    assert result
+    assert all({"filename", "kind", "data"} <= set(item) for item in result)
+
+
+def test_health_check():
+    health = TextModule().health_check()
+    assert health["module"] == "text"
+    assert health["status"] == "READY"
+    assert "active_tasks" in health
+
+
+def test_resource_query_needs_no_gpu():
+    resources = TextModule().resource_query()
+    assert resources["module"] == "text"
+    assert resources["gpu_required"] is False
+    assert resources["min_vram_mb"] == 0
+
+
+def test_cancel_removes_the_active_task():
+    module = TextModule()
+    module._active_tasks["cancel-test"] = {"type": "text"}
+    assert module.cancel("cancel-test") is True
+    assert "cancel-test" not in module._active_tasks

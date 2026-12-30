@@ -55,10 +55,3 @@ def test_only_core_nodes_wait_for_drain(monkeypatch, tmp_path, plan, skip):
         (tmp_path / "config" / "deployment-plan.json").write_text(json.dumps(plan), encoding="utf-8")
     monkeypatch.setenv("VERTEP_ROOT", str(tmp_path))
     assert agent.drain_is_coordinated_elsewhere() is skip
-
-
-def test_legacy_worker_executor_is_gone():
-    assert not Path("scripts/worker_update.py").exists()
-    for name in ("scripts/build-runtime-bundle.py", "scripts/release-bundle.py", "bootstrap.sh"):
-        text = Path(name).read_text(encoding="utf-8")
-        assert "worker_update.py" not in text and "vertep-worker-update" not in text

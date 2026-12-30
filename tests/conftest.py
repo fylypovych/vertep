@@ -762,7 +762,6 @@ _XDIST_TOGETHER = frozenset({
     "test_telegram_durable_acceptance",
     "test_update_operation_lifecycle",
     "test_web_ui_container",
-    "test_worker_roles",
 })
 
 

@@ -774,7 +774,7 @@ def test_b23_video_regenerating_claim_held_during_async_assembly_and_released_on
     assert st.jobs[job.job_id].video_regenerating is False
 
 
-def test_b23_dispatcher_shadow_and_query_methods_acquire_lock():
+def test_b23_dispatcher_query_acquires_lock():
     from core.dispatcher import Dispatcher
 
     dispatcher = Dispatcher()
@@ -790,8 +790,5 @@ def test_b23_dispatcher_shadow_and_query_methods_acquire_lock():
             return real_lock.__exit__(*args)
 
     dispatcher._lock = SpyLock()
-    dispatcher.record_shadow_result("t-1", "worker", {"kind": "image", "filename": "a.png"})
-    dispatcher.get_shadow_parity("t-1")
-    dispatcher.rollback_to_worker("t-1")
     dispatcher.query_worker_status("missing")
-    assert len(entered) == 4
+    assert len(entered) == 1

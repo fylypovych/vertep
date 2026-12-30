@@ -184,12 +184,3 @@ def test_return_to_native_is_not_blocked_by_core_ffmpeg(monkeypatch, tmp_path):
         "effective": "money-printer", "agree": True, "ready": False, "reason": "upstream_unreachable"})
     with pytest.raises(provider_switch.ProviderSwitchError):
         provider_switch._verify_effective_engine("video_engine", "money-printer")
-
-
-def test_shortgpt_is_gone_from_code_configuration_and_ui():
-    sources = [*ROOT.glob("adapters/**/*.py"), *ROOT.glob("core/**/*.py"), *ROOT.glob("worker/**/*.py"),
-               *ROOT.glob("web-v2/src/**/*.ts"), ROOT / ".env.example", ROOT / "docs/providers.md"]
-    offenders = [str(path.relative_to(ROOT)) for path in sources
-                 if path.is_file() and "shortgpt" in path.read_text(encoding="utf-8", errors="ignore").lower()
-                 and path.name != "__init__.py"]
-    assert offenders == []

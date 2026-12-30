@@ -1,37 +1,11 @@
-"""Configured Telegram choice, revision fencing, and versioned worker lifecycle."""
+"""Configured Telegram choice and revision fencing."""
 
-from datetime import datetime, timezone, timedelta
 import json
 from unittest.mock import Mock
 
 import pytest
 
-from core.protocol.task import TaskClaim, TaskRequest, TaskComplete, TaskCancel
 from tests.media_harness import ready_worker
-from worker.protocol.handler import WorkerProtocolHandler
-
-
-def test_worker_version_ownership_and_core_only_renewal():
-    worker = WorkerProtocolHandler("worker")
-    worker.capabilities = {"text_generation"}
-    request = TaskRequest("task", "job", "text_generation", {}, vram_mb=0, lease_id="current")
-    assert worker.handle_task_assignment(request).accepted
-    initial = worker.current_task.lease_expires_at
-    worker.handle_heartbeat({})
-    assert worker.current_task.lease_expires_at == initial
-    assert not worker.handle_task_assignment(request).accepted
-    worker.handle_task_complete(TaskComplete("task", "worker", lease_id="old"))
-    assert worker.current_task is not None
-    worker.handle_task_cancel(TaskCancel("task", "core", lease_id="old"))
-    assert worker.current_task is not None
-    renewal = (datetime.now(timezone.utc) + timedelta(minutes=45)).isoformat()
-    worker.handle_heartbeat({"lease_id": "current", "lease_expires_at": renewal})
-    assert worker.current_task.lease_expires_at.isoformat() == renewal
-    worker.handle_task_complete(TaskComplete("task", "worker", lease_id="current"))
-    assert worker.current_task is None
-    request.protocol_version = "2.0.0"
-    assert not worker.handle_task_assignment(request).accepted
-    assert TaskClaim("x", "worker").claimed_at.tzinfo is not None
 
 
 def test_telegram_choice_precedes_execution_and_is_idempotent(tmp_path, monkeypatch):

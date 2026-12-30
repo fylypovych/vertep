@@ -339,6 +339,21 @@ def _is_host_health_state(label: str, root: Path, path: Path) -> bool:
     return label == "config" and path.is_relative_to(root / "host-health")
 
 
+# Names produced by core/atomic_write.py (not shipped in this image).
+_ATOMIC_TEMPORARY = re.compile(r"\..+\.[0-9a-f]{32}\.tmp")
+
+
+def _is_write_in_progress(path: Path) -> bool:
+    """A heartbeat may be between creating its temporary file and renaming it.
+
+    Deleting that file would fail the live write; an abandoned one is old and is removed.
+    """
+    try:
+        return bool(_ATOMIC_TEMPORARY.fullmatch(path.name)) and time.time() - path.stat().st_mtime < 60
+    except FileNotFoundError:
+        return False
+
+
 def _backup_key_paths() -> frozenset[Path]:
     """The configured key's own path and its target, if it is a link."""
     raw = os.getenv("BACKUP_ENCRYPTION_KEY_FILE", "")
@@ -1131,7 +1146,8 @@ def _execute_restore(snapshot_id: str, token: str | None = None) -> dict:
                         temporary_target.replace(target)
                         snapshot_files.add(target)
                 for existing in sorted(destination.rglob("*")):
-                    if existing in snapshot_files or _is_host_health_state(label, destination, existing):
+                    if (existing in snapshot_files or _is_host_health_state(label, destination, existing)
+                            or _is_write_in_progress(existing)):
                         continue
                     if existing.is_file() or (existing.is_symlink() and not existing.is_dir()):
                         existing.unlink(missing_ok=True)

@@ -12,7 +12,6 @@ import httpx
 from fastapi.testclient import TestClient
 
 from adapters.tts import TTSAdapter
-from adapters.llm import LLMAdapter
 from core.security import _hash_secret
 from core.app import app
 from core.models import Job, JobStatus, StageName, StageStatus
@@ -62,8 +61,6 @@ def test_preparation_stops_at_script_approval_before_any_tts(monkeypatch, tmp_pa
     monkeypatch.setenv("LOCAL_WORKER_FALLBACK", "true")
     monkeypatch.setenv("TTS_PROVIDER", "test")
     monkeypatch.setenv("CHARACTERS_ROOT", str(tmp_path / "characters"))
-    monkeypatch.setattr(LLMAdapter, "generate_script", lambda self, topic, system_prompt="": {
-        "title": topic, "scenes": [{"prompt": topic, "voiceover": "hello", "duration": 1}]})
     calls = {"count": 0}
 
     def synthesize(self, text, output, duration=3, voice=None):

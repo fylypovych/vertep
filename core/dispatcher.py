@@ -258,7 +258,7 @@ def can_retry(job: Job) -> bool:
     return job.retries < job.max_retries
 
 
-# ── Issue #300 (i.0.0.3.0): Architecture 2.0 Dispatcher with shadow mode ──
+# ── Issue #300 (i.0.0.3.0): Architecture 2.0 Dispatcher ──
 
 from dataclasses import dataclass, field  # noqa: E402
 
@@ -272,7 +272,6 @@ class TaskRequest:
     capabilities_required: set[str] = field(default_factory=set)
     vram_mb: int | None = None
     payload: dict = field(default_factory=dict)
-    shadow_mode: bool = False
 
 
 @dataclass
@@ -283,17 +282,11 @@ class TaskResponse:
     worker_id: str | None = None
     capabilities_matched: set[str] = field(default_factory=set)
     declined_reason: str | None = None
-    shadow_result: dict | None = None
     lease_id: str = ""
 
 
 class Dispatcher:
-    """Dispatcher for assigning tasks to workers/modules with shadow mode.
-
-    Shadow mode routes a task to both a built-in Worker executor and a managed module in
-    parallel, records results for parity comparison, and supports rollback
-    to the built-in executor.
-    """
+    """Dispatcher for assigning tasks to workers/modules."""
 
     RUNTIME_READY_STATUSES = {"ONLINE", "READY", "FREE", "BUSY"}
 
@@ -303,8 +296,6 @@ class Dispatcher:
         self._task_leases: dict[str, dict] = {}
         self._node_capabilities: dict[str, set] = {}
         self._node_resources: dict[str, dict] = {}
-        # Shadow results: task_id -> {worker_result, module_result, parity_ok}
-        self._shadow_results: dict[str, dict] = {}
         self._lock = RLock()
         self._transports = {}
 
@@ -388,10 +379,7 @@ class Dispatcher:
             return self._assign_task(task)
 
     def _assign_task(self, task: TaskRequest) -> TaskResponse:
-        """Assign a task to the best available worker.
-
-        In shadow mode, records the assignment for parity comparison.
-        """
+        """Assign a task to the best available worker."""
         existing = self._task_leases.get(task.task_id)
         if existing and existing["expires_at"] > datetime.now(timezone.utc):
             return TaskResponse(accepted=False, declined_reason="Task already has an owner")
@@ -425,58 +413,12 @@ class Dispatcher:
             "lease_id": str(uuid4()),
         }
         self._node_registry[candidate["node_id"]]["last_heartbeat"] = __import__("datetime").datetime.now(__import__("datetime").timezone.utc)
-        if getattr(task, "shadow_mode", False):
-            self._shadow_results[task.task_id] = {
-                "task_type": task.task_type,
-                "worker": candidate["node_id"],
-                "worker_result": None,
-                "module_result": None,
-                "parity_ok": None,
-            }
         return TaskResponse(
             accepted=True,
             worker_id=candidate["node_id"],
             capabilities_matched=candidate["capabilities"],
             lease_id=self._task_leases[task.task_id]["lease_id"],
         )
-
-    @_dispatcher_locked
-    def record_shadow_result(self, task_id: str, source: str, result: dict) -> None:
-        """Record a shadow execution result for parity comparison."""
-        if task_id not in self._shadow_results:
-            self._shadow_results[task_id] = {
-                "task_type": "", "worker": "", "worker_result": None,
-                "module_result": None, "parity_ok": None,
-            }
-        entry = self._shadow_results[task_id]
-        if source == "worker":
-            entry["worker_result"] = result
-        elif source == "module":
-            entry["module_result"] = result
-        if entry["worker_result"] is not None and entry["module_result"] is not None:
-            entry["parity_ok"] = self._compare_results(entry["worker_result"], entry["module_result"])
-
-    def _compare_results(self, worker_result: dict, module_result: dict) -> bool:
-        """Compare Worker and module results for parity."""
-        return (
-            worker_result.get("kind") == module_result.get("kind")
-            and bool(worker_result.get("data") or worker_result.get("filename"))
-            and bool(module_result.get("data") or module_result.get("filename"))
-        )
-
-    @_dispatcher_locked
-    def get_shadow_parity(self, task_id: str) -> dict | None:
-        """Get shadow parity result for a task."""
-        return self._shadow_results.get(task_id)
-
-    @_dispatcher_locked
-    def rollback_to_worker(self, task_id: str) -> bool:
-        """Rollback a task from a managed module to the built-in executor."""
-        if task_id in self._shadow_results:
-            self._shadow_results[task_id]["parity_ok"] = False
-            self._shadow_results[task_id]["rolled_back"] = True
-            return True
-        return False
 
     def _find_candidates(self, required_cap: set, task: TaskRequest) -> list[dict]:
         candidates = []

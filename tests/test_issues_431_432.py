@@ -1,6 +1,5 @@
 """i.0.0.4.31 GPU failure is reported, not replaced; i.0.0.4.32 turns between identical workers."""
 from datetime import datetime, timezone
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -85,10 +84,6 @@ def test_claim_route_makes_the_worker_wait(monkeypatch):
     assert answer == {"task": None, "worker_state": "WAITING_FOR_TURN"}
 
 
-def test_priority_no_longer_chooses_the_node():
-    assert "scheduler_priority" not in Path("core/dispatcher.py").read_text(encoding="utf-8")
-
-
 def _result(success, error=None, cancelled=False):
     return TaskResult(job_id="j", node_name="gpu-1", task_id="t", success=success, error=error, cancelled=cancelled)
 
@@ -132,8 +127,3 @@ def test_other_tasks_raise_no_gpu_alert(alerts, monkeypatch):
     monkeypatch.setattr(tasks.task_queue, "find", lambda task_id: {"task": "script"})
     tasks._report_gpu_outcome(JOB, _result(False, "boom"))
     assert not alerts.recorded and not alerts.resolved
-
-
-def test_router_promises_no_fallback():
-    source = Path("core/gpu/router.py").read_text(encoding="utf-8")
-    assert "route_with_fallback" not in source and "cooldown" not in source

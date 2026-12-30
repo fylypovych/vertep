@@ -7,6 +7,7 @@ durable files under BACKUP_ROOT/.restore-state.
 
 import base64
 import json
+import os
 
 import pytest
 from fastapi.testclient import TestClient
@@ -343,3 +344,26 @@ def test_invalid_snapshot_does_not_leave_restore_admission_marker(monkeypatch, b
     response = client.post(f"/snapshots/{sid}/restore/confirm", json={"token": token})
     assert response.status_code == 500
     assert not (backup_env.parent / "config" / system_state.RESTORE_ADMISSION_MARKER).exists()
+
+
+def test_restore_keeps_a_live_atomic_write_but_removes_an_abandoned_one(backup_env, monkeypatch):
+    """A heartbeat caught between writing and renaming its file must not fail."""
+    from core import atomic_write
+    client = TestClient(backup_service.app)
+    storage = backup_env.parent / "storage"
+    snap_id = client.post("/snapshots", json={"job_id": "live-write"}).json()["snapshot_id"]
+    token = client.post(f"/snapshots/{snap_id}/restore").json()["confirmation_token"]
+    abandoned = storage / f".old.json.{'a' * 32}.tmp"
+    abandoned.write_text("{}", encoding="utf-8")
+    os.utime(abandoned, (0, 0))
+    real_replace = atomic_write._replace
+
+    def restore_before_rename(temporary, path):
+        response = client.post(f"/snapshots/{snap_id}/restore/confirm", json={"token": token})
+        assert response.status_code == 200, response.text
+        real_replace(temporary, path)
+
+    monkeypatch.setattr(atomic_write, "_replace", restore_before_rename)
+    atomic_write.atomic_write_json(storage / ".workers.json", {"node": {}})
+    assert json.loads((storage / ".workers.json").read_text(encoding="utf-8")) == {"node": {}}
+    assert not abandoned.exists()

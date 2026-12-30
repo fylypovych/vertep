@@ -1,12 +1,23 @@
 [Unit]
 Description=Request a periodic Vertep update check
 After=network-online.target vertep-update.path
+PartOf=vertep-update.timer
+# First Run can take arbitrarily long. Retry at RestartSec even after many failures.
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
-TimeoutStartSec=8min
+TimeoutStartSec=30s
+Restart=on-failure
+RestartSec=30s
 EnvironmentFile=-@VERTEP_ROOT@/.env
-ExecStartPre=/bin/bash -c 'for i in {1..60}; do if curl --silent --fail --insecure --connect-timeout 1 --max-time 2 https://127.0.0.1:8443/api/health/control >/dev/null 2>&1; then exit 0; fi; sleep 5; done; echo "CORE not ready after 60 readiness checks" >&2; exit 1'
-ExecStart=/usr/bin/curl --fail --silent --show-error --insecure --connect-timeout 2 --max-time 8 --retry 5 --retry-delay 5 --retry-max-time 30 --retry-all-errors -H "X-Vertep-Internal-Key: ${INTERNAL_API_KEY}" -X POST https://127.0.0.1:8443/api/system/update/check
+# A node without CORE has nothing to answer the check: skip it instead of retrying forever.
+ExecCondition=/usr/bin/python3 -I -c 'import json,os,sys; p=sys.argv[1]; plan=json.load(open(p)) if os.path.exists(p) else {}; sys.exit("core" not in plan.get("system_components", ["core"]))' @VERTEP_ROOT@/config/deployment-plan.json
+# Control readiness permits First Run and is not sufficient to accept updates.
+ExecStartPre=/usr/bin/curl --disable --silent --show-error --fail --insecure --connect-timeout 1 --max-time 2 --output /dev/null https://127.0.0.1:8443/api/health/control
+ExecStartPre=/usr/bin/curl --disable --silent --show-error --fail --insecure --connect-timeout 1 --max-time 2 --output /dev/null -H "X-Vertep-Internal-Key: ${INTERNAL_API_KEY}" https://127.0.0.1:8443/api/system/update
+# No curl retries: a rejected HTTP request must fail the systemd invocation.
+# Escape shell dollars and curl's percent for systemd; accept only the API's 200.
+ExecStart=/bin/bash -c 'status=$$(/usr/bin/curl --disable --silent --show-error --insecure --connect-timeout 2 --max-time 8 --output /dev/null --write-out "%%{http_code}" -H "X-Vertep-Internal-Key: $${INTERNAL_API_KEY}" -X POST https://127.0.0.1:8443/api/system/update/check) || exit $$?; if [[ $$status != 200 ]]; then echo "Update check not accepted (HTTP $$status)" >&2; exit 1; fi; echo "Update check request accepted (HTTP $$status)"'
 PrivateTmp=true
 NoNewPrivileges=true

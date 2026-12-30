@@ -429,6 +429,7 @@ export const EN: Record<string, string> = {
   "Ollama недоступна на вибраному вузлі.": "Ollama is unavailable on the selected node.",
   "Не вдалося завантажити модель.": "The model could not be downloaded.",
   "Не вдалося видалити модель": "The model could not be deleted",
+  "Модель уже відсутня в Ollama": "The model is already absent from Ollama",
   "Тут зберігаються токени, API keys і паролі сервісів, з якими працює Vertep. «Збережено» означає наявність значення, а не перевірку його дійсності чи готовність підключення. Доступність сервісів показано в розділі «Стан підключень».": "Tokens, API keys and passwords of the services Vertep works with are stored here. “Saved” means a value exists, not that it is valid or the connection is ready. Service availability is shown in “Connection status”.",
   "Тут зберігаються токени, API keys і паролі сервісів, з якими працює Vertep. «Збережено» означає наявність значення, а не перевірку його дійсності чи готовність підключення. Доступність сервісів показано в розділі «Стан системи».": "Tokens, API keys and passwords of the services Vertep works with are stored here. “Saved” means a value exists, not that it is valid or the connection is ready. Service availability is shown in “System state”.",
   "Облікові дані соцмереж для публікації задаються у вкладці": "Social network publishing credentials are set in the tab",

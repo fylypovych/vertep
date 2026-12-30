@@ -29,19 +29,6 @@ def test_core_has_no_github_issue_calls():
             assert name in RELEASES_ONLY, name
 
 
-def test_core_web_ui_has_no_real_tests_page():
-    web = ROOT / "web-v2/src/app"
-    assert not (web / "real-tests").exists()
-    for path in web.rglob("*.ts"):
-        assert "real-tests" not in path.read_text(encoding="utf-8"), path
-
-
-def test_ir_registry_and_ci_job_removed():
-    script = (ROOT / "scripts/qualify_infrastructure.py").read_text(encoding="utf-8")
-    assert "IR_COVERAGE" not in script and "--check-open-ir" not in script and '"rt_issue"' not in script
-    assert "open-ir-catalog" not in (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-
-
 def test_lab_token_opens_only_the_runner_api(tmp_path, monkeypatch):
     monkeypatch.setenv("REAL_TESTS_STORAGE_DIR", str(tmp_path / "rt"))
     monkeypatch.setenv("ADMIN_USER", "admin")

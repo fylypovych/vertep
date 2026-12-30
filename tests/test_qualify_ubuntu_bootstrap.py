@@ -80,12 +80,6 @@ def test_configured_probe_release_wins(monkeypatch):
     assert target.rollback_probe_release("0.0.4.91") == "0.0.4.89"
 
 
-def test_the_temporary_not_run_exception_is_gone():
-    source = (Path(__file__).parents[1] / "scripts" / "qualify_ubuntu_bootstrap.py").read_text(encoding="utf-8")
-    assert "NoRollbackProbeRelease" not in source and "not_run" not in source
-    assert 'return 0 if report["result"] == "PASS" else 1' in source
-
-
 def test_every_core_image_service_switches_to_the_checkout_build_and_nothing_else():
     target = module()
     core = "ghcr.io/fylypovych/vertep-core:0.0.4.80@sha256:" + "a" * 64

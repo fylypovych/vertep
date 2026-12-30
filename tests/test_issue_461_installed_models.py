@@ -22,14 +22,25 @@ class FakeOllama:
         self.status = 200
         self.body = None
         self.requests = []
+        self.stateful_delete = False
         owner = self
 
         class Handler(BaseHTTPRequestHandler):
             def _answer(self):
                 length = int(self.headers.get("Content-Length") or 0)
-                owner.requests.append((self.command, self.path, self.rfile.read(length).decode() if length else ""))
+                raw = self.rfile.read(length).decode() if length else ""
+                owner.requests.append((self.command, self.path, raw))
                 payload = owner.body if owner.body is not None else json.dumps({"models": owner.models})
-                self.send_response(owner.status)
+                status = owner.status
+                if owner.stateful_delete and self.command == "DELETE":
+                    name = json.loads(raw)["name"]
+                    if any(item["name"] == name for item in owner.models):
+                        owner.models = [item for item in owner.models if item["name"] != name]
+                        payload = "{}"
+                    else:
+                        status = 404
+                        payload = json.dumps({"error": f"model '{name}' not found"})
+                self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
                 self.wfile.write(payload.encode())
@@ -139,6 +150,28 @@ def test_local_delete_404_on_missing_model(api, monkeypatch):
     assert "Model 'nonexistent-model' not found" in response.json()["detail"]
     assert ollama.requests[-1][:2] == ("DELETE", "/api/delete")
     assert json.loads(ollama.requests[-1][2]) == {"name": "nonexistent-model"}
+
+
+def test_two_sessions_delete_race_reads_current_tags(api, monkeypatch):
+    """#685: a 404 through the UI route must be followed by the actual Ollama list."""
+    client, root, ollama = api
+    _select_text(root)
+    monkeypatch.setenv("OLLAMA_URL", ollama.url)
+    ollama.models = [{"name": "qwen2.5:0.5b"}, {"name": "smollm2:135m"}]
+    ollama.stateful_delete = True
+    second = TestClient(client.app)
+    assert [item["name"] for item in client.get("/api/system/models").json()["models"]] == [
+        "qwen2.5:0.5b", "smollm2:135m"]
+    assert second.delete("/api/models/text/smollm2:135m").status_code == 200
+    missing = client.delete("/api/system/models/smollm2%3A135m")
+    assert missing.status_code == 404
+    assert missing.json() == {"detail": "Model 'smollm2:135m' not found"}
+    current = client.get("/api/system/models").json()
+    assert current["local_status"] == "ok"
+    assert [item["name"] for item in current["models"]] == ["qwen2.5:0.5b"]
+    assert [(method, path) for method, path, _ in ollama.requests] == [
+        ("GET", "/api/tags"), ("DELETE", "/api/delete"),
+        ("DELETE", "/api/delete"), ("GET", "/api/tags")]
 
 
 # #658: exercise the actual /api/models/text route, Worker helper, and httpx

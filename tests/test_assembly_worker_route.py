@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -1171,6 +1172,7 @@ def test_native_ffmpeg_cpu_worker_loss_recovers_the_same_assembly_attempt(
         process = subprocess.Popen(
             [sys.executable, "-c", program], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, text=True, cwd=str(REPO_ROOT), env=process_env,
+            start_new_session=True,
         )
         process.stdin.write(json.dumps(task))
         process.stdin.close()
@@ -1181,7 +1183,8 @@ def test_native_ffmpeg_cpu_worker_loss_recovers_the_same_assembly_attempt(
         if not marker.is_file():
             stdout, stderr = process.communicate(timeout=10)
             pytest.fail(f"CPU Worker exited before FFmpeg (code={process.returncode}): {stderr or stdout}")
-        process.kill()
+        # The whole group: a killed Worker alone leaves its waiting FFmpeg polling forever.
+        os.killpg(process.pid, signal.SIGKILL)
         process.communicate(timeout=10)
 
     recovery._recover_stale_workers(lost_nodes={"cpu-first"})
