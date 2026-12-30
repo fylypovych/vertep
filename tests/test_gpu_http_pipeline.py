@@ -243,6 +243,7 @@ class FakeComfyUI:
         self.view_status = 200
         self.history_override = None
         self.never_finishes = False
+        self.cancelled_jobs = []
         # The declared output kind the worker asked for: an image workflow reports
         # ``images``/``.png``, a video workflow reports ``videos``/``.mp4`` (Issue #121).
         self.output_key = "images"
@@ -269,6 +270,9 @@ class FakeComfyUI:
                     return self._send(200, {})
                 length = int(self.headers.get("Content-Length", 0))
                 payload = json.loads(self.rfile.read(length) or b"{}")
+                if self.path.startswith("/api/jobs/") and self.path.endswith("/cancel"):
+                    outer.cancelled_jobs.append(self.path.split("/")[3])
+                    return self._send(200, {"cancelled": True})
                 if self.path == "/queue":
                     outer.queue_posts.append(payload)
                     if outer.start_on_delete:
@@ -397,6 +401,35 @@ def test_timeout_is_reported_as_a_timeout(comfyui, monkeypatch):
     adapter = ComfyUIAdapter()
     with pytest.raises(TimeoutError):
         adapter.wait_for_result("prompt-1", timeout=1)
+    # The GPU is freed from exactly this prompt, never through the global interrupt.
+    assert comfyui.cancelled_jobs == ["prompt-1"]
+    assert comfyui.interrupts == 0
+
+
+def test_a_slow_history_answer_does_not_fail_a_running_prompt(comfyui, monkeypatch):
+    import httpx
+    real_get, stalls = httpx.get, iter([True, True])
+
+    def get(url, **kwargs):
+        if "/history/" in url and next(stalls, False):
+            raise httpx.ReadTimeout("timed out")
+        return real_get(url, **kwargs)
+
+    monkeypatch.setattr("adapters.comfyui.httpx.get", get)
+    data, _filename, _kind = ComfyUIAdapter().generate_output("image/demo.json", "x", "image")
+    assert data == PNG
+    assert comfyui.cancelled_jobs == []
+
+
+def test_an_unreachable_comfyui_still_fails_at_once(comfyui, monkeypatch):
+    import httpx
+
+    def refuse(*_args, **_kwargs):
+        raise httpx.ConnectError("refused")
+
+    monkeypatch.setattr("adapters.comfyui.httpx.get", refuse)
+    with pytest.raises(httpx.ConnectError):
+        ComfyUIAdapter().wait_for_result("prompt-1")
 
 
 def test_malformed_history_is_reported_as_missing_output(comfyui):

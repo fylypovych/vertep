@@ -1,8 +1,11 @@
+import logging
 import os
 import time
 import json
 from pathlib import Path
 import httpx
+
+logger = logging.getLogger(__name__)
 
 REFERENCE_PLACEHOLDER = "REFERENCE_IMAGE"
 TEXT_PLACEHOLDERS = frozenset({
@@ -120,6 +123,11 @@ def queue_prompt_ids(state: dict) -> tuple[set[str], set[str]]:
     return groups[0], groups[1]
 
 
+# SDXL at 25 steps needs about 9 minutes on a 6 GB GPU, a video scene even more.
+GENERATION_TIMEOUT_SECONDS = 1800
+SELF_TEST_TIMEOUT_SECONDS = 300
+
+
 class ComfyUIAdapter:
     def __init__(self) -> None:
         self.current_prompt_id: str | None = None
@@ -147,14 +155,17 @@ class ComfyUIAdapter:
         response.raise_for_status()
         return response.json()
 
-    def wait_for_result(self, prompt_id: str, timeout: int = 300) -> dict:
+    def wait_for_result(self, prompt_id: str, timeout: int = GENERATION_TIMEOUT_SECONDS) -> dict:
         if os.getenv("DEMO_MODE", "false").lower() == "true":
             return {"prompt_id": prompt_id, "status": "STUB"}
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if prompt_id in self._abandoned_prompts:
                 raise PromptCancelledError(f"ComfyUI prompt was cancelled: {prompt_id}")
-            response = httpx.get(f"{os.getenv('COMFYUI_URL', 'http://localhost:8188')}/history/{prompt_id}", timeout=10)
+            try:
+                response = httpx.get(f"{os.getenv('COMFYUI_URL', 'http://localhost:8188')}/history/{prompt_id}", timeout=10)
+            except httpx.ReadTimeout:
+                continue  # ComfyUI does not answer while it loads a model; the deadline still applies
             response.raise_for_status()
             history = response.json()
             # A result that arrives after the cancellation was requested is stale by
@@ -164,7 +175,16 @@ class ComfyUIAdapter:
             if prompt_id in history:
                 return history[prompt_id]
             time.sleep(2)
+        self._stop_prompt(prompt_id)
         raise TimeoutError(f"ComfyUI prompt timed out: {prompt_id}")
+
+    def _stop_prompt(self, prompt_id: str) -> None:
+        """Free the GPU from our own overdue prompt; ComfyUI matches the id, so other work is safe."""
+        try:
+            httpx.post(f"{os.getenv('COMFYUI_URL', 'http://localhost:8188')}/api/jobs/{prompt_id}/cancel",
+                       timeout=10).raise_for_status()
+        except httpx.HTTPError as error:
+            logger.warning("ComfyUI did not stop overdue prompt %s: %s", prompt_id, error)
 
     def generate(self, workflow_path: str, topic: str) -> tuple[bytes, str]:
         data, filename, kind = self.generate_output(workflow_path, topic, "image")
@@ -235,7 +255,8 @@ class ComfyUIAdapter:
             raise RuntimeError("ComfyUI returned no prompt_id")
         self.current_prompt_id = prompt_id
         try:
-            result = self.wait_for_result(prompt_id)
+            result = self.wait_for_result(
+                prompt_id, SELF_TEST_TIMEOUT_SECONDS if self_test else GENERATION_TIMEOUT_SECONDS)
         finally:
             self.current_prompt_id = None
             if prompt_id not in self._abandoned_prompts:

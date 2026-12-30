@@ -24,9 +24,11 @@ import os
 import time
 from pathlib import Path
 
+import httpx
+
 from .base import ComputeProvider
 from ._http import check_response as _check
-from ..comfyui import (PromptCancelledError, _substitute_placeholders, placeholder_values,
+from ..comfyui import (GENERATION_TIMEOUT_SECONDS, PromptCancelledError, _substitute_placeholders, placeholder_values,
                        queue_prompt_ids)
 from publishers.transport import HttpTransport
 
@@ -48,7 +50,7 @@ class ComfyUIDistributedProvider(ComputeProvider):
         token: str | None = None,
         transport=None,
         poll_interval: float = 2.0,
-        timeout: float = 300.0,
+        timeout: float = GENERATION_TIMEOUT_SECONDS,
     ) -> None:
         self._url = (url or os.getenv("COMFYUI_DISTRIBUTED_URL", "")).rstrip("/")
         self._token = (
@@ -170,11 +172,14 @@ class ComfyUIDistributedProvider(ComputeProvider):
         while time.monotonic() < deadline:
             if prompt_id in self._abandoned_prompts:
                 raise PromptCancelledError(f"ComfyUI prompt was cancelled: {prompt_id}")
-            response = self._transport.get(
-                f"{self._url}/history/{prompt_id}",
-                headers=self._headers(),
-                timeout=10,
-            )
+            try:
+                response = self._transport.get(
+                    f"{self._url}/history/{prompt_id}",
+                    headers=self._headers(),
+                    timeout=10,
+                )
+            except httpx.ReadTimeout:
+                continue  # busy loading a model; the deadline still applies
             _check(response)
             history = response.json()
             if prompt_id in self._abandoned_prompts:

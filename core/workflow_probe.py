@@ -76,7 +76,7 @@ def start(kind, name, topic, reference=None):
 
 
 def _expire(task_id):
-    time.sleep(900)
+    time.sleep(2100)  # longer than one ComfyUI generation (adapters.comfyui), so that limit reports first
     from core import state
     with _lock:
         probe = _probes.get(task_id)

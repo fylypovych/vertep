@@ -264,7 +264,7 @@ def test_comfyui_light_probe_does_not_change_default_workflow(monkeypatch):
     adapter = ComfyUIAdapter()
     sent = []
     monkeypatch.setattr(adapter, "submit", lambda workflow: sent.append(workflow) or {"prompt_id": "p"})
-    monkeypatch.setattr(adapter, "wait_for_result", lambda _id: {"outputs": {"1": {
+    monkeypatch.setattr(adapter, "wait_for_result", lambda _id, _timeout: {"outputs": {"1": {
         "images": [{"filename": "test.png"}]}}})
     monkeypatch.setattr("adapters.comfyui.httpx.get", lambda *_, **__: httpx.Response(
         200, content=b"image" * 10, request=httpx.Request("GET", "http://comfyui/view")))
