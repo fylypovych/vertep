@@ -505,6 +505,7 @@ test('головний референс зберігається для проф
   await page.goto('/v3/characters/hero');
   const avatar = page.getByTestId('v3-profile-avatar-img');
   await expect(avatar).toHaveAttribute('src', /\/first\.png$/);
+  await page.getByRole('tab', { name: 'Референси' }).click();
   await page.getByTestId('character-primary-second.png').click();
   await expect(avatar).toHaveAttribute('src', /\/second\.png$/);
   expect(character.visual.primary_reference).toBeUndefined();
