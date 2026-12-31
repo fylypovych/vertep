@@ -6,7 +6,9 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 
@@ -271,3 +273,14 @@ def test_host_locks_never_follow_links_planted_in_the_shared_state_directory(tmp
         UpdateLease(state, "operation").__enter__()
     assert victim.read_text(encoding="utf-8") == "untouched"
     assert not (tmp_path / "elsewhere/update.lock").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX links")
+def test_update_agent_refuses_a_state_directory_replaced_by_a_link(tmp_path):
+    root = Path(__file__).parents[1]
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "update").symlink_to(tmp_path / "elsewhere")
+    result = subprocess.run([sys.executable, str(root / "scripts/update-agent.py"), "--root", str(root),
+                             "--state-dir", str(tmp_path / "update")], capture_output=True, text=True, timeout=60)
+    assert result.returncode != 0
+    assert list((tmp_path / "elsewhere").iterdir()) == []

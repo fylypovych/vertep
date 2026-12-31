@@ -1594,6 +1594,13 @@ def test_legal_block_opens_incidents_for_published_jobs_of_every_linked_characte
         patch.setattr(knowledge_context, "record_published_knowledge_incident", lambda *_, **__: None)
         answer = knowledge_context.open_published_incidents(dict(scoped), "mod-a", {"brand-a"})
         assert answer["incidents_failed"] == [owner.job_id]
+    # Reading the list through the Gateway has the same brand scope.
+    listing = "/api/modules/characters/v1/characters/inc-user/knowledge/incidents?brand_id=brand-a"
+    assert [i["job_id"] for i in api.get(listing).json()] == [user.job_id]  # administrator
+    [incident] = api.get(listing).json()
+    assert knowledge_context.visible_incidents([incident], {"brand-a"}) == []
+    assert knowledge_context.visible_incidents([incident], {"brand-b"}) == [incident]
+    assert knowledge_context.visible_incidents([{"job_id": "gone"}], {"brand-b"}) == []
     user.brand_id = "brand-a"
 
     def unavailable(*_args, **_kwargs):

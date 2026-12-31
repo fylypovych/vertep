@@ -323,6 +323,14 @@ def open_published_incidents(revocation: dict[str, Any], actor: str, brands: set
     return {**revocation, "incidents": opened, "incidents_failed": failed}
 
 
+def visible_incidents(incidents: list[dict[str, Any]], brands: set[str] | None) -> list[dict[str, Any]]:
+    """Incidents about Jobs of ``brands`` (None = every brand); a character may serve several brands."""
+    from core.state import store
+
+    return [incident for incident in incidents if brands is None
+            or (job := store.jobs.get(incident["job_id"])) and job.brand_id in brands]
+
+
 def record_published_canon(job) -> None:
     """Owner decision 18.12: a published video enters its character's canon without approval.
 

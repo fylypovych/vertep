@@ -1087,6 +1087,11 @@ async def _handle_module_api(namespace: str, major: int, path: str, request: Req
                                              caller.module_id if caller else actor[0] if actor else "core",
                                              getattr(request.state, "vertep_brands", set()))
         return Response(json.dumps(revocation, ensure_ascii=False), status_code=201, media_type="application/json")
+    if (target.module_id == "characters" and request.method == "GET" and upstream.status_code == 200
+            and re.fullmatch(r"/characters/[^/]+/knowledge/incidents/?", route)):
+        from ..knowledge_context import visible_incidents
+        incidents = visible_incidents(upstream.json(), getattr(request.state, "vertep_brands", set()))
+        return Response(json.dumps(incidents, ensure_ascii=False), media_type="application/json")
     return Response(upstream.content, status_code=upstream.status_code,
                     media_type=upstream.headers.get("content-type", "application/json"),
                     headers=engine_access._NO_STORE if engine_read or engine_ce1 else None)

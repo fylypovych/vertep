@@ -1052,7 +1052,8 @@ def main() -> None:
     parser.add_argument("--self-test", action="store_true",
                         help="Local readiness of this agent copy (#514); never contacts CORE")
     args = parser.parse_args()
-    root, state_dir = args.root.resolve(), args.state_dir.resolve()
+    root = args.root.resolve()
+    state_dir = args.state_dir.absolute()  # a planted link must reach open_lock, which refuses it
     # The agent may run from an A/B slot copy (#514): the installation version, .env and the
     # runtime layout always belong to --root, never to the directory this script lives in.
     os.environ["VERTEP_ROOT"] = str(root)
