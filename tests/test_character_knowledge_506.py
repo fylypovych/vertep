@@ -1578,6 +1578,23 @@ def test_legal_block_opens_incidents_for_published_jobs_of_every_linked_characte
         assert (incident["job_id"], incident["severity"], incident["status"]) == (published.job_id, "legal", "open")
         assert incident["revocation_id"] == answer["revocation_id"]
     assert owner.status == JobStatus.PUBLISHED and owner.publication_results == done  # never changed
+    assert "linked_source_ids" not in answer
+
+    # A moderator of brand-a is told only about brand-a, though every incident is recorded.
+    user.brand_id = "brand-b"
+    recorded = []
+    with monkeypatch.context() as patch:
+        patch.setattr(knowledge_context, "record_published_knowledge_incident",
+                      lambda job, **_: recorded.append(job.job_id) or {"job_id": job.job_id})
+        scoped = {"revocation_id": "rev-x", "target_type": "source", "target_id": source["source_id"],
+                  "linked_source_ids": [linked["source_id"]], "action": "block", "legal_block": True}
+        answer = knowledge_context.open_published_incidents(dict(scoped), "mod-a", {"brand-a"})
+        assert [i["job_id"] for i in answer["incidents"]] == [owner.job_id]
+        assert set(recorded) == {owner.job_id, user.job_id} and "linked_source_ids" not in answer
+        patch.setattr(knowledge_context, "record_published_knowledge_incident", lambda *_, **__: None)
+        answer = knowledge_context.open_published_incidents(dict(scoped), "mod-a", {"brand-a"})
+        assert answer["incidents_failed"] == [owner.job_id]
+    user.brand_id = "brand-a"
 
     def unavailable(*_args, **_kwargs):
         raise KnowledgeVerificationUnavailable("down")

@@ -8,7 +8,7 @@ from functools import cache
 from pathlib import Path
 
 HOST_SCRIPTS = ("vertep", "release-layout.py", "safe-extract.py", "update-runtime-env.py", "host-launcher.py",
-                "update-agent.py", "startup-recovery.py")
+                "update-agent.py", "startup-recovery.py", "apply-deployment.py")
 
 
 @cache
@@ -25,6 +25,11 @@ def copy_host_files(root: Path, payload: Path) -> None:
         shutil.copyfile(root / "scripts" / name, payload / "scripts" / name)
     # The real one records the installation for `vertep remove` and needs root; removal has its own tests.
     (payload / "scripts/remove-vertep.py").write_text("print('recorded')\n", encoding="utf-8")
+    # apply-deployment.py imports these on the host.
+    for name in ("adapters/__init__.py", "adapters/comfyui_runtime.py",
+                 "worker/__init__.py", "worker/application_container.py"):
+        (payload / name).parent.mkdir(exist_ok=True)
+        shutil.copyfile(root / name, payload / name)
     shutil.copytree(root / "core", payload / "core", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
 
 

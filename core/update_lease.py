@@ -3,6 +3,7 @@
 import ipaddress
 import json
 import os
+import stat
 import subprocess
 import time
 from contextlib import contextmanager
@@ -51,6 +52,24 @@ def update_database_url() -> str:
     return url._replace(netloc=f"{credentials}@{address}:5432").geturl()
 
 
+def open_lock(path: Path):
+    """Open a lock file of the state directory, which containers can write, without following links."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        return path.open("a+", encoding="utf-8")
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        descriptor = os.open(path.name, os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK,
+                             0o600, dir_fd=directory)
+    finally:
+        os.close(directory)
+    info = os.fstat(descriptor)
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        os.close(descriptor)
+        raise OSError(f"Unsafe lock file: {path}")
+    return os.fdopen(descriptor, "a+", encoding="utf-8")
+
+
 def _lock(file) -> None:
     if os.name == "nt":
         file.seek(0)
@@ -86,8 +105,7 @@ def _owner() -> str:
 def local_update_lock(state_dir: Path):
     """Hold only the host lock of the updater; BlockingIOError while an operation runs."""
     path = state_dir / ("update.lock.guard" if os.name == "nt" else "update.lock")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a+", encoding="utf-8") as file:
+    with open_lock(path) as file:
         _lock(file)
         try:
             yield
@@ -117,9 +135,8 @@ def update_runner_lock(state_dir: Path):
     exclude the queue consumer while checking/restarting the recovered stack.
     """
     path = state_dir / "update-runner.lock"
-    path.parent.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + float(os.getenv("UPDATE_RUNNER_WAIT_SECONDS", "1800"))
-    with path.open("a+", encoding="utf-8") as file:
+    with open_lock(path) as file:
         while True:
             try:
                 _lock(file)
@@ -189,8 +206,7 @@ class UpdateLease:
             raise
 
     def __enter__(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._file = self.lock_path.open("a+", encoding="utf-8")
+        self._file = open_lock(self.lock_path)
         try:
             _lock(self._file)
         except BlockingIOError as error:

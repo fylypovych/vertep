@@ -280,19 +280,21 @@ def record_published_knowledge_incident(
     return body
 
 
-def open_published_incidents(revocation: dict[str, Any], actor: str) -> dict[str, Any]:
+def open_published_incidents(revocation: dict[str, Any], actor: str, brands: set[str] | None) -> dict[str, Any]:
     """Open an incident for every published Job that used knowledge under a new legal/critical hold (#506).
 
     The hold is already in force, so a failed incident never fails the revocation: the
-    Job is named in ``incidents_failed`` of the answer and in the CORE log.
+    Job is named in ``incidents_failed`` of the answer and in the CORE log. The answer
+    names only Jobs of ``brands`` (None = every brand); the others are recorded all the same.
     """
+    linked = revocation.pop("linked_source_ids", None) or []  # may belong to other brands
     if (not (revocation.get("legal_block") or revocation.get("critical_block"))
             or revocation.get("action") not in {"block", "revoke", "delete"}):
         return revocation
     from core.state import store
 
     key = "source_ids" if revocation["target_type"] == "source" else "item_ids"
-    held = {revocation["target_id"], *(revocation.get("linked_source_ids") or [])}
+    held = {revocation["target_id"], *linked}
     opened, failed = list(revocation.get("incidents") or []), []
     recorded = {incident["job_id"] for incident in opened}
     for job in list(store.jobs.values()):
@@ -310,11 +312,13 @@ def open_published_incidents(revocation: dict[str, Any], actor: str) -> dict[str
                 actor=actor)
         except KnowledgeVerificationUnavailable:
             incident = None
+        visible = brands is None or job.brand_id in brands
         if incident is None:
             logger.error("Knowledge incident for published Job %s was not recorded (revocation %s)",
                          job.job_id, revocation["revocation_id"])
-            failed.append(job.job_id)
-        else:
+            if visible:
+                failed.append(job.job_id)
+        elif visible:
             opened.append(incident)
     return {**revocation, "incidents": opened, "incidents_failed": failed}
 

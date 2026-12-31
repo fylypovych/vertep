@@ -848,6 +848,7 @@ export const EN: Record<string, string> = {
   "Виберіть сумісний файл .safetensors": "Select a compatible .safetensors file",
   "Завантажити модель ComfyUI": "Upload ComfyUI model",
   "Завантаження доступне для локального ComfyUI на CORE.": "Upload is available for local ComfyUI on CORE.",
+  "Не вдалося перевірити залежності": "Could not check the dependencies",
   "Не вдалося перевірити модель ComfyUI.": "Could not check the ComfyUI model.",
   "Не вдалося завантажити модель ComfyUI.": "Could not upload the ComfyUI model.",
   "Налаштувати моделі Ollama": "Configure Ollama models",

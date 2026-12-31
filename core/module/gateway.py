@@ -1084,7 +1084,8 @@ async def _handle_module_api(namespace: str, major: int, path: str, request: Req
             and re.fullmatch(r"/characters/[^/]+/knowledge/revocations/?", route)):
         from ..knowledge_context import open_published_incidents  # it imports this gateway
         revocation = await run_in_threadpool(open_published_incidents, upstream.json(),
-                                             caller.module_id if caller else actor[0] if actor else "core")
+                                             caller.module_id if caller else actor[0] if actor else "core",
+                                             getattr(request.state, "vertep_brands", set()))
         return Response(json.dumps(revocation, ensure_ascii=False), status_code=201, media_type="application/json")
     return Response(upstream.content, status_code=upstream.status_code,
                     media_type=upstream.headers.get("content-type", "application/json"),

@@ -3,6 +3,7 @@ import core.telegram.handlers as _owner_core_telegram_handlers
 import base64
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 from datetime import datetime, timezone
@@ -246,3 +247,27 @@ def test_recovery_reports_that_the_rollback_could_not_be_started(monkeypatch, tm
         {"phase": "APPLY", "request_id": "a" * 32, "target_version": "9.9.9.9"}))
     assert TestClient(app).post("/api/system/recovery/normal", json={}).status_code == 503
     assert get_system_state()["state"] == "RECOVERING"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX links")
+@pytest.mark.parametrize("trap", ["symlink", "hardlink", "directory", "fifo"])
+def test_host_locks_never_follow_links_planted_in_the_shared_state_directory(tmp_path, trap):
+    from core.update_lease import UpdateLease, open_lock
+
+    victim = tmp_path / "victim"
+    victim.write_text("untouched", encoding="utf-8")
+    state = tmp_path / "update"
+    if trap == "directory":
+        (tmp_path / "elsewhere").mkdir()
+        state.symlink_to(tmp_path / "elsewhere")
+    else:
+        state.mkdir()
+        lock = state / "update.lock"
+        {"symlink": lambda: lock.symlink_to(victim), "hardlink": lambda: os.link(victim, lock),
+         "fifo": lambda: os.mkfifo(lock)}[trap]()
+    with pytest.raises(OSError):
+        open_lock(state / "update.lock")
+    with pytest.raises(OSError):
+        UpdateLease(state, "operation").__enter__()
+    assert victim.read_text(encoding="utf-8") == "untouched"
+    assert not (tmp_path / "elsewhere/update.lock").exists()

@@ -1026,9 +1026,8 @@ def _module_network_lock(root: Path):
     # The update owns its broader lease, but a legacy update's VERIFYING
     # phase must permit network-only repair to satisfy the target CORE gate.
     import fcntl
-    path = root / "config/update/module-network.lock"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a+") as handle:
+    from core.update_lease import open_lock
+    with open_lock(root / "config/update/module-network.lock") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
         try:
             yield
