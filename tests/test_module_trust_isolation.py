@@ -170,7 +170,7 @@ def test_container_arguments_are_restricted_and_tamper_checked():
     manifest = ModuleManifest.from_dict(app_manifest(resource_requirements={"min_ram_mb": 256, "min_cpu_cores": 1, "min_vram_mb": 0}))
     arguments = run_arguments(manifest, core_url="https://core:8080", module_token="t", host_port=18080)
     joined = " ".join(arguments)
-    for required in ("--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--user=65532:65532",
+    for required in ("--restart=unless-stopped", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--user=65532:65532",
                      "--network=vertep-mod-notes", "src=vertep-mod-notes-data,dst=/data", CONTAINER["image"]):
         assert required in joined
     for forbidden in ("docker.sock", "--privileged", "type=bind", "DATABASE", "REDIS", "POSTGRES", "-v "):
@@ -223,6 +223,7 @@ def test_real_container_boundary(tmp_path):
                                             capture_output=True, text=True, check=True).stdout)[0]
         assert list(inspect["NetworkSettings"]["Networks"]) == ["vertep-mod-bnd-a"]
         assert inspect["HostConfig"]["Privileged"] is False and inspect["HostConfig"]["ReadonlyRootfs"] is True
+        assert inspect["HostConfig"]["RestartPolicy"]["Name"] == "unless-stopped"
         assert all(m["Type"] == "volume" for m in inspect["Mounts"])
         address = inspect["NetworkSettings"]["Networks"]["vertep-mod-bnd-a"]["IPAddress"]
         # Another module's container is on a different network and cannot reach it.

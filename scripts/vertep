@@ -266,6 +266,11 @@ except (OSError, ValueError):
     pass
 PY
 }
+# Without CAP_CHOWN (the production CORE) one foreign-owned file would fail the whole rollback.
+core_extract(){
+  "${compose[@]}" exec -T core sh -c 'probe=$(mktemp) && chown 1:1 "$probe" 2>/dev/null || set -- --no-same-owner "$@"
+    rm -f "$probe"; exec tar -xzf - -C / "$@"' sh "$@"
+}
 release_compose(){
   local release=$1 env_file=$2
   compose=(docker compose --env-file "$env_file" -f "$release/docker-compose.yml")
@@ -977,14 +982,14 @@ print(plan["system_components"][0])
       fi
       if [[ -s "$backup/storage.tar.gz" ]]; then
         "${compose[@]}" up -d core
-        "${compose[@]}" exec -T core tar -xzf - -C / < "$backup/storage.tar.gz"
+        core_extract < "$backup/storage.tar.gz"
       fi
       if [[ -s "$backup/core-config.tar.gz" ]]; then
         "${compose[@]}" up -d core
         # host-health is a read-only mount in CORE; older backups still contain it.
         # The deployment catalog was restored from the signed rollback release,
         # not the mutable backup (which can carry stale dispatcher/scheduler).
-        "${compose[@]}" exec -T core tar -xzf - -C / --exclude=data/config/host-health --exclude=data/config/update \
+        core_extract --exclude=data/config/host-health --exclude=data/config/update \
           --exclude=data/config/deployment-services.json < "$backup/core-config.tar.gz"
       fi
     fi
@@ -1037,7 +1042,7 @@ sys.exit(0 if legacy_drained_health_ready(
     rollback_delay=${VERTEP_ROLLBACK_WAIT_SLEEP:-2}
     for ((attempt = 1; attempt <= rollback_attempts; attempt++)); do
       if [[ "$check_core_ready" == true ]]; then
-        if python3 "$rollback_probe_root/scripts/apply-deployment.py" --root "$ROOT" --reconcile-modules <<< "$expected_modules" \
+        if python3 "$rollback_probe_root/scripts/apply-deployment.py" --root "$ROOT" --reconcile-modules --skip-registry <<< "$expected_modules" \
             && rollback_core_ready; then
           rollback_ready=true
           break

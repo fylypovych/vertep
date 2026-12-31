@@ -61,7 +61,7 @@ from worker.enrollment import (  # noqa: F401
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
-from core.version import USABLE_SELF_TEST, WORKER_API
+from core.version import USABLE_SELF_TEST, WORKER_API, application_version
 
 logger = configure_logging("worker")
 pending_logs: list[dict] = []
@@ -1139,7 +1139,7 @@ def main() -> None:
                "detected_capabilities": detected_capabilities,
                "scheduler_tags": [tag.strip() for tag in os.getenv("SCHEDULER_TAGS", "").split(",") if tag.strip()],
                "voice_catalog": {},
-               "version": os.getenv("VERTEP_VERSION"), "worker_api": WORKER_API}
+               "version": os.getenv("VERTEP_VERSION") or application_version(), "worker_api": WORKER_API}
     adapter = providers.compute()
     # Enrollment and heartbeat must not wait for a cold runtime probe.  A
     # PENDING receipt is not evidence authorizing production work.

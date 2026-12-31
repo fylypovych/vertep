@@ -1,6 +1,7 @@
 """Recovery concurrency and durable request identity (issues #678, #680)."""
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -261,6 +262,34 @@ def test_legacy_rollback_archive_cannot_overwrite_live_update_protocol(tmp_path)
     for path in (dest / "data/config/update").rglob("*.json"):
         assert path.read_text() == "live"
     assert (dest / "data/config/update/update.lock").read_text() == "live"
+
+
+@pytest.mark.parametrize("capabilities,owner", [(["--cap-drop=ALL"], "0"), ([], "1000")])
+def test_rollback_restores_foreign_owned_files_without_chown(tmp_path, capabilities, owner):
+    """The production CORE has no capabilities: one uid 1000 file stopped a stand rollback."""
+    script = (ROOT / "scripts/vertep").read_text()
+    assert script.count("core_extract ") == 2 and "exec -T core tar -xzf" not in script
+    if os.getenv("VERTEP_TEST_DOCKER") != "1":
+        pytest.skip("set VERTEP_TEST_DOCKER=1 for disposable Docker regression")
+    (tmp_path / "opt").mkdir()
+    (tmp_path / "opt/x").write_text("ok")
+    archive = subprocess.run(["tar", "-czf", "-", "--owner=1000", "--group=1000", "-C", str(tmp_path), "opt/x"],
+                             check=True, capture_output=True).stdout
+    # The real function; `docker compose exec -T core` is replaced by a disposable container.
+    function = script[script.index("core_extract(){"):script.index("release_compose(){")]
+    name = f"vertep-extract-{os.getpid()}-{owner}"
+    subprocess.run(["docker", "run", "-d", "--rm", "--network=none", "--name", name, *capabilities,
+                    "python:3.12-slim", "sleep", "120"], check=True, capture_output=True)
+    try:
+        fake = f'compose_exec(){{ shift 3; docker exec -i {name} "$@"; }}; compose=(compose_exec)\n'
+        done = subprocess.run(["bash", "-euc", fake + function + "core_extract --exclude=opt/none"],
+                              input=archive, capture_output=True, timeout=120)
+        assert done.returncode == 0, done.stderr
+        found = subprocess.run(["docker", "exec", name, "sh", "-c", "stat -c %u /opt/x; cat /opt/x"],
+                               check=True, capture_output=True, text=True).stdout
+        assert found == f"{owner}\nok"
+    finally:
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True)
 
 
 def test_same_request_keeps_signed_target_after_process_death(monkeypatch, tmp_path):

@@ -929,11 +929,8 @@ def apply_modules(root: Path, runner=subprocess.run) -> dict:
                 state["requested"][module_id] = manifest.version
             except Exception as error:
                 state["errors"][module_id or "?"] = str(error)
-        listed = runner(["docker", "ps", "--filter", "label=vertep.module", "--format",
-                         '{{.Label "vertep.module"}} {{.Label "vertep.module.version"}}'],
-                        capture_output=True, text=True, timeout=60, check=True)
-        running = dict(line.split()[:2] for line in listed.stdout.splitlines() if len(line.split()) == 2)
-        for module_id in set(running) - set(desired):
+        existing = containers.module_inventory(runner)
+        for module_id in set(existing) - set(desired):
             containers.stop(module_id)
         for module_id, (manifest, token) in sorted(desired.items()):
             try:
@@ -941,9 +938,11 @@ def apply_modules(root: Path, runner=subprocess.run) -> dict:
                 previous = previous_modules.get(module_id)
                 needs_alias = containers.network_alias(module_id) and (
                     not isinstance(previous, dict) or previous.get("endpoint") != endpoint)
-                if running.get(module_id) != manifest.version or needs_alias:
+                if existing.get(module_id) != (manifest.version, True) or needs_alias:
                     containers.stop(module_id)
                     containers.start(manifest, core_url=MODULE_CORE_URL, module_token=token, host_port=None)
+                else:
+                    containers.ensure_restart_policy(module_id, runner)
                 _attach_module_network(root, module_id, runner, database=bool(manifest.migrations))
             except (subprocess.SubprocessError, OSError, ValueError) as error:
                 # Subprocess exceptions can include the Docker argv and module token.
@@ -1042,7 +1041,7 @@ def reconcile_existing_modules(root: Path, modules: dict, runner=subprocess.run,
 
 def _reconcile_existing_modules(root: Path, modules: dict, runner=subprocess.run, *, registry=False) -> None:
     """Repair only host-owned application networks and prove both callers reach them."""
-    from worker.application_container import resource_name, network_alias
+    from worker.application_container import resource_name, network_alias, ensure_restart_policy
     if not modules:
         return
     callers = {name: _compose_container(root, name, runner) for name in ("core", "worker")}
@@ -1068,6 +1067,7 @@ def _reconcile_existing_modules(root: Path, modules: dict, runner=subprocess.run
                 raise ValueError("CORE or local Worker container missing")
             if info.get("database") and not _compose_container(root, "postgres", runner):
                 raise ValueError("PostgreSQL container missing")
+            ensure_restart_policy(module_id, runner)
             required = [(callers["core"], "core"), (callers["worker"], None)]
             if info.get("database"):
                 required.append((_compose_container(root, "postgres", runner), MODULE_DATABASE_ALIAS))
@@ -1104,13 +1104,15 @@ def main() -> None:
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--snapshot-modules", action="store_true")
     parser.add_argument("--reconcile-modules", action="store_true")
+    # Rollback: releases before 0.0.6.76 keep no module registry for a drained node.
+    parser.add_argument("--skip-registry", action="store_true")
     args = parser.parse_args()
     root = args.root.resolve()
     if args.snapshot_modules:
         print(json.dumps(existing_modules(root)))
         return
     if args.reconcile_modules:
-        reconcile_existing_modules(root, json.load(sys.stdin), registry=True)
+        reconcile_existing_modules(root, json.load(sys.stdin), registry=not args.skip_registry)
         return
     from core.update_lease import local_update_lock
     modules_requested = (root / MODULE_REQUEST).is_file()

@@ -249,7 +249,9 @@ export abstract class CharacterDetailController implements OnInit, CanComponentD
     if (!file) return;
     this.resources.moduleUploadCharacterSprite(this.formId, kind, file, this.ownerBrandId || undefined).subscribe({
       next: saved => this.sprites.update(all => ({ ...all, [kind]: saved.filename })),
-      error: err => this.toast.show(err?.status === 422 ? 'Файл не підійшов. Статичний спрайт: PNG, JPEG або WebP; динамічний: анімований GIF, WebP або PNG. До 10 МБ.'
+      error: err => this.toast.show(err?.status === 422 && String(err?.message).includes('animated')
+        ? 'У цьому файлі немає анімації. Потрібен анімований GIF, WebP або PNG.'
+        : err?.status === 422 ? 'Файл не підійшов. Статичний спрайт: PNG, JPEG або WebP; динамічний: анімований GIF, WebP або PNG. До 10 МБ.'
         : err?.error?.detail || err?.message || 'Не вдалося завантажити зображення', 'error'),
     });
   }

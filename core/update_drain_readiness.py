@@ -102,15 +102,21 @@ def legacy_drained_health_ready(health: dict, get_json, expected_status: dict,
     try:
         checks = health["checks"]
         required = checks["required"]
+        # A CORE host reports exactly one of them: gpu_worker with a GPU, local_worker without.
+        local = [key for key in ("gpu_worker", "local_worker") if key in required]
         if (health.get("status") != "UNHEALTHY" or not isinstance(required, list)
-                or "local_worker" not in required
-                or checks["local_worker"] != [False, "health_worker_not_ready"]
+                or len(local) != 1
+                or checks[local[0]] != [False, "health_worker_not_ready"]
                 or not {"core_api", "docker", "postgres", "redis"}.issubset(required)):
             return False
         for key in required:
-            if key == "local_worker":
+            if key == local[0]:
                 continue
             value = checks[key]
+            if key == "application_modules" and str(value[1]).startswith("Application modules not ready: "):
+                # 0.0.6.73-0.0.6.75 lose a drained node's modules when CORE restarts;
+                # the host has just probed every module from CORE and the Worker.
+                continue
             if not isinstance(value, list) or len(value) != 2 or value[0] is not True:
                 return False
         expected = expected_status.get("request_id")
@@ -129,10 +135,10 @@ def legacy_drained_health_ready(health: dict, get_json, expected_status: dict,
         # /api/workers instead requires an admin session and can reject the
         # host's internal key. The registered node carries the same live record.
         nodes = get_json("/api/nodes")
-        local = [node for node in nodes if node.get("is_core_local") is True]
-        if len(local) != 1:
+        local_nodes = [node for node in nodes if node.get("is_core_local") is True]
+        if len(local_nodes) != 1:
             return False
-        record = local[0]
+        record = local_nodes[0]
         worker = record.get("runtime")
         node = record.get("node_id")
         if (not isinstance(worker, dict) or not node

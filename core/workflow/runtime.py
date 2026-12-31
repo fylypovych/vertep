@@ -188,6 +188,10 @@ class WorkflowRuntime:
         from core.protocol.task import compatible_protocol
         if not compatible_protocol(worker.get("protocol_version", "1.0.0")):
             raise ValueError("Incompatible worker protocol")
+        if worker.get("desired_state") == "DRAINING":
+            # A drain stops dispatch, not the modules: a CORE recreated during an update
+            # must learn them again, or its readiness gate can never pass (#688).
+            self.modules.report_node(worker["node_name"], worker.get("module_inventory", []))
         if not runtime_ready(worker) or worker.get("desired_state") in {"DRAINING", "QUARANTINED", "DISABLED", "REVOKED", "RESTARTING", "UPDATING"}:
             raise ValueError("Worker is not ready")
         name = worker["node_name"]

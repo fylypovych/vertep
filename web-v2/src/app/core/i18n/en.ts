@@ -2164,6 +2164,7 @@ export const EN: Record<string, string> = {
   "Коли персонаж відпочиває. PNG, JPEG або WebP.": "While the character rests. PNG, JPEG or WebP.",
   "Коли персонаж працює. Анімований GIF, WebP або PNG.": "While the character works. Animated GIF, WebP or PNG.",
   "Не завантажено": "Not uploaded",
+  "У цьому файлі немає анімації. Потрібен анімований GIF, WebP або PNG.": "This file has no animation. An animated GIF, WebP or PNG is required.",
   "Файл не підійшов. Статичний спрайт: PNG, JPEG або WebP; динамічний: анімований GIF, WebP або PNG. До 10 МБ.": "The file does not fit. Static sprite: PNG, JPEG or WebP; animated: animated GIF, WebP or PNG. Up to 10 MB.",
   "Видалити спрайт": "Delete sprite",
   "Призупинити завдання": "Pause job",

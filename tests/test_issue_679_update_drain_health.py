@@ -182,6 +182,21 @@ def _legacy_endpoints():
     return payload, endpoints, status
 
 
+@pytest.mark.parametrize("application,ready", [
+    ([True, "Application modules ready"], True),
+    ([False, "Application modules not ready: brands"], True),  # 0.0.6.73-0.0.6.75 after a restart
+    ([False, "Invalid application module state"], False)])
+def test_legacy_rollback_probe_accepts_a_drained_gpu_host(application, ready):
+    health, endpoints, status = _legacy_endpoints()
+    checks = health["checks"]
+    checks["gpu_worker"] = checks.pop("local_worker")
+    checks["application_modules"] = application
+    checks["required"] = ["core_api", "docker", "postgres", "redis", "gpu_worker", "application_modules"]
+    assert legacy_drained_health_ready(health, endpoints.__getitem__, status, VERSION) is ready
+    checks["gpu_worker"] = [False, "health_gpu_model_missing"]
+    assert not legacy_drained_health_ready(health, endpoints.__getitem__, status, VERSION)
+
+
 @pytest.mark.parametrize("fault", [None, "other-health", "missing-check", "another-op", "missing-local",
                                   "failed-test", "busy", "unpaused", "stale-heartbeat", "changed-state"])
 def test_legacy_rollback_probe_requires_independent_evidence(fault):

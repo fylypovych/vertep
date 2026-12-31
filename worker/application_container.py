@@ -17,6 +17,7 @@ import subprocess
 from core.module.manifest import ModuleManifest
 
 UNPRIVILEGED_USER = "65532:65532"
+RESTART_POLICY = "unless-stopped"
 _FORBIDDEN = (
     re.compile(r"docker\.sock"),
     re.compile(r"^--privileged"),
@@ -51,7 +52,7 @@ def run_arguments(manifest: ModuleManifest, *, core_url: str, module_token: str,
     name = resource_name(manifest.module_id)
     resources = manifest.resource_requirements
     arguments = [
-        "docker", "run", "--detach", "--name", name,
+        "docker", "run", "--detach", "--name", name, f"--restart={RESTART_POLICY}",
         "--label", f"vertep.module={manifest.module_id}",
         "--label", f"vertep.module.version={manifest.version}",
         "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
@@ -93,6 +94,40 @@ def validate_arguments(arguments: list[str]) -> None:
 
 def _docker(*arguments: str, check: bool = True) -> subprocess.CompletedProcess:
     return subprocess.run(["docker", *arguments], capture_output=True, text=True, timeout=120, check=check)
+
+
+def module_inventory(runner=subprocess.run) -> dict[str, tuple[str, bool]]:
+    """Inspect running AND stopped module containers; only own canonical names."""
+    result = runner(["docker", "ps", "--all", "--filter", "label=vertep.module", "--format",
+                     '{{.Names}} {{.Label "vertep.module"}} {{.Label "vertep.module.version"}} {{.State}}'],
+                    capture_output=True, text=True, timeout=60, check=True)
+    modules = {}
+    for line in result.stdout.splitlines():
+        parts = line.split()
+        if len(parts) != 4:
+            continue
+        name, module_id, version, state = parts
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", module_id) and name == resource_name(module_id):
+            modules[module_id] = (version, state in {"running", "restarting"})
+    return modules
+
+
+def ensure_restart_policy(module_id: str, runner=subprocess.run) -> None:
+    """Migrate an existing owned module in-place without recreating it.
+
+    A release upgrade need not change its independently versioned module
+    image. Docker persists the updated policy on that same container.
+    """
+    name = resource_name(module_id)
+    inspected = runner(["docker", "inspect", "--type", "container", "--format",
+                        '{{index .Config.Labels "vertep.module"}} {{.HostConfig.RestartPolicy.Name}}', name],
+                       capture_output=True, text=True, timeout=120, check=True)
+    identity, _, policy = inspected.stdout.strip().partition(" ")
+    if identity != module_id:
+        raise ValueError("Application module container ownership mismatch")
+    if policy != RESTART_POLICY:
+        runner(["docker", "update", f"--restart={RESTART_POLICY}", name],
+               capture_output=True, text=True, timeout=120, check=True)
 
 
 def start(manifest: ModuleManifest, **options) -> str:

@@ -41,7 +41,8 @@ test('профіль зберігає спрайт; у Studio дві робот�
     }
     if (path === catalog + '/one/references' && req.method() === 'POST') {
       const purpose = new URL(req.url()).searchParams.get('purpose')!;
-      if (req.headers()['content-type'] === 'image/webp') return route.fulfill({ status: 422, json: { error: 'x' } });
+      if (req.headers()['content-type'] === 'image/webp') return route.fulfill({ status: 422,
+        json: { detail: req.postDataBuffer()?.length === 4 ? 'x' : 'Dynamic sprite must be an animated GIF, WebP or PNG' } });
       const filename = purpose + '.gif';
       stored = { ...stored, sprites: { ...stored.sprites, [purpose.replace('sprite_', '')]: filename } };
       return route.fulfill({ status: 201, json: { filename } });
@@ -60,16 +61,25 @@ test('профіль зберігає спрайт; у Studio дві робот�
   await page.goto('/mc/characters/one');
   // Two own images from the computer; reference photos are not offered as sprites.
   const slot = (kind: string) => page.getByTestId('mc-character-sprite-' + kind);
+  await expect(slot('static')).toBeHidden(); // the profile does not repeat the References tab
+  await page.getByRole('tab', { name: 'Референси', exact: true }).click();
   for (const kind of ['static', 'dynamic']) {
     await expect(slot(kind)).toContainText('Не завантажено');
+    await expect(slot(kind).locator('label')).toHaveText('Вибрати файл');
     await slot(kind).locator('input').setInputFiles({ name: 'a.gif', mimeType: 'image/gif', buffer: Buffer.from('GIF89a') });
     await expect(slot(kind).locator('img')).toHaveAttribute('src', new RegExp(`/one/references/sprite_${kind}\\.gif$`));
   }
   await slot('dynamic').locator('input').setInputFiles({ name: 'b.webp', mimeType: 'image/webp', buffer: Buffer.from('RIFF') });
-  await expect(page.getByText('Файл не підійшов')).toBeVisible();
+  const rejected = page.getByText('Файл не підійшов');
+  await expect(rejected).toBeVisible();
+  const header = (await page.locator('.mc-topbar').boundingBox())!;
+  expect((await rejected.boundingBox())!.y).toBeGreaterThanOrEqual(header.y + header.height);
+  await slot('dynamic').locator('input').setInputFiles({ name: 'c.webp', mimeType: 'image/webp', buffer: Buffer.from('RIFF-still') });
+  await expect(page.getByText('У цьому файлі немає анімації')).toBeVisible();
   await expect(page.getByTestId('mc-character-ref-thumb')).toHaveCount(0);
   await page.goto('/mc/characters');
   await page.goto('/mc/characters/one');
+  await page.getByRole('tab', { name: 'Референси', exact: true }).click();
   await expect(slot('dynamic').locator('img')).toBeVisible();
 
   await page.goto('/mc/virtual-studio');

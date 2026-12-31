@@ -13,7 +13,7 @@ from fastapi import APIRouter, HTTPException, Request
 from ..first_run import config_root
 from ..health_checks import health_status as _health_status
 from ..models import ModelProgressReport, WorkerHeartbeat, worker_transition_allowed, utc_now
-from ..node_registry import registered_nodes, record_self_test
+from ..node_registry import registered_nodes, record_self_test, record_worker_version
 from ..provider_switch import provider_executor_config, provider_config_revision, _PROVIDER_EXECUTOR_ENV_ALLOWLIST
 from ..provider_switch import reconcile_provider_activation
 from ..version import USABLE_SELF_TEST
@@ -205,6 +205,11 @@ def heartbeat(payload: WorkerHeartbeat, request: Request):
             if (registered.get("runtime_status") != runtime_status or
                     (previous or {}).get("self_test", {}).get("checked_at") != self_test.get("checked_at")):
                 record_self_test(payload.node_name, "passed" if passed else "failed", sorted(attested))
+    # Enrollment records the initial release; only an accepted heartbeat can
+    # tell CORE which release is running now. This is independent of test
+    # freshness and therefore also works for a cold or failed runtime probe.
+    if record and record.get("version") != payload.version:
+        record_worker_version(payload.node_name, payload.version)
     store.workers[payload.node_name] = data
     store.save_worker(data)
     reconcile_provider_activation(payload.node_name, data)

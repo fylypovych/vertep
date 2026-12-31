@@ -548,6 +548,32 @@ def record_self_test(node_id: str, status: str, capabilities: list[str] | None =
     return record
 
 
+def record_worker_version(node_id: str, version: str | None) -> None:
+    """Persist the running version from an authenticated Worker heartbeat.
+
+    Version reporting does not authorize new capabilities or imply a successful
+    self-test. Unknown/legacy omissions leave the last known version intact;
+    a rollback may legitimately report a smaller version.
+    """
+    if (not isinstance(version, str) or len(version) > 64 or version == "0.0.0.0"
+            or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){2,3}", version)):
+        return
+    if _postgres_enabled():
+        with _connect() as connection:
+            connection.execute("""UPDATE registered_nodes SET version=%s
+                WHERE node_id=%s AND status<>'REVOKED' AND revoked_at IS NULL
+                    AND version IS DISTINCT FROM %s""",
+                (version, node_id, version))
+        return
+    with _lock:
+        registry = _load()
+        node = registry.get("nodes", {}).get(node_id)
+        if (node and node.get("status") != "REVOKED" and not node.get("revoked_at")
+                and node.get("version") != version):
+            node["version"] = version
+            _save(registry)
+
+
 def _node_record(node_id: str) -> dict:
     if not _postgres_enabled():
         return _load().get("nodes", {}).get(node_id, {})
@@ -555,7 +581,7 @@ def _node_record(node_id: str) -> dict:
     with _connect() as connection:
         with connection.cursor(row_factory=dict_row) as cursor:
             row = cursor.execute("""SELECT node_id,capabilities,capabilities_managed,status,credential_generation,secret_hash,
-                certificate_serial,certificate_expires_at
+                certificate_serial,certificate_expires_at,version,revoked_at
                 FROM registered_nodes WHERE node_id=%s""", (node_id,)).fetchone()
     return dict(row) if row else {}
 

@@ -102,7 +102,7 @@ test('dedicated References tab shares profile state and does not save edits on t
   expect(uploads).toEqual(['/api/characters/old_one/references']);
   await page.getByRole('tab', { name: 'Профіль', exact: true }).click();
   await expect(name).toHaveValue('Незбережене ім’я');
-  await expect(page.getByTestId('character-ref-thumb')).toHaveCount(1);
+  await expect(page.getByTestId('character-ref-thumb')).toBeHidden();
 });
 
 test('character Memory deep link opens the existing memory panel', async ({ page }) => {

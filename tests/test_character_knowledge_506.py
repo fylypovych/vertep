@@ -1680,6 +1680,20 @@ def test_studio_sprites_are_replaced_and_never_become_references(knowledge_env):
     assert status == 201  # five references leave room for sprites
     status, moving = upload(gif + b"frames", "sprite_dynamic")
     assert status == 201, moving
+
+    def chunk(kind, body):
+        return len(body).to_bytes(4, "big") + kind + body + b"\0" * 4
+
+    # A large colour profile may precede the animation; the letters alone do not make one.
+    profile, still = chunk(b"iCCP", b"\0" * 9000), chunk(b"IDAT", b"acTL ANIM")
+    webp = b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0"
+    for data in (png + profile + chunk(b"acTL", b"\0" * 8) + still, webp + b"\x22" + b"\0" * 9 + b"ICCP" + b"\0" * 9000):
+        status, moving = upload(data, "sprite_dynamic")
+        assert status == 201, moving
+    for data in (png + profile + still, webp + b"\x20" + b"\0" * 9 + b"ANIM", webp, png + profile[:20]):
+        assert upload(data, "sprite_dynamic")[0] == 422
+    status, moving = upload(gif + b"frames", "sprite_dynamic")
+    assert status == 201, moving
     for data, purpose in ((png + b"still", "sprite_dynamic"), (gif, "sprite_static"), (gif, "reference"), (png, "other")):
         assert upload(data, purpose)[0] == 422
     character = _mod_call(env, "GET", f"/characters/{hero}?brand_id=brand-a")[1]

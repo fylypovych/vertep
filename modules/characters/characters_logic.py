@@ -305,6 +305,19 @@ def _load_character_profile(character_id: str, characters_root: Path) -> dict | 
     return base
 
 
+def _animated(data: bytes) -> bool:
+    """Whether a PNG or WebP declares animation; colour profiles and metadata may precede it."""
+    if data[:4] == b"RIFF":
+        return data[12:16] == b"VP8X" and len(data) > 20 and bool(data[20] & 0x02)
+    position = 8
+    while position + 8 <= len(data):
+        kind = data[position + 4:position + 8]
+        if kind in (b"acTL", b"IDAT"):
+            return kind == b"acTL"
+        position += 12 + int.from_bytes(data[position:position + 4], "big")
+    return False
+
+
 _SPRITES = {"sprite_static": "static", "sprite_dynamic": "dynamic"}
 
 
@@ -700,8 +713,7 @@ class CharactersModule:
             suffix = ".gif"
         else:
             raise ValueError("Only PNG, JPEG, WebP supported")
-        # PNG and WebP declare animation in a chunk before the image data.
-        if purpose == "sprite_dynamic" and suffix != ".gif" and not re.search(rb"acTL|ANIM", data[:4096]):
+        if purpose == "sprite_dynamic" and suffix != ".gif" and not (suffix in (".png", ".webp") and _animated(data)):
             raise ValueError("Dynamic sprite must be an animated GIF, WebP or PNG")
         digest = hashlib.sha256(data).hexdigest()
         canonical = f"{digest[:16]}{suffix}"

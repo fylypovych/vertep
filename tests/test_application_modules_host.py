@@ -56,7 +56,7 @@ def test_host_executor_starts_verified_modules_and_joins_only_core_and_worker(mo
     def runner(command, **options):
         commands.append(command)
         if command[:2] == ["docker", "ps"]:
-            return SimpleNamespace(stdout="old 1.0\n", returncode=0)
+            return SimpleNamespace(stdout="vertep-mod-old old 1.0 exited\n", returncode=0)
         if "ps" in command and "-q" in command:
             return SimpleNamespace(stdout=f"id-{command[-1]}\n", returncode=0)
         return postgres(command, **options) or SimpleNamespace(stdout="", returncode=0)
@@ -90,6 +90,90 @@ def test_host_container_has_no_host_port_and_stays_isolated():
     arguments = run_arguments(manifest(), core_url="http://core:8080", module_token="t", host_port=None)
     assert not any(item.startswith("--publish") for item in arguments)
     assert "--network=vertep-mod-brands" in arguments and "--read-only" in arguments
+    assert "--restart=unless-stopped" in arguments
+
+
+def test_701_host_migrates_matching_module_without_recreation(monkeypatch, tmp_path):
+    from core.module import packages, trust
+    from worker import application_container as containers
+    apply = executor()
+    (tmp_path / "config/application-modules").mkdir(parents=True)
+    (tmp_path / apply.MODULE_REQUEST).write_text(json.dumps({"modules": [
+        {"module_id": "brands", "package": {}, "token": "t"},
+    ]}))
+    monkeypatch.setattr(trust.TrustStore, "from_root", classmethod(lambda cls, root: None))
+    monkeypatch.setattr(packages, "verify_package", lambda package, store: manifest())
+    monkeypatch.setattr(apply, "_attach_module_network", lambda *args, **kwargs: None)
+    stopped, updates = [], []
+    monkeypatch.setattr(containers, "stop", stopped.append)
+    monkeypatch.setattr(containers, "start", lambda *args, **kwargs: pytest.fail("unnecessary recreate"))
+
+    def runner(command, **kwargs):
+        if command[:2] == ["docker", "ps"]:
+            assert "--all" in command
+            return SimpleNamespace(returncode=0, stdout=(
+                "vertep-mod-brands brands 0.0.4.16 running\n"
+                "vertep-mod-old old 1.0 exited\n"
+                "unrelated old 1.0 running\n"))
+        if command[:2] == ["docker", "inspect"]:
+            return SimpleNamespace(returncode=0, stdout="brands no")
+        assert command == ["docker", "update", "--restart=unless-stopped", "vertep-mod-brands"]
+        updates.append(command)
+        return SimpleNamespace(returncode=0, stdout="")
+
+    state = apply.apply_modules(tmp_path, runner)
+    assert not state["errors"] and "brands" in state["modules"]
+    assert stopped == ["old"] and len(updates) == 1
+
+
+def test_701_inventory_preserves_manifest_id_and_distinguishes_stopped_containers():
+    from worker.application_container import module_inventory
+
+    def runner(command, **kwargs):
+        assert command[:3] == ["docker", "ps", "--all"]
+        return SimpleNamespace(stdout=(
+            "vertep-mod-mixed.case Mixed.Case 1.0 running\n"
+            "vertep-mod-retrying retrying 2.0 restarting\n"
+            "vertep-mod-exited exited 1.0 exited\n"
+            "unrelated nonowned 1.0 running\n"), returncode=0)
+
+    assert module_inventory(runner) == {
+        "Mixed.Case": ("1.0", True), "retrying": ("2.0", True), "exited": ("1.0", False)}
+
+
+def test_701_migration_refuses_nonowned_container():
+    from worker.application_container import ensure_restart_policy
+
+    def runner(command, **kwargs):
+        assert command[:2] == ["docker", "inspect"]
+        return SimpleNamespace(stdout="unrelated no", returncode=0)
+
+    with pytest.raises(ValueError, match="ownership"):
+        ensure_restart_policy("brands", runner)
+
+
+def test_701_direct_worker_migrates_and_removes_exited_deassigned(monkeypatch, tmp_path):
+    from worker import application_container as containers, application_supervisor as supervisor
+    monkeypatch.setenv("VERTEP_APPLICATION_MODULES", "true")
+    monkeypatch.setenv("VERTEP_APPLICATION_STATE", str(tmp_path / "ports.json"))
+    monkeypatch.setattr(supervisor, "_trust", lambda: None)
+    monkeypatch.setattr(supervisor, "_verified", lambda item, trust: manifest())
+    monkeypatch.setattr(supervisor, "_health_error", lambda endpoint: None)
+    monkeypatch.setattr(containers, "module_inventory", lambda: {
+        "brands": ("0.0.4.16", True), "old": ("1.0", False)})
+    stopped, updated = [], []
+    monkeypatch.setattr(containers, "stop", stopped.append)
+    monkeypatch.setattr(containers, "ensure_restart_policy", updated.append)
+    monkeypatch.setattr(containers, "start", lambda *args, **kwargs: pytest.fail("unnecessary recreate"))
+
+    class Client:
+        def post(self, url, json):
+            assert url.endswith("/node-assignments")
+            return httpx.Response(200, request=httpx.Request("POST", url),
+                                  json={"modules": [{"module_id": "brands", "package": {}}]})
+
+    assert supervisor.reconcile(Client(), "http://core:8080", "local")[0]["ready"]
+    assert stopped == ["old"] and updated == ["brands"]
 
 
 def test_worker_asks_the_host_and_reports_the_module_it_runs(monkeypatch, tmp_path):
@@ -99,7 +183,7 @@ def test_worker_asks_the_host_and_reports_the_module_it_runs(monkeypatch, tmp_pa
     monkeypatch.setenv("VERTEP_APPLICATION_STATE", str(tmp_path / "worker-ports.json"))
     monkeypatch.setattr(supervisor, "_trust", lambda: None)
     monkeypatch.setattr(supervisor, "verify_package", lambda package, _trust: manifest())
-    monkeypatch.setattr(supervisor, "_running", lambda: (_ for _ in ()).throw(AssertionError("no Docker in the Worker")))
+    monkeypatch.setattr(supervisor.containers, "module_inventory", lambda: (_ for _ in ()).throw(AssertionError("no Docker in the Worker")))
 
     class Client:
         def post(self, url, json):
@@ -538,7 +622,7 @@ def test_character_engine_host_uses_dns_alias_and_keeps_module_storage(monkeypat
     supervisor._save_token(module.module_id, "old-test-token")
 
     def runner(command, **options):
-        return SimpleNamespace(stdout="character_engine 1.0.0\n", returncode=0)
+        return SimpleNamespace(stdout="vertep-mod-character_engine character_engine 1.0.0 running\n", returncode=0)
 
     def reconcile():
         return supervisor._reconcile_on_host(
@@ -573,6 +657,8 @@ def test_688_gate_checks_both_callers_and_refuses_stale_registry(monkeypatch, tm
     calls = []
     monkeypatch.setattr(apply, "_compose_container", lambda root, name, runner: name)
     def runner(command, **_):
+        if ".HostConfig.RestartPolicy.Name" in " ".join(command):
+            return SimpleNamespace(returncode=0, stdout="brands unless-stopped")
         if "index .Labels" in " ".join(command) or "index .Config.Labels" in " ".join(command):
             return SimpleNamespace(returncode=0, stdout="brands")
         if command[1] == "inspect":
@@ -591,6 +677,18 @@ def test_688_gate_checks_both_callers_and_refuses_stale_registry(monkeypatch, tm
         return runner(command, **kwargs)
     with pytest.raises(ValueError, match="Registry not READY: brands"):
         apply.reconcile_existing_modules(tmp_path, modules, refused, registry=True)
+    # A rollback restores a CORE that may know no modules of a drained node: probes decide.
+    import io
+    import sys
+    seen = []
+    monkeypatch.setattr(apply, "reconcile_existing_modules", lambda root, value, registry: seen.append(registry))
+    for extra in ([], ["--skip-registry"]):
+        monkeypatch.setattr(sys, "argv", ["apply-deployment", "--root", str(tmp_path), "--reconcile-modules", *extra])
+        monkeypatch.setattr(sys, "stdin", io.StringIO("{}"))
+        apply.main()
+    assert seen == [True, False]
+    script = (Path(__file__).resolve().parents[1] / "scripts/vertep").read_text()
+    assert script.count("--reconcile-modules <<<") == 2 and script.count("--reconcile-modules --skip-registry <<<") == 1
 
 
 def test_688_real_docker_recreation_reconnects_only_owned_network(monkeypatch, tmp_path):
@@ -630,6 +728,8 @@ def test_688_real_docker_recreation_reconnects_only_owned_network(monkeypatch, t
         run("network","create","--label",f"vertep.module={mid}",network)
         run("run","-d","--name",network,"--network",network,"--label",f"vertep.module={mid}",
             "python:3.12-alpine","python","-c",server)
+        original_id = run("inspect", "-f", "{{.Id}}", network).stdout.strip()
+        assert run("inspect", "-f", "{{.HostConfig.RestartPolicy.Name}}", network).stdout.strip() == "no"
         for name in (core,worker,unrelated):
             start(name)
         run("network","connect",network,core)  # intentionally missing CORE alias
@@ -643,6 +743,8 @@ def test_688_real_docker_recreation_reconnects_only_owned_network(monkeypatch, t
                 if time.monotonic() > deadline:
                     raise
                 time.sleep(.5)
+        assert run("inspect", "-f", "{{.Id}}", network).stdout.strip() == original_id
+        assert run("inspect", "-f", "{{.HostConfig.RestartPolicy.Name}}", network).stdout.strip() == "unless-stopped"
         for name in (core,worker):
             assert network in json.loads(run("inspect",name).stdout)[0]["NetworkSettings"]["Networks"]
         assert "core" in json.loads(run("inspect",core).stdout)[0]["NetworkSettings"]["Networks"][network]["Aliases"]
@@ -654,6 +756,7 @@ def test_688_real_docker_recreation_reconnects_only_owned_network(monkeypatch, t
         before=len(commands)
         apply.reconcile_existing_modules(tmp_path,modules,runner)
         assert not any(cmd[:3]==["docker","network","connect"] for cmd in commands[before:])
+        assert not any(cmd[:2] == ["docker", "update"] for cmd in commands[before:])
         run("rm","-f",worker)
         start(worker)
         apply.reconcile_existing_modules(tmp_path,modules,runner)
@@ -664,6 +767,55 @@ def test_688_real_docker_recreation_reconnects_only_owned_network(monkeypatch, t
         for name in owned:
             run("rm","-f",name,check=False)
         run("network","rm",network,check=False)
+
+
+def test_701_real_docker_restarts_after_unplanned_process_exit_and_removes_intentionally():
+    """Only disposable resources; never restart the host's Docker daemon."""
+    import os
+    import subprocess
+    import time
+    import uuid
+    from worker import application_container as containers
+
+    if os.getenv("VERTEP_TEST_DOCKER") != "1":
+        pytest.skip("set VERTEP_TEST_DOCKER=1 for disposable Docker regression")
+    module_id = "restart701-" + uuid.uuid4().hex[:8]
+    name = containers.resource_name(module_id)
+
+    def docker(*args, check=True):
+        return subprocess.run(["docker", *args], check=check, capture_output=True,
+                              text=True, timeout=60)
+
+    image = docker("image", "inspect", "python:3.12-alpine", "-f", "{{.Id}}").stdout.strip()
+    app = manifest(module_id)
+    app.container["image"] = image
+    try:
+        # Docker's restart manager takes effect after a successful 10s run.
+        container_id = containers.start(app, core_url="http://core.invalid",
+                                        module_token="test-token", host_port=None,
+                                        command=["sh", "-c", "sleep 11; exit 42"])
+        policy = docker("inspect", "-f", "{{.HostConfig.RestartPolicy.Name}}", name)
+        assert policy.stdout.strip() == "unless-stopped"
+        deadline = time.monotonic() + 40
+        while time.monotonic() < deadline:
+            details = json.loads(docker("inspect", name).stdout)[0]
+            if details["RestartCount"] >= 1 and details["State"]["Running"] and not details["State"]["Restarting"]:
+                break
+            time.sleep(.5)
+        else:
+            pytest.fail("Docker did not restart the crashed module")
+        assert details["Id"] == container_id
+        assert details["HostConfig"]["ReadonlyRootfs"] is True
+        assert details["HostConfig"]["CapDrop"] == ["ALL"]
+        assert details["Config"]["User"] == "65532:65532"
+        assert set(details["NetworkSettings"]["Networks"]) == {name}
+        containers.stop(module_id)
+        assert docker("inspect", "--type", "container", name, check=False).returncode != 0
+        assert docker("volume", "inspect", name + "-data").returncode == 0
+    finally:
+        containers.stop(module_id)
+        docker("network", "rm", name, check=False)
+        docker("volume", "rm", name + "-data", check=False)
 
 
 def test_688_unchanged_plan_requests_only_network_repair(monkeypatch, tmp_path):

@@ -342,6 +342,16 @@ def test_slow_probe_keeps_real_worker_loop_heartbeating(monkeypatch, tmp_path, c
 
     monkeypatch.setenv("CORE_ADDRESS", "http://localhost:8080")
     monkeypatch.setenv("NODE_CONFIG_PATH", str(tmp_path / "node.json"))
+    # #700: the actual Worker entry-point reports its running version even
+    # without VERTEP_VERSION, including during a PENDING self-test.
+    if cold_probe:
+        monkeypatch.setenv("VERTEP_VERSION", "0.0.6.71")
+        expected_version = "0.0.6.71"
+    else:
+        monkeypatch.delenv("VERTEP_VERSION", raising=False)
+        monkeypatch.setenv("VERTEP_ROOT", str(tmp_path))
+        (tmp_path / "VERSION").write_text("0.0.6.72\n", encoding="utf-8")
+        expected_version = "0.0.6.72"
     monkeypatch.setenv("SELF_TEST_INTERVAL_SECONDS", "0")
     monkeypatch.setattr(service, "gpu_info", lambda: {
         "gpu_available": True, "gpu_name": "GPU", "vram_mb": 6144})
@@ -362,6 +372,7 @@ def test_slow_probe_keeps_real_worker_loop_heartbeating(monkeypatch, tmp_path, c
         with pytest.raises(StopLoop):
             service.main()
         assert len(beats) == 3
+        assert all(beat["version"] == expected_version for beat in beats)
         if cold_probe:
             assert all(beat["status"] == "SELF_TESTING" and beat["self_test"]["status"] == "PENDING" for beat in beats)
             assert not rejected

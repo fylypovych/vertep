@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 from pathlib import Path
 
 import logging
@@ -116,18 +115,6 @@ def local_module(module_id: str) -> tuple[str, str] | None:
     return endpoint, token
 
 
-def _running() -> dict[str, str]:
-    result = subprocess.run(["docker", "ps", "--filter", "label=vertep.module", "--format",
-                             '{{.Label "vertep.module"}} {{.Label "vertep.module.version"}}'],
-                            capture_output=True, text=True, timeout=60)
-    running = {}
-    for line in result.stdout.splitlines():
-        parts = line.split()
-        if len(parts) == 2:
-            running[parts[0]] = parts[1]
-    return running
-
-
 def _trust():
     from core.module.trust import TrustStore
     project = Path(__file__).resolve().parents[1]
@@ -152,19 +139,19 @@ def reconcile(client: httpx.Client, core_url: str, node_name: str) -> list[dict]
             packages[manifest.module_id] = item["package"]
     if host_mode():
         return _reconcile_on_host(client, core_url, node_name, desired, packages)
-    ports, running = _ports(), _running()
+    ports, existing = _ports(), containers.module_inventory()
     base = int(os.getenv("VERTEP_APPLICATION_PORT_BASE", "28100"))
     container_core = os.getenv("VERTEP_APPLICATION_CORE_URL", core_url)
     bind_address = os.getenv("VERTEP_APPLICATION_BIND", "127.0.0.1")
     node_address = os.getenv("VERTEP_NODE_ADDRESS", "127.0.0.1")
-    for module_id in set(running) - set(desired):
+    for module_id in set(existing) - set(desired):
         containers.stop(module_id)
     inventory = []
     for module_id, manifest in sorted(desired.items()):
         if module_id not in ports:
             ports[module_id] = base + len(ports)
             _save_ports(ports)
-        if running.get(module_id) != manifest.version:
+        if existing.get(module_id) != (manifest.version, True):
             containers.stop(module_id)
             token = client.post(f"{core_url}/api/modules/token", json={"node_name": node_name, "module_id": module_id})
             if token.status_code != 200:
@@ -172,6 +159,8 @@ def reconcile(client: httpx.Client, core_url: str, node_name: str) -> list[dict]
             containers.start(manifest, core_url=container_core, module_token=token.json()["token"],
                              host_port=ports[module_id], bind_address=bind_address)
             _save_token(module_id, token.json()["token"])
+        else:
+            containers.ensure_restart_policy(module_id)
         endpoint = f"http://{node_address}:{ports[module_id]}"
         error = _health_error(endpoint)
         inventory.append({**manifest.to_dict(), "ready": error is None, "health_error": error,

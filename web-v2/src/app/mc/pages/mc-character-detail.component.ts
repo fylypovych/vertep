@@ -110,8 +110,8 @@ import { CharacterDetailController } from '../../v3/pages/character-detail.contr
               }
             </section>
 
-          <!-- Left extra card: Quick visual references preview -->
-          <section class="min-w-0 rounded-xl border border-border bg-card p-3 md:p-4" [attr.data-testid]="tid('character-refs-summary')">
+          <!-- Own tab for an existing character; a new one has no tabs yet. -->
+          <section class="min-w-0 rounded-xl border border-border bg-card p-3 md:p-4" [hidden]="isEdit() && tab() !== 'references'" [attr.data-testid]="tid('character-refs-summary')">
             <header class="border-b border-border pb-2">
               <p class="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{{ 'Зовнішність' | t }}</p>
               <h3 class="text-sm font-semibold text-foreground">{{ 'Референси персонажа' | t }}</h3>
@@ -168,12 +168,12 @@ import { CharacterDetailController } from '../../v3/pages/character-detail.contr
           </section>
 
           @if (isEdit() && sprites(); as current) {
-            <section class="min-w-0 rounded-xl border border-border bg-card p-3 md:p-4" data-testid="mc-character-sprites">
+            <section class="min-w-0 rounded-xl border border-border bg-card p-3 md:p-4" [hidden]="tab() !== 'references'" data-testid="mc-character-sprites">
               <header class="border-b border-border pb-2">
                 <p class="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Virtual Studio</p>
                 <h3 class="text-sm font-semibold text-foreground">{{ 'Спрайти персонажа' | t }}</h3>
               </header>
-              <div class="grid grid-cols-2 gap-3 pt-3">
+              <div class="grid max-w-lg grid-cols-2 gap-3 pt-3">
                 @for (kind of spriteKinds; track kind.id) {
                   <div class="min-w-0" [attr.data-testid]="'mc-character-sprite-' + kind.id">
                     <p class="text-xs font-semibold text-foreground">{{ kind.label | t }}</p>
@@ -188,8 +188,13 @@ import { CharacterDetailController } from '../../v3/pages/character-detail.contr
                       }
                     </div>
                     <p class="mb-2 text-xs text-muted-foreground">{{ kind.hint | t }}</p>
-                    <input type="file" [accept]="kind.accept" [disabled]="!canSave || saving()"
-                           (change)="uploadSprite(kind.id, $event)" [attr.aria-label]="kind.label | t" class="text-xs w-full">
+                    <!-- The native field truncates its file name here; the picture above already shows the state. -->
+                    <label class="relative flex min-h-9 items-center justify-center rounded-md border border-border px-2 text-xs font-medium text-foreground focus-within:ring-2 focus-within:ring-ring"
+                           [class.cursor-pointer]="canSave && !saving()" [class.opacity-50]="!canSave || saving()">
+                      {{ 'Вибрати файл' | t }}
+                      <input type="file" class="sr-only" [accept]="kind.accept" [disabled]="!canSave || saving()"
+                             (change)="uploadSprite(kind.id, $event)" [attr.aria-label]="('Вибрати файл' | t) + ': ' + (kind.label | t)">
+                    </label>
                   </div>
                 }
               </div>
