@@ -1,4 +1,5 @@
 """Non-host regressions for transaction and recovery boundaries in #621."""
+import os
 import importlib.util
 import json
 from pathlib import Path
@@ -123,8 +124,13 @@ fake_docker() {{
     if fail_import:
         assert result.returncode == 1 and len(calls) == 1
     else:
-        assert result.returncode == 0 and len(calls) == 2
+        assert result.returncode == 0 and len(calls) == 3
         assert "--single-transaction" not in calls[1] and "public.schema_migrations" in calls[1]
+        # No update agent: a manual rollback ends the UPDATING state the dump carries.
+        assert "state='NORMAL'" in calls[2] and "WHERE state='UPDATING'" in calls[2]
+        agent = subprocess.run(["bash", "-c", shell], capture_output=True, text=True, timeout=5,
+                               env={**os.environ, "VERTEP_UPDATE_STATUS_FILE": "status.json"})
+        assert agent.returncode == 0 and agent.stdout.splitlines() == calls[:2]
 
 
 def _finalizing_case(tmp_path):

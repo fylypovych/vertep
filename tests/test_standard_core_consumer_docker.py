@@ -229,6 +229,10 @@ def test_standard_consumer_updates_core_with_migrations_and_backfills(
         {"900_ci_release_marker.sql": "CREATE TABLE ci_release_marker(version text);\n"
                                       "INSERT INTO ci_release_marker VALUES ('0.0.0.2');\n"})))
     request_id = "f" * 32
+    # Production keeps this state in PostgreSQL, so the pre-update copy carries it.
+    core_installation.psql("INSERT INTO system_operating_state(singleton,state,reason,operation_id,updated_at) "
+                           f"VALUES (TRUE,'UPDATING','ci','{request_id}',now()) "
+                           "ON CONFLICT(singleton) DO UPDATE SET state='UPDATING'")
     assert agent.process_request(root, state_dir, _request(state_dir, request_id, "update", "0.0.0.2"),
                                  skip_drain=True) is True, _explain(state_dir, core_installation)
     status = _status(state_dir)
@@ -244,6 +248,13 @@ def test_standard_consumer_updates_core_with_migrations_and_backfills(
     backups = sorted((root / "backups").glob("update-*"))
     assert backups and (backups[-1] / "backup.tar.enc").stat().st_size > 0
     assert not (backups[-1] / "postgres.sql").exists(), "the pre-update copy must be sealed"
+
+    # `vertep rollback` by hand: nothing else ends the restored UPDATING state.
+    manual = subprocess.run(["bash", str(root / "scripts" / "vertep"), "rollback"], capture_output=True, text=True)
+    assert manual.returncode == 0, manual.stdout[-3000:] + manual.stderr[-3000:]
+    assert (root / "VERSION").read_text(encoding="utf-8").strip() == "0.0.0.1"
+    assert core_installation.psql("SELECT state FROM system_operating_state") == "NORMAL"
+    assert core_installation.psql("SELECT to_regclass('ci_release_marker')") == ""
 
 
 def test_a_failing_migration_rolls_core_back_with_the_database_restored(

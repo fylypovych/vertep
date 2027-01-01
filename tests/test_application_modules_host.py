@@ -687,6 +687,14 @@ def test_688_gate_checks_both_callers_and_refuses_stale_registry(monkeypatch, tm
         monkeypatch.setattr(sys, "stdin", io.StringIO("{}"))
         apply.main()
     assert seen == [True, False]
+    # The updater polls: a module that is still starting is one line and exit 1, not a traceback.
+    def waiting(*_, **__):
+        raise ValueError("Registry not READY: brands")
+    monkeypatch.setattr(apply, "reconcile_existing_modules", waiting)
+    monkeypatch.setattr(sys, "stdin", io.StringIO("{}"))
+    with pytest.raises(SystemExit) as stopped:
+        apply.main()
+    assert stopped.value.code == "Registry not READY: brands"
     script = (Path(__file__).resolve().parents[1] / "scripts/vertep").read_text()
     assert script.count("--reconcile-modules <<<") == 2 and script.count("--reconcile-modules --skip-registry <<<") == 1
 

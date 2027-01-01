@@ -1112,7 +1112,11 @@ def main() -> None:
         print(json.dumps(existing_modules(root)))
         return
     if args.reconcile_modules:
-        reconcile_existing_modules(root, json.load(sys.stdin), registry=not args.skip_registry)
+        modules = json.load(sys.stdin)
+        try:
+            reconcile_existing_modules(root, modules, registry=not args.skip_registry)
+        except (subprocess.SubprocessError, OSError, ValueError) as error:
+            sys.exit(str(error))  # Callers poll this command: a module still starting is not a crash.
         return
     from core.update_lease import local_update_lock
     modules_requested = (root / MODULE_REQUEST).is_file()
