@@ -217,8 +217,9 @@ def _release_images() -> dict:
     return images
 
 
+@pytest.mark.parametrize("rolled_back_by", ["hand", "update-center"])
 def test_standard_consumer_updates_core_with_migrations_and_backfills(
-        core_installation, signed_update_server, tmp_path, monkeypatch):
+        rolled_back_by, core_installation, signed_update_server, tmp_path, monkeypatch):
     root, state_dir = core_installation.root, tmp_path / "update-state"
     _environment(monkeypatch, root, state_dir)
     agent = _agent()
@@ -249,9 +250,14 @@ def test_standard_consumer_updates_core_with_migrations_and_backfills(
     assert backups and (backups[-1] / "backup.tar.enc").stat().st_size > 0
     assert not (backups[-1] / "postgres.sql").exists(), "the pre-update copy must be sealed"
 
-    # `vertep rollback` by hand: nothing else ends the restored UPDATING state.
-    manual = subprocess.run(["bash", str(root / "scripts" / "vertep"), "rollback"], capture_output=True, text=True)
-    assert manual.returncode == 0, manual.stdout[-3000:] + manual.stderr[-3000:]
+    # Neither rollback continues the update that the restored UPDATING state belongs to (#703).
+    if rolled_back_by == "hand":
+        manual = subprocess.run(["bash", str(root / "scripts" / "vertep"), "rollback"], capture_output=True, text=True)
+        assert manual.returncode == 0, manual.stdout[-3000:] + manual.stderr[-3000:]
+    else:
+        assert agent.process_request(root, state_dir, _request(state_dir, "e" * 32, "rollback")) is True, \
+            _explain(state_dir, core_installation)
+        assert _status(state_dir)["state"] == "ROLLED_BACK"
     assert (root / "VERSION").read_text(encoding="utf-8").strip() == "0.0.0.1"
     assert core_installation.psql("SELECT state FROM system_operating_state") == "NORMAL"
     assert core_installation.psql("SELECT to_regclass('ci_release_marker')") == ""
@@ -268,6 +274,9 @@ def test_a_failing_migration_rolls_core_back_with_the_database_restored(
         {"900_ci_release_marker.sql": "CREATE TABLE ci_release_marker(version text);\n",
          "901_ci_broken.sql": "THIS IS NOT SQL;\n"})))
     request_id = "0" * 32
+    core_installation.psql("INSERT INTO system_operating_state(singleton,state,reason,operation_id,updated_at) "
+                           f"VALUES (TRUE,'UPDATING','ci','{request_id}',now()) "
+                           "ON CONFLICT(singleton) DO UPDATE SET state='UPDATING',operation_id=excluded.operation_id")
     assert agent.process_request(root, state_dir, _request(state_dir, request_id, "update", "0.0.0.2"),
                                  skip_drain=True) is False
     status = _status(state_dir)
@@ -284,6 +293,8 @@ def test_a_failing_migration_rolls_core_back_with_the_database_restored(
     # Database rollback: half-applied migration must be rolled back
     assert core_installation.psql("SELECT to_regclass('public.ci_release_marker')") == "", \
         "the half-applied migration survived the rollback"
+    # The same operation is still running: only the agent may end it, after its health check.
+    assert core_installation.psql("SELECT state FROM system_operating_state") == "UPDATING"
 
     # Data must be restored
     assert core_installation.psql("SELECT value FROM ci_data") == "before-update", \

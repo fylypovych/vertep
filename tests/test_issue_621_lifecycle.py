@@ -126,11 +126,15 @@ fake_docker() {{
     else:
         assert result.returncode == 0 and len(calls) == 3
         assert "--single-transaction" not in calls[1] and "public.schema_migrations" in calls[1]
-        # No update agent: a manual rollback ends the UPDATING state the dump carries.
+        # The dump carries UPDATING: every rollback but the one of that same operation ends it (#703).
         assert "state='NORMAL'" in calls[2] and "WHERE state='UPDATING'" in calls[2]
-        agent = subprocess.run(["bash", "-c", shell], capture_output=True, text=True, timeout=5,
-                               env={**os.environ, "VERTEP_UPDATE_STATUS_FILE": "status.json"})
-        assert agent.returncode == 0 and agent.stdout.splitlines() == calls[:2]
+        assert calls[2].endswith("operation_id IS DISTINCT FROM '';")
+        status = tmp_path / "status.json"
+        for request, expected in (("a" * 32, "a" * 32), ("x'; DROP", "")):
+            status.write_text(json.dumps({"request_id": request}))
+            agent = subprocess.run(["bash", "-c", shell], capture_output=True, text=True, timeout=5,
+                                   env={**os.environ, "VERTEP_UPDATE_STATUS_FILE": str(status)})
+            assert agent.returncode == 0 and agent.stdout.splitlines()[2].endswith(f"IS DISTINCT FROM '{expected}';")
 
 
 def _finalizing_case(tmp_path):

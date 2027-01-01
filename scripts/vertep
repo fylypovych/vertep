@@ -974,13 +974,20 @@ print(plan["system_components"][0])
       "${compose[@]}" exec -T postgres \
         psql -X -v ON_ERROR_STOP=1 -U vertep -d vertep \
         -c 'SELECT version FROM public.schema_migrations ORDER BY applied_at DESC LIMIT 1;'
-      # The dump was taken mid-update, so it says UPDATING. A manual rollback has no agent to end
-      # that state: CORE would keep the Worker paused and never become ready.
-      if [[ -z "${VERTEP_UPDATE_STATUS_FILE:-}" ]]; then
-        "${compose[@]}" exec -T postgres \
-          psql -X -v ON_ERROR_STOP=1 -U vertep -d vertep \
-          -c "UPDATE public.system_operating_state SET state='NORMAL', reason='Manual rollback', operation_id=NULL, updated_at=now() WHERE state='UPDATING';"
-      fi
+      # The dump was taken mid-update, so it says UPDATING. Only an automatic rollback continues
+      # that same operation and ends it. By hand or from Update Center nobody does (#703):
+      # CORE would keep the Worker draining and never become ready.
+      rollback_operation=$(python3 -I -c '
+import json, re, sys
+try:
+    request = str(json.load(open(sys.argv[1], encoding="utf-8")).get("request_id"))
+except (OSError, ValueError, AttributeError):
+    request = ""
+print(request if re.fullmatch("[0-9a-f]{32}", request) else "")
+' "${VERTEP_UPDATE_STATUS_FILE:-}")
+      "${compose[@]}" exec -T postgres \
+        psql -X -v ON_ERROR_STOP=1 -U vertep -d vertep \
+        -c "UPDATE public.system_operating_state SET state='NORMAL', reason='Rollback', operation_id=NULL, updated_at=now() WHERE state='UPDATING' AND operation_id IS DISTINCT FROM '$rollback_operation';"
       # Before CORE starts: it exits when Redis stops during its startup.
       if [[ -s "$backup/redis.rdb" ]]; then
         "${compose[@]}" stop redis || true
