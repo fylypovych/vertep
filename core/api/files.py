@@ -40,7 +40,9 @@ _SECRET_COMPONENT = re.compile(
 _SECRET_RECORD = re.compile(
     r"^\.*(?:node-credentials\.json|users\.json|installation\.json|node-registry\.json|"
     r"lab-connection\.json|accounts\.json|smbpasswd|bootstrap-secrets\.json|"
-    r"secrets\.json|secrets\.enc\.json|id_rsa|id_ed25519|\.netrc)(?:[.~]|$)",
+    r"secrets\.json|secrets\.enc\.json|application-module-tokens|local-worker-enrollment\.json|"
+    # Unencrypted backup parts carry the whole config or database.
+    r"(?:core-config|application|storage|config)\.tar|postgres\.sql|redis\.rdb|id_rsa|id_ed25519|\.netrc)(?:[.~]|$)",
     re.IGNORECASE,
 )
 
@@ -73,6 +75,10 @@ def _system_aliases(path):
 
 def _private_system_path(root, names):
     if any(_SECRET_COMPONENT.search(name) or _SECRET_RECORD.search(name) for name in names):
+        return True
+    # The Worker hands module tokens to the host through this request file.
+    if any(parent == "application-modules" and name.lstrip(".").startswith("request.")
+           for parent, name in zip(names, names[1:])):
         return True
     candidates = _system_aliases(root.joinpath(*names))
     return any(candidates & _system_aliases(value)

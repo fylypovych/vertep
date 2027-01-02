@@ -284,6 +284,17 @@ def test_system_scopes_hide_and_deny_secrets_711(api, tmp_path, monkeypatch):
         (folder / "samba" / "accounts.json").write_bytes(sentinel)
         (folder / "samba" / "smbpasswd").write_bytes(sentinel)
         (folder / "samba" / "settings.json").write_bytes(b"safe")
+        backup = folder / ".update-backup-open.x"
+        backup.mkdir()
+        for name in ("core-config.tar.gz", "application.tar.gz", "storage.tar.gz", "postgres.sql", "redis.rdb"):
+            (backup / name).write_bytes(sentinel)
+        (backup / "backup.tar.enc").write_bytes(b"encrypted")
+        (folder / "local-worker-enrollment.json").write_bytes(sentinel)
+        (folder / "application-module-tokens.json").write_bytes(sentinel)
+        (folder / "application-modules").mkdir()
+        for name in ("request.json", "request.tmp", ".request.json.1.tmp"):
+            (folder / "application-modules" / name).write_bytes(sentinel)
+        (folder / "application-modules" / "state.json").write_bytes(b"safe")
     for folder in (config, config_alias):
         (folder / "runtime-material.bin").write_bytes(sentinel)
     auth = ("admin", "Admin-pass-9")
@@ -296,16 +307,22 @@ def test_system_scopes_hide_and_deny_secrets_711(api, tmp_path, monkeypatch):
         configured = () if scope == "opt" and not prefix else ("runtime-material.bin",)
         assert not names.intersection(configured)
         for name in (*secrets, *configured, "fake.crt", "private.pem", "secrets/innocent.txt",
-                     "samba/accounts.json", "samba/smbpasswd"):
+                     "samba/accounts.json", "samba/smbpasswd", "application-module-tokens.json",
+                     "application-modules/request.json", "application-modules/request.tmp",
+                     "application-modules/.request.json.1.tmp", "local-worker-enrollment.json",
+                     *(f".update-backup-open.x/{part}" for part in (
+                         "core-config.tar.gz", "application.tar.gz", "storage.tar.gz", "postgres.sql", "redis.rdb"))):
             denied = client.get("/api/files/download", params={"scope": scope, "path": prefix + name}, auth=auth)
             assert denied.status_code == 403, (scope, name, denied.status_code)
             assert sentinel not in denied.content
-        for name in ("ordinary.txt", "operational.json", "samba/settings.json"):
+        for name in ("ordinary.txt", "operational.json", "samba/settings.json", ".update-backup-open.x/backup.tar.enc"):
             assert client.get("/api/files/download", params={"scope": scope, "path": prefix + name}, auth=auth).status_code == 200
         assert client.get("/api/files", params={"scope": scope, "path": prefix + "secrets"}, auth=auth).status_code == 403
         samba = client.get("/api/files", params={"scope": scope, "path": prefix + "samba"}, auth=auth)
         samba_names = {row["name"] for row in samba.json()["entries"]}
         assert "settings.json" in samba_names and not {"accounts.json", "smbpasswd"} & samba_names
+        modules = client.get("/api/files", params={"scope": scope, "path": prefix + "application-modules"}, auth=auth)
+        assert {row["name"] for row in modules.json()["entries"]} == {"state.json"}
         # Book preview is also guarded by the same root before opening any bytes.
         private_book = config / "something.key.pdf"
         private_book.write_bytes(sentinel)
