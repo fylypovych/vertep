@@ -15,6 +15,7 @@ def api(monkeypatch, tmp_path):
     cfg.mkdir()
     (cfg / "installation.json").write_text('{"completed_at":"2026-01-01"}')
     (cfg / "secret.txt").write_text("synthetic-secret-only")
+    (cfg / "diagnostic.txt").write_text("synthetic-diagnostic")
     monkeypatch.setenv("CONFIG_ROOT", str(cfg))
     monkeypatch.setenv("VERTEP_INSTALL_ROOT", str(tmp_path / "install"))
     (tmp_path / "install").mkdir()
@@ -49,7 +50,10 @@ def test_api_admin_upload_download_rename_delete_and_audit(api):
     assert client.post("/api/files/delete", json={"path":"inbox/b.txt"}, auth=auth).status_code == 200
     assert not (share / "inbox/b.txt").exists()
     secret = client.get("/api/files/download", params={"scope":"config","path":"secret.txt"}, auth=auth)
-    assert secret.content == b"synthetic-secret-only"
+    assert secret.status_code == 403
+    assert b"synthetic-secret-only" not in secret.content
+    normal = client.get("/api/files/download", params={"scope": "config", "path": "diagnostic.txt"}, auth=auth)
+    assert normal.content == b"synthetic-diagnostic"
     assert "files.download" in audit.read_text()
     assert "synthetic-secret-only" not in audit.read_text()
     opt = client.get("/api/files", params={"scope": "opt"}, auth=auth)
@@ -184,8 +188,10 @@ def test_tls_files_only_public_certificates_and_audit(api, monkeypatch, tmp_path
                                 serialization.NoEncryption())
     tls = tmp_path / "tls"
     alias = tmp_path / "install" / "tls"
-    for folder in (tls, alias):
-        folder.mkdir()
+    pki = tmp_path / "cfg" / "pki"
+    pki_alias = tmp_path / "install" / "config" / "pki"
+    for folder in (tls, alias, pki, pki_alias):
+        folder.mkdir(parents=True)
         (folder / "vertep.crt").write_bytes(pem)
         (folder / "node-ca.crt").write_bytes(pem)
         (folder / "chain.pem").write_bytes(pem + pem)
@@ -205,9 +211,20 @@ def test_tls_files_only_public_certificates_and_audit(api, monkeypatch, tmp_path
         (folder / "nested" / "other.key").write_bytes(private)
         (folder / "nested" / "other.crt").write_bytes(pem)
         (folder / "linked-dir").symlink_to("nested", target_is_directory=True)
+    for folder in (tmp_path / "cfg", tmp_path / "install", pki_alias.parent):
+        (folder / "public.crt").write_bytes(pem)
+        (folder / "mixed.crt").write_bytes(pem + private)
     monkeypatch.setenv("TLS_ROOT", str(tls))
     auth = ("admin", "Admin-pass-9")
-    for scope, prefix in (("tls", ""), ("opt", "tls/")):
+    for scope, prefix in (("config", ""), ("opt", ""), ("opt", "config/")):
+        result = client.get("/api/files", params={"scope": scope, "path": prefix.rstrip("/")}, auth=auth)
+        filenames = {entry["name"] for entry in result.json()["entries"]}
+        assert "public.crt" in filenames and "mixed.crt" not in filenames
+        good = client.get("/api/files/download", params={"scope": scope, "path": prefix + "public.crt"}, auth=auth)
+        bad = client.get("/api/files/download", params={"scope": scope, "path": prefix + "mixed.crt"}, auth=auth)
+        assert good.status_code == 200 and good.content == pem
+        assert bad.status_code == 403 and private not in bad.content
+    for scope, prefix in (("tls", ""), ("opt", "tls/"), ("config", "pki/"), ("opt", "config/pki/")):
         result = client.get("/api/files", params={"scope": scope, "path": prefix.rstrip("/")}, auth=auth)
         assert result.status_code == 200 and not result.json()["writable"]
         assert {row["name"] for row in result.json()["entries"]} == {
@@ -230,6 +247,75 @@ def test_tls_files_only_public_certificates_and_audit(api, monkeypatch, tmp_path
     assert client.get("/api/files", params={"scope": "tls"}, auth=("editor", "Editor-pass-1")).status_code == 403
     rows = [json.loads(line) for line in audit.read_text().splitlines()]
     assert "PRIVATE KEY" not in audit.read_text()
-    for scope in ("tls", "opt"):
+    for scope in ("tls", "opt", "config"):
         assert any(row["action"] == "files.download" and row["outcome"] == "denied"
                    and row["scope"] == scope for row in rows)
+
+
+def test_system_scopes_hide_and_deny_secrets_711(api, tmp_path, monkeypatch):
+    import json
+    client, share, audit_file = api
+    install = tmp_path / "install"
+    config = tmp_path / "cfg"
+    config_alias = install / "config"
+    config_alias.mkdir()
+    # A configured private file may have no conventional secret suffix.
+    monkeypatch.setenv("LAB_IDENTITY_KEY_FILE", str(config / "runtime-material.bin"))
+    # Synthetic markers only; never make real secret files or read host data.
+    sentinel = b"synthetic-711-marker-never-return"
+    secrets = (".env", ".env.old", "backup.key", "postgres.password",
+               "redis.password", "secret-store.key", "secret-store.passphrase",
+               "lab-identity.key", "moneyprinter-api.key", "node-credentials.json",
+               ".node-credentials.json.tmp", "users.json", "installation.json",
+               "node-registry.json", "bootstrap-secrets.json", "secrets.enc.json",
+               "secret-store.key.prev", ".secret-store.key.123.tmp", "secret.txt",
+               "LAB.KEY", "other.passphrase.bak", "credential.p12", "id_ed25519", ".env~")
+    for folder in (install, config, config_alias):
+        for name in secrets:
+            if not (folder / name).exists():
+                (folder / name).write_bytes(sentinel)
+        (folder / "operational.json").write_text('{"ready":true}')
+        (folder / "ordinary.txt").write_bytes(b"ordinary")
+        (folder / "fake.crt").write_bytes(sentinel)
+        (folder / "private.pem").write_bytes(sentinel)
+        (folder / "secrets").mkdir()
+        (folder / "secrets" / "innocent.txt").write_bytes(sentinel)
+        (folder / "samba").mkdir(exist_ok=True)
+        (folder / "samba" / "accounts.json").write_bytes(sentinel)
+        (folder / "samba" / "smbpasswd").write_bytes(sentinel)
+        (folder / "samba" / "settings.json").write_bytes(b"safe")
+    for folder in (config, config_alias):
+        (folder / "runtime-material.bin").write_bytes(sentinel)
+    auth = ("admin", "Admin-pass-9")
+    for scope, prefix in (("opt", ""), ("opt", "config/"), ("config", "")):
+        listed = client.get("/api/files", params={"scope": scope, "path": prefix.rstrip("/")}, auth=auth)
+        assert listed.status_code == 200 and not listed.json()["writable"]
+        names = {row["name"] for row in listed.json()["entries"]}
+        assert not names.intersection((*secrets, "fake.crt", "private.pem", "secrets"))
+        assert {"operational.json", "ordinary.txt", "samba"} <= names
+        configured = () if scope == "opt" and not prefix else ("runtime-material.bin",)
+        assert not names.intersection(configured)
+        for name in (*secrets, *configured, "fake.crt", "private.pem", "secrets/innocent.txt",
+                     "samba/accounts.json", "samba/smbpasswd"):
+            denied = client.get("/api/files/download", params={"scope": scope, "path": prefix + name}, auth=auth)
+            assert denied.status_code == 403, (scope, name, denied.status_code)
+            assert sentinel not in denied.content
+        for name in ("ordinary.txt", "operational.json", "samba/settings.json"):
+            assert client.get("/api/files/download", params={"scope": scope, "path": prefix + name}, auth=auth).status_code == 200
+        assert client.get("/api/files", params={"scope": scope, "path": prefix + "secrets"}, auth=auth).status_code == 403
+        samba = client.get("/api/files", params={"scope": scope, "path": prefix + "samba"}, auth=auth)
+        samba_names = {row["name"] for row in samba.json()["entries"]}
+        assert "settings.json" in samba_names and not {"accounts.json", "smbpasswd"} & samba_names
+        # Book preview is also guarded by the same root before opening any bytes.
+        private_book = config / "something.key.pdf"
+        private_book.write_bytes(sentinel)
+        assert client.get("/api/files/book", params={"scope": scope, "path": prefix + "something.key.pdf"}, auth=auth).status_code == 403
+    # The shared media root has its existing access rules, not the appliance
+    # credential filename policy. Arbitrary ordinary uploads must still work.
+    shared = share / "inbox" / "public.token"
+    shared.write_bytes(b"shared test material")
+    assert client.get("/api/files/download", params={"path": "inbox/public.token"}, auth=auth).content == b"shared test material"
+    lines = audit_file.read_text()
+    assert sentinel.decode() not in lines
+    assert any(row["action"] == "files.download" and row["outcome"] == "denied"
+               for row in map(json.loads, lines.splitlines()))

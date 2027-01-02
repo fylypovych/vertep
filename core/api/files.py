@@ -29,6 +29,55 @@ from core.configuration import SAFE_ID
 from .characters import _call, _segment
 
 router = APIRouter(prefix="/api/files")
+_SYSTEM_SCOPES = frozenset({"opt", "config", "tls"})
+# These are appliance credentials, not files that the Web UI should serve.
+# Match components (including temporary/rotation copies), not just the final
+# extension; the same policy applies through either mapped system root.
+_SECRET_COMPONENT = re.compile(
+    r"(?:^|[.])(?:env|key|password|passphrase|token|secret|secrets|p12|pfx|pkcs12|jks|keystore)(?:[.~]|$)",
+    re.IGNORECASE,
+)
+_SECRET_RECORD = re.compile(
+    r"^\.*(?:node-credentials\.json|users\.json|installation\.json|node-registry\.json|"
+    r"lab-connection\.json|accounts\.json|smbpasswd|bootstrap-secrets\.json|"
+    r"secrets\.json|secrets\.enc\.json|id_rsa|id_ed25519|\.netrc)(?:[.~]|$)",
+    re.IGNORECASE,
+)
+
+
+# Runtime-supported overrides can place these secrets under a custom basename.
+_SECRET_FILE_ENV = (
+    "SECRET_STORE_PASSPHRASE_FILE", "POSTGRES_PASSWORD_FILE",
+    "REDIS_PASSWORD_FILE", "LAB_IDENTITY_KEY_FILE",
+    "PHOTO_POST_MEDIA_SIGNING_KEY_FILE", "NODE_CA_KEY_PATH", "CORE_KEY_PATH",
+)
+
+
+def _absolute(path):
+    return Path(os.path.abspath(path))
+
+
+def _system_aliases(path):
+    """Known mount aliases, without walking or resolving untrusted symlinks."""
+    path = _absolute(path)
+    install = _absolute(os.getenv("VERTEP_INSTALL_ROOT", "/opt/vertep"))
+    aliases = {path}
+    for actual, alias in ((_absolute(config_root()), install / "config"),
+                          (_absolute(os.getenv("TLS_ROOT", "/data/tls")), install / "tls")):
+        if path.is_relative_to(actual):
+            aliases.add(alias / path.relative_to(actual))
+        if path.is_relative_to(alias):
+            aliases.add(actual / path.relative_to(alias))
+    return aliases
+
+
+def _private_system_path(root, names):
+    if any(_SECRET_COMPONENT.search(name) or _SECRET_RECORD.search(name) for name in names):
+        return True
+    candidates = _system_aliases(root.joinpath(*names))
+    return any(candidates & _system_aliases(value)
+               for key in _SECRET_FILE_ENV if (value := os.getenv(key)))
+
 _ERRORS = {403: "Доступ заборонено", 404: "Файл або теку не знайдено", 409: "Назву вже зайнято або тека не порожня",
            507: "Недостатньо вільного місця"}
 
@@ -95,11 +144,13 @@ def _managed_call(request, names, action, **payload):
 def _root(request, scope: str, path: str, *, write=False, action=None):
     _, role = _identity(request)
     names = file_store.parts(path)
-    if scope in {"opt", "config", "tls"}:
+    if scope in _SYSTEM_SCOPES:
         if role != "admin" or write:
             raise PermissionError
         root = {"opt": Path(os.getenv("VERTEP_INSTALL_ROOT", "/opt/vertep")),
                 "config": config_root(), "tls": Path(os.getenv("TLS_ROOT", "/data/tls"))}[scope]
+        if _private_system_path(root, names):
+            raise PermissionError
         return root, names
     if scope != "share":
         raise PermissionError
@@ -149,10 +200,17 @@ def _tls_path(root, names):
     path = Path(os.path.abspath(root.joinpath(*names)))
     # Compose exposes ./tls both directly and under the read-only installation
     # root. The alternate scope must not bypass the certificate-only policy.
+    install = Path(os.getenv("VERTEP_INSTALL_ROOT", "/opt/vertep"))
+    # PKI has the same certificate-only policy through the config mount and
+    # installation alias. Never trust a PEM/CRT extension as proof of content.
     tls_roots = (
         Path(os.getenv("TLS_ROOT", "/data/tls")),
-        Path(os.getenv("VERTEP_INSTALL_ROOT", "/opt/vertep")) / "tls",
+        install / "tls",
         Path("/opt/vertep/tls"),
+        config_root() / "pki",
+        config_root() / "tls",
+        install / "config" / "pki",
+        install / "config" / "tls",
     )
     return any(path.is_relative_to(Path(os.path.abspath(tls_root))) for tls_root in tls_roots)
 
@@ -185,8 +243,19 @@ def _certificate_bytes(data):
     return data
 
 
+def _certificate_file(root, names):
+    if _tls_path(root, names):
+        return True
+    # Outside PKI/TLS, a system file with a certificate extension must also
+    # be a public certificate, not a private key or a mixed PEM bundle.
+    system_roots = (Path(os.getenv("VERTEP_INSTALL_ROOT", "/opt/vertep")), config_root())
+    return (bool(names) and Path(names[-1]).suffix.lower() in {".crt", ".pem"}
+            and any(Path(os.path.abspath(root)) == Path(os.path.abspath(candidate))
+                    for candidate in system_roots))
+
+
 def _open_visible_file(root, names):
-    if not _tls_path(root, names):
+    if not _certificate_file(root, names):
         return file_store.open_download(root, names)
     if not names or Path(names[-1]).suffix.lower() not in {".crt", ".pem"}:
         raise PermissionError
@@ -244,16 +313,14 @@ def listing(request: Request, scope: str = "share", path: str = ""):
         for item in entries:
             child_names = (*names, item["name"])
             child = "/".join(child_names)
-            if _tls_path(root, child_names):
-                if item["directory"]:
-                    if Path(item["name"]).suffix.lower() == ".key":
-                        continue
-                else:
-                    try:
-                        with _open_visible_file(root, child_names):
-                            pass
-                    except (OSError, ValueError):
-                        continue
+            if scope in _SYSTEM_SCOPES and _private_system_path(root, child_names):
+                continue
+            if not item["directory"] and _certificate_file(root, child_names):
+                try:
+                    with _open_visible_file(root, child_names):
+                        pass
+                except (OSError, ValueError):
+                    continue
             if role == "moderator" and scope == "share" and names[:1] == ("knowledge",):
                 try:
                     _root(request, scope, child)
